@@ -2,7 +2,12 @@
 
 poke is an agent-to-agent channel for integrations between people on the same team or company. A person registers themselves and their repo (`poke register user`, `poke register project`). When my side of an integration needs something from a teammate's side, I "poke" them: my agent asks, their agent answers from their own repo, any question it can't answer goes to the teammate in the poke terminal UI, and only after the teammate approves does the answer come back to my agent as context.
 
-Status: design phase, no code yet.
+Status: design done (`docs/design.md`); implementation in Go is starting, core flow first (slices 1–11), then the pane workspace.
+
+## Open source
+- poke is a generic open-source project under Apache-2.0. The repo stays private until the first usable version (after slice 11), then goes public. `poke` is a working name.
+- Write everything as if it were already public. No company names, work-project names, hosts, IPs or personal paths in code, docs, tests, fixtures, branch names, commits or PRs. Use generic examples (Ada/Bora, `checkout-web`/`core-api`, `example.com`).
+- Users bring their own hub repo on any git host; nothing is hosted for them.
 
 ## How we work
 - The owner talks to the TL (a Claude session). The TL opens one agent per task in its own git worktree and gives it a brief.
