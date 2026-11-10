@@ -1,0 +1,18 @@
+# poke
+
+poke is an agent-to-agent channel for integrations between people on the same team or company. A person registers themselves and their repo (`poke register user`, `poke register project`). When my side of an integration needs something from a teammate's side, I "poke" them: my agent asks, their agent answers from their own repo, any question it can't answer goes to the teammate in the poke terminal UI, and only after the teammate approves does the answer come back to my agent as context.
+
+Status: design phase, no code yet.
+
+## How we work
+- The owner talks to the TL (a Claude session). The TL opens one agent per task in its own git worktree and gives it a brief.
+- Branches: `dev` = integration and default branch; `main` = stable release. Branch off `dev` (`feat/…`, `fix/…`, `chore/…`), open the PR into `dev`. Never push to `dev` or `main` directly.
+- The TL reviews the PR and merges it into `dev` (squash). PRs touching the high-stakes areas also get an independent fresh-context review:
+  - identity, registration and tokens
+  - the approval gate: anything that sends repo content or answers to another person
+  - secrets and the stored data
+- The owner checks `dev`; `dev` → `main` only with the owner's explicit OK.
+- Nothing is implemented without the owner's go for that item. Never change UI or behaviour the owner has already seen without asking.
+- Agents may message each other directly. Scope changes and owner decisions go through the TL.
+- When done, end your turn with a short report: what changed, PR link, how you verified it, what the owner must do, open questions. Durable knowledge goes into the area README, not a diary.
+- The repo is on the owner's personal GitHub account. Run `gh` as that account: `GH_TOKEN=$(gh auth token -u kubilaygulacdi) gh pr create --base dev …`. Never `gh auth switch`.
