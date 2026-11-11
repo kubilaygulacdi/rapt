@@ -184,10 +184,36 @@ type Harness interface {
 
 | Command | What it does |
 |---|---|
-| `poke hub init <git-url\|path>` | Clones the (empty) repo. Writes `hub.json` with the caller as the first admin, plus `people/`, `projects/`, `threads/`. Registers and self-countersigns the caller, then pushes. A local path that doesn't exist yet becomes a bare repo (`git init --bare`). |
-| `poke hub join <git-url\|path>` | Clones, verifies `hub.json` and admin signatures, and runs `register user`. Others see the newcomer as unapproved until an admin runs `poke team approve <handle>`. |
+| `poke hub init [--name <team>] <git-url\|path>` | Refuses a repo with any commits. A local path that doesn't exist yet becomes a bare repo (`git init --bare`, branch `main`). Clones the repo, writes `hub.json` with the caller as the first admin, and pushes. Slice 5 adds signing `hub.json` and registering and self-countersigning the caller. |
+| `poke hub join <git-url\|path>` | Clones the hub's `main` branch and parses `hub.json`. Slice 5 adds verifying `hub.json` and the admin signatures, and running `register user`. Others see the newcomer as unapproved until an admin runs `poke team approve <handle>`. |
+| `poke hub status` | Shows the URL (credentials redacted), hub id, name, admins, HEAD commit and last sync. |
+| `poke hub sync` | Fetches, fast-forwards the checkout and reports how many files are new. |
 | `poke team approve <handle>` | An admin countersigns a member. |
 
+- **One hub per poke home** in v1: `init` and `join` refuse if this `POKE_HOME` is already in one.
+- **Local layout:**
+  - the checkout is `<data>/hub/`
+  - `<config>/hub.json` (0600) holds the URL (a local path made absolute), the hub id pinned at init or join, and the time joined
+  - directories are created 0700 on first write
+- **The hub's `hub.json`:**
+  - fields: `poke` (format version, 1), `id` (random, 26 characters of `[a-z0-9]`, the id §4.1 signatures bind), `name` (default: the repo's name), `admins` (handles), `created` (UTC)
+  - parsed strictly: at most 16 KiB, and unknown fields are an error
+  - **unsigned until slice 5.** Until the registry signs and verifies it, nothing may trust it beyond parsing it.
+  - `init` writes no empty `people/`, `projects/` or `threads/` directories, since git can't hold them. They appear with their first file.
+- **Branch and commits:** the hub has one branch, `main`, with linear history. Commits are by `<handle> <handle@users.poke.invalid>`, so no personal email lands in the shared repo and no git identity config is needed.
+- **How poke runs git:**
+  - It runs the system `git` with the user's SSH config, credential helpers and proxies.
+  - `GIT_TERMINAL_PROMPT=0` and a 2-minute timeout per command mean it never waits on a prompt.
+  - Every command sets `core.hooksPath=/dev/null`, `core.symlinks=false`, `core.autocrlf=false` and `commit.gpgSign=false`. No hook runs, no symlink in the checkout can point anywhere, and file bytes stay exactly as signed.
+  - Variables such as `GIT_DIR` are dropped, so poke run from a git hook never touches the user's own repo.
+  - Credentials in URLs show as `https://***@host/…` in all output and errors, and control characters in git's messages are dropped.
+- **Paths:** the §4.1 path rule, plus no segment that starts with `.git` (in any case).
+- **Writes** only create files: one commit per write, then a push.
+  - If the push is rejected, poke fetches. If the hub now has one of the paths, the write fails with `ErrPathTaken` naming it, and slice 7 renumbers. Otherwise poke rebases and pushes again, up to 5 attempts in all.
+  - Any other failure returns at once.
+  - The push carries a lease (`--force-with-lease=refs/heads/main:<tip>`) on the tip the commit sits on. This makes it a compare-and-swap, so a stale checkout can't bring back history an admin rewrote. Fetches aren't forced either, so a rewritten hub fails every sync and write until purges get their own handling (a later slice); it is never merged or adopted.
+  - On failure, the checkout goes back to the last fetched tip, so nothing half-done stays behind or gets pushed later.
+  - Sync and writes take a lock on the checkout, so a background sync and a CLI command take turns.
 - **Trying poke alone, and tests:** `poke hub init ~/poke-hub.git` creates a local bare repo; any folder path works, since git accepts paths as remotes. Two poke homes (`POKE_HOME=…`) pointed at the same path simulate two people. This is exactly what the integration tests use.
 - **What a new user needs:**
   - read/write git access to the hub repo (granted on the host as usual)

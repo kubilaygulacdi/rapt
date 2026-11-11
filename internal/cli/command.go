@@ -22,6 +22,9 @@ type Env struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Getenv func(string) string
+	// Environ is the environment child processes such as git get:
+	// os.Environ in production.
+	Environ func() []string
 }
 
 // Exit codes.

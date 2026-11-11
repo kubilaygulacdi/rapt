@@ -172,17 +172,30 @@ func checkPurpose(p Purpose) error {
 	return nil
 }
 
-// checkPath accepts only a clean, relative, slash-separated hub path whose
-// segments use [A-Za-z0-9._-], so a file has exactly one signable name
-// (apart from case). Names ending in .sig and segments ending in .sig.d are
-// reserved for signatures.
-func checkPath(p string) error {
-	ok := p != "." && len(p) <= maxPathLen && fs.ValidPath(p) && !strings.HasSuffix(p, ".sig")
+// ValidHubPath checks the rule every hub file name follows: a clean,
+// relative, slash-separated path of at most 4096 bytes whose segments use
+// [A-Za-z0-9._-], so a file has exactly one name (apart from case). The hub
+// transport and signatures share it.
+func ValidHubPath(p string) error {
+	ok := p != "." && len(p) <= maxPathLen && fs.ValidPath(p)
 	for seg := range strings.SplitSeq(p, "/") {
-		ok = ok && strings.Trim(seg, pathChars) == "" && !strings.HasSuffix(seg, ".sig.d")
+		ok = ok && strings.Trim(seg, pathChars) == ""
 	}
 	if !ok {
 		return fmt.Errorf("invalid hub path %.80q: want a clean relative path of [A-Za-z0-9._-] segments, such as people/ada.json", p)
+	}
+	return nil
+}
+
+// checkPath accepts a signable path: a valid hub path that isn't reserved
+// for signatures, so neither a name ending in .sig nor one with a segment
+// ending in .sig.d.
+func checkPath(p string) error {
+	if err := ValidHubPath(p); err != nil {
+		return err
+	}
+	if strings.HasSuffix(p, ".sig") || strings.Contains(p+"/", ".sig.d/") {
+		return fmt.Errorf("invalid hub path %.80q: names ending in .sig and segments ending in .sig.d are reserved for signatures", p)
 	}
 	return nil
 }
