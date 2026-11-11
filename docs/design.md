@@ -199,7 +199,7 @@ type Harness interface {
 
 | Item | Stored where | Contents |
 |---|---|---|
-| `poke register user` | local `~/.config/poke/identity/` (0600; OS keychain later) | ed25519 signing key, handle, hub URL |
+| `poke register user` | local `~/.config/poke/identity/` (directory 0700, files 0600; OS keychain later) | ed25519 signing key (`key.pem`), handle and display name (`identity.json`), hub URL; formats in §4.1 |
 | | hub `people/<handle>.json` + `.sig` | handle, display name, public key, optional git host usernames, created; plus an **admin countersignature** once approved |
 | `poke register project` (run in the repo) | hub `projects/<slug>.json` + `.sig` | slug, owners (handles), normalized remote URL, description, `allow` (default: all members), policy summary |
 | | local `~/.config/poke/projects.toml` | slug → local path (**never published**), default branch, model, budget cap |
@@ -218,6 +218,41 @@ type Harness interface {
 | Change `people/X` or `projects/P` | signed by X or by an owner of P (owners can add co-owners) | every client verifies registry signatures |
 | Add or remove members | an admin listed in `hub.json` (`hub init` makes the caller one) | every client |
 | Rate | at most N open requests per sender per project (default 5) | the responder's client |
+
+### 4.1 Signature format
+
+**Local identity files** in `<config>/identity/` (the directory is 0700):
+- `key.pem` (0600): the ed25519 private key as unencrypted PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`), the format `openssl genpkey -algorithm ed25519` writes. poke refuses to load it if group or others have any permission on it, as ssh does, and never overwrites it.
+- `identity.json` (0600): `handle`, `name`, `public_key`. On load, `public_key` must match the key in `key.pem`.
+- Both are written to a synced temp file in the same directory and then hard-linked into place. The link fails if the name exists, where a rename would silently replace the file.
+- Handles: `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, 2–32 characters. Names: 1–64 printable characters, since other people's terminals display them.
+
+**Public key:** `ed25519:` + the 32 key bytes in padded standard base64 (44 characters). Only this exact form parses, and the all-zero key is refused. **Fingerprint:** `SHA256:` + unpadded standard base64 of SHA-256 over the text form `ed25519:…`, in the style of ssh.
+
+**Signed payload.** ed25519 (pure, no pre-hash) signs four length-prefixed fields, so no two inputs share an encoding:
+
+```
+field(b) = uint32 big-endian len(b) || b
+payload  = field("poke-sig-v1") || field(signer handle) || field(path) || field(SHA-256(content))
+```
+
+- `poke-sig-v1` is the domain tag and version: a signature can't be reused in another protocol or format version.
+- `path` is the hub-relative path of the signed file: `/`-separated, clean, at most 4096 bytes (Go's `io/fs.ValidPath`, minus `.`). A signed file can't be replayed under another name or thread.
+- `content` is the exact file bytes; only its SHA-256 enters the payload.
+
+**`.sig` file:** exactly four LF-terminated lines, nothing else, at most 1 KiB:
+
+```
+poke-sig-v1
+signer: ada
+key: SHA256:<43 characters>
+sig: <base64 of the 64-byte signature, 88 characters>
+```
+
+- The verifier chooses the public key from the registry (the people card, a project's owners), never from the `.sig`. The `key` line is a hint: if it names another key, verification fails. The `signer` line is covered by the signature.
+- Parsing is canonical: only this layout, LF line ends and canonical base64 are accepted; anything else fails.
+
+**Countersignatures:** one file per signer. The author's signature is `<file>.sig`; each further signer (an admin countersigning a people card) adds `<file>.<handle>.sig`, made the same way over the same path and content. Hub writes only add files (§3.1), so countersigning never edits an existing file. What a countersignature means comes from the signer's role, checked against `hub.json`.
 
 ## 5. Security and privacy
 
