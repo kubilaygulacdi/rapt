@@ -19,15 +19,20 @@ func teamCmd() *command {
 
 func teamApproveCmd() *command {
 	var fp string
+	var version int
 	return &command{
 		name:  "approve",
 		args:  "<handle>",
 		short: "Approve a teammate's pending people card (admins only)",
-		long: `Approve a teammate's pending people card once you have checked its key
-fingerprint with them by a channel you already trust: pass it with
---fingerprint, or type yes on a terminal. Then every poke takes it as theirs.`,
+		long: `Approve a version of a teammate's people card that is pending above their
+current one. Pick it with --fingerprint, the key fingerprint the teammate
+gave you by a channel you already trust, or --version; with one pending
+version, typing its fingerprint (at least the last 8 characters) on a
+terminal also works. A version that replaces the teammate's current key needs
+--fingerprint.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&fp, "fingerprint", "", "the teammate's key fingerprint, SHA256:..., as they gave it to you")
+			fs.IntVar(&version, "version", 0, "the pending version to approve")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 {
@@ -44,29 +49,45 @@ fingerprint with them by a channel you already trust: pass it with
 			if !r.IsAdmin(id.Handle) {
 				return errors.New("only an admin of this hub can approve people cards")
 			}
-			p, _ := r.Person(args[0])
-			v := p.Next
-			if v == nil || v.Status != registry.Pending {
-				return fmt.Errorf("%.40q has no pending people card (see 'poke team list')", args[0])
-			}
-			fmt.Fprintf(env.Stdout, "Pending people card %s:\n", v.Path)
-			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintf(tw, "  handle\t%s\n  name\t%s\n  fingerprint\t%s\n", v.Card.Handle, v.Card.Name, v.Key.Fingerprint())
-			if p.Current != nil {
-				fmt.Fprintf(tw, "  replaces\t%s (v%d)\n", p.Current.Key.Fingerprint(), p.Current.Card.Version)
-			}
-			tw.Flush()
-			if err := confirm(env, "fingerprint", fp, []string{v.Key.Fingerprint()}, "approve this card"); err != nil {
+			p, err := r.Person(args[0])
+			if err != nil {
 				return err
 			}
-			files, err := r.Countersign(id, v)
+			pending := p.Pending()
+			if len(pending) == 0 {
+				return fmt.Errorf("%.40q has no people card version pending above its current one (see 'poke team list')", args[0])
+			}
+			fmt.Fprintf(env.Stdout, "People card versions of %s:\n", p.Handle)
+			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+			if c := p.Current; c != nil {
+				fmt.Fprintf(tw, "  v%d\tcurrent\t%s\t%q\n", c.N, c.Key.Fingerprint(), c.Card.Name)
+			}
+			var v *registry.Version
+			for _, c := range pending {
+				fmt.Fprintf(tw, "  v%d\tpending\t%s\t%q\n", c.N, c.Key.Fingerprint(), c.Card.Name)
+				if (version == 0 || c.N == version) && (fp == "" || c.Key.Fingerprint() == fp) {
+					v = c
+				}
+			}
+			tw.Flush()
+			switch {
+			case version == 0 && fp == "" && len(pending) > 1:
+				return usageError{"several versions are pending: pick one with --fingerprint or --version"}
+			case v == nil:
+				return errors.New("no version pending above the current one matches --version and --fingerprint; nothing was stored")
+			}
+			replaces := p.Current != nil && p.Current.Key != v.Key
+			if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's v%d key", p.Handle, v.N), replaces); err != nil {
+				return err
+			}
+			files, err := r.Countersign(id, p, v.N)
 			if err == nil {
-				err = g.Add(ctx, files, fmt.Sprintf("team: approve %s v%d", v.Card.Handle, v.Card.Version))
+				err = g.Add(ctx, files, fmt.Sprintf("team: approve %s v%d", p.Handle, v.N))
 			}
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(env.Stdout, "Approved %s (v%d).\n", v.Card.Handle, v.Card.Version)
+			fmt.Fprintf(env.Stdout, "Approved %s v%d.\n", p.Handle, v.N)
 			return nil
 		},
 	}
@@ -77,7 +98,7 @@ func teamListCmd() *command {
 		name:  "list",
 		short: "List the hub's people: approved, pending and invalid cards",
 		long: `Sync the hub and list everyone's people card: the approved version in use,
-and a pending or invalid version after it, which is never used.`,
+and the pending or invalid versions above it, which are never used.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -86,19 +107,29 @@ and a pending or invalid version after it, which is never used.`,
 			if err != nil {
 				return err
 			}
+			people, more, err := r.People()
+			if err != nil {
+				return err
+			}
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "HANDLE\tNAME\tSTATUS\tFINGERPRINT\tADMIN")
-			for _, p := range r.People() {
+			for _, p := range people {
 				admin := map[bool]string{true: "admin"}[r.IsAdmin(p.Handle)]
-				for _, v := range []*registry.Version{p.Current, p.Next} {
+				if p.Flooded {
+					fmt.Fprintf(tw, "%s\t-\tflooded: more than %d files, none read\t-\t%s\n", p.Handle, registry.MaxPersonFiles, admin)
+				}
+				for _, v := range p.Versions {
 					switch {
-					case v == nil:
+					case p.Current != nil && v.N < p.Current.N:
 					case v.Status == registry.Invalid:
-						fmt.Fprintf(tw, "%s\t-\tinvalid: %s: %s\t-\t%s\n", p.Handle, v.Path, v.Reason, admin)
+						fmt.Fprintf(tw, "%s\t-\tinvalid v%d: %s\t-\t%s\n", p.Handle, v.N, v.Reason, admin)
 					default:
-						fmt.Fprintf(tw, "%s\t%s\t%s v%d\t%s\t%s\n", p.Handle, v.Card.Name, v.Status, v.Card.Version, v.Key.Fingerprint(), admin)
+						fmt.Fprintf(tw, "%s\t%q\t%s v%d\t%s\t%s\n", p.Handle, v.Card.Name, v.Status, v.N, v.Key.Fingerprint(), admin)
 					}
 				}
+			}
+			if more > 0 {
+				fmt.Fprintf(tw, "%d more handles not shown\n", more)
 			}
 			return tw.Flush()
 		},

@@ -34,10 +34,14 @@ type Transport interface {
 	// an error matching ErrHistory.
 	Sync(ctx context.Context) error
 	// Read returns a regular file's exact bytes at the local tip, at most
-	// MaxFileSize. A missing file is an error wrapping fs.ErrNotExist.
+	// MaxFileSize. The error wraps fs.ErrNotExist for a missing file,
+	// ErrNotRegular for anything else at path (a directory, symlink or
+	// submodule) and ErrTooLarge for a larger file: the hub's content, not
+	// a failure to read it.
 	Read(path string) ([]byte, error)
 	// List returns the sorted names of the files and directories in a
-	// directory at the local tip. A missing directory is empty.
+	// directory at the local tip. A missing directory is empty; one too
+	// large to list is an error wrapping ErrTooLarge.
 	List(dir string) ([]string, error)
 	// Add publishes new files in one commit. It never replaces a file: if a
 	// path exists at the local tip, or at the hub's once a rejected push
@@ -51,6 +55,10 @@ const MaxFileSize = 1 << 20
 var (
 	// ErrPathTaken matches, with errors.Is, every *PathTakenError.
 	ErrPathTaken = errors.New("hub path is taken")
+	// ErrNotRegular and ErrTooLarge: what is at a path can't be read as a
+	// file. See Transport.
+	ErrNotRegular = errors.New("not a regular file")
+	ErrTooLarge   = errors.New("too large")
 	// ErrNotJoined: this poke home has no hub yet.
 	ErrNotJoined = errors.New("not in a hub")
 	// ErrJoined: this poke home already has a hub; v1 allows one.
@@ -130,8 +138,8 @@ func (in Info) check() error {
 	if in.Poke != 1 {
 		errs = append(errs, fmt.Errorf("unsupported format poke: %d, want 1", in.Poke))
 	}
-	if in.Created.IsZero() {
-		errs = append(errs, errors.New("created is missing"))
+	if in.Created.IsZero() || in.Created.Location() != time.UTC {
+		errs = append(errs, errors.New("created is missing or not UTC (Z)"))
 	}
 	if len(in.Admins) == 0 {
 		errs = append(errs, errors.New("admins is empty"))
@@ -154,21 +162,22 @@ func (in Info) Marshal() []byte { return EncodeJSON(in) }
 
 // VerifyInfo parses hub.json and checks hub.json.sig: an author signature
 // for this hub id and path, by an admin hub.json lists, with the key it
-// lists. That proves only that an admin key wrote it; join then pins it
-// only once the user confirms an admin's fingerprint.
-func VerifyInfo(b, sig []byte) (Info, error) {
+// lists. It returns that admin, the signer. The signature proves only that
+// the signer's key wrote the admin list; join pins it only once the user
+// confirms the signer's fingerprint, never another admin's.
+func VerifyInfo(b, sig []byte) (Info, Admin, error) {
 	in, err := ParseInfo(b)
 	if err != nil {
-		return Info{}, err
+		return Info{}, Admin{}, err
 	}
 	t := identity.Target{Hub: in.ID, Path: InfoFile, Purpose: identity.Author}
 	for _, a := range in.Admins {
 		k, _ := identity.ParsePublicKey(a.PublicKey) // checked by ParseInfo
 		if identity.Verify(k, a.Handle, t, b, sig) == nil {
-			return in, nil
+			return in, a, nil
 		}
 	}
-	return Info{}, errors.New("hub.json.sig is not a valid signature by an admin hub.json lists")
+	return Info{}, Admin{}, errors.New("hub.json.sig is not a valid signature by an admin hub.json lists")
 }
 
 // Pin is what a poke home trusts about its hub, fixed at init or join:

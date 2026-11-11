@@ -21,15 +21,15 @@ func TestGenesis(t *testing.T) {
 	needGit(t)
 	remote := filepath.Join(t.TempDir(), "team.git")
 	id := testID(t, "ada")
-	ada, err := Init(ctx, person(t, "ada"), id, remote, "Team", func(_ *Git, in Info) (map[string][]byte, error) {
+	ada, err := Init(ctx, person(t, "ada"), id, remote, "Team", func(_ *Git, in Info, _ Admin) (map[string][]byte, error) {
 		return map[string][]byte{"people/ada/v1.json": []byte(in.ID + "\n"), InfoFile: []byte("setup can't replace hub.json")}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, sig := []byte(blob(t, remote, InfoFile)), []byte(blob(t, remote, InfoFile+".sig"))
-	in, err := VerifyInfo(b, sig)
-	if err != nil || in.Name != "Team" || !reflect.DeepEqual(in.Admins, []Admin{{"ada", id.PublicKey().String()}}) {
+	in, signer, err := VerifyInfo(b, sig)
+	if err != nil || signer != in.Admins[0] || in.Name != "Team" || !reflect.DeepEqual(in.Admins, []Admin{{"ada", id.PublicKey().String()}}) {
 		t.Fatalf("genesis hub.json %s: %+v, %v", b, in, err)
 	}
 	if err := identity.Verify(id.PublicKey(), "ada", identity.Target{Hub: in.ID, Path: InfoFile, Purpose: identity.Author}, b, sig); err != nil {
@@ -46,11 +46,12 @@ func TestGenesis(t *testing.T) {
 	}
 
 	var shown Info
-	bora, err := Join(ctx, person(t, "bora"), remote, func(_ *Git, in Info) (map[string][]byte, error) {
-		shown = in
+	var signed Admin
+	bora, err := Join(ctx, person(t, "bora"), remote, func(_ *Git, in Info, signer Admin) (map[string][]byte, error) {
+		shown, signed = in, signer
 		return map[string][]byte{"people/bora/v1.json": []byte("bora\n")}, nil
 	})
-	if err != nil || !reflect.DeepEqual(shown, in) || !reflect.DeepEqual(bora.Config().Pin, want) {
+	if err != nil || !reflect.DeepEqual(shown, in) || signed != in.Admins[0] || !reflect.DeepEqual(bora.Config().Pin, want) {
 		t.Fatalf("Join: %v; setup saw %+v; pin %+v", err, shown, bora.Config().Pin)
 	}
 	checkHistory(t, remote, 2, bora)
@@ -78,7 +79,7 @@ func noJoin(t *testing.T, o Opts, why string) {
 func TestJoinUnconfirmed(t *testing.T) {
 	remote, _, _ := newHub(t)
 	carol := person(t, "carol")
-	_, err := Join(ctx, carol, remote, func(*Git, Info) (map[string][]byte, error) {
+	_, err := Join(ctx, carol, remote, func(*Git, Info, Admin) (map[string][]byte, error) {
 		return map[string][]byte{"people/carol/v1.json": []byte("x")}, errors.New("not confirmed")
 	})
 	if err == nil || err.Error() != "not confirmed" {
@@ -107,7 +108,7 @@ func TestJoinTampered(t *testing.T) {
 		gitOut(t, work, "commit", "-q", "-m", "evil")
 		gitOut(t, work, "push", "-q", evil, "main")
 		carol := person(t, "carol")
-		_, err := Join(ctx, carol, evil, func(*Git, Info) (map[string][]byte, error) {
+		_, err := Join(ctx, carol, evil, func(*Git, Info, Admin) (map[string][]byte, error) {
 			t.Errorf("%s: setup ran", name)
 			return nil, nil
 		})

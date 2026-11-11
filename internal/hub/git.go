@@ -124,9 +124,10 @@ func Open(o Opts) (*Git, error) {
 }
 
 // Setup is the caller's part of hub init and join, run once hub.json is
-// known and before anything is saved: it returns the files to publish
-// with it (people cards), or an error that undoes the init or join.
-type Setup func(g *Git, in Info) (map[string][]byte, error)
+// known and before anything is saved. signer is the admin whose signature
+// hub.json carries. It returns files to publish (people cards), or an
+// error that undoes the init or join.
+type Setup func(g *Git, in Info, signer Admin) (map[string][]byte, error)
 
 // Init makes the repository at url, which must have no commits, a new hub
 // with id, the caller (o.Handle), as its one admin, and joins it. A local path that
@@ -140,8 +141,8 @@ func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, s
 	if name == "" {
 		name = defaultName(g.cfg.URL)
 	}
-	info := Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: name, Created: now(),
-		Admins: []Admin{{Handle: id.Handle, PublicKey: id.PublicKey().String()}}}
+	admin := Admin{Handle: id.Handle, PublicKey: id.PublicKey().String()}
+	info := Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: name, Created: now(), Admins: []Admin{admin}}
 	if err := info.check(); err != nil {
 		return nil, err
 	}
@@ -167,7 +168,7 @@ func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, s
 		return nil, fmt.Errorf("%s has commits: a new hub needs an empty repo (to use an existing hub, run poke hub join)", Redact(g.cfg.URL))
 	}
 	files, more := map[string][]byte{}, map[string][]byte(nil)
-	if more, err = setup(g, info); err != nil {
+	if more, err = setup(g, info, admin); err != nil {
 		return nil, err
 	}
 	maps.Copy(files, more)
@@ -202,12 +203,12 @@ func Join(ctx context.Context, o Opts, url string, setup Setup) (g *Git, err err
 	if err = errors.Join(err, serr); err != nil {
 		return nil, fmt.Errorf("not a signed poke hub: %w", err)
 	}
-	info, err := VerifyInfo(b, sig)
+	info, signer, err := VerifyInfo(b, sig)
 	if err != nil {
 		return nil, err
 	}
 	g.cfg.Pin = pinOf(info, b)
-	files, err := setup(g, info)
+	files, err := setup(g, info, signer)
 	if err == nil && len(files) > 0 {
 		err = g.Add(ctx, files, "hub: join "+o.Handle)
 	}
@@ -513,10 +514,10 @@ func (g *Git) readAt(rev, p string) ([]byte, error) {
 		return nil, fmt.Errorf("read hub file %s: unexpected ls-tree output", p)
 	}
 	if f[0] != "100644" && f[0] != "100755" {
-		return nil, fmt.Errorf("read hub file %s: not a regular file", p)
+		return nil, fmt.Errorf("read hub file %s: %w", p, ErrNotRegular)
 	}
 	if size, err := strconv.Atoi(f[3]); err != nil || size > MaxFileSize {
-		return nil, fmt.Errorf("read hub file %s: larger than %d bytes", p, MaxFileSize)
+		return nil, fmt.Errorf("read hub file %s: larger than %d bytes: %w", p, MaxFileSize, ErrTooLarge)
 	}
 	b, err := g.git(ctx, "cat-file", "blob", f[2])
 	return []byte(b), err
@@ -543,7 +544,7 @@ func (g *Git) List(dir string) ([]string, error) {
 		}
 	}
 	if len(names) > maxEntries {
-		return nil, fmt.Errorf("list hub directory %s: more than %d entries", dir, maxEntries)
+		return nil, fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
 	}
 	slices.Sort(names)
 	return names, nil
@@ -638,7 +639,7 @@ func (g *Git) gitIn(ctx context.Context, dir string, stdin []byte, extra []strin
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	if stdout.over {
-		return "", fmt.Errorf("git %s: output larger than %d bytes", args[0], maxOutput)
+		return "", fmt.Errorf("git %s: output larger than %d bytes: %w", args[0], maxOutput, ErrTooLarge)
 	} else if err == nil {
 		return stdout.String(), nil
 	}

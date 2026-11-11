@@ -186,11 +186,11 @@ type Harness interface {
 | Command | What it does |
 |---|---|
 | `poke hub init [--name <team>] <git-url\|path>` | Refuses a repo with any commits. A local path that doesn't exist yet becomes a bare repo (`git init --bare`, branch `main`). Writes `hub.json` with the caller (handle and key) as the admin, signed by the caller, and the caller's people card v1, self-countersigned, and pushes them in one commit. Pins that `hub.json`. |
-| `poke hub join [--admin-fingerprint SHA256:…] <git-url\|path>` | Fetches the hub's `main` branch, verifies `hub.json` and `hub.json.sig`, shows the hub id, name and every admin's fingerprint, and pins them only once the user confirms (§4.2). Then publishes the joiner's people card v1, pending until an admin runs `poke team approve <handle>`. Unconfirmed, it stores nothing. |
+| `poke hub join [--admin-fingerprint SHA256:…] <git-url\|path>` | Fetches the hub's `main` branch, verifies `hub.json` and `hub.json.sig`, shows the hub id, name and every admin's fingerprint, and pins them only once the user confirms the fingerprint of the admin who signed `hub.json` (§4.2). Then publishes the joiner's people card, pending until an admin runs `poke team approve <handle>`. Unconfirmed, it stores nothing. |
 | `poke hub status` | Shows the URL (credentials redacted), hub id, name, admins, local tip and last sync. |
 | `poke hub sync` | Fetches, adopts the new tip if it only adds files, and reports how many files are new. |
-| `poke team approve [--fingerprint SHA256:…] <handle>` | An admin, after confirming the fingerprint, countersigns the handle's pending card version. |
-| `poke team list` | Syncs, then lists each person's approved and pending (or invalid) card version, fingerprints and the admin marker. |
+| `poke team approve [--fingerprint SHA256:…] [--version N] <handle>` | An admin picks one of the handle's versions pending above its current one, confirms its fingerprint and countersigns it. |
+| `poke team list` | Syncs, then lists each person's approved card version, the pending or invalid versions above it, fingerprints and the admin marker. |
 
 - **One hub per poke home** in v1: `init` and `join` refuse if this `POKE_HOME` is already in one.
 - **Local layout:**
@@ -210,7 +210,7 @@ type Harness interface {
   - It runs the system `git` with the user's SSH config, credential helpers and proxies.
   - `GIT_TERMINAL_PROMPT=0` and a 2-minute timeout per command mean it never waits on a prompt. On timeout, git gets SIGTERM, so it can remove its own lock files.
   - **Plumbing only.** Files go into git's object store with `hash-object -w --no-filters` and are read back with `cat-file blob`. Commits are built with `read-tree`, `update-index --cacheinfo`, `write-tree` and `commit-tree` in a temporary index. No filter, attribute (`eol`, `working-tree-encoding`, `filter=lfs`), ignore rule or checkout ever touches a file, so its bytes are exactly the bytes signed.
-  - Read and List show only regular files (modes 100644/100755) and directories at the local tip. Symlinks and submodules are never followed, and names the path rule refuses are left out. A name listed twice makes Read fail, not report "not found".
+  - Read and List show only regular files (modes 100644/100755) and directories at the local tip. Symlinks and submodules are never followed, and names the path rule refuses are left out. A name listed twice makes Read fail, not report "not found". Read tells the hub's content apart from a failure to read it: anything at a path but a regular file is `ErrNotRegular`, a file over 1 MiB (or a directory over the List cap) `ErrTooLarge`, so callers can treat hostile content as data.
   - Output is bounded: git output over 16 MiB is an error (git is stopped as soon as it passes the cap), and List refuses a directory of more than 100,000 entries. So a hostile hub can't make poke hold hundreds of MB.
   - Every command sets `core.hooksPath=/dev/null`, `commit.gpgSign=false`, `push.gpgSign=false`, `merge.verifySignatures=false`, `submodule.recurse=false`, `protocol.ext.allow=never` and `gc.autoDetach=false`.
   - Every command also sets `fetch.fsckObjects=true`, plus `fetch.fsck.hasDotgit`, `hasDot`, `hasDotdot`, `fullPathname` and `emptyName` set to `error`, so the user's own config can't turn these checks down. Every fetched object is checked: a tree with a duplicate name, a `.git` (or `GIT~1`), `.`, `..` or empty name, or a name containing `/`, is rejected at fetch. `read-tree` would fold such a tree into a valid one and so change a file without anyone editing it.
@@ -261,7 +261,7 @@ type Harness interface {
 | Change `people/X` or `projects/P` | signed by X or by an owner of P (owners can add co-owners) | every client verifies registry signatures |
 | Add or remove members | an admin listed in `hub.json` (`hub init` makes the caller one) | every client |
 
-v1 admins are the genesis set in `hub.json`, which never changes; adding admins after genesis is out of scope for now.
+v1 admins are the genesis set in `hub.json`, which never changes; adding admins after genesis is out of scope for now (limits in §4.2).
 | Rate | at most N open requests per sender per project (default 5) | the responder's client |
 
 ### 4.1 Signature format
@@ -307,7 +307,7 @@ sig: <base64 of the 64-byte signature, 88 characters>
 
 ### 4.2 Hub trust root and people cards
 
-**Trust on first use, made explicit.** `hub init` signs `hub.json` with the admin's key. `hub join` verifies `hub.json.sig` against the admin keys inside `hub.json`; that proves only that an admin key wrote it. It then shows the hub id, name and every admin's fingerprint and pins them only if `--admin-fingerprint` matches an admin, or the user types `yes` on a terminal (a character device other than `/dev/null`; a pipe never counts). Otherwise it explains how to check a fingerprint with the admin out of band, exits 1 and stores nothing. The pin (hub id, SHA-256 of `hub.json`'s bytes, admin keys) lives in `<config>/hub.json`.
+**Trust on first use, made explicit.** `hub init` signs `hub.json` with the admin's key. `hub join` verifies `hub.json.sig` against the admin keys inside `hub.json` and learns which admin signed it. That proves only that the signer's key wrote the admin list, so join shows the hub id, name and every admin's fingerprint, marks the signer, and pins only when the user confirms **the signer's** fingerprint, never another admin's: a hostile hub could list a real admin's key next to its own. Confirming means `--admin-fingerprint` equals it, or, on a terminal (a character device other than `/dev/null`), typing it or at least its last 8 characters; a bare `yes` doesn't count. Otherwise join explains how to get the fingerprint from the admin out of band, exits 1 and stores nothing. A program driving a terminal can still type, so this doesn't prove a person confirmed; what it does ensure is that trusting a hub takes knowing the fingerprint, which should come from the admin by a channel already trusted. The pin (hub id, SHA-256 of `hub.json`'s bytes, admin keys) lives in `<config>/hub.json`.
 
 **People cards:** `people/<handle>/v<n>.json`, at most 4 KiB, parsed from exact canonical bytes like `hub.json`:
 
@@ -324,11 +324,14 @@ sig: <base64 of the 64-byte signature, 88 characters>
 ```
 
 - `.sig`: the author signature, made with the key the card declares. `.sig.d/<admin>.sig`: an admin's countersignature.
-- **Valid** version n: a canonical card whose `handle` is the directory and `version` is n; its author signature verifies with its own `public_key`; a countersignature verifies with a **pinned** admin key; and it links to the previous valid version: v1 has `prev` null, vn needs v<n-1> valid and `prev` the hex SHA-256 of v<n-1>'s bytes.
-- The member's key is the one in the **highest valid version**. Versions are read from v1 up; the first one that isn't valid is *pending* (it lacks only the countersignature) or *invalid*, and nothing after it is read, since it could never link to a valid version.
-- **Rotation** (also the recovery for a lost key) is a new version, self-signed with the new key and countersigned by an admin; the old key is not needed. `hub join` from a new identity with the same handle proposes it; `team approve` shows the key it replaces.
-- Caps: 256 entries in `people/` (more is an error), 64 versions read per person, 4 KiB per card.
-- `team approve` countersigns the pending version after `--fingerprint` matches it or the admin types `yes` on a terminal. `team list` prints only validated fields; an invalid version shows only its handle, path and reason.
+- Each version is judged on its own. **Valid** version n: a canonical card whose `handle` is the directory and `version` is n, with `poke` 1, `created` in UTC (`Z`), a valid name (no leading, trailing or doubled spaces) and key; for an admin's handle, the admin's pinned key; `prev` null for v1, otherwise the hex SHA-256 of `v<n-1>.json`'s bytes **whatever that version's status** (it must exist; one that isn't a regular file of at most 1 MiB counts as empty); an author signature with the card's own key; and a countersignature by a **pinned** admin key. All but the countersignature: *pending*. Anything else: *invalid*.
+- The member's key is the one in the **highest valid version**. Older, pending and invalid versions never count, and none blocks a later one. `prev` is never "the highest valid version below": approving an old pending version later would then break a newer approved one.
+- **Proposing** (join, rotation, lost-key recovery) writes the version above the highest one on the hub, linked to it, and takes the next number if another client got there first. So a squatter who publishes `people/bora/v1.json` first doesn't keep Bora out: her card becomes v2, and the admin approves it by her fingerprint. Rotation needs no old key; `team approve` shows the key it replaces and then requires `--fingerprint`, even on a terminal.
+- **Admin keys are fixed at genesis.** An admin's card must carry the admin's pinned key, so no one, not even with an admin's countersignature, can put another key on an admin's handle, and an admin can't rotate. A lost admin key stops approvals, and a compromised one can't be revoked, until a signed successor to the admin set exists; that is tracked for before the first public release.
+- **Hub content never fails a load.** A symlink, directory or oversized file at a card or signature path makes that version invalid, with a reason. Each handle is read on its own (`people/<handle>/` only), so junk elsewhere costs a lookup nothing. A handle with more than 256 entries is *flooded*: none is read, it has no key, and `team list` shows it so. Only a failure to read the hub is an error.
+- Caps: 4 KiB per card; 256 entries per handle; `team list` reads the first 256 handles and says how many more there are, which never decides membership.
+- `team approve` lists the versions pending above the current one and picks one by `--fingerprint` or `--version` (a single one needs neither), refusing anything at or below the current version. It confirms like join: the flag, or the fingerprint typed on a terminal. `team list` prints only validated fields, names quoted; an invalid version shows only its handle, number and reason.
+- Load cost: about two git processes per file read, so a handle with one version costs about seven; `team list` reads every listed handle. Batching the reads (`ls-tree -r` plus `cat-file --batch`) is left for when teams grow.
 
 ## 5. Security and privacy
 

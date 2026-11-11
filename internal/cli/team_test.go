@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/hub"
@@ -16,119 +19,276 @@ import (
 	"github.com/kubilaygulacdi/poke/internal/registry"
 )
 
-// TestTeamFlow is the two-person flow on a local bare hub, with a poke home
-// each: Ada inits, Bora joins with Ada's fingerprint and is pending, Ada
-// approves, and Bora is a member on both sides. Carol confirms on a
-// terminal instead.
-func TestTeamFlow(t *testing.T) {
+// team is a test hub with one poke home per person.
+type team struct {
+	t      *testing.T
+	remote string
+	homes  map[string]string // name -> POKE_HOME
+	ids    map[string]identity.Identity
+}
+
+func newTeam(t *testing.T, people ...string) *team {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("skipping: the team commands need git on PATH")
 	}
-	ada, bora, carol := t.TempDir(), t.TempDir(), t.TempDir()
-	remote := filepath.Join(t.TempDir(), "team.git")
-	run := func(home, typed string, wantCode int, wantOut, wantErr string, args ...string) string {
-		t.Helper()
-		var code int
-		var stdout, stderr string
-		if typed == "" {
-			code, stdout, stderr = runHome(t, home, args...)
-		} else {
-			code, stdout, stderr = runTTY(t, home, strings.NewReader(typed), args...)
-		}
-		if code != wantCode || !strings.Contains(stdout, wantOut) || !strings.Contains(stderr, wantErr) {
-			t.Fatalf("%s: poke %s: code %d, stdout:\n%s\nstderr: %s\nwant code %d, stdout with %q, stderr with %q",
-				filepath.Base(home), strings.Join(args, " "), code, stdout, stderr, wantCode, wantOut, wantErr)
-		}
-		return stdout
+	tm := &team{t: t, remote: filepath.Join(t.TempDir(), "team.git"), homes: map[string]string{}, ids: map[string]identity.Identity{}}
+	for _, name := range people {
+		tm.register(name, strings.TrimRight(name, "0123456789"))
 	}
-	fps := map[string]string{}
-	for home, h := range map[string]string{ada: "ada", bora: "bora", carol: "carol"} {
-		run(home, "", exitOK, "", "", "register", "user", "--handle", h, "--name", strings.ToUpper(h[:1])+h[1:])
-		id, err := identity.Load(filepath.Join(home, "config", "identity"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		fps[h] = id.PublicKey().Fingerprint()
-	}
-	notJoined := func(home string) {
-		t.Helper()
-		for _, p := range []string{filepath.Join(home, "config", "hub.json"), filepath.Join(home, "data", "hub.git")} {
-			if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("a refused join left %s", p)
-			}
-		}
-	}
-	// row is handle's row in team list, split into fields.
-	row := func(out, handle, status string) []string {
-		for l := range strings.Lines(out) {
-			if f := strings.Fields(l); f[0] == handle && strings.Contains(l, status) {
-				return f
-			}
-		}
-		t.Fatalf("team list has no %s row for %s:\n%s", status, handle, out)
-		return nil
-	}
+	return tm
+}
 
-	out := run(ada, "", exitOK, "Created the hub.", "", "hub", "init", "--name", "Team", remote)
-	check(t, "init stdout", out, "poke hub join --admin-fingerprint "+fps["ada"]+" "+remote+"\n")
-	out = run(ada, "", exitOK, "HANDLE", "", "team", "list")
-	if got, want := row(out, "ada", "approved"), []string{"ada", "Ada", "approved", "v1", fps["ada"], "admin"}; !slices.Equal(got, want) {
+// register makes a poke home called name, for handle.
+func (tm *team) register(name, handle string) {
+	tm.t.Helper()
+	home := tm.t.TempDir()
+	tm.homes[name] = home
+	tm.run(name, "", exitOK, "", "", "register", "user", "--handle", handle, "--name", strings.ToUpper(handle[:1])+handle[1:])
+	id, err := identity.Load(filepath.Join(home, "config", "identity"))
+	if err != nil {
+		tm.t.Fatal(err)
+	}
+	tm.ids[name] = id
+}
+
+func (tm *team) fp(name string) string { return tm.ids[name].PublicKey().Fingerprint() }
+
+// run runs poke as name; typed, unless "", is what they type on a terminal.
+func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, args ...string) string {
+	tm.t.Helper()
+	var code int
+	var stdout, stderr string
+	if typed == "" {
+		code, stdout, stderr = runHome(tm.t, tm.homes[name], args...)
+	} else {
+		code, stdout, stderr = runTTY(tm.t, tm.homes[name], strings.NewReader(typed), args...)
+	}
+	if code != wantCode || !strings.Contains(stdout, wantOut) || !strings.Contains(stderr, wantErr) {
+		tm.t.Fatalf("%s: poke %s: code %d, stdout:\n%s\nstderr: %s\nwant code %d, stdout with %q, stderr with %q",
+			name, strings.Join(args, " "), code, stdout, stderr, wantCode, wantOut, wantErr)
+	}
+	return stdout
+}
+
+// notJoined checks that name's poke home holds no hub.
+func (tm *team) notJoined(name string) {
+	tm.t.Helper()
+	for _, p := range []string{filepath.Join(tm.homes[name], "config", "hub.json"), filepath.Join(tm.homes[name], "data", "hub.git")} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			tm.t.Fatalf("a refused join left %s", p)
+		}
+	}
+}
+
+// registry loads the registry as name's poke home sees it.
+func (tm *team) registry(name string) *registry.Registry {
+	tm.t.Helper()
+	home := tm.homes[name]
+	g, err := hub.Open(hub.Opts{Paths: config.Paths{Config: filepath.Join(home, "config"), Data: filepath.Join(home, "data")},
+		Handle: tm.ids[name].Handle, Env: []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}})
+	if err == nil {
+		err = g.Sync(context.Background())
+	}
+	if err != nil {
+		tm.t.Fatal(err)
+	}
+	r, err := registry.Load(g, g.Config().Pin)
+	if err != nil {
+		tm.t.Fatal(err)
+	}
+	return r
+}
+
+// member checks handle's key as name sees it.
+func (tm *team) member(name, handle string, want identity.PublicKey) {
+	tm.t.Helper()
+	if k, _, err := tm.registry(name).Member(handle); err != nil || k != want {
+		tm.t.Errorf("%s sees %s with key %s (%v), want %s", name, handle, k.Fingerprint(), err, want.Fingerprint())
+	}
+}
+
+// push has a hub writer, outside poke, commit files and symlinks.
+func (tm *team) push(files map[string][]byte, links map[string]string) {
+	tm.t.Helper()
+	w := tm.t.TempDir()
+	git := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "init.defaultBranch=main"}, args...)...)
+		cmd.Dir, cmd.Env = w, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			tm.t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("clone", "-q", tm.remote, ".")
+	for p, b := range files {
+		os.MkdirAll(filepath.Dir(filepath.Join(w, p)), 0o700)
+		if err := os.WriteFile(filepath.Join(w, p), b, 0o600); err != nil {
+			tm.t.Fatal(err)
+		}
+	}
+	for p, target := range links {
+		os.MkdirAll(filepath.Dir(filepath.Join(w, p)), 0o700)
+		if err := os.Symlink(target, filepath.Join(w, p)); err != nil {
+			tm.t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", "by hand")
+	git("push", "-q", "origin", "HEAD:main")
+}
+
+// row is the team list row for handle with status, split into fields.
+func row(t *testing.T, out, handle, status string) []string {
+	t.Helper()
+	for l := range strings.Lines(out) {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == handle && strings.Contains(l, status) {
+			return f
+		}
+	}
+	t.Fatalf("team list has no %s row for %s:\n%s", status, handle, out)
+	return nil
+}
+
+// TestTeamFlow is the two-person flow on a local bare hub, with a poke home
+// each: Ada inits, Bora joins with Ada's fingerprint and is pending, Ada
+// approves, and Bora is a member on both sides. Carol confirms by typing
+// fingerprints on a terminal instead.
+func TestTeamFlow(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "carol")
+	out := tm.run("ada", "", exitOK, "Created the hub.", "", "hub", "init", "--name", "Team", tm.remote)
+	check(t, "init stdout", out, "poke hub join --admin-fingerprint "+tm.fp("ada")+" "+tm.remote+"\n")
+	out = tm.run("ada", "", exitOK, "HANDLE", "", "team", "list")
+	if got, want := row(t, out, "ada", "approved"), []string{"ada", `"Ada"`, "approved", "v1", tm.fp("ada"), "admin"}; !slices.Equal(got, want) {
 		t.Errorf("ada's row = %q, want %q", got, want)
 	}
 
-	// No confirmation, a wrong fingerprint, or no typed yes: nothing stored.
-	out = run(bora, "", exitError, "  admin  ada  "+fps["ada"]+"\n", "not confirmed, so nothing was stored", "hub", "join", remote)
-	check(t, "join stdout", out, "The hub at "+remote+":\n  id  ")
-	notJoined(bora)
-	run(bora, "", exitError, "", "matches no fingerprint above; nothing was stored", "hub", "join", "--admin-fingerprint", fps["bora"], remote)
-	notJoined(bora)
-	run(bora, "no\n", exitError, "Type yes to trust this hub", "not confirmed", "hub", "join", remote)
-	notJoined(bora)
+	// Unconfirmed: no flag off a terminal, a wrong fingerprint, a bare yes
+	// or too short a suffix typed. Nothing is stored.
+	out = tm.run("bora", "", exitError, "  admin  ada  "+tm.fp("ada")+"  (signed hub.json)\n", "not confirmed, so nothing was stored", "hub", "join", tm.remote)
+	check(t, "join stdout", out, "The hub at "+tm.remote+":\n  id  ")
+	check(t, "join stdout", out, "\n  name   \"Team\"\n")
+	tm.notJoined("bora")
+	tm.run("bora", "", exitError, "", "is not the fingerprint of ada (who signed hub.json); nothing was stored", "hub", "join", "--admin-fingerprint", tm.fp("bora"), tm.remote)
+	tm.notJoined("bora")
+	for _, typed := range []string{"yes\n", tm.fp("ada")[len(tm.fp("ada"))-7:] + "\n", tm.fp("bora") + "\n"} {
+		tm.run("bora", typed, exitError, "Type the fingerprint of ada (who signed hub.json)", "not confirmed", "hub", "join", tm.remote)
+		tm.notJoined("bora")
+	}
 
-	run(bora, "", exitOK, "--admin-fingerprint matches "+fps["ada"]+".\nJoined the hub.", "", "hub", "join", "--admin-fingerprint", fps["ada"], remote)
-	run(carol, "yes\n", exitOK, "Joined the hub.", "", "hub", "join", remote)
-	for _, home := range []string{ada, bora} {
-		out = run(home, "", exitOK, "", "", "team", "list")
-		if got, want := row(out, "bora", "pending"), []string{"bora", "Bora", "pending", "v1", fps["bora"]}; !slices.Equal(got, want) {
+	tm.run("bora", "", exitOK, "--admin-fingerprint matches ada (who signed hub.json).\nJoined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("carol", tm.fp("ada")[len(tm.fp("ada"))-8:]+"\n", exitOK, "Joined the hub.", "", "hub", "join", tm.remote)
+	for _, name := range []string{"ada", "bora"} {
+		out = tm.run(name, "", exitOK, "", "", "team", "list")
+		if got, want := row(t, out, "bora", "pending"), []string{"bora", `"Bora"`, "pending", "v1", tm.fp("bora")}; !slices.Equal(got, want) {
 			t.Errorf("bora's row = %q, want %q", got, want)
 		}
 	}
 
-	run(bora, "", exitError, "", "only an admin", "team", "approve", "bora")
-	run(ada, "", exitError, "", "has no pending people card", "team", "approve", "dan")
-	run(ada, "", exitError, "Pending people card people/bora/v1.json:\n  handle       bora\n  name         Bora\n  fingerprint  "+fps["bora"]+"\n",
+	tm.run("bora", "", exitError, "", "only an admin", "team", "approve", "bora")
+	tm.run("ada", "", exitError, "", "has no people card version pending", "team", "approve", "dan")
+	tm.run("ada", "", exitError, "People card versions of bora:\n  v1  pending  "+tm.fp("bora")+"  \"Bora\"\n",
 		"not confirmed", "team", "approve", "bora")
-	run(ada, "", exitError, "", "matches no fingerprint", "team", "approve", "--fingerprint", fps["carol"], "bora")
-	run(ada, "", exitOK, "Approved bora (v1).", "", "team", "approve", "--fingerprint", fps["bora"], "bora")
-	run(ada, "yes\n", exitOK, "Approved carol (v1).", "", "team", "approve", "carol")
-	run(ada, "", exitError, "", "has no pending people card", "team", "approve", "bora")
+	tm.run("ada", "", exitError, "", "no version pending above the current one matches", "team", "approve", "--fingerprint", tm.fp("carol"), "bora")
+	tm.run("ada", "yes\n", exitError, "", "not confirmed", "team", "approve", "bora")
+	tm.run("ada", "", exitOK, "Approved bora v1.", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
+	tm.run("ada", tm.fp("carol")[len(tm.fp("carol"))-8:]+"\n", exitOK, "Approved carol v1.", "", "team", "approve", "carol")
+	tm.run("ada", "", exitError, "", "has no people card version pending", "team", "approve", "bora")
 
-	for _, home := range []string{ada, bora} {
-		out = run(home, "", exitOK, "", "", "team", "list")
-		if got, want := row(out, "bora", "approved"), []string{"bora", "Bora", "approved", "v1", fps["bora"]}; !slices.Equal(got, want) {
+	for _, name := range []string{"ada", "bora"} {
+		out = tm.run(name, "", exitOK, "", "", "team", "list")
+		if got, want := row(t, out, "bora", "approved"), []string{"bora", `"Bora"`, "approved", "v1", tm.fp("bora")}; !slices.Equal(got, want) {
 			t.Errorf("bora's row = %q, want %q", got, want)
 		}
-		g, err := hub.Open(hub.Opts{Paths: config.Paths{Config: filepath.Join(home, "config"), Data: filepath.Join(home, "data")},
-			Handle: "ada", Env: []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		r, err := registry.Load(g, g.Config().Pin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if k, ok := r.Member("bora"); !ok || k.Fingerprint() != fps["bora"] || len(r.Members()) != 3 || len(r.Pending()) != 0 {
-			t.Errorf("%s's registry: bora %v, members %d, pending %d", home, ok, len(r.Members()), len(r.Pending()))
-		}
+		tm.member(name, "bora", tm.ids["bora"].PublicKey())
 	}
 	// Joining again, as after losing the poke home but not the key, adds
 	// nothing.
-	if err := os.RemoveAll(filepath.Join(bora, "data")); err != nil {
+	for _, p := range []string{filepath.Join(tm.homes["bora"], "data"), filepath.Join(tm.homes["bora"], "config", "hub.json")} {
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm.run("bora", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("ada", "", exitOK, "Synced: 0 new files", "", "hub", "sync")
+}
+
+// TestJoinMultiAdmin: a hub listing Ada's real key next to Mallory's, but
+// signed by Mallory, can't be pinned with Ada's fingerprint: join confirms
+// the admin who signed hub.json.
+func TestJoinMultiAdmin(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "mallory")
+	if err := exec.Command("git", "init", "-q", "--bare", "--initial-branch=main", tm.remote).Run(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(bora, "config", "hub.json")); err != nil {
+	ada, mal := tm.ids["ada"], tm.ids["mallory"]
+	in := hub.Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: "Team", Created: time.Now().UTC().Truncate(time.Second),
+		Admins: []hub.Admin{{Handle: "ada", PublicKey: ada.PublicKey().String()}, {Handle: "mallory", PublicKey: mal.PublicKey().String()}}}
+	b := in.Marshal()
+	sig, err := mal.Sign(identity.Target{Hub: in.ID, Path: hub.InfoFile, Purpose: identity.Author}, b)
+	if err != nil {
 		t.Fatal(err)
 	}
-	run(bora, "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", fps["ada"], remote)
-	run(ada, "", exitOK, "Synced: 0 new files", "", "hub", "sync")
+	files, err := registry.Genesis(mal, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[hub.InfoFile], files[hub.InfoFile+".sig"] = b, sig
+	tm.push(files, nil)
+
+	out := tm.run("bora", "", exitError, "", "is not the fingerprint of mallory (who signed hub.json)", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	check(t, "join stdout", out, "  admin  ada      "+tm.fp("ada")+"\n  admin  mallory  "+tm.fp("mallory")+"  (signed hub.json)\n")
+	tm.notJoined("bora")
+	tm.run("bora", tm.fp("ada")+"\n", exitError, "", "not confirmed", "hub", "join", tm.remote)
+	tm.notJoined("bora")
+	tm.run("bora", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("mallory"), tm.remote)
+}
+
+// TestHostileContent: a symlink, a directory or an oversized file at a card
+// or signature path makes that version invalid; it never breaks a load.
+func TestHostileContent(t *testing.T) {
+	tm := newTeam(t, "ada")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	tm.push(map[string][]byte{
+		"people/zed/v1.json":                 make([]byte, 2<<20),
+		"people/yan/v1.json/x":               []byte("x"),
+		"people/ada/v2.json":                 []byte("{}"),
+		"people/ada/v2.json.sig.d/ada.sig/x": []byte("x"),
+	}, map[string]string{"people/xia/v1.json": "../ada/v1.json", "people/ada/v2.json.sig": "../../hub.json"})
+	out := tm.run("ada", "", exitOK, "", "", "team", "list")
+	row(t, out, "ada", "approved v1")
+	row(t, out, "ada", "invalid v2: not a canonical card")
+	row(t, out, "zed", "invalid v1: too large")
+	row(t, out, "yan", "invalid v1: not a regular file")
+	tm.member("ada", "ada", tm.ids["ada"].PublicKey())
+}
+
+// TestSquatFlow: someone publishes a card for bora first. The real Bora
+// still joins, her card goes on top, and Ada approves it by her
+// fingerprint; the squatter's version stays below and never counts.
+func TestSquatFlow(t *testing.T) {
+	tm := newTeam(t, "ada", "bora")
+	tm.register("fake", "bora")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	tm.run("fake", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("bora", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	out := tm.run("ada", "", exitUsage, "  v1  pending  "+tm.fp("fake"), "several versions are pending", "team", "approve", "bora")
+	check(t, "approve stdout", out, "  v2  pending  "+tm.fp("bora"))
+	tm.run("ada", "", exitOK, "Approved bora v2.", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
+	tm.member("ada", "bora", tm.ids["bora"].PublicKey())
+	tm.run("ada", "", exitError, "", "has no people card version pending", "team", "approve", "--version", "1", "bora")
+}
+
+// TestApproveReplacement: a version that replaces a member's key needs
+// --fingerprint, even on a terminal.
+func TestApproveReplacement(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "bora2")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	tm.run("bora", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
+	tm.run("bora2", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote) // a new key for bora
+	out := tm.run("ada", tm.fp("bora2")+"\n", exitError, "  v2  pending  "+tm.fp("bora2"), "then pass it with --fingerprint", "team", "approve", "bora")
+	check(t, "approve stdout", out, "  v1  current  "+tm.fp("bora"))
+	tm.member("ada", "bora", tm.ids["bora"].PublicKey())
+	tm.run("ada", "", exitOK, "Approved bora v2.", "", "team", "approve", "--fingerprint", tm.fp("bora2"), "bora")
+	tm.member("bora", "bora", tm.ids["bora2"].PublicKey())
 }

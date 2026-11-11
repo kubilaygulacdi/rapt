@@ -72,7 +72,7 @@ func testID(t *testing.T, handle string) identity.Identity {
 }
 
 // none is a Setup that trusts the hub and publishes nothing more.
-func none(*Git, Info) (map[string][]byte, error) { return nil, nil }
+func none(*Git, Info, Admin) (map[string][]byte, error) { return nil, nil }
 
 // newHub has ada init a hub in a new local bare repo, and bora join it.
 func newHub(t *testing.T) (remote string, ada, bora *Git) {
@@ -301,8 +301,8 @@ func TestAddSync(t *testing.T) {
 	if _, err := bora.Read("people/nobody.json"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Read(missing) = %v, want fs.ErrNotExist", err)
 	}
-	if _, err := bora.Read("people"); err == nil {
-		t.Error("Read(a directory) succeeded")
+	if _, err := bora.Read("people"); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("Read(a directory) = %v, want ErrNotRegular", err)
 	}
 	for _, p := range []string{".git/config", "../config/hub.json", "/etc/passwd"} {
 		if _, err := bora.Read(p); err == nil {
@@ -490,6 +490,7 @@ func TestSymlinkGitlink(t *testing.T) {
 		stage(t, dir, "120000", "people", "/etc")
 		stage(t, dir, "160000", "threads/sub", main)
 		stage(t, dir, "100644", "threads/ok.md", "ok\n")
+		stage(t, dir, "100644", "big.md", strings.Repeat("x", MaxFileSize+1))
 	})
 	if err := bora.Sync(ctx); err != nil {
 		t.Fatal(err)
@@ -497,6 +498,12 @@ func TestSymlinkGitlink(t *testing.T) {
 	for _, p := range []string{"threads/link.md", "threads/sub", "people/passwd"} {
 		if b, err := bora.Read(p); err == nil {
 			t.Errorf("Read(%s) = %q, want an error", p, b)
+		}
+	}
+	// What the hub holds is told apart from a failure to read it.
+	for p, want := range map[string]error{"threads/link.md": ErrNotRegular, "threads/sub": ErrNotRegular, "big.md": ErrTooLarge} {
+		if _, err := bora.Read(p); !errors.Is(err, want) {
+			t.Errorf("Read(%s) = %v, want %v", p, err, want)
 		}
 	}
 	if names, err := bora.List("threads"); err != nil || !slices.Equal(names, []string{"ok.md"}) {
@@ -687,7 +694,7 @@ func TestOutputBounds(t *testing.T) {
 	}
 	defer func(e, o int) { maxEntries, maxOutput = e, o }(maxEntries, maxOutput)
 	maxEntries = 100
-	if _, err := bora.List("threads"); err == nil || !strings.Contains(err.Error(), "more than 100 entries") {
+	if _, err := bora.List("threads"); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "more than 100 entries") {
 		t.Errorf("List over maxEntries = %v", err)
 	}
 	maxEntries, maxOutput = 1000, 4<<10

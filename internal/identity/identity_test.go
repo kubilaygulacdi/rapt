@@ -390,7 +390,7 @@ func TestValidName(t *testing.T) {
 		}
 	}
 	for _, n := range []string{
-		"", " ", " Ada", "Ada ", "Ada\nLovelace", "Ada\t", "\x1b[31mAda", "Ada‮", "Ada​",
+		"", " ", " Ada", "Ada ", "Ada  Lovelace", "Ada\nLovelace", "Ada\t", "\x1b[31mAda", "Ada‮", "Ada​",
 		"\xff", strings.Repeat("a", 65),
 	} {
 		if err := ValidName(n); err == nil {

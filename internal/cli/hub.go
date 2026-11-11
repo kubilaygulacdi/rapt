@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -49,7 +48,7 @@ carry a password or token: use a git credential helper or SSH.`,
 			if err != nil {
 				return err
 			}
-			g, err := hub.Init(ctx, o, id, args[0], strings.TrimSpace(name), func(_ *hub.Git, in hub.Info) (map[string][]byte, error) {
+			g, err := hub.Init(ctx, o, id, args[0], strings.TrimSpace(name), func(_ *hub.Git, in hub.Info, _ hub.Admin) (map[string][]byte, error) {
 				return registry.Genesis(id, in)
 			})
 			if err != nil {
@@ -73,13 +72,15 @@ func hubJoinCmd() *command {
 		args:  "<git-url|path>",
 		short: "Join your team's hub",
 		long: `Join your team's hub: fetch it into a bare repo in the data directory (see
-'poke paths') and check hub.json's signature. Once you confirm an admin's key
-fingerprint, told you by a channel you already trust, with --admin-fingerprint
-or by typing yes on a terminal, poke pins hub.json and its admins and
-publishes your people card, pending until an admin approves it. Unconfirmed,
-nothing is stored. A poke home is in one hub at a time.`,
+'poke paths') and check hub.json's signature. poke shows the hub's admins and
+trusts it only once you confirm the fingerprint of the admin who signed
+hub.json, which that admin gives you by a channel you already trust: with
+--admin-fingerprint, or by typing it (at least its last 8 characters) on a
+terminal. Then poke pins hub.json and its admins and publishes your people
+card, pending until an admin approves it. Unconfirmed, nothing is stored. A
+poke home is in one hub at a time.`,
 		flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&fp, "admin-fingerprint", "", "an admin's key fingerprint, SHA256:..., as the admin gave it to you")
+			fs.StringVar(&fp, "admin-fingerprint", "", "the fingerprint, SHA256:..., of the admin who signed hub.json, as they gave it to you")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 {
@@ -89,24 +90,27 @@ nothing is stored. A poke home is in one hub at a time.`,
 			if err != nil {
 				return err
 			}
-			g, err := hub.Join(ctx, o, args[0], func(g *hub.Git, in hub.Info) (map[string][]byte, error) {
+			g, err := hub.Join(ctx, o, args[0], func(g *hub.Git, in hub.Info, signer hub.Admin) (map[string][]byte, error) {
 				tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-				fmt.Fprintf(tw, "The hub at %s:\n  id\t%s\n  name\t%s\n", hub.Redact(g.Config().URL), in.ID, in.Name)
-				var fps []string
+				fmt.Fprintf(tw, "The hub at %s:\n  id\t%s\n  name\t%q\n", hub.Redact(g.Config().URL), in.ID, in.Name)
+				var want string
 				for _, a := range in.Admins {
 					k, _ := identity.ParsePublicKey(a.PublicKey) // checked by hub.Join
-					fps = append(fps, k.Fingerprint())
-					fmt.Fprintf(tw, "  admin\t%s\t%s\n", a.Handle, k.Fingerprint())
+					note := ""
+					if a == signer {
+						want, note = k.Fingerprint(), "  (signed hub.json)"
+					}
+					fmt.Fprintf(tw, "  admin\t%s\t%s%s\n", a.Handle, k.Fingerprint(), note)
 				}
 				tw.Flush()
-				if err := confirm(env, "admin-fingerprint", fp, fps, "trust this hub and its admins"); err != nil {
+				if err := confirm(env, "admin-fingerprint", fp, want, signer.Handle+" (who signed hub.json)", false); err != nil {
 					return nil, err
 				}
 				r, err := registry.Load(g, g.Config().Pin)
-				if err != nil {
-					return nil, err
+				if err == nil {
+					_, err = r.Propose(ctx, id, time.Now().UTC().Truncate(time.Second))
 				}
-				return r.Propose(id, time.Now().UTC().Truncate(time.Second))
+				return nil, err
 			})
 			if err != nil {
 				return err
@@ -117,22 +121,30 @@ nothing is stored. A poke home is in one hub at a time.`,
 	}
 }
 
-// confirm passes if given, a fingerprint from the flag --name, is one of
-// want, or, with no flag, if the user types yes on a terminal. It never
-// takes a yes from a pipe, so a script or agent can't confirm blindly.
-func confirm(env Env, name, given string, want []string, what string) error {
-	refused := fmt.Errorf("not confirmed, so nothing was stored. Check a fingerprint above with its owner by a channel you already trust (in person, a call), then run again with --%s <fingerprint>, or on a terminal and type yes", name)
+// confirm passes if given, the value of --name, is want, a key
+// fingerprint, or, with no flag and unless flagOnly, if the user types
+// want, or at least its last 8 characters, on a terminal. Either way the
+// user has to know the fingerprint, which should come from its owner by a
+// channel they already trust; a program driving a terminal can still type,
+// so this is not proof that a person confirmed. who is whose key it is.
+func confirm(env Env, name, given, want, who string, flagOnly bool) error {
+	how := "pass it with --" + name
+	if !flagOnly {
+		how += ", or type it on a terminal"
+	}
+	refused := fmt.Errorf("not confirmed, so nothing was stored: get the fingerprint of %s from its owner by a channel you already trust (in person, a call), then %s", who, how)
 	switch {
-	case given != "" && slices.Contains(want, given):
-		fmt.Fprintf(env.Stdout, "--%s matches %s.\n", name, given)
+	case given != "" && given == want:
+		fmt.Fprintf(env.Stdout, "--%s matches %s.\n", name, who)
 		return nil
 	case given != "":
-		return fmt.Errorf("--%s %.80q matches no fingerprint above; nothing was stored", name, given)
-	case env.IsTerminal == nil || !env.IsTerminal():
+		return fmt.Errorf("--%s %.80q is not the fingerprint of %s; nothing was stored", name, given, who)
+	case flagOnly || env.IsTerminal == nil || !env.IsTerminal():
 		return refused
 	}
-	fmt.Fprintf(env.Stdout, "Checked a fingerprint with its owner? Type yes to %s: ", what)
-	if line, _ := bufio.NewReader(env.Stdin).ReadString('\n'); strings.TrimSpace(line) != "yes" {
+	fmt.Fprintf(env.Stdout, "Type the fingerprint of %s as its owner gave it to you (at least its last 8 characters): ", who)
+	line, _ := bufio.NewReader(env.Stdin).ReadString('\n')
+	if typed := strings.TrimSpace(line); len(typed) < 8 || !strings.HasSuffix(want, typed) {
 		fmt.Fprintln(env.Stdout)
 		return refused
 	}

@@ -2,8 +2,7 @@ package registry
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -19,25 +18,46 @@ import (
 
 const hubID = "0123456789abcdefghij"
 
-var created = time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
+var (
+	created = time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
+	ctx     = context.Background()
+	errIO   = errors.New("git: the disk is on fire")
+)
 
-// fakeHub is a Transport over a map of files.
-type fakeHub map[string][]byte
+// fakeHub is a Transport over a map of files. bad paths fail Read with
+// their error, as a hostile hub's directory, symlink or huge file does;
+// they are listed unless hidden (git lists no symlink). Paths under failAt
+// fail Read and List with errIO. onAdd runs once, before the next Add, as
+// a client that gets there first.
+type fakeHub struct {
+	files  map[string][]byte
+	bad    map[string]error
+	hidden map[string]bool
+	failAt string
+	onAdd  func()
+}
 
-func (f fakeHub) ID() string                 { return hubID }
-func (f fakeHub) Sync(context.Context) error { return nil }
+func (f *fakeHub) ID() string                 { return hubID }
+func (f *fakeHub) Sync(context.Context) error { return nil }
 
-func (f fakeHub) Read(p string) ([]byte, error) {
-	if b, ok := f[p]; ok {
+func (f *fakeHub) Read(p string) ([]byte, error) {
+	if f.failAt != "" && strings.HasPrefix(p, f.failAt) {
+		return nil, errIO
+	} else if err := f.bad[p]; err != nil {
+		return nil, fmt.Errorf("read hub file %s: %w", p, err)
+	} else if b, ok := f.files[p]; ok {
 		return b, nil
 	}
 	return nil, fmt.Errorf("read hub file %s: %w", p, fs.ErrNotExist)
 }
 
-func (f fakeHub) List(dir string) ([]string, error) {
+func (f *fakeHub) List(dir string) ([]string, error) {
+	if f.failAt != "" && strings.HasPrefix(dir+"/", f.failAt) {
+		return nil, errIO
+	}
 	names := map[string]bool{}
-	for p := range f {
-		if rest, ok := strings.CutPrefix(p, dir+"/"); ok {
+	for _, p := range append(slices.Collect(maps.Keys(f.files)), slices.Collect(maps.Keys(f.bad))...) {
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && !f.hidden[p] {
 			name, _, _ := strings.Cut(rest, "/")
 			names[name] = true
 		}
@@ -45,17 +65,21 @@ func (f fakeHub) List(dir string) ([]string, error) {
 	return slices.Sorted(maps.Keys(names)), nil
 }
 
-func (f fakeHub) Add(_ context.Context, files map[string][]byte, _ string) error {
+func (f *fakeHub) Add(_ context.Context, files map[string][]byte, _ string) error {
+	if f.onAdd != nil {
+		f.onAdd()
+		f.onAdd = nil
+	}
 	for p := range files {
-		if _, ok := f[p]; ok {
+		if _, ok := f.files[p]; ok || f.bad[p] != nil {
 			return &hub.PathTakenError{Path: p}
 		}
 	}
-	maps.Copy(f, files)
+	maps.Copy(f.files, files)
 	return nil
 }
 
-var _ hub.Transport = fakeHub{}
+var _ hub.Transport = &fakeHub{}
 
 func newID(t *testing.T, handle string) identity.Identity {
 	t.Helper()
@@ -68,7 +92,7 @@ func newID(t *testing.T, handle string) identity.Identity {
 
 // genesis is a hub as hub init leaves it, with admin as its admin, and the
 // pin a joiner makes of it.
-func genesis(t *testing.T, admin identity.Identity) (fakeHub, hub.Pin) {
+func genesis(t *testing.T, admin identity.Identity) (*fakeHub, hub.Pin) {
 	t.Helper()
 	in := hub.Info{Poke: 1, ID: hubID, Name: "Team", Created: created,
 		Admins: []hub.Admin{{Handle: admin.Handle, PublicKey: admin.PublicKey().String()}}}
@@ -78,11 +102,11 @@ func genesis(t *testing.T, admin identity.Identity) (fakeHub, hub.Pin) {
 		t.Fatal(err)
 	}
 	files[hub.InfoFile] = b
-	sum := sha256.Sum256(b)
-	return files, hub.Pin{ID: hubID, SHA256: hex.EncodeToString(sum[:]), Admins: in.Admins}
+	return &fakeHub{files: files, bad: map[string]error{}, hidden: map[string]bool{}},
+		hub.Pin{ID: hubID, SHA256: sum(b), Admins: in.Admins}
 }
 
-func load(t *testing.T, f fakeHub, pin hub.Pin) *Registry {
+func load(t *testing.T, f *fakeHub, pin hub.Pin) *Registry {
 	t.Helper()
 	r, err := Load(f, pin)
 	if err != nil {
@@ -91,10 +115,19 @@ func load(t *testing.T, f fakeHub, pin hub.Pin) *Registry {
 	return r
 }
 
-func mustAdd(t *testing.T, f fakeHub, files map[string][]byte, err error) {
+func person(t *testing.T, r *Registry, handle string) Person {
+	t.Helper()
+	p, err := r.Person(handle)
+	if err != nil {
+		t.Fatalf("Person(%s): %v", handle, err)
+	}
+	return p
+}
+
+func put(t *testing.T, f *fakeHub, files map[string][]byte, err error) {
 	t.Helper()
 	if err == nil {
-		err = f.Add(context.Background(), files, "")
+		err = f.Add(ctx, files, "")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -102,168 +135,217 @@ func mustAdd(t *testing.T, f fakeHub, files map[string][]byte, err error) {
 }
 
 // signAs adds id's signature, for purpose p, of the hub file at path.
-func signAs(t *testing.T, f fakeHub, id identity.Identity, path string, p identity.Purpose) {
+func signAs(t *testing.T, f *fakeHub, id identity.Identity, path string, p identity.Purpose) {
 	t.Helper()
 	files := map[string][]byte{}
-	mustAdd(t, f, files, sign(id, hubID, path, p, f[path], files))
+	put(t, f, files, sign(id, hubID, path, p, f.files[path], files))
 }
 
 // card writes version n of a card for handle with key, as edit leaves it,
-// linked to the file at prev ("" for none), unsigned. It returns the path.
-func card(t *testing.T, f fakeHub, handle string, key identity.PublicKey, n int, prev string, edit func(*Card)) string {
+// linked to v<n-1> as it is on f, unsigned. It returns the path.
+func card(t *testing.T, f *fakeHub, handle string, key identity.PublicKey, n int, edit func(*Card)) string {
 	t.Helper()
 	c := Card{Poke: 1, Handle: handle, Name: "Some One", PublicKey: key.String(), Version: n, Created: created}
-	if prev != "" {
-		h := sum(f[prev])
+	if n > 1 {
+		h := sum(f.files[cardPath(handle, n-1)])
 		c.Prev = &h
 	}
 	if edit != nil {
 		edit(&c)
 	}
-	path := fmt.Sprintf("people/%s/v%d.json", handle, n)
-	mustAdd(t, f, map[string][]byte{path: hub.EncodeJSON(c)}, nil)
-	return path
+	put(t, f, map[string][]byte{cardPath(handle, n): hub.EncodeJSON(c)}, nil)
+	return cardPath(handle, n)
 }
 
-// raw writes b as version n of handle's card, signed by id and
-// countersigned by admin: valid in every way but its bytes.
-func raw(t *testing.T, f fakeHub, id, admin identity.Identity, n int, b []byte) {
+// raw writes b as version n of id's card, signed by id and countersigned
+// by admin: valid in every way but its bytes.
+func raw(t *testing.T, f *fakeHub, id, admin identity.Identity, n int, b []byte) {
 	t.Helper()
-	path := fmt.Sprintf("people/%s/v%d.json", id.Handle, n)
-	mustAdd(t, f, map[string][]byte{path: b}, nil)
-	signAs(t, f, id, path, identity.Author)
-	signAs(t, f, admin, path, identity.Countersign)
+	put(t, f, map[string][]byte{cardPath(id.Handle, n): b}, nil)
+	signAs(t, f, id, cardPath(id.Handle, n), identity.Author)
+	signAs(t, f, admin, cardPath(id.Handle, n), identity.Countersign)
 }
 
+const A, C = identity.Author, identity.Countersign
+
+// TestValidity: each version is judged on its own; the highest valid one
+// gives bora's key.
 func TestValidity(t *testing.T) {
 	ada, ada2 := newID(t, "ada"), newID(t, "ada")
 	bora, bora2, bora3, carol := newID(t, "bora"), newID(t, "bora"), newID(t, "bora"), newID(t, "carol")
-	const A, C = identity.Author, identity.Countersign
-	// ok writes version n of id's card, linked to prev, signed by id and
-	// countersigned by ada.
-	ok := func(t *testing.T, f fakeHub, id identity.Identity, n int, prev string) string {
-		p := card(t, f, id.Handle, id.PublicKey(), n, prev, nil)
+	// ok writes version n of id's card, signed by id and countersigned by ada.
+	ok := func(t *testing.T, f *fakeHub, id identity.Identity, n int) {
+		p := card(t, f, id.Handle, id.PublicKey(), n, nil)
 		signAs(t, f, id, p, A)
 		signAs(t, f, ada, p, C)
-		return p
 	}
 	// bad writes bora's v1, as edit leaves it, signed by bora and ada.
-	bad := func(edit func(*Card)) func(*testing.T, fakeHub) {
-		return func(t *testing.T, f fakeHub) {
-			p := card(t, f, "bora", bora.PublicKey(), 1, "", edit)
+	bad := func(edit func(*Card)) func(*testing.T, *fakeHub) {
+		return func(t *testing.T, f *fakeHub) {
+			p := card(t, f, "bora", bora.PublicKey(), 1, edit)
 			signAs(t, f, bora, p, A)
 			signAs(t, f, ada, p, C)
 		}
 	}
 	canonical := hub.EncodeJSON(Card{Poke: 1, Handle: "bora", Name: "Bora", PublicKey: bora.PublicKey().String(), Version: 1, Created: created})
+	none := identity.PublicKey{}
 	for _, c := range []struct {
 		name    string
-		build   func(*testing.T, fakeHub)
+		build   func(*testing.T, *fakeHub)
 		key     identity.PublicKey // bora's key; zero: not a member
 		current int                // bora's current version
-		next    Status             // bora's next version's status
+		top     Status             // the highest version's status
 		reason  string             // in its reason
 	}{
-		{"no card", func(*testing.T, fakeHub) {}, identity.PublicKey{}, 0, "", ""},
-		{"approved", func(t *testing.T, f fakeHub) { ok(t, f, bora, 1, "") }, bora.PublicKey(), 1, "", ""},
-		{"no countersignature", func(t *testing.T, f fakeHub) {
-			signAs(t, f, bora, card(t, f, "bora", bora.PublicKey(), 1, "", nil), A)
-		}, identity.PublicKey{}, 0, Pending, "countersignature"},
-		{"countersigned by a member who isn't an admin", func(t *testing.T, f fakeHub) {
-			ok(t, f, carol, 1, "")
-			p := card(t, f, "bora", bora.PublicKey(), 1, "", nil)
+		{"no card", func(*testing.T, *fakeHub) {}, none, 0, "", ""},
+		{"approved", func(t *testing.T, f *fakeHub) { ok(t, f, bora, 1) }, bora.PublicKey(), 1, Approved, ""},
+		{"no countersignature", func(t *testing.T, f *fakeHub) {
+			signAs(t, f, bora, card(t, f, "bora", bora.PublicKey(), 1, nil), A)
+		}, none, 0, Pending, "countersignature"},
+		{"countersigned by a member who isn't an admin", func(t *testing.T, f *fakeHub) {
+			ok(t, f, carol, 1)
+			p := card(t, f, "bora", bora.PublicKey(), 1, nil)
 			signAs(t, f, bora, p, A)
 			signAs(t, f, carol, p, C)
-		}, identity.PublicKey{}, 0, Pending, "countersignature"},
-		{"countersigned as the admin with another key", func(t *testing.T, f fakeHub) {
-			p := card(t, f, "bora", bora.PublicKey(), 1, "", nil)
+		}, none, 0, Pending, "countersignature"},
+		{"countersigned as the admin with another key", func(t *testing.T, f *fakeHub) {
+			p := card(t, f, "bora", bora.PublicKey(), 1, nil)
 			signAs(t, f, bora, p, A)
 			signAs(t, f, ada2, p, C)
-		}, identity.PublicKey{}, 0, Pending, "countersignature"},
-		{"author signature by another key", func(t *testing.T, f fakeHub) {
-			p := card(t, f, "bora", bora.PublicKey(), 1, "", nil)
+		}, none, 0, Pending, "countersignature"},
+		{"author signature by another key", func(t *testing.T, f *fakeHub) {
+			p := card(t, f, "bora", bora.PublicKey(), 1, nil)
 			signAs(t, f, bora2, p, A)
 			signAs(t, f, ada, p, C)
-		}, identity.PublicKey{}, 0, Invalid, "author signature"},
-		{"no author signature", func(t *testing.T, f fakeHub) {
-			signAs(t, f, ada, card(t, f, "bora", bora.PublicKey(), 1, "", nil), C)
-		}, identity.PublicKey{}, 0, Invalid, "author signature"},
-		{"signed for another hub", func(t *testing.T, f fakeHub) {
-			p := card(t, f, "bora", bora.PublicKey(), 1, "", nil)
+		}, none, 0, Invalid, "author signature"},
+		{"no author signature", func(t *testing.T, f *fakeHub) {
+			signAs(t, f, ada, card(t, f, "bora", bora.PublicKey(), 1, nil), C)
+		}, none, 0, Invalid, "author signature"},
+		{"signed for another hub", func(t *testing.T, f *fakeHub) {
+			p := card(t, f, "bora", bora.PublicKey(), 1, nil)
 			files := map[string][]byte{}
-			mustAdd(t, f, files, sign(bora, "zzzzzzzzzzzzzzzzzzzz", p, A, f[p], files))
+			put(t, f, files, sign(bora, "zzzzzzzzzzzzzzzzzzzz", p, A, f.files[p], files))
 			signAs(t, f, ada, p, C)
-		}, identity.PublicKey{}, 0, Invalid, "author signature"},
-		{"card for another handle", bad(func(c *Card) { c.Handle = "carol" }), identity.PublicKey{}, 0, Invalid, "field"},
-		{"version not its file's", bad(func(c *Card) { c.Version = 2 }), identity.PublicKey{}, 0, Invalid, "field"},
-		{"format 2", bad(func(c *Card) { c.Poke = 2 }), identity.PublicKey{}, 0, Invalid, "field"},
-		{"no created", bad(func(c *Card) { c.Created = time.Time{} }), identity.PublicKey{}, 0, Invalid, "field"},
-		{"escape in name", bad(func(c *Card) { c.Name = "Bo\x1b[2Jra" }), identity.PublicKey{}, 0, Invalid, "field"},
-		{"weak key", bad(func(c *Card) { c.PublicKey = "ed25519:" + strings.Repeat("A", 43) + "=" }), identity.PublicKey{}, 0, Invalid, "public_key"},
-		{"v1 with prev", bad(func(c *Card) { h := sum(nil); c.Prev = &h }), identity.PublicKey{}, 0, Invalid, "prev"},
-		{"duplicate key", func(t *testing.T, f fakeHub) {
+		}, none, 0, Invalid, "author signature"},
+		{"card for another handle", bad(func(c *Card) { c.Handle = "carol" }), none, 0, Invalid, "field"},
+		{"version not its file's", bad(func(c *Card) { c.Version = 2 }), none, 0, Invalid, "field"},
+		{"format 2", bad(func(c *Card) { c.Poke = 2 }), none, 0, Invalid, "field"},
+		{"no created", bad(func(c *Card) { c.Created = time.Time{} }), none, 0, Invalid, "field"},
+		{"created not in UTC", bad(func(c *Card) { c.Created = created.In(time.FixedZone("", 3600)) }), none, 0, Invalid, "field"},
+		{"escape in name", bad(func(c *Card) { c.Name = "Bo\x1b[2Jra" }), none, 0, Invalid, "field"},
+		{"doubled space in name", bad(func(c *Card) { c.Name = "Bora  approved" }), none, 0, Invalid, "field"},
+		{"weak key", bad(func(c *Card) { c.PublicKey = "ed25519:" + strings.Repeat("A", 43) + "=" }), none, 0, Invalid, "public_key"},
+		{"v1 with prev", bad(func(c *Card) { h := sum(nil); c.Prev = &h }), none, 0, Invalid, "prev"},
+		{"duplicate key", func(t *testing.T, f *fakeHub) {
 			raw(t, f, bora, ada, 1, []byte(strings.Replace(string(canonical), `  "name": "Bora",`, `  "name": "Eve",`+"\n"+`  "name": "Bora",`, 1)))
-		}, identity.PublicKey{}, 0, Invalid, "canonical"},
-		{"case-folded key", func(t *testing.T, f fakeHub) {
+		}, none, 0, Invalid, "canonical"},
+		{"case-folded key", func(t *testing.T, f *fakeHub) {
 			raw(t, f, bora, ada, 1, []byte(strings.Replace(string(canonical), `"public_key":`, `"Public_Key":`, 1)))
-		}, identity.PublicKey{}, 0, Invalid, "canonical"},
-		{"too large", func(t *testing.T, f fakeHub) {
+		}, none, 0, Invalid, "canonical"},
+		{"larger than a card", func(t *testing.T, f *fakeHub) {
 			raw(t, f, bora, ada, 1, append(canonical, strings.Repeat(" ", MaxCardSize)...))
-		}, identity.PublicKey{}, 0, Invalid, "larger than"},
-		{"key rotation", func(t *testing.T, f fakeHub) {
-			ok(t, f, bora2, 2, ok(t, f, bora, 1, ""))
-		}, bora2.PublicKey(), 2, "", ""},
-		{"v2 without prev", func(t *testing.T, f fakeHub) {
-			ok(t, f, bora, 1, "")
-			ok(t, f, bora2, 2, "")
-		}, bora.PublicKey(), 1, Invalid, "prev"},
-		{"broken prev chain", func(t *testing.T, f fakeHub) {
-			ok(t, f, bora, 1, "")
-			p := card(t, f, "bora", bora2.PublicKey(), 2, "", func(c *Card) { h := sum([]byte("another v1")); c.Prev = &h })
+		}, none, 0, Invalid, "larger than"},
+		{"a directory or symlink", func(t *testing.T, f *fakeHub) {
+			f.bad[cardPath("bora", 1)] = hub.ErrNotRegular
+		}, none, 0, Invalid, "not a regular file"},
+		{"larger than the transport reads", func(t *testing.T, f *fakeHub) {
+			f.bad[cardPath("bora", 1)] = hub.ErrTooLarge
+		}, none, 0, Invalid, "too large"},
+		{"key rotation", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			ok(t, f, bora2, 2)
+		}, bora2.PublicKey(), 2, Approved, ""},
+		{"v2 without prev", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			p := card(t, f, "bora", bora2.PublicKey(), 2, func(c *Card) { c.Prev = nil })
 			signAs(t, f, bora2, p, A)
 			signAs(t, f, ada, p, C)
 		}, bora.PublicKey(), 1, Invalid, "prev"},
-		{"version gap", func(t *testing.T, f fakeHub) {
-			ok(t, f, bora2, 3, ok(t, f, bora, 1, ""))
-		}, bora.PublicKey(), 1, "", ""},
-		{"a higher pending version doesn't win", func(t *testing.T, f fakeHub) {
-			p := card(t, f, "bora", bora3.PublicKey(), 3, ok(t, f, bora2, 2, ok(t, f, bora, 1, "")), nil)
-			signAs(t, f, bora3, p, A)
+		{"broken prev chain", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			p := card(t, f, "bora", bora2.PublicKey(), 2, func(c *Card) { h := sum([]byte("another v1")); c.Prev = &h })
+			signAs(t, f, bora2, p, A)
+			signAs(t, f, ada, p, C)
+		}, bora.PublicKey(), 1, Invalid, "prev"},
+		{"version gap", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			p := card(t, f, "bora", bora2.PublicKey(), 3, func(c *Card) { h := sum(f.files[cardPath("bora", 1)]); c.Prev = &h })
+			signAs(t, f, bora2, p, A)
+			signAs(t, f, ada, p, C)
+		}, bora.PublicKey(), 1, Invalid, "prev"},
+		{"a higher pending version doesn't win", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			ok(t, f, bora2, 2)
+			signAs(t, f, bora3, card(t, f, "bora", bora3.PublicKey(), 3, nil), A)
 		}, bora2.PublicKey(), 2, Pending, "countersignature"},
-		{"a higher invalid version doesn't win", func(t *testing.T, f fakeHub) {
-			p := card(t, f, "bora", bora3.PublicKey(), 3, ok(t, f, bora2, 2, ok(t, f, bora, 1, "")), nil)
+		{"a higher invalid version doesn't win", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			ok(t, f, bora2, 2)
+			p := card(t, f, "bora", bora3.PublicKey(), 3, nil)
 			signAs(t, f, bora2, p, A)
 			signAs(t, f, ada, p, C)
 		}, bora2.PublicKey(), 2, Invalid, "author signature"},
-		{"nothing after a pending version counts", func(t *testing.T, f fakeHub) {
-			v2 := card(t, f, "bora", bora2.PublicKey(), 2, ok(t, f, bora, 1, ""), nil)
-			signAs(t, f, bora2, v2, A)
-			ok(t, f, bora3, 3, v2)
-		}, bora.PublicKey(), 1, Pending, "countersignature"},
+		{"a valid version above a pending one counts", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			signAs(t, f, bora2, card(t, f, "bora", bora2.PublicKey(), 2, nil), A)
+			ok(t, f, bora3, 3)
+		}, bora3.PublicKey(), 3, Approved, ""},
+		{"junk v2 on an approved member", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			put(t, f, map[string][]byte{cardPath("bora", 2): []byte("junk")}, nil)
+		}, bora.PublicKey(), 1, Invalid, "canonical"},
+		{"a rotation above junk v2", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			put(t, f, map[string][]byte{cardPath("bora", 2): []byte("junk")}, nil)
+			ok(t, f, bora2, 3)
+		}, bora2.PublicKey(), 3, Approved, ""},
+		{"a rotation above an unreadable v2", func(t *testing.T, f *fakeHub) {
+			ok(t, f, bora, 1)
+			f.bad[cardPath("bora", 2)] = hub.ErrNotRegular
+			ok(t, f, bora2, 3) // prev: the SHA-256 of no bytes
+		}, bora2.PublicKey(), 3, Approved, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, pin := genesis(t, ada)
 			c.build(t, f)
 			r := load(t, f, pin)
-			key, isMember := r.Member("bora")
-			p, _ := r.Person("bora")
-			var cur int
+			key, isMember, err := r.Member("bora")
+			p := person(t, r, "bora")
+			cur, top, reason := 0, Status(""), ""
 			if p.Current != nil {
-				cur = p.Current.Card.Version
+				cur = p.Current.N
 			}
-			var next Status
-			var reason string
-			if p.Next != nil {
-				next, reason = p.Next.Status, p.Next.Reason
+			if len(p.Versions) > 0 {
+				top, reason = p.Versions[len(p.Versions)-1].Status, p.Versions[len(p.Versions)-1].Reason
 			}
-			if key != c.key || isMember != (c.key != identity.PublicKey{}) || cur != c.current || next != c.next || !strings.Contains(reason, c.reason) {
-				t.Errorf("bora: key %v (member %v), current v%d, next %q (%s); want key %v, current v%d, next %q (%s)",
-					key.Fingerprint(), isMember, cur, next, reason, c.key.Fingerprint(), c.current, c.next, c.reason)
+			if err != nil || key != c.key || isMember != (c.key != none) || cur != c.current || top != c.top || !strings.Contains(reason, c.reason) {
+				t.Errorf("bora: key %v (member %v, %v), current v%d, top %q (%s); want key %v, current v%d, top %q (%s)",
+					key.Fingerprint(), isMember, err, cur, top, reason, c.key.Fingerprint(), c.current, c.top, c.reason)
 			}
-			if k, ok := r.Member("ada"); !ok || k != ada.PublicKey() || !r.IsAdmin("ada") || r.IsAdmin("bora") || r.IsAdmin("eve") {
-				t.Errorf("ada: member %v, admin %v", ok, r.IsAdmin("ada"))
+			if k, ok, err := r.Member("ada"); !ok || err != nil || k != ada.PublicKey() || !r.IsAdmin("ada") || r.IsAdmin("bora") {
+				t.Errorf("ada: member %v, %v, admin %v", ok, err, r.IsAdmin("ada"))
 			}
 		})
+	}
+}
+
+// TestAdminCards: an admin's card must carry the pinned admin key, so no
+// one can take over an admin's handle, even with an admin's countersign.
+func TestAdminCards(t *testing.T) {
+	ada, ada2 := newID(t, "ada"), newID(t, "ada")
+	f, pin := genesis(t, ada)
+	p := card(t, f, "ada", ada2.PublicKey(), 2, nil)
+	signAs(t, f, ada2, p, A)
+	signAs(t, f, ada, p, C)
+	r := load(t, f, pin)
+	if k, _, _ := r.Member("ada"); k != ada.PublicKey() {
+		t.Error("a card with another key took over the admin's handle")
+	}
+	if v := person(t, r, "ada").Versions[1]; v.Status != Invalid || !strings.Contains(v.Reason, "pinned key") {
+		t.Errorf("ada's v2: %s (%s)", v.Status, v.Reason)
+	}
+	if _, err := r.Propose(ctx, ada2, created); err == nil || !strings.Contains(err.Error(), "pinned admin key") {
+		t.Errorf("Propose(ada with another key) = %v", err)
 	}
 }
 
@@ -275,8 +357,8 @@ func TestPin(t *testing.T) {
 	other := pin
 	other.Admins = []hub.Admin{{Handle: "eve", PublicKey: eve.PublicKey().String()}}
 	r := load(t, f, other)
-	if _, ok := r.Member("ada"); ok || r.IsAdmin("ada") || !r.IsAdmin("eve") || len(r.Pending()) != 1 {
-		t.Errorf("with eve pinned as admin, ada's self-countersigned card counts: %+v", r.People())
+	if _, ok, _ := r.Member("ada"); ok || r.IsAdmin("ada") || !r.IsAdmin("eve") {
+		t.Error("with eve pinned as admin, ada's self-countersigned card counts")
 	}
 	other = pin
 	other.SHA256 = sum([]byte("another hub.json"))
@@ -285,105 +367,169 @@ func TestPin(t *testing.T) {
 	}
 }
 
-func TestCaps(t *testing.T) {
+// TestHubContent: what is on the hub never fails a lookup; only a failure
+// to read the hub does. Each handle is read on its own, so junk elsewhere
+// costs a lookup nothing.
+func TestHubContent(t *testing.T) {
 	ada, bora := newID(t, "ada"), newID(t, "bora")
 	f, pin := genesis(t, ada)
-	for i := range MaxPeople - 1 {
-		f[fmt.Sprintf("people/p%03d/v1.json", i)] = []byte("{}")
+	if _, err := load(t, f, pin).Propose(ctx, bora, created); err != nil {
+		t.Fatal(err)
 	}
-	load(t, f, pin) // MaxPeople entries
-	f["people/zzz/v1.json"] = []byte("{}")
-	if _, err := Load(f, pin); err == nil || !strings.Contains(err.Error(), "more than") {
-		t.Errorf("Load with %d people = %v, want an error", MaxPeople+1, err)
+	for i := range MaxListed {
+		f.files[fmt.Sprintf("people/a%03d/v1.json", i)] = []byte("{}")
+	}
+	f.bad["people/a000/v1.json.sig"] = hub.ErrNotRegular
+	f.bad["people/a001/v1.json.sig.d/ada.sig"] = hub.ErrTooLarge
+	for i := range MaxPersonFiles + 1 {
+		f.files[fmt.Sprintf("people/flood/x%d", i)] = nil
+	}
+	f.files["people/Not-A-Handle/v1.json"] = []byte("{}")
+
+	r := load(t, f, pin)
+	people, more, err := r.People()
+	if err != nil || len(people) != MaxListed || more != 3 {
+		t.Errorf("People: %d shown, %d more, %v; want %d, 3 more", len(people), more, err, MaxListed)
+	}
+	if p := person(t, r, "flood"); !p.Flooded || p.Current != nil {
+		t.Errorf("flood: %+v, want flooded", p)
+	}
+	for _, h := range []string{"a000", "a001"} {
+		if p := person(t, r, h); len(p.Versions) != 1 || p.Versions[0].Status != Invalid {
+			t.Errorf("%s: %+v", h, p.Versions)
+		}
+	}
+	// bora sorts after the listing cap and is still found.
+	if _, ok, err := r.Member("bora"); ok || err != nil || len(person(t, r, "bora").Pending()) != 1 {
+		t.Errorf("bora: member %v, %v", ok, err)
 	}
 
-	// A person's versions past MaxVersions are never read.
-	f, pin = genesis(t, ada)
-	for n := 1; n <= MaxVersions+1; n++ {
-		var prev []byte
-		if n > 1 {
-			prev = f[fmt.Sprintf("people/bora/v%d.json", n-1)]
-		}
-		files, err := newCard(bora, hubID, n, prev, created, false)
-		mustAdd(t, f, files, err)
-		signAs(t, f, ada, fmt.Sprintf("people/bora/v%d.json", n), identity.Countersign)
+	f.failAt = "people/bora/"
+	r = load(t, f, pin)
+	if _, _, err := r.Member("bora"); !errors.Is(err, errIO) {
+		t.Errorf("Member(bora) with the hub unreadable = %v, want the error", err)
 	}
-	if p, _ := load(t, f, pin).Person("bora"); p.Current == nil || p.Current.Card.Version != MaxVersions || p.Next != nil {
-		t.Errorf("bora with %d versions: %+v", MaxVersions+1, p)
+	if _, ok, err := r.Member("ada"); !ok || err != nil {
+		t.Errorf("Member(ada) = %v, %v; bora's directory is none of its business", ok, err)
 	}
 }
 
-// TestProposeApprove walks join, approval and a rotation through Propose
-// and Countersign, the way the commands do.
+// TestProposeApprove walks join, approval and rotations through Propose
+// and Countersign, as the commands do.
 func TestProposeApprove(t *testing.T) {
 	ada, ada2, bora, bora2, bora3 := newID(t, "ada"), newID(t, "ada"), newID(t, "bora"), newID(t, "bora"), newID(t, "bora")
 	f, pin := genesis(t, ada)
-	propose := func(id identity.Identity) (map[string][]byte, error) {
-		return load(t, f, pin).Propose(id, created)
+	propose := func(id identity.Identity) string {
+		t.Helper()
+		path, err := load(t, f, pin).Propose(ctx, id, created)
+		if err != nil {
+			t.Fatalf("Propose: %v", err)
+		}
+		return path
 	}
-	approve := func(admin identity.Identity) error {
+	approve := func(admin identity.Identity, n int) error {
 		r := load(t, f, pin)
-		p, _ := r.Person("bora")
-		files, err := r.Countersign(admin, p.Next)
+		files, err := r.Countersign(admin, person(t, r, "bora"), n)
 		if err == nil {
-			err = f.Add(context.Background(), files, "")
+			err = f.Add(ctx, files, "")
 		}
 		return err
 	}
-	files, err := propose(bora)
-	if want := []string{"people/bora/v1.json", "people/bora/v1.json.sig"}; err != nil || !slices.Equal(slices.Sorted(maps.Keys(files)), want) {
-		t.Fatalf("Propose(bora) = %v, %v; want %v", slices.Sorted(maps.Keys(files)), err, want)
+	key := func() identity.PublicKey { k, _, _ := load(t, f, pin).Member("bora"); return k }
+	if got := propose(bora); got != "people/bora/v1.json" || f.files["people/bora/v1.json.sig"] == nil {
+		t.Fatalf("Propose(bora) wrote %q", got)
 	}
-	mustAdd(t, f, files, nil)
-	if files, err := propose(bora); files != nil || err != nil {
-		t.Errorf("Propose(bora) when pending = %v, %v; want nothing", files, err)
+	if got := propose(bora); got != "" {
+		t.Errorf("Propose(bora) when pending wrote %q", got)
 	}
-	r := load(t, f, pin)
-	if _, ok := r.Member("bora"); ok || len(r.Pending()) != 1 || r.Pending()[0].Handle != "bora" || len(r.Members()) != 1 {
-		t.Errorf("after join: members %+v, pending %+v", r.Members(), r.Pending())
+	if ms, _, _ := load(t, f, pin).Members(); len(ms) != 1 {
+		t.Errorf("members before approval: %+v", ms)
 	}
-	if err := approve(bora); err == nil {
-		t.Error("bora, not an admin, approved her own card")
+	if ps, _, _ := load(t, f, pin).Pending(); len(ps) != 1 || ps[0].Handle != "bora" {
+		t.Errorf("pending: %+v", ps)
 	}
-	if err := approve(ada2); err == nil {
-		t.Error("an admin handle with another key approved a card")
+	if approve(bora, 1) == nil || approve(ada2, 1) == nil {
+		t.Error("a non-admin, or the admin's handle with another key, approved a card")
 	}
-	if err := approve(ada); err != nil {
-		t.Fatal(err)
+	if err := approve(ada, 1); err != nil || key() != bora.PublicKey() {
+		t.Fatalf("approve v1: %v", err)
 	}
-	if err := approve(ada); err == nil {
-		t.Error("approved a card twice")
+	if approve(ada, 1) == nil {
+		t.Error("approved v1 twice")
 	}
-	r = load(t, f, pin)
-	if k, ok := r.Member("bora"); !ok || k != bora.PublicKey() || len(r.Members()) != 2 || len(r.Pending()) != 0 {
-		t.Errorf("after approval: bora %v, members %+v, pending %+v", ok, r.Members(), r.Pending())
-	}
-	if files, err := propose(bora); files != nil || err != nil {
-		t.Errorf("Propose(bora) when approved = %v, %v; want nothing", files, err)
+	if got := propose(bora); got != "" {
+		t.Errorf("Propose(bora) when approved wrote %q", got)
 	}
 
-	// Rotation: a new key, no old one needed, pending until approved.
-	files, err = propose(bora2)
-	mustAdd(t, f, files, err)
-	var v2 Card
-	if err := hub.DecodeCanonical(f["people/bora/v2.json"], &v2); err != nil || v2.Prev == nil || *v2.Prev != sum(f["people/bora/v1.json"]) {
-		t.Errorf("rotation card %s: %v", f["people/bora/v2.json"], err)
+	// Rotation: no old key needed, pending until approved. A second
+	// proposal goes on top of a pending one.
+	if got := propose(bora2); got != "people/bora/v2.json" || key() != bora.PublicKey() {
+		t.Errorf("rotation to bora2 wrote %q, key %v", got, key())
 	}
-	if k, _ := load(t, f, pin).Member("bora"); k != bora.PublicKey() {
-		t.Error("a pending rotation took effect")
+	if got := propose(bora3); got != "people/bora/v3.json" {
+		t.Errorf("rotation to bora3 above a pending v2 wrote %q", got)
 	}
-	if _, err := propose(bora3); err == nil || !strings.Contains(err.Error(), "people/bora/v2.json is pending") {
-		t.Errorf("Propose(bora3) while v2 is pending = %v", err)
+	if err := approve(ada, 3); err != nil || key() != bora3.PublicKey() {
+		t.Fatalf("approve v3: %v", err)
 	}
-	if err := approve(ada); err != nil {
-		t.Fatal(err)
-	}
-	if k, _ := load(t, f, pin).Member("bora"); k != bora2.PublicKey() {
-		t.Error("an approved rotation did not take effect")
+	if approve(ada, 2) == nil {
+		t.Error("approved v2, below the current v3")
 	}
 	// An invalid version can't be approved.
-	signAs(t, f, bora2, card(t, f, "bora", bora3.PublicKey(), 3, "people/bora/v2.json", nil), identity.Author)
-	if err := approve(ada); err == nil {
+	p := card(t, f, "bora", bora2.PublicKey(), 4, nil)
+	signAs(t, f, bora3, p, A)
+	if approve(ada, 4) == nil {
 		t.Error("approved an invalid version")
+	}
+}
+
+// TestSquat: a squatter's v1 for bora doesn't keep the real bora out: her
+// card goes on top, and the admin approves it by her fingerprint.
+func TestSquat(t *testing.T) {
+	ada, bora, fake := newID(t, "ada"), newID(t, "bora"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	for _, id := range []identity.Identity{fake, bora} {
+		if _, err := load(t, f, pin).Propose(ctx, id, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := load(t, f, pin)
+	p := person(t, r, "bora")
+	var v *Version
+	for _, c := range p.Pending() {
+		if c.Key.Fingerprint() == bora.PublicKey().Fingerprint() {
+			v = c
+		}
+	}
+	if v == nil || v.N != 2 || *v.Card.Prev != sum(f.files["people/bora/v1.json"]) {
+		t.Fatalf("bora's card: %+v", v)
+	}
+	files, err := r.Countersign(ada, p, v.N)
+	put(t, f, files, err)
+	if k, _, _ := load(t, f, pin).Member("bora"); k != bora.PublicKey() {
+		t.Error("the real bora isn't the member")
+	}
+}
+
+// TestProposeRace: when the next version is taken first, by another client
+// or by a symlink List doesn't show, Propose takes the one after. A
+// flooded handle can't propose.
+func TestProposeRace(t *testing.T) {
+	ada, bora, carol := newID(t, "ada"), newID(t, "bora"), newID(t, "carol")
+	f, pin := genesis(t, ada)
+	f.onAdd = func() { f.files["people/bora/v1.json"] = []byte("another client's card") }
+	f.bad["people/bora/v2.json"], f.hidden["people/bora/v2.json"] = hub.ErrNotRegular, true
+	path, err := load(t, f, pin).Propose(ctx, bora, created)
+	if err != nil || path != "people/bora/v3.json" {
+		t.Fatalf("Propose = %q, %v; want v3", path, err)
+	}
+	if v := person(t, load(t, f, pin), "bora").Versions; len(v) != 2 || v[1].N != 3 || v[1].Status != Pending {
+		t.Errorf("bora's versions: %+v", v)
+	}
+	for i := range MaxPersonFiles + 1 {
+		f.files[fmt.Sprintf("people/carol/x%d", i)] = nil
+	}
+	if _, err := load(t, f, pin).Propose(ctx, carol, created); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Errorf("Propose on a flooded handle = %v", err)
 	}
 }

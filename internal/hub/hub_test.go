@@ -84,6 +84,8 @@ func TestParseInfo(t *testing.T) {
 		"no final newline": strings.TrimSuffix(string(b), "\n"),
 		"version 2":        edit(`"poke": 1`, `"poke": 2`),
 		"bad id":           edit("0123456789abcdefghij", "0123456789ABCDEFGHIJ"),
+		"created +00:00":   edit("10:00:00Z", "10:00:00+00:00"),
+		"created not UTC":  with(func(in *Info) { in.Created = in.Created.In(time.FixedZone("", 3600)) }),
 		"control in name":  with(func(in *Info) { in.Name = "Te\x1bam" }),
 		"no created":       with(func(in *Info) { in.Created = time.Time{} }),
 		"no admins":        with(func(in *Info) { in.Admins = nil }),
@@ -111,8 +113,18 @@ func TestVerifyInfo(t *testing.T) {
 		return sig
 	}
 	good := sign(ada, in.ID, InfoFile, identity.Author, b)
-	if got, err := VerifyInfo(b, good); err != nil || got.ID != in.ID {
-		t.Fatalf("VerifyInfo(genesis) = %+v, %v", got, err)
+	if got, signer, err := VerifyInfo(b, good); err != nil || got.ID != in.ID || signer != in.Admins[0] {
+		t.Fatalf("VerifyInfo(genesis) = %+v, %+v, %v", got, signer, err)
+	}
+	// With two admins, VerifyInfo names the one who signed: join confirms
+	// that one, so listing someone's real key gains a forger nothing.
+	two := in
+	two.Admins = append(slices.Clone(in.Admins), Admin{"eve", eve.PublicKey().String()})
+	tb := two.Marshal()
+	for signer, id := range map[string]identity.Identity{"ada": ada, "eve": eve} {
+		if _, got, err := VerifyInfo(tb, sign(id, in.ID, InfoFile, identity.Author, tb)); err != nil || got.Handle != signer {
+			t.Errorf("VerifyInfo(signed by %s) names %+v, %v", signer, got, err)
+		}
 	}
 	tampered := bytes.Replace(b, []byte(`"Team"`), []byte(`"Evil"`), 1)
 	for name, c := range map[string]struct{ b, sig []byte }{
@@ -125,7 +137,7 @@ func TestVerifyInfo(t *testing.T) {
 		"another hub":         {b, sign(ada, "zzzzzzzzzzzzzzzzzzzz", InfoFile, identity.Author, b)},
 		"signed the tampered": {tampered, sign(eve, in.ID, InfoFile, identity.Author, tampered)},
 	} {
-		if _, err := VerifyInfo(c.b, c.sig); err == nil {
+		if _, _, err := VerifyInfo(c.b, c.sig); err == nil {
 			t.Errorf("VerifyInfo(%s) = nil, want an error", name)
 		}
 	}
