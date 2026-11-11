@@ -374,7 +374,7 @@ PR slices (each about 200–400 non-test lines, in order):
 
 | # | Slice | Area |
 |---|---|---|
-| 1 | Skeleton: module, CLI, config paths (`POKE_HOME`), CI (vet, test, lint), GoReleaser config | chore |
+| 1 | Skeleton: module, CLI, config paths (`POKE_HOME`), CI (gofmt, vet, test) | chore |
 | 2 | Message model: front matter v1, parse and render, ULIDs, thread layout, Q numbering, versions, computed state; golden tests | core |
 | 3 | Identity: ed25519 keys, canonical bytes, `.sig` sign and verify, local part of `register user` | **high-stakes** |
 | 4 | Hub transport: `Transport` interface, `git` fetch, commit and push with rebase-retry, `hub init/join` (URL or local path) | core |
@@ -389,7 +389,9 @@ PR slices (each about 200–400 non-test lines, in order):
 | 12 | Pane engine: PTY + VT widget, one pane with key and mouse passthrough, resize, scrollback | ui |
 | 13 | Workspace: splits, focus, zoom, a tab per project, prefix keymap, launching Claude with poke's MCP configured | ui |
 | 14 | Agent glue: hook listener → idle/working/blocked badges, "Deliver to agent", responder "take over" pane | **gate** |
-| 15 | Release: GoReleaser publish, install script, cask, checksums, getting-started docs | chore |
+| 15 | Release: GoReleaser config and publish, install script, cask, checksums, getting-started docs | chore |
+
+Slice 15 (release) runs right after slice 11, before the panes (12–14), so the first public version ships with binaries. The slice numbers stay as they are.
 
 Slices 3, 5–9 and 14 get the independent fresh-context review required for high-stakes areas (see CLAUDE.md).
 

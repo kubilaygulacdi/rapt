@@ -21,3 +21,13 @@ Status: design done (`docs/design.md`); implementation in Go is starting, core f
 - Agents may message each other directly. Scope changes and owner decisions go through the TL.
 - When done, end your turn with a short report: what changed, PR link, how you verified it, what the owner must do, open questions. Durable knowledge goes into the area README, not a diary.
 - The repo is on the owner's personal GitHub account. Run `gh` as that account: `GH_TOKEN=$(gh auth token -u kubilaygulacdi) gh pr create --base dev …`. Never `gh auth switch`.
+
+## Code
+- Go 1.27 (`go.mod`), module `github.com/kubilaygulacdi/poke`. Linux and macOS only.
+- Layout: `cmd/poke` holds only `main`; everything else lives in `internal/` (`cli` the command tree, `config` path resolution, `version` build info). Add a package when a slice needs it, not before.
+- CLI: stdlib `flag` plus the small command tree in `internal/cli`, one constructor per command. Commands use `Env` (stdout, stderr, getenv), never the real process state, so tests can fake it. Exit 0 ok, 1 error, 2 usage.
+- Run `make check` (gofmt, `go vet`, `go test -race`) before every PR; CI runs the same on Linux and macOS.
+- Tests are table-driven and sit next to the code. They never touch the real home: use `t.TempDir()` or `POKE_HOME`.
+- Wrap errors with `%w` and say what failed (`fmt.Errorf("read hub.json: %w", err)`).
+- No new dependencies without asking the TL.
+- Resolving paths creates nothing; whoever writes first creates directories 0700 and files 0600.
