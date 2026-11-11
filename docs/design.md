@@ -303,31 +303,44 @@ Principle: **every inbound message is hostile, and every outbound message is a l
 
 ### 5.1 Audit log format
 
-- **File:** `<data>/audit.jsonl`, mode 0600 in a 0700 directory, both created by the first append; an append refuses a file that group or others can access. One entry per line, each ending in LF.
+**What it is for:** the chain catches accidents (crashes, partial writes) and naive edits. It is not proof against someone who can write the file. Its hash has no key, so such a person can do any of the following, and nothing detects it:
+- rewrite the end of the log with fresh hashes;
+- append forged entries;
+- cut whole lines off the end.
+
+These limits stay until the chain's head is anchored somewhere else. v1 has no anchoring.
+
+- **File:** `<data>/audit.jsonl`, mode 0600 in a 0700 directory, both created by the first append. One entry per line, each ending in LF.
+  - Appends refuse a file that isn't the user's own or that group or others can access.
+  - Appends and reads refuse a data directory that others can write (the identity directory rule), a symlinked log, and anything that isn't a regular file.
 - **Entry:** a JSON object with the members `seq`, `time`, `event`, then the optional `thread`, `msg_id`, `path`, `content_sha256` and `detail`, then `prev_hash` and `hash`.
 - **Canonical encoding:**
   - members in that order, with optional members left out when empty and no whitespace;
   - `seq` is a decimal integer;
   - `time` is RFC 3339 in UTC with nanoseconds, trailing zeros trimmed (`2026-11-11T13:16:02.5Z`);
-  - strings are double-quoted, with only `"` and `\` escaped. Every string may hold printable characters only, with no control, format or line-separator characters, so nothing else needs escaping and printing an entry is terminal-safe.
+  - strings are double-quoted, with only `"` and `\` escaped. Every string may hold printable ASCII only (0x20–0x7e), so nothing else needs escaping, printing an entry is terminal-safe, and the encoding doesn't depend on Unicode tables.
   - A parser accepts exactly this encoding and nothing else.
 - **Chain:**
   - `hash` is the lower-case hex SHA-256 of the canonical encoding without the `hash` member.
-  - `prev_hash` is the hash of the entry before. For the first entry it is the genesis value, 64 `0` characters.
+  - `prev_hash` is the hash of the entry before. For a chain's first entry it is the genesis value, 64 `0` characters.
   - `seq` runs 1, 2, 3…
-- **No content:** only ids, hub or data-relative paths, hashes and a short printable detail. An entry is at most 1024 bytes, and an append refuses a longer one.
-- **Locking:** each append takes an exclusive `flock` on the file. While it holds the lock, it reads the last line, chains the new entry to it, writes with `O_APPEND` and fsyncs. Readers take a shared lock, so they never see half an append. A crashed process releases its lock.
-- **Verify** walks the whole file and names the first bad line:
+- **No content:** only ids, hub or data-relative paths, hashes and a short detail. An entry is at most 1024 bytes, and an append refuses a longer one.
+- **Locking:** each append takes an exclusive `flock` on the file.
+  - If the file at the path was replaced while the append waited for the lock (an editor's save, a rotation), the append reopens the new file.
+  - Otherwise, while it holds the lock, it reads the last line, chains the new entry to it, writes with `O_APPEND` and fsyncs.
+  - Readers take a shared lock, so they never see half an append. A crashed process releases its lock.
+- **Broken tail:** an append reads only the last line, so its cost doesn't grow with the log. If that line is cut off, invalid, or has a `seq` nothing can follow, the append doesn't refuse. It keeps those bytes, ends them with a newline, and writes an `audit.chain_broken` marker before the new entry. The marker starts a new chain at seq 1 on genesis.
+  - Why not refuse: refusing would block every draft and approval until someone edited or deleted the log, and a deleted log loses the trail without a trace.
+- **Verify** checks each segment as its own chain, from the file's start or a marker to the next marker, and lists **every** bad line, not just the first:
   - malformed or not canonical;
   - a wrong hash (the line was edited);
   - a `seq` or `prev_hash` that doesn't follow (a line was deleted, reordered or inserted);
   - a first entry that isn't seq 1 on genesis;
-  - a last line without its newline (an interrupted write);
-  - a restart marker.
-- **Broken chain:** an append reads only the last line, so its cost doesn't grow with the log. If that line is cut off or invalid, the append doesn't refuse. It keeps those bytes, ends them with a newline, and writes an `audit.chain_broken` marker that starts a new chain (seq 1, genesis) before the new entry.
-  - Why not refuse: refusing would block every draft and approval until someone edited or deleted the log, and a deleted log loses the trail without a trace.
-  - The marker can't hide anything: `verify` reports the break for as long as the file exists.
-- **Limit:** the chain isn't anchored anywhere. It catches crashes and edits, but not lines removed from the end, or a whole file rewritten with fresh hashes. Anchoring the head, for example by signing it or recording it in the hub, is future work.
+  - a last line without its newline;
+  - a marker.
+
+  After a bad line it resumes from the next one, so one break doesn't hide later ones.
+- **Marked and unexplained breaks:** a break with a marker right after it is *marked*. The append found that line invalid, which a crash leaves behind, but tampering can too, and the marker can't tell which. Any other break is *unexplained*. Either kind fails `verify`.
 
 ## 6. Message format
 

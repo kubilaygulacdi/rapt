@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
 
 const (
@@ -53,14 +57,38 @@ func lines(t *testing.T, path string) [][]byte {
 
 func join(ls [][]byte) []byte { return append(bytes.Join(ls, []byte("\n")), '\n') }
 
-func wantBreak(t *testing.T, err error, line int, reason string) {
+func write(t *testing.T, path string, data []byte) {
 	t.Helper()
-	var b *Break
-	if !errors.As(err, &b) {
-		t.Fatalf("got error %v, want a break at line %d", err, line)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if b.Line != line || !strings.Contains(b.Reason, reason) {
-		t.Errorf("got %v, want line %d: …%s…", b, line, reason)
+}
+
+// reseal edits an entry and recomputes its own hash, as a forger would.
+func reseal(t *testing.T, line []byte, edit func(*Entry)) []byte {
+	t.Helper()
+	e, err := ParseLine(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(&e)
+	e.Hash = e.sum()
+	return e.encode(true)
+}
+
+// wantBreaks checks err lists exactly these breaks; a Reason is a substring.
+func wantBreaks(t *testing.T, err error, want ...Break) {
+	t.Helper()
+	var got Breaks
+	if !errors.As(err, &got) {
+		t.Fatalf("got error %v, want breaks %v", err, want)
+	}
+	ok := len(got) == len(want)
+	for i := 0; ok && i < len(got); i++ {
+		ok = got[i].Line == want[i].Line && got[i].Marked == want[i].Marked && strings.Contains(got[i].Reason, want[i].Reason)
+	}
+	if !ok {
+		t.Errorf("got breaks\n%v\nwant\n%v", got, want)
 	}
 }
 
@@ -68,11 +96,11 @@ func TestEncoding(t *testing.T) {
 	e := Entry{
 		Seq: 7, Time: time.Date(2026, 11, 11, 13, 16, 2, 500_000_000, time.UTC), Event: DraftEdited,
 		Thread: thread, MsgID: msgID, Path: "drafts/T-7f3k9q/002-answer.v1.md",
-		ContentSHA256: strings.Repeat("ab", 32), Detail: `Grüße, "quoted" \ back`, PrevHash: Genesis,
+		ContentSHA256: strings.Repeat("ab", 32), Detail: `say "hi" \ bye`, PrevHash: Genesis,
 	}
 	want := `{"seq":7,"time":"2026-11-11T13:16:02.5Z","event":"draft.edited","thread":"T-7f3k9q",` +
 		`"msg_id":"01JC9Z6V3K8R2ZQ4W7P5N1M0XA","path":"drafts/T-7f3k9q/002-answer.v1.md",` +
-		`"content_sha256":"` + strings.Repeat("ab", 32) + `","detail":"Grüße, \"quoted\" \\ back",` +
+		`"content_sha256":"` + strings.Repeat("ab", 32) + `","detail":"say \"hi\" \\ bye",` +
 		`"prev_hash":"` + Genesis + `"}`
 	if got := string(e.encode(false)); got != want {
 		t.Fatalf("encode(false) =\n%s\nwant\n%s", got, want)
@@ -135,116 +163,135 @@ func TestChainRoundTrip(t *testing.T) {
 }
 
 func TestTamper(t *testing.T) {
-	// reseal edits an entry and recomputes its own hash, as a forger would.
-	reseal := func(t *testing.T, line []byte, edit func(*Entry)) []byte {
-		e, err := ParseLine(line)
-		if err != nil {
-			t.Fatal(err)
-		}
-		edit(&e)
-		e.Hash = e.sum()
-		return e.encode(true)
+	insert := func(ls [][]byte, i int, line []byte) [][]byte {
+		return append(ls[:i], append([][]byte{line}, ls[i:]...)...)
 	}
 	tests := []struct {
 		name   string
 		tamper func(t *testing.T, ls [][]byte) []byte
-		line   int
-		reason string
+		want   []Break
 	}{
 		{"edit", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = bytes.Replace(ls[2], []byte("step 3"), []byte("step 9"), 1)
 			return join(ls)
-		}, 3, "the hash does not match"},
+		}, []Break{{Line: 3, Reason: "the hash does not match"}}},
 		{"edit and rehash", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = reseal(t, ls[2], func(e *Entry) { e.Detail = "step 9" })
 			return join(ls)
-		}, 4, "prev_hash is not the hash of the line before"},
+		}, []Break{{Line: 4, Reason: "prev_hash is not the hash of the line before"}}},
 		{"delete", func(t *testing.T, ls [][]byte) []byte {
 			return join(append(ls[:2], ls[3:]...))
-		}, 3, "seq 4 follows seq 2"},
+		}, []Break{{Line: 3, Reason: "seq 4 follows seq 2"}}},
 		{"delete first", func(t *testing.T, ls [][]byte) []byte {
 			return join(ls[1:])
-		}, 1, "the first entry is not seq 1"},
+		}, []Break{{Line: 1, Reason: "the first entry is not seq 1"}}},
 		{"reorder", func(t *testing.T, ls [][]byte) []byte {
 			ls[1], ls[2] = ls[2], ls[1]
 			return join(ls)
-		}, 2, "seq 3 follows seq 1"},
+		}, []Break{{Line: 2, Reason: "seq 3 follows seq 1"}, {Line: 3, Reason: "seq 2 follows seq 3"}, {Line: 4, Reason: "seq 4 follows seq 2"}}},
 		{"insert a copy", func(t *testing.T, ls [][]byte) []byte {
-			return join(append(ls[:2], append([][]byte{ls[1]}, ls[2:]...)...))
-		}, 3, "seq 2 follows seq 2"},
+			return join(insert(ls, 2, ls[1]))
+		}, []Break{{Line: 3, Reason: "seq 2 follows seq 2"}}},
 		{"insert a forged entry", func(t *testing.T, ls [][]byte) []byte {
 			prev, _ := ParseLine(ls[1])
 			_, forged, err := seal(Entry{Event: ResponderTool, Detail: "forged"}, &prev, time.Now().UTC())
 			if err != nil {
 				t.Fatal(err)
 			}
-			return join(append(ls[:2], append([][]byte{forged}, ls[2:]...)...))
-		}, 4, "seq 3 follows seq 3"},
+			return join(insert(ls, 2, forged))
+		}, []Break{{Line: 4, Reason: "seq 3 follows seq 3"}}},
 		{"truncate", func(t *testing.T, ls [][]byte) []byte {
 			data := join(ls)
 			return data[:len(data)-40]
-		}, 5, "no newline at the end"},
+		}, []Break{{Line: 5, Reason: "no newline at the end"}}},
 		{"seq gap", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = reseal(t, ls[2], func(e *Entry) { e.Seq = 4 })
 			return join(ls)
-		}, 3, "seq 4 follows seq 2"},
+		}, []Break{{Line: 3, Reason: "seq 4 follows seq 2"}, {Line: 4, Reason: "seq 4 follows seq 4"}}},
 		{"forged prev_hash", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = reseal(t, ls[2], func(e *Entry) { e.PrevHash = Genesis })
 			return join(ls)
-		}, 3, "prev_hash is not the hash of the line before"},
+		}, []Break{{Line: 3, Reason: "prev_hash is not"}, {Line: 4, Reason: "prev_hash is not"}}},
 		{"not canonical", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = bytes.Replace(ls[2], []byte(`,"event"`), []byte(`, "event"`), 1)
 			return join(ls)
-		}, 3, "canonical"},
+		}, []Break{{Line: 3, Reason: "canonical"}}},
 		{"unknown field", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = bytes.Replace(ls[2], []byte(`{`), []byte(`{"x":1,`), 1)
 			return join(ls)
-		}, 3, "known fields"},
+		}, []Break{{Line: 3, Reason: "known fields"}}},
 		{"blank line", func(t *testing.T, ls [][]byte) []byte {
-			return join(append(ls[:2], append([][]byte{nil}, ls[2:]...)...))
-		}, 3, "known fields"},
+			return join(insert(ls, 2, nil))
+		}, []Break{{Line: 3, Reason: "known fields"}}},
 		{"too long", func(t *testing.T, ls [][]byte) []byte {
 			ls[2] = bytes.Repeat([]byte("x"), MaxEntrySize+5000)
 			return join(ls)
-		}, 3, "longer than"},
+		}, []Break{{Line: 3, Reason: "longer than"}}},
+		{"forged marker", func(t *testing.T, ls [][]byte) []byte {
+			_, marker, _ := seal(Entry{Event: ChainBroken, Detail: "forged"}, nil, time.Now().UTC())
+			return join(insert(ls, 2, marker))
+		}, []Break{{Line: 3, Reason: "restarts here: forged", Marked: true}, {Line: 4, Reason: "seq 3 follows seq 1"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			l, path := newLog(t)
 			fill(t, l, 5)
-			if err := os.WriteFile(path, tt.tamper(t, lines(t, path)), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			write(t, path, tt.tamper(t, lines(t, path)))
 			_, err := l.Verify()
-			wantBreak(t, err, tt.line, tt.reason)
+			wantBreaks(t, err, tt.want...)
 		})
 	}
 }
 
+// TestVerifyReportsEveryBreak: a marked crash must not hide tampering after
+// it, each marker-started segment being checked as a chain of its own.
+func TestVerifyReportsEveryBreak(t *testing.T) {
+	l, path := newLog(t)
+	fill(t, l, 3)
+	data, _ := os.ReadFile(path)
+	write(t, path, data[:len(data)-30]) // a crash cuts line 3
+	fill(t, l, 6)                       // line 4 is the marker, lines 5-10 seq 2-7
+	ls := lines(t, path)
+	ls[8] = bytes.Replace(ls[8], []byte("step"), []byte("STEP"), 1) // edit line 9 (seq 6)
+	ls = append(ls[:6], ls[7:]...)                                  // delete line 7 (seq 4)
+	ls = append(ls, ls[1])                                          // replay line 2 at the end
+	write(t, path, join(ls))
+	_, err := l.Verify()
+	wantBreaks(t, err,
+		Break{Line: 3, Reason: "not a JSON entry", Marked: true},
+		Break{Line: 7, Reason: "seq 5 follows seq 3"},
+		Break{Line: 8, Reason: "the hash does not match"},
+		Break{Line: 10, Reason: "seq 2 follows seq 7"},
+	)
+}
+
 // TestAppendAfterBreak pins the broken-chain policy: Append keeps the bad
 // bytes, writes a marker that starts a new chain, and carries on, while
-// Verify keeps reporting the break.
+// Verify keeps reporting the break as marked.
 func TestAppendAfterBreak(t *testing.T) {
 	tests := []struct {
-		name      string
-		tail      func(last []byte) []byte // replaces the last of three lines, newline included
-		newline   bool                     // Append must end the bad line first
-		breakLine int
-		reason    string
+		name    string
+		tail    func(t *testing.T, last []byte) []byte // replaces the last of three lines, newline included
+		newline bool                                   // Append must end the bad line first
+		want    Break
 	}{
-		{"cut off", func(last []byte) []byte { return last[:len(last)/2] }, true, 3, "not a JSON entry"},
-		{"garbage line", func([]byte) []byte { return []byte("garbage\n") }, false, 3, "not a JSON entry"},
-		{"complete but no newline", func(last []byte) []byte { return last }, true, 4, "restarts here"},
+		{"cut off", func(_ *testing.T, last []byte) []byte { return last[:len(last)/2] }, true,
+			Break{Line: 3, Reason: "not a JSON entry", Marked: true}},
+		{"garbage line", func(*testing.T, []byte) []byte { return []byte("garbage\n") }, false,
+			Break{Line: 3, Reason: "not a JSON entry", Marked: true}},
+		{"complete but no newline", func(_ *testing.T, last []byte) []byte { return last }, true,
+			Break{Line: 4, Reason: "restarts here: the line before is cut off", Marked: true}},
+		{"seq at the maximum", func(t *testing.T, last []byte) []byte {
+			return append(reseal(t, last, func(e *Entry) { e.Seq = math.MaxInt64 }), '\n')
+		}, false, Break{Line: 3, Reason: "seq 9223372036854775807 follows seq 2", Marked: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			l, path := newLog(t)
 			fill(t, l, 3)
 			ls := lines(t, path)
-			old := append(join(ls[:2]), tt.tail(ls[2])...)
-			if err := os.WriteFile(path, old, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			old := append(join(ls[:2]), tt.tail(t, ls[2])...)
+			write(t, path, old)
 			e, err := l.Append(Entry{Event: DraftCreated, Thread: thread})
 			if err != nil {
 				t.Fatalf("Append refused after a break: %v", err)
@@ -273,7 +320,7 @@ func TestAppendAfterBreak(t *testing.T) {
 				t.Errorf("second Append: seq %d, %v", e.Seq, err)
 			}
 			_, err = l.Verify()
-			wantBreak(t, err, tt.breakLine, tt.reason)
+			wantBreaks(t, err, tt.want)
 		})
 	}
 }
@@ -345,6 +392,111 @@ func TestConcurrentAppends(t *testing.T) {
 	}
 }
 
+// TestReadWaitsForAppend checks Read takes the shared lock, so it can't
+// see half an append.
+func TestReadWaitsForAppend(t *testing.T) {
+	l, path := newLog(t)
+	fill(t, l, 1)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := safefs.Lock(f, syscall.LOCK_EX); err != nil { // what an appender holds
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := l.Read(); done <- err }()
+	select {
+	case <-done:
+		t.Fatal("Read did not wait for an appender's lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+	f.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Read hung after the lock was released")
+	}
+}
+
+// TestAppendReopensReplacedLog replaces the log, as an editor's save does,
+// while Append holds the lock on the old file. The entry must land in the
+// new file, not the unlinked old one.
+func TestAppendReopensReplacedLog(t *testing.T) {
+	l, path := newLog(t)
+	fill(t, l, 2)
+	replaced := false
+	testHookLocked = func() {
+		if !replaced {
+			replaced = true
+			data, _ := os.ReadFile(path)
+			write(t, path+".new", data)
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Cleanup(func() { testHookLocked = nil })
+	if e, err := l.Append(Entry{Event: DraftCreated}); err != nil || e.Seq != 3 {
+		t.Fatalf("Append: seq %d, %v", e.Seq, err)
+	}
+	if n, err := l.Verify(); n != 3 || err != nil {
+		t.Errorf("the log at the path has %d entries (%v), want 3: the entry went to the replaced file", n, err)
+	}
+}
+
+func TestRefusesUnsafeFiles(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+		want  string // in Append's error, and Read's if read is set
+		read  bool
+	}{
+		{"symlinked log", func(t *testing.T, path string) {
+			real := filepath.Join(filepath.Dir(path), "real.jsonl")
+			fill(t, New(real), 1)
+			if err := os.Symlink(real, path); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.ELOOP.Error(), true},
+		{"FIFO", func(t *testing.T, path string) {
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a regular file", true},
+		{"log others can read", func(t *testing.T, path string) {
+			write(t, path, nil)
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "too open", false},
+		{"directory others can write", func(t *testing.T, path string) {
+			write(t, path, nil)
+			if err := os.Chmod(filepath.Dir(path), 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}, "too open", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l, path := newLog(t)
+			if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tt.setup(t, path)
+			if _, err := l.Append(Entry{Event: DraftCreated}); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Append: %v, want an error with %q", err, tt.want)
+			}
+			if _, err := l.Read(); tt.read && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("Read: %v, want an error with %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestModes(t *testing.T) {
 	l, path := newLog(t)
 	fill(t, l, 1)
@@ -356,12 +508,6 @@ func TestModes(t *testing.T) {
 		if got := st.Mode() & (fs.ModeDir | fs.ModePerm); got != want {
 			t.Errorf("%s mode %v, want %v", p, got, want)
 		}
-	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := l.Append(Entry{Event: DraftCreated}); err == nil || !strings.Contains(err.Error(), "too open") {
-		t.Errorf("Append to a 0644 log: %v, want a refusal", err)
 	}
 }
 
@@ -397,8 +543,10 @@ func TestAppendRejects(t *testing.T) {
 		{"absolute path", Entry{Event: DraftCreated, Path: "/home/ada/x"}, "path is malformed"},
 		{"escape sequence", Entry{Event: DraftCreated, Detail: "\x1b[31mred"}, "detail is malformed"},
 		{"newline", Entry{Event: DraftCreated, Detail: "two\nlines"}, "detail is malformed"},
+		{"DEL", Entry{Event: DraftCreated, Detail: "a\x7f"}, "detail is malformed"},
 		{"bidi override", Entry{Event: DraftCreated, Detail: "a‮b"}, "detail is malformed"},
-		{"invalid UTF-8", Entry{Event: DraftCreated, Path: "a\xffb"}, "path is malformed"},
+		{"invisible letter", Entry{Event: DraftCreated, Detail: "aㅤb"}, "detail is malformed"},
+		{"non-ASCII", Entry{Event: DraftCreated, Path: "café.go"}, "path is malformed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -427,6 +575,30 @@ func FuzzParseLine(f *testing.F) {
 		}
 		if !bytes.Equal(e.encode(true), line) || e.Hash != e.sum() {
 			t.Errorf("ParseLine accepted %q, which does not re-encode to itself with its hash", line)
+		}
+	})
+}
+
+// FuzzSeal fuzzes the entry fields: whatever seal accepts, ParseLine must
+// read back as the same entry.
+func FuzzSeal(f *testing.F) {
+	f.Add("draft.created", thread, msgID, "drafts/T-7f3k9q/001-note.v1.md", strings.Repeat("ab", 32), `a "b" \ c`, int64(0), int64(1_794_000_000_123_456_789))
+	f.Add("responder.tool", "", "", "", "", "", int64(41), int64(-1))
+	f.Fuzz(func(t *testing.T, event, th, id, path, sum, detail string, prevSeq, nanos int64) {
+		var prev *Entry
+		if prevSeq > 0 {
+			prev = &Entry{Seq: prevSeq, Hash: strings.Repeat("cd", 32)}
+		}
+		e, line, err := seal(Entry{Event: Event(event), Thread: th, MsgID: id, Path: path, ContentSHA256: sum, Detail: detail}, prev, time.Unix(0, nanos).UTC())
+		if err != nil {
+			return
+		}
+		got, err := ParseLine(line)
+		if err != nil {
+			t.Fatalf("ParseLine rejected what seal wrote: %v\n%s", err, line)
+		}
+		if !bytes.Equal(got.encode(true), line) || !got.Time.Equal(e.Time) || got.Seq != e.Seq || got.Detail != e.Detail || got.Hash != e.Hash {
+			t.Errorf("round trip changed the entry:\n%+v\n%+v", e, got)
 		}
 	})
 }

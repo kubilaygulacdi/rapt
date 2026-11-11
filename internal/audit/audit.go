@@ -1,8 +1,13 @@
 // Package audit is poke's local audit log: an append-only, hash-chained JSON
 // Lines file at <data>/audit.jsonl. Each entry carries the hash of the entry
-// before it, so an edited, deleted, reordered or inserted line breaks the
-// chain, and Verify names the first bad line. docs/design.md §5.1 specifies
-// the format.
+// before it, and Verify reports every line where that chain breaks.
+// docs/design.md §5.1 specifies the format.
+//
+// The chain catches accidents and naive edits only. Its hash has no key, so
+// anyone who can write the file can rewrite its end with fresh hashes,
+// append forged entries or cut whole lines off the end, and nothing detects
+// it. Those limits stay until the chain's head is anchored somewhere else,
+// which v1 does not do.
 //
 // The log never holds content: only ids, paths, hashes and a short detail.
 // The TUI, the CLI and the MCP server append from separate processes at
@@ -19,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,11 +33,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
 
 // Event names what happened.
@@ -72,9 +77,9 @@ var (
 	hashRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Entry is one line of the log. String fields hold printable characters
-// only (unicode.IsPrint: no control, format or line separator characters),
-// so an entry is one line and safe to print to a terminal.
+// Entry is one line of the log. String fields hold printable ASCII only
+// (0x20 to 0x7e), so an entry is one line, safe to print to a terminal, and
+// its canonical form does not depend on Unicode tables.
 type Entry struct {
 	Seq           int64     // 1, 2, 3… within a chain; set by Append
 	Time          time.Time // UTC; set by Append
@@ -97,14 +102,45 @@ type Log struct{ path string }
 // New returns the log at path. It creates nothing; the first Append does.
 func New(path string) *Log { return &Log{path: path} }
 
-// Break is the first place the chain is broken. Line counts from 1.
+// Break is one line where the chain is broken; Line counts from 1. Marked
+// means a restart marker follows the line: Append found it invalid when it
+// came to append after it. A crash leaves that, but so can tampering, and
+// the marker can't tell which. An unmarked break was found only by reading
+// the whole file.
 type Break struct {
 	Line   int
 	Reason string
+	Marked bool
 }
 
-func (b *Break) Error() string {
-	return fmt.Sprintf("audit chain broken at line %d: %s", b.Line, b.Reason)
+// Breaks lists every break in a log, by line. Read and Verify return it as
+// their error.
+type Breaks []Break
+
+// maxShown caps how many breaks Error lists.
+const maxShown = 20
+
+func (bs Breaks) Error() string {
+	var b strings.Builder
+	places := "places"
+	if len(bs) == 1 {
+		places = "place"
+	}
+	fmt.Fprintf(&b, "audit chain broken in %d %s:", len(bs), places)
+	for i, x := range bs {
+		if i == maxShown {
+			fmt.Fprintf(&b, "\n  … and %d more", len(bs)-i)
+			break
+		}
+		tag := "unexplained"
+		if x.Marked {
+			tag = "marked"
+		}
+		fmt.Fprintf(&b, "\n  line %d [%s]: %s", x.Line, tag, x.Reason)
+	}
+	b.WriteString("\n[marked]: poke found the line invalid when appending and restarted the chain after it; a crash or tampering, it can't tell which" +
+		"\n[unexplained]: no restart marker follows; found only by reading the whole file")
+	return b.String()
 }
 
 // Why Append distrusts the last line; see tail.
@@ -113,22 +149,25 @@ const (
 	reasonInvalid = "not a valid entry"
 )
 
+// testHookLocked, if set, runs in Append right after it takes the lock.
+var testHookLocked func()
+
 // Append adds e to the log and returns it as written, with Seq, Time,
 // PrevHash and Hash filled in; whatever e held in them is ignored.
 //
 // Under an exclusive flock on the file it reads the last line, chains e to
 // it, writes the new line with O_APPEND and fsyncs. The file is created 0600
-// in a 0700 directory, and Append refuses one that group or others can
-// access.
+// in a 0700 directory. Append refuses a file that isn't the user's own or
+// that group or others can access, and a directory others can write.
 //
-// If the last line is cut off (an interrupted write) or not a valid entry,
-// Append does not refuse. It keeps those bytes, ends them with a newline if
-// needed, and writes a ChainBroken marker that starts a new chain (seq 1,
-// Genesis) before e. Refusing would block every audited action until
-// someone edited or deleted the log, and a deleted log loses the trail
-// without a trace; the marker keeps it, and Verify reports the break for as
-// long as the file exists. Append checks only the last line, so its cost
-// does not grow with the log; Verify checks the whole chain.
+// If the last line is cut off (an interrupted write), not a valid entry, or
+// has a seq nothing can follow, Append does not refuse. It keeps those
+// bytes, ends them with a newline if needed, and writes a ChainBroken marker
+// that starts a new chain (seq 1, Genesis) before e. Refusing would block
+// every audited action until someone edited or deleted the log, and a
+// deleted log loses the trail without a trace. Verify reports the marked
+// break for as long as the file exists. Append checks only the last line, so
+// its cost does not grow with the log; Verify checks the whole chain.
 func (l *Log) Append(e Entry) (Entry, error) {
 	now := time.Now().UTC()
 	if !slices.Contains(appendable, e.Event) {
@@ -137,26 +176,11 @@ func (l *Log) Append(e Entry) (Entry, error) {
 	if _, _, err := seal(e, nil, now); err != nil { // fail before touching the disk
 		return Entry{}, fmt.Errorf("append audit entry: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
-		return Entry{}, fmt.Errorf("create audit log directory: %w", err)
-	}
-	f, err := os.OpenFile(l.path, os.O_RDWR|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	f, st, err := l.openLocked()
 	if err != nil {
-		return Entry{}, fmt.Errorf("open audit log: %w", err)
+		return Entry{}, err
 	}
 	defer f.Close() // also releases the lock
-	if err := lock(f, syscall.LOCK_EX); err != nil {
-		return Entry{}, fmt.Errorf("lock audit log: %w", err)
-	}
-	st, err := f.Stat()
-	switch {
-	case err != nil:
-		return Entry{}, fmt.Errorf("stat audit log: %w", err)
-	case !st.Mode().IsRegular():
-		return Entry{}, fmt.Errorf("%s is not a regular file", l.path)
-	case st.Mode().Perm()&0o077 != 0:
-		return Entry{}, fmt.Errorf("permissions %#o for %s are too open; run: chmod 600 %s", st.Mode().Perm(), l.path, l.path)
-	}
 	last, reason, err := tail(f, st.Size())
 	if err != nil {
 		return Entry{}, fmt.Errorf("read audit log: %w", err)
@@ -186,6 +210,66 @@ func (l *Log) Append(e Entry) (Entry, error) {
 		return Entry{}, fmt.Errorf("sync audit log: %w", err)
 	}
 	return e, nil
+}
+
+// openLocked opens the log for appending and locks it. If the file at the
+// path changed while it waited for the lock (an editor's save, a rotation),
+// it opens the new one, so an entry never lands in a file that is no longer
+// the log.
+func (l *Log) openLocked() (*os.File, fs.FileInfo, error) {
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create audit log directory: %w", err)
+	}
+	if err := l.checkDir(); err != nil {
+		return nil, nil, err
+	}
+	for range 10 {
+		f, err := os.OpenFile(l.path, os.O_RDWR|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+		if err != nil {
+			return nil, nil, fmt.Errorf("open audit log: %w", err)
+		}
+		st, err := lockRegular(f, syscall.LOCK_EX)
+		if err == nil && testHookLocked != nil {
+			testHookLocked()
+		}
+		var now fs.FileInfo
+		if err == nil {
+			now, err = os.Lstat(l.path)
+		}
+		if err == nil && os.SameFile(st, now) {
+			if err := safefs.CheckOwner(l.path, st, os.Getuid(), 0o077); err != nil {
+				f.Close()
+				return nil, nil, err
+			}
+			return f, st, nil
+		}
+		f.Close()
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
+	}
+	return nil, nil, fmt.Errorf("open audit log: %s keeps being replaced", l.path)
+}
+
+// checkDir refuses a log directory that isn't the user's own or that group
+// or others can write, the rule identity uses: they could swap the log.
+func (l *Log) checkDir() error {
+	if err := safefs.CheckDir(filepath.Dir(l.path), os.Getuid(), 0o022, true); err != nil {
+		return fmt.Errorf("audit log directory: %w", err)
+	}
+	return nil
+}
+
+// lockRegular refuses f unless it is a regular file, then flocks it and
+// returns its stat as of after the lock.
+func lockRegular(f *os.File, how int) (fs.FileInfo, error) {
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", f.Name())
+	}
+	if err := safefs.Lock(f, how); err != nil {
+		return nil, fmt.Errorf("lock audit log: %w", err)
+	}
+	return f.Stat()
 }
 
 // seal chains e to prev (nil: start a chain), stamps it and hashes it.
@@ -221,27 +305,16 @@ func tail(f *os.File, size int64) (*Entry, string, error) {
 		return nil, reasonCut, nil
 	}
 	e, err := ParseLine(buf[bytes.LastIndexByte(buf, '\n')+1:]) // too long if no newline was found
-	if err != nil {
+	if err != nil || e.Seq == math.MaxInt64 {                   // no seq can follow MaxInt64
 		return nil, reasonInvalid, nil
 	}
 	return &e, "", nil
 }
 
-// lock takes a flock on f, retrying if a signal interrupts the wait. Closing
-// f releases it, as does the process dying; Go opens files close-on-exec, so
-// no child process inherits it.
-func lock(f *os.File, how int) error {
-	for {
-		if err := syscall.Flock(int(f.Fd()), how); err != syscall.EINTR {
-			return err
-		}
-	}
-}
-
 // Read returns the log's entries in file order, checking the chain as it
 // goes. It holds a shared flock, so it never sees half an append. A missing
-// log is empty. If the chain is broken the error is a *Break for the first
-// bad line, and the entries are all lines that parse, before and after it.
+// log is empty. If the chain is broken the error is Breaks, and the entries
+// are all lines that parse, before and after the breaks.
 func (l *Log) Read() ([]Entry, error) {
 	f, err := os.OpenFile(l.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -251,19 +324,20 @@ func (l *Log) Read() ([]Entry, error) {
 		return nil, fmt.Errorf("open audit log: %w", err)
 	}
 	defer f.Close()
-	if err := lock(f, syscall.LOCK_SH); err != nil {
-		return nil, fmt.Errorf("lock audit log: %w", err)
+	if err := l.checkDir(); err != nil {
+		return nil, err
 	}
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", l.path)
+	if _, err := lockRegular(f, syscall.LOCK_SH); err != nil {
+		return nil, err
 	}
 	return read(f)
 }
 
-// Verify checks the whole log: every line a valid entry with a matching
-// hash, the first with seq 1 and Genesis, each next one with seq+1 and the
-// hash of the line before, no restart marker, and a newline at the end. It
-// returns the number of entries, and a *Break for the first bad line.
+// Verify checks the whole log and returns the number of entries. Each
+// segment, the file's start or a restart marker up to the next marker, must
+// be a chain: every line a valid entry with a matching hash, the first with
+// seq 1 and Genesis, each next one with seq+1 and the hash of the line
+// before. The error is Breaks, listing every line that breaks this.
 func (l *Log) Verify() (int, error) {
 	entries, err := l.Read()
 	return len(entries), err
@@ -273,13 +347,13 @@ func read(r io.Reader) ([]Entry, error) {
 	br := bufio.NewReaderSize(r, MaxEntrySize+1)
 	var (
 		entries []Entry
-		first   *Break
-		prev    *Entry
+		breaks  Breaks
+		prev    *Entry // the entry on the line before; nil on line 1 or after a bad line
 	)
 	for n := 1; ; n++ {
 		line, err := br.ReadSlice('\n')
 		if err == io.EOF && len(line) == 0 {
-			return entries, nilIfNone(first)
+			break
 		}
 		long := false
 		for err == bufio.ErrBufferFull {
@@ -289,42 +363,47 @@ func read(r io.Reader) ([]Entry, error) {
 		if err != nil && err != io.EOF {
 			return entries, fmt.Errorf("read audit log: %w", err)
 		}
-		var reason string
+		var e Entry
 		switch {
 		case long:
-			reason = fmt.Sprintf("longer than %d bytes", MaxEntrySize)
+			err = fmt.Errorf("longer than %d bytes", MaxEntrySize)
 		case err == io.EOF:
-			reason = "no newline at the end: the line was " + reasonCut
+			err = errors.New("no newline at the end: the line was " + reasonCut)
 		default:
-			e, perr := ParseLine(line[:len(line)-1])
-			if perr != nil {
-				reason = perr.Error()
-				break
+			e, err = ParseLine(line[:len(line)-1])
+		}
+		if err != nil {
+			breaks = append(breaks, Break{Line: n, Reason: err.Error()})
+			prev = nil
+			continue
+		}
+		afterBad := n > 1 && prev == nil
+		switch {
+		case e.Event == ChainBroken && (e.Seq != 1 || e.PrevHash != Genesis):
+			breaks = append(breaks, Break{Line: n, Reason: "a restart marker that does not start a chain"})
+		case e.Event == ChainBroken && len(breaks) > 0 && breaks[len(breaks)-1].Line == n-1:
+			breaks[len(breaks)-1].Marked = true // the marker explains the bad line before it
+		case e.Event == ChainBroken:
+			breaks = append(breaks, Break{Line: n, Reason: "the chain restarts here: " + e.Detail, Marked: true})
+		case afterBad: // nothing to link to: the chain resumes from this line
+		default:
+			if reason := link(prev, e); reason != "" {
+				breaks = append(breaks, Break{Line: n, Reason: reason})
 			}
-			reason = link(prev, e)
-			entries = append(entries, e)
-			prev = &entries[len(entries)-1]
 		}
-		if first == nil && reason != "" {
-			first = &Break{Line: n, Reason: reason}
-		}
+		entries = append(entries, e)
+		prev = &entries[len(entries)-1]
 	}
-}
-
-// nilIfNone keeps a nil *Break from becoming a non-nil error.
-func nilIfNone(b *Break) error {
-	if b == nil {
-		return nil
+	if len(breaks) > 0 {
+		return entries, breaks
 	}
-	return b
+	return entries, nil
 }
 
 // link checks that e follows prev, the entry on the line before (nil: e is
-// on the first line). It only matters until the first break.
+// on the first line).
 func link(prev *Entry, e Entry) string {
 	switch {
-	case e.Event == ChainBroken:
-		return "the chain restarts here after a break (" + e.Detail + ")"
 	case prev == nil && (e.Seq != 1 || e.PrevHash != Genesis):
 		return "the first entry is not seq 1 chained to the genesis hash (lines deleted from the start?)"
 	case prev != nil && e.Seq != prev.Seq+1:
@@ -407,16 +486,22 @@ func (e Entry) check() error {
 	return fmt.Errorf("%s is malformed", bad)
 }
 
+// printable reports whether s is printable ASCII, bytes 0x20 to 0x7e.
 func printable(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // encode returns e's canonical encoding: a JSON object without whitespace,
 // members in the order below, the optional ones left out when empty; time
 // as RFC 3339 UTC with nanoseconds, trailing zeros trimmed; strings quoted
-// with only '"' and '\' escaped (fields are printable, see Entry, and
-// strconv.Quote leaves printable characters as they are). Without the hash
-// member it is what Hash is the SHA-256 of.
+// with only '"' and '\' escaped (fields are printable ASCII, see Entry, and
+// strconv.Quote leaves those as they are). Without the hash member it is
+// what Hash is the SHA-256 of.
 func (e Entry) encode(withHash bool) []byte {
 	b := strconv.AppendInt([]byte(`{"seq":`), e.Seq, 10)
 	str := func(key, v string) {

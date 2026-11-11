@@ -6,7 +6,8 @@
 //
 // A draft never leaves the machine: this package has no hub, git or network
 // code. Every save and delete is audited before it takes effect; if the
-// audit append fails, nothing changes.
+// audit append fails, nothing changes. Saves and deletes hold a flock on
+// drafts/.lock, so those from several processes run one at a time.
 package drafts
 
 import (
@@ -27,10 +28,13 @@ import (
 	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
 
-// tempPrefix starts the name of a draft being written.
-const tempPrefix = ".draft-"
+const (
+	tempPrefix = ".draft-" // starts the name of a draft being written
+	lockFile   = ".lock"
+)
 
 // Dir returns the drafts directory, <data>/drafts.
 func Dir(p config.Paths) string { return filepath.Join(p.Data, "drafts") }
@@ -55,42 +59,48 @@ func (s *Store) Save(m message.Message) error {
 	if err != nil {
 		return fmt.Errorf("save draft: %w", err)
 	}
-	dir, err := s.mkdir(m.Thread)
-	if err != nil {
-		return fmt.Errorf("save draft: %w", err)
-	}
-	name := fileName(m)
-	entry := audit.Entry{
-		Event: audit.DraftCreated, Thread: m.Thread, MsgID: m.ID,
-		Path: path.Join("drafts", m.Thread, name), ContentSHA256: sum(data),
-	}
-	have, err := s.find(m.Thread, m.Seq, m.Version)
-	switch {
-	case err != nil:
-		return fmt.Errorf("save draft: %w", err)
-	case have != "" && have != name:
-		return fmt.Errorf("save draft: %s/%s holds seq %d version %d as another kind", m.Thread, have, m.Seq, m.Version)
-	case have != "":
-		old, err := readFile(filepath.Join(dir, name))
-		if err != nil {
-			return fmt.Errorf("save draft: %w", err)
+	return s.locked("save draft", true, func() error {
+		dir := filepath.Join(s.dir, m.Thread)
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
 		}
-		entry.Event, entry.Detail = audit.DraftEdited, "replaces sha256:"+sum(old)
-	}
+		if err := checkDir(dir); err != nil {
+			return err
+		}
+		safefs.RemoveStaleTemps(dir, tempPrefix, os.Getuid()) // the lock rules out a save in progress
+		name := fileName(m)
+		entry := audit.Entry{
+			Event: audit.DraftCreated, Thread: m.Thread, MsgID: m.ID,
+			Path: path.Join("drafts", m.Thread, name), ContentSHA256: sum(data),
+		}
+		have, err := s.find(m.Thread, m.Seq, m.Version)
+		switch {
+		case err != nil:
+			return err
+		case have != "" && have != name:
+			return fmt.Errorf("%q holds seq %d version %d as another kind", path.Join(m.Thread, have), m.Seq, m.Version)
+		case have != "":
+			old, err := readFile(filepath.Join(dir, name))
+			if err != nil {
+				return err
+			}
+			entry.Event, entry.Detail = audit.DraftEdited, "replaces sha256:"+sum(old)
+		}
 
-	tmp, err := writeTemp(dir, data)
-	if err != nil {
-		return fmt.Errorf("save draft: %w", err)
-	}
-	defer os.Remove(tmp) // fails harmlessly once renamed
-	if _, err := s.log.Append(entry); err != nil {
-		return fmt.Errorf("save draft: %w", err)
-	}
-	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
-		return fmt.Errorf("save draft: %w", err)
-	}
-	syncDir(dir)
-	return nil
+		tmp, err := writeTemp(dir, data)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp) // fails harmlessly once renamed
+		if _, err := s.log.Append(entry); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+			return err
+		}
+		safefs.SyncDir(dir)
+		return nil
+	})
 }
 
 // Load returns the draft of a thread's seq at a version. A missing draft is
@@ -110,19 +120,25 @@ func (s *Store) Load(thread string, seq, version int) (message.Message, error) {
 // List returns every draft, by thread, seq and version. A file in a thread
 // directory that is not a valid draft is an error, not skipped.
 func (s *Store) List() ([]message.Message, error) {
-	threads, err := os.ReadDir(s.dir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if err := checkDir(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("list drafts: %w", err)
 	}
+	threads, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, fmt.Errorf("list drafts: %w", err)
 	}
 	var out []message.Message
 	for _, t := range threads {
 		if !t.IsDir() || !message.ValidThreadID(t.Name()) {
-			continue
+			continue // the lock file, or a symlink, which is never followed
 		}
-		files, err := os.ReadDir(filepath.Join(s.dir, t.Name()))
+		dir := filepath.Join(s.dir, t.Name())
+		if err := checkDir(dir); err != nil {
+			return nil, fmt.Errorf("list drafts: %w", err)
+		}
+		files, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, fmt.Errorf("list drafts: %w", err)
 		}
@@ -147,28 +163,63 @@ func (s *Store) List() ([]message.Message, error) {
 // hash of the bytes it removes: if the append fails, the draft stays. A
 // draft that no longer parses can still be deleted.
 func (s *Store) Delete(thread string, seq, version int) error {
-	name, err := s.existing(thread, seq, version)
+	return s.locked("delete draft", false, func() error {
+		name, err := s.existing(thread, seq, version)
+		if err != nil {
+			return err
+		}
+		file := filepath.Join(s.dir, thread, name)
+		data, err := readFile(file)
+		if err != nil {
+			return err
+		}
+		m, _ := message.Parse(data) // only for the id, which is optional in the entry
+		if _, err := s.log.Append(audit.Entry{
+			Event: audit.DraftDeleted, Thread: thread, MsgID: m.ID,
+			Path: path.Join("drafts", thread, name), ContentSHA256: sum(data),
+		}); err != nil {
+			return err
+		}
+		if err := os.Remove(file); err != nil {
+			return err
+		}
+		safefs.SyncDir(filepath.Dir(file))
+		return nil
+	})
+}
+
+// locked runs fn holding an exclusive flock on drafts/.lock, creating the
+// drafts directory first if create is set. op prefixes its errors.
+func (s *Store) locked(op string, create bool, fn func() error) error {
+	err := func() error {
+		if create {
+			if err := os.MkdirAll(s.dir, 0o700); err != nil {
+				return err
+			}
+		}
+		if err := checkDir(s.dir); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close() // releases the lock
+		if err := safefs.Lock(f, syscall.LOCK_EX); err != nil {
+			return err
+		}
+		return fn()
+	}()
 	if err != nil {
-		return fmt.Errorf("delete draft: %w", err)
+		return fmt.Errorf("%s: %w", op, err)
 	}
-	file := filepath.Join(s.dir, thread, name)
-	data, err := readFile(file)
-	if err != nil {
-		return fmt.Errorf("delete draft: %w", err)
-	}
-	m, _ := message.Parse(data) // only for the id, which is optional in the entry
-	if _, err := s.log.Append(audit.Entry{
-		Event: audit.DraftDeleted, Thread: thread, MsgID: m.ID,
-		Path: path.Join("drafts", thread, name), ContentSHA256: sum(data),
-	}); err != nil {
-		return fmt.Errorf("delete draft: %w", err)
-	}
-	if err := os.Remove(file); err != nil {
-		return fmt.Errorf("delete draft: %w", err)
-	}
-	syncDir(filepath.Dir(file))
 	return nil
 }
+
+// checkDir refuses a drafts or thread directory that is a symlink, isn't the
+// user's own, or that group or others can access: drafts are unapproved
+// text, possibly with secrets the scanner has not flagged yet.
+func checkDir(dir string) error { return safefs.CheckDir(dir, os.Getuid(), 0o077, false) }
 
 // find returns the file name of the draft of a thread's seq at a version,
 // or "" if there is none. It rejects a thread that is not a thread id, so
@@ -177,10 +228,15 @@ func (s *Store) find(thread string, seq, version int) (string, error) {
 	if !message.ValidThreadID(thread) || seq < 1 || version < 1 {
 		return "", fmt.Errorf("thread %q seq %d version %d cannot be a draft", thread, seq, version)
 	}
-	files, err := os.ReadDir(filepath.Join(s.dir, thread))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+	dir := filepath.Join(s.dir, thread)
+	for _, d := range []string{s.dir, dir} {
+		if err := checkDir(d); errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		} else if err != nil {
+			return "", err
+		}
 	}
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
@@ -218,27 +274,9 @@ func (s *Store) read(thread, name string) (message.Message, error) {
 		err = fmt.Errorf("its front matter belongs in %s/%s", m.Thread, fileName(m))
 	}
 	if err != nil {
-		return message.Message{}, fmt.Errorf("draft %s/%s: %w", thread, name, err)
+		return message.Message{}, fmt.Errorf("draft %q: %w", path.Join(thread, name), err)
 	}
 	return m, nil
-}
-
-// mkdir creates the thread's directory and the drafts directory, 0700, and
-// refuses a drafts directory that group or others can access: drafts are
-// unapproved text, possibly with secrets the scanner has not flagged yet.
-func (s *Store) mkdir(thread string) (string, error) {
-	dir := filepath.Join(s.dir, thread)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	st, err := os.Stat(s.dir)
-	if err != nil {
-		return "", err
-	}
-	if p := st.Mode().Perm(); p&0o077 != 0 {
-		return "", fmt.Errorf("permissions %#o for %s are too open: drafts are private; run: chmod 700 %s", p, s.dir, s.dir)
-	}
-	return dir, nil
 }
 
 // fileName is m's hub file name, such as 001-request.v1.md. The year only
@@ -276,22 +314,13 @@ func readFile(name string) ([]byte, error) {
 	}
 	defer f.Close()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", name)
+		return nil, fmt.Errorf("%q is not a regular file", name)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, message.MaxSize+1))
 	if err == nil && len(data) > message.MaxSize {
-		err = fmt.Errorf("%s is over %d bytes", name, message.MaxSize)
+		err = fmt.Errorf("%q is larger than a message can be (%d bytes)", name, message.MaxSize)
 	}
 	return data, err
-}
-
-// syncDir makes a rename or removal durable. It is best effort: some
-// filesystems refuse fsync on a directory.
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		d.Close()
-	}
 }
 
 func sum(data []byte) string {

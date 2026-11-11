@@ -108,6 +108,11 @@ func (c *command) exec(ctx context.Context, env Env, args []string) int {
 
 	if len(args) > 0 && c.run != nil {
 		if sub := c.lookup(args[0]); sub != nil {
+			var set []string // c's own flags would be silently dropped
+			fs.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
+			if len(set) > 0 {
+				return c.fail(env, usageError{fmt.Sprintf("flag -%s of %q cannot be used with %q", set[0], c.path(), sub.name)})
+			}
 			return sub.exec(ctx, env, args[1:])
 		}
 	}

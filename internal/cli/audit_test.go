@@ -69,6 +69,8 @@ func TestAudit(t *testing.T) {
 		{"bad thread", []string{"audit", "--thread", "../x"}, exitUsage, nil, "", "is not a thread id"},
 		{"verify", []string{"audit", "verify"}, exitOK, []string{logPath + ": 4 entries, chain intact\n"}, "", ""},
 		{"verify extra arg", []string{"audit", "verify", "x"}, exitUsage, nil, "", `unexpected argument "x"`},
+		{"flag before subcommand", []string{"audit", "--thread", "../x", "verify"}, exitUsage, nil, "",
+			`poke audit: flag -thread of "poke audit" cannot be used with "verify"`},
 		{"help", []string{"help", "audit"}, exitOK, []string{"Usage: poke audit [flags]", "verify  Check the audit log's hash chain"}, "", ""},
 	}
 	for _, tt := range tests {
@@ -98,13 +100,18 @@ func TestAudit(t *testing.T) {
 		t.Error("the audit log contains a draft body")
 	}
 
-	// Edit line 2: verify names it, and audit prints but fails.
-	if err := os.WriteFile(logPath, bytes.Replace(raw, []byte(`"seq":2,`), []byte(`"seq":9,`), 1), 0o600); err != nil {
+	// Edit line 2 and garble line 4: verify lists both, and audit prints but fails.
+	ls := bytes.Split(bytes.Replace(raw, []byte(`"seq":2,`), []byte(`"seq":9,`), 1), []byte("\n"))
+	ls[3] = []byte("garbage")
+	if err := os.WriteFile(logPath, bytes.Join(ls, []byte("\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = run(t, env, "audit", "verify")
-	if code != exitError || stdout != "" || !strings.Contains(stderr, "poke audit verify: audit chain broken at line 2: ") {
-		t.Errorf("verify on an edited log: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	if want := "poke audit verify: audit chain broken in 2 places:\n" +
+		"  line 2 [unexplained]: the hash does not match the entry (the line was edited)\n" +
+		"  line 4 [unexplained]: not a JSON entry with the known fields\n" +
+		"[marked]: "; code != exitError || stdout != "" || !strings.HasPrefix(stderr, want) {
+		t.Errorf("verify on an edited log: code %d, stdout %q, stderr\n%s\nwant it to start with\n%s", code, stdout, stderr, want)
 	}
 	code, stdout, stderr = run(t, env, "audit")
 	if code != exitError || !strings.Contains(stdout, "draft.deleted") || !strings.Contains(stderr, "line 2") ||

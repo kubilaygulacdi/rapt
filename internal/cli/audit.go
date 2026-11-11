@@ -43,13 +43,13 @@ this prints what it can read and fails; 'poke audit verify' checks the chain.`,
 				return err
 			}
 			entries, err := log.Read()
-			var brk *audit.Break
-			if err != nil && !errors.As(err, &brk) {
+			var breaks audit.Breaks
+			if err != nil && !errors.As(err, &breaks) {
 				return err
 			}
 			printEntries(env.Stdout, entries, thread)
-			if brk != nil {
-				return fmt.Errorf("%w; the entries above cannot be trusted", brk)
+			if breaks != nil {
+				return fmt.Errorf("the entries above cannot be trusted: %w", breaks)
 			}
 			return nil
 		},
@@ -63,11 +63,14 @@ func auditVerifyCmd() *command {
 		name:  "verify",
 		short: "Check the audit log's hash chain",
 		long: `Check every line of the audit log and the hash chain that links them. Exit 0
-if the chain is intact. Otherwise exit 1, naming the first bad line and why:
-a line edited, deleted, reordered or inserted, or cut off by a crash.
+if the chain is intact. Otherwise exit 1 and list every bad line and why: a
+line edited, deleted, reordered or inserted, or cut off by a crash. A break
+is "marked" when poke found the line invalid as it appended after it, and
+restarted the chain there: a crash, or tampering; it can't tell which.
 
-The chain is not anchored anywhere yet, so it cannot show that lines were
-removed from the end or that the whole file was rewritten.`,
+The chain catches accidents and naive edits only. Its hash has no key, so
+anyone who can write the file can rewrite its end with fresh hashes, append
+forged entries, or cut whole lines off the end, and verify cannot see it.`,
 		run: func(_ context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
