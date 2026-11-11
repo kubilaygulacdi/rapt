@@ -177,13 +177,13 @@ func ValidHandle(h string) error {
 	return nil
 }
 
-// ValidName checks a display name: 1–64 printable characters, no leading or
-// trailing space. Other people's terminals show it, so control characters
+// ValidName checks a display name: 1–64 printable characters, no leading,
+// trailing or doubled space, so a name can't pass for two table columns. Other people's terminals show it, so control characters
 // (escape sequences, newlines, bidi overrides) are refused.
 func ValidName(name string) error {
 	switch {
-	case name == "" || name != strings.TrimSpace(name):
-		return errors.New("invalid name: it must not be empty or start or end with a space")
+	case name == "" || name != strings.TrimSpace(name) || strings.Contains(name, "  "):
+		return errors.New("invalid name: it must not be empty, start or end with a space, or have two spaces in a row")
 	case !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxNameLen:
 		return fmt.Errorf("invalid name: use at most %d characters of valid UTF-8", maxNameLen)
 	case strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0:
