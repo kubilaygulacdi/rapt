@@ -55,7 +55,7 @@ func TestDispatch(t *testing.T) {
 		wantStderr string // substring; "" means stderr must be empty
 	}{
 		{name: "no args", args: nil, wantCode: exitUsage, wantStderr: "Usage: poke <command>"},
-		{name: "help", args: []string{"help"}, wantCode: exitOK, wantStdout: "paths     Print the config and data directories"},
+		{name: "help", args: []string{"help"}, wantCode: exitOK, wantStdout: "paths      Print the config and data directories"},
 		{name: "--help", args: []string{"--help"}, wantCode: exitOK, wantStdout: "Usage: poke <command>"},
 		{name: "-h", args: []string{"-h"}, wantCode: exitOK, wantStdout: "Usage: poke <command>"},
 		{name: "help paths", args: []string{"help", "paths"}, wantCode: exitOK, wantStdout: "Usage: poke paths\n"},
@@ -64,6 +64,11 @@ func TestDispatch(t *testing.T) {
 		{name: "unknown command", args: []string{"nope"}, wantCode: exitUsage, wantStderr: "poke: unknown command \"nope\"\nRun 'poke help' for usage.\n"},
 		{name: "unknown flag", args: []string{"--nope"}, wantCode: exitUsage, wantStderr: "flag provided but not defined: -nope"},
 		{name: "extra argument", args: []string{"version", "extra"}, wantCode: exitUsage, wantStderr: "Run 'poke help version' for usage."},
+		{name: "responder run without --repo", args: []string{"responder", "run", "--request", "r.md"}, wantCode: exitUsage, wantStderr: "--repo and --request are required"},
+		{name: "responder run without --request", args: []string{"responder", "run", "--repo", "."}, wantCode: exitUsage, wantStderr: "--repo and --request are required"},
+		{name: "responder run, bad budget", args: []string{"responder", "run", "--repo", ".", "--request", "r.md", "--budget", "x"}, wantCode: exitUsage, wantStderr: "invalid value"},
+		{name: "responder run, no request file", args: []string{"responder", "run", "--repo", ".", "--request", "/nonexistent/r.md"}, env: map[string]string{"POKE_HOME": "/tmp/poke-ada"}, wantCode: exitError, wantStderr: "read request: open /nonexistent/r.md"},
+		{name: "help responder run", args: []string{"help", "responder", "run"}, wantCode: exitOK, wantStdout: "-budget USD"},
 		{name: "paths error", args: []string{"paths"}, env: map[string]string{"POKE_HOME": "relative"}, wantCode: exitError, wantStderr: "poke paths: resolve paths: POKE_HOME must be an absolute path"},
 	}
 	for _, tt := range tests {
