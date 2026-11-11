@@ -101,6 +101,16 @@ func TestURLHelpers(t *testing.T) {
 			t.Errorf("isLocal(%q) = %v, want %v", u, got, local)
 		}
 	}
+	for u, secret := range map[string]bool{
+		"https://ada:tok@example.com/hub.git": true, "https://tok@example.com/hub.git": true,
+		"HTTPS://tok@example.com/hub.git": true, "ssh://ada:pw@example.com/hub.git": true,
+		"ssh://git@example.com/hub.git": false, "https://example.com/hub.git": false, "git@example.com:hub.git": false,
+		"/srv/a@b:c/hub.git": false, "https://example.com/a@b": false, "file:///srv/hub.git": false,
+	} {
+		if got := hasCredential(u); got != secret {
+			t.Errorf("hasCredential(%q) = %v, want %v", u, got, secret)
+		}
+	}
 	for u, want := range map[string]string{
 		"git@example.com:team/checkout.git": "checkout", "/srv/hubs/team/": "team",
 		"https://example.com/org/core-hub": "core-hub", "example.com:x.git": "x", "/": "hub",

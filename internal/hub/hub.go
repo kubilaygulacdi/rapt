@@ -26,17 +26,19 @@ import (
 type Transport interface {
 	// ID is the hub id, pinned locally when this poke home joined the hub.
 	ID() string
-	// Sync fetches the hub and fast-forwards the local checkout.
+	// Sync fetches the hub and moves the local tip to its main. A main
+	// that deletes or changes a file, or rewrote history, is refused with
+	// an error matching ErrHistory.
 	Sync(ctx context.Context) error
-	// Read returns a file from the local checkout, at most MaxFileSize
-	// bytes. A missing file is an error wrapping fs.ErrNotExist.
+	// Read returns a regular file's exact bytes at the local tip, at most
+	// MaxFileSize. A missing file is an error wrapping fs.ErrNotExist.
 	Read(path string) ([]byte, error)
-	// List returns the sorted names in a directory of the local checkout.
-	// A missing directory is empty.
+	// List returns the sorted names of the files and directories in a
+	// directory at the local tip. A missing directory is empty.
 	List(dir string) ([]string, error)
 	// Add publishes new files in one commit. It never replaces a file: if a
-	// path exists, locally or on the hub once a rejected push makes it
-	// fetch, it returns a *PathTakenError and publishes nothing.
+	// path exists at the local tip, or at the hub's once a rejected push
+	// makes it fetch, it returns a *PathTakenError and publishes nothing.
 	Add(ctx context.Context, files map[string][]byte, msg string) error
 }
 
@@ -50,7 +52,17 @@ var (
 	ErrNotJoined = errors.New("not in a hub")
 	// ErrJoined: this poke home already has a hub; v1 allows one.
 	ErrJoined = errors.New("already in a hub")
+	// ErrHistory matches the errors for a hub main that broke the
+	// append-only rule. poke never adopts it.
+	ErrHistory = errors.New("hub history is no longer append-only")
+
+	errRewritten = historyError("hub history was rewritten (force-push or branch deletion)")
 )
+
+type historyError string
+
+func (e historyError) Error() string        { return string(e) }
+func (e historyError) Is(target error) bool { return target == ErrHistory }
 
 // PathTakenError names a path Add found already on the hub, usually because
 // another client added it first.

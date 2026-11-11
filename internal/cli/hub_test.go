@@ -55,7 +55,7 @@ func TestHubCommands(t *testing.T) {
 	expect(ada, exitUsage, "", "want one argument", "hub", "init")
 
 	out := expect(ada, exitOK, "Created the hub.\nurl        "+remote+"\nid ", "", "hub", "init", "--name", "Team", remote)
-	for _, want := range []string{"name       Team\n", "admins     ada\n", "checkout   " + filepath.Join(ada, "data", "hub") + "\n"} {
+	for _, want := range []string{"name       Team\n", "admins     ada\n", "repo       " + filepath.Join(ada, "data", "hub.git") + "\n"} {
 		check(t, "init stdout", out, want)
 	}
 	idLine := out[strings.Index(out, "\nid")+1:]
@@ -75,4 +75,22 @@ func TestHubCommands(t *testing.T) {
 	}
 	expect(bora, exitOK, "Synced: 1 new file, head ", "", "hub", "sync")
 	expect(bora, exitOK, "Synced: 0 new files, head ", "", "hub", "sync")
+
+	// A hand-edited config with a token in the URL is shown redacted.
+	cfg := filepath.Join(bora, "config", "hub.json")
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(strings.Replace(string(b), remote, "https://bora:s3cret@example.com/team.git", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := expect(bora, exitOK, "url        https://***@example.com/team.git\n", "", "hub", "status"); strings.Contains(out, "s3cret") {
+		t.Errorf("hub status shows the token:\n%s", out)
+	}
+	carol := t.TempDir()
+	expect(carol, exitOK, "", "", "register", "user", "--handle", "carol", "--name", "Carol")
+	if _, stderr := expect(carol, exitError, "", "carries a password or token", "hub", "join", "https://carol:s3cret@example.com/team.git"), ""; strings.Contains(stderr, "s3cret") {
+		t.Error("the refusal shows the token")
+	}
 }

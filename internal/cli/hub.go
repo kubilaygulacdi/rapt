@@ -31,27 +31,16 @@ func hubInitCmd() *command {
 		long: `Make an empty git repo your team's hub, with you as its first admin.
 
 The repo must have no commits. A local path that doesn't exist becomes a bare
-repo, which is enough to try poke alone or with two POKE_HOMEs. poke clones
-the repo into the data directory (see 'poke paths'), writes hub.json and
-pushes it. A poke home is in one hub at a time.`,
+repo, which is enough to try poke alone or with two POKE_HOMEs. poke keeps a
+bare copy of the hub in the data directory (see 'poke paths'), writes
+hub.json and pushes it. A poke home is in one hub at a time. The URL must not
+carry a password or token: use a git credential helper or SSH.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&name, "name", "", "the team's name for the hub (default: the repo's name)")
 		},
-		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 {
-				return usageError{"want one argument, the hub's <git-url|path>"}
-			}
-			o, err := hubOpts(env)
-			if err != nil {
-				return err
-			}
-			g, err := hub.Init(ctx, o, args[0], strings.TrimSpace(name))
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(env.Stdout, "Created the hub.")
-			return printHub(ctx, env.Stdout, g)
-		},
+		run: setup("Created the hub.", func(ctx context.Context, o hub.Opts, url string) (*hub.Git, error) {
+			return hub.Init(ctx, o, url, strings.TrimSpace(name))
+		}),
 	}
 }
 
@@ -60,23 +49,28 @@ func hubJoinCmd() *command {
 		name:  "join",
 		args:  "<git-url|path>",
 		short: "Join your team's hub",
-		long: `Join your team's hub: clone it into the data directory (see 'poke paths') and
-read its hub.json. A poke home is in one hub at a time.`,
-		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 {
-				return usageError{"want one argument, the hub's <git-url|path>"}
-			}
-			o, err := hubOpts(env)
-			if err != nil {
-				return err
-			}
-			g, err := hub.Join(ctx, o, args[0])
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(env.Stdout, "Joined the hub.")
-			return printHub(ctx, env.Stdout, g)
-		},
+		long: `Join your team's hub: fetch it into a bare repo in the data directory (see
+'poke paths') and read its hub.json. A poke home is in one hub at a time.`,
+		run: setup("Joined the hub.", hub.Join),
+	}
+}
+
+// setup runs hub init or join on its one <git-url|path> argument.
+func setup(done string, do func(context.Context, hub.Opts, string) (*hub.Git, error)) func(context.Context, Env, []string) error {
+	return func(ctx context.Context, env Env, args []string) error {
+		if len(args) != 1 {
+			return usageError{"want one argument, the hub's <git-url|path>"}
+		}
+		o, err := hubOpts(env)
+		if err != nil {
+			return err
+		}
+		g, err := do(ctx, o, args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(env.Stdout, done)
+		return printHub(ctx, env.Stdout, g)
 	}
 }
 
@@ -100,7 +94,7 @@ func hubStatusCmd() *command {
 func hubSyncCmd() *command {
 	return &command{
 		name:  "sync",
-		short: "Fetch the hub and update the local checkout",
+		short: "Fetch the hub and adopt its new files",
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -176,7 +170,7 @@ func printHub(ctx context.Context, w io.Writer, g *hub.Git) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "url\t%s\nid\t%s\nname\t%s\nadmins\t%s\nhead\t%s\nlast sync\t%s\ncheckout\t%s\n",
+	fmt.Fprintf(tw, "url\t%s\nid\t%s\nname\t%s\nadmins\t%s\nhead\t%s\nlast sync\t%s\nrepo\t%s\n",
 		hub.Redact(g.Config().URL), g.ID(), info.Name, strings.Join(info.Admins, ", "),
 		head, g.LastSync().Format(time.RFC3339), g.Dir())
 	return tw.Flush()
