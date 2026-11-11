@@ -269,7 +269,7 @@ Principle: **every inbound message is hostile, and every outbound message is a l
 ---
 poke: 1                       # schema version
 id: 01JC9Z6V3K8R2ZQ4W7P5N1M0XA # ULID
-thread: T-7f3k
+thread: T-7f3k9q
 kind: request                  # request | answer | followup | note | close
 seq: 1
 version: 1
@@ -297,6 +297,10 @@ questions: [Q1, Q2, Q3, Q4]
 - The responder's JSON (validated by `--json-schema`) is rendered into markdown by deterministic code. The human edits that markdown, and **the markdown is what gets signed and sent**.
 - Thread state is computed, never stored: `draft → sent → (received → drafting → needs_human → awaiting_approval) → answered → followup… → closed`.
 - The states in brackets are local to the responder and never reach the hub.
+- **Canonical form.** poke writes the front matter exactly as above: this field order, flow style, no comments (the ones above are annotations), and fields a kind doesn't use left out. A file is at most 256 KiB of UTF-8 with LF line endings and no control characters. Parsing rejects anything else, including unknown fields, so every hub file is byte for byte what poke renders.
+- **Ids.** Message ids are ULIDs. A thread id is `T-` plus six lower-case Crockford base32 characters (30 bits, e.g. `T-7f3k9q`).
+- **Seqs and versions.** Seqs run 1, 2, 3… without gaps, and only seq 1 is a request. File names pad seq to three digits (`001-request.v1.md`). Every version of a seq has the same kind and sender.
+- **Hub-visible state:** `open` (the latest questions wait for an answer), `partly_answered`, `answered`, `closed`. A question stays open until an answer marks it `answered` or `by_human`; `not_found` leaves it open.
 
 ## 7. Tech stack
 
