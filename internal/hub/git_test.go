@@ -562,6 +562,38 @@ func TestStaleLocks(t *testing.T) {
 	}
 }
 
+// TestDirChecks: the config and data directories and the local repo must
+// be the user's own and not writable by others, as identity requires.
+func TestDirChecks(t *testing.T) {
+	_, _, bora := newHub(t)
+	for _, name := range []string{bora.repo, filepath.Join(bora.repo, "config")} {
+		if st, err := os.Stat(name); err != nil || st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s: %v, want it private", name, st)
+		}
+	}
+	for _, dir := range []string{bora.opts.Paths.Config, bora.opts.Paths.Data, bora.repo} {
+		if err := os.Chmod(dir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(bora.opts); err == nil || !strings.Contains(err.Error(), "too open") {
+			t.Errorf("Open with %s 0770 = %v, want a refusal", dir, err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	carol := person(t, "carol")
+	if err := os.Mkdir(carol.Paths.Data, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(carol.Paths.Data, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Join(ctx, carol, filepath.Join(t.TempDir(), "x.git")); err == nil || !strings.Contains(err.Error(), "too open") {
+		t.Errorf("Join with a world-writable data dir = %v, want a refusal", err)
+	}
+}
+
 func TestInitRefused(t *testing.T) {
 	remote, ada, _ := newHub(t)
 	carol := person(t, "carol")

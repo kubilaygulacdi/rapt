@@ -22,6 +22,7 @@ import (
 
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
 
 const (
@@ -82,6 +83,13 @@ func configFile(p config.Paths) string { return filepath.Join(p.Config, "hub.jso
 func Open(o Opts) (*Git, error) {
 	if err := identity.ValidHandle(o.Handle); err != nil {
 		return nil, err
+	}
+	// As for identity: a directory others can write lets them edit the
+	// repo's config, and git runs commands named there.
+	for _, dir := range []string{o.Paths.Config, o.Paths.Data, filepath.Join(o.Paths.Data, "hub.git")} {
+		if err := safefs.CheckDir(dir, os.Getuid(), 0o022, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	}
 	name := configFile(o.Paths)
 	b, err := os.ReadFile(name)
@@ -192,12 +200,12 @@ func start(o Opts, url string) (*Git, error) {
 	return g, nil
 }
 
-// create makes the local bare repo.
+// create makes the local bare repo, private to the user whatever the umask.
 func (g *Git) create(ctx context.Context) error {
 	if err := os.MkdirAll(g.opts.Paths.Data, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
-	_, err := g.git(ctx, "init", "-q", "--bare")
+	_, err := g.git(ctx, "init", "-q", "--bare", "--shared=0600")
 	return err
 }
 
