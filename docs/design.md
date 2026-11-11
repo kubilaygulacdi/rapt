@@ -240,7 +240,7 @@ type Harness interface {
 | `poke register project` (run in the repo) | hub `projects/<slug>.json` + `.sig` | slug, owners (handles), normalized remote URL, description, `allow` (default: all members), policy summary |
 | | local `~/.config/poke/projects.toml` | slug → local path (**never published**), default branch, model, budget cap |
 | | repo `.poke/policy.toml` (committed, optional) | `deny` globs (`.env*`, `**/*.pem`, `secrets/**`, `**/fixtures/prod/**`), extra rules for answering agents |
-| Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, the hub checkout. No database in v1: the index is rebuilt from the checkout at startup. |
+| Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, and the hub as a bare repo (`hub.git`, §3.2). No database in v1: the index is rebuilt from the hub repo at startup. |
 
 **Tokens and credentials:**
 - poke introduces no tokens of its own. Hub access uses the user's git credentials, and membership is access to the hub repo, managed on the host. Message identity comes from the signatures.
