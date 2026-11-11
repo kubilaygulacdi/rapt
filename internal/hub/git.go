@@ -1,0 +1,688 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unicode"
+
+	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/safefs"
+)
+
+const (
+	branch     = "main"                     // the hub's one branch
+	tipRef     = "refs/remotes/origin/main" // the hub's main, last fetched and checked
+	incoming   = "refs/poke/incoming"       // a fetch lands here until it is checked
+	maxPushes  = 5                          // push attempts per Add
+	gitTimeout = 2 * time.Minute
+)
+
+// gitConfig goes on every git command. The user's own config stays in force
+// (SSH, credential helpers, proxies), but nothing may run code, sign or
+// recurse: no hooks, no gpg, no submodules, no ext:: transport. Auto gc
+// runs inside the command, under poke's lock, never detached. Every fetched
+// object is checked, and malformed tree names (.git, ., .., a/b, empty) are
+// errors, not warnings: read-tree would fold such a tree into another.
+var gitConfig = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "commit.gpgSign=false",
+	"-c", "push.gpgSign=false",
+	"-c", "merge.verifySignatures=false",
+	"-c", "submodule.recurse=false",
+	"-c", "protocol.ext.allow=never",
+	"-c", "gc.autoDetach=false",
+	"-c", "maintenance.autoDetach=false",
+	"-c", "fetch.fsckObjects=true",
+	"-c", "fetch.fsck.hasDotgit=error",
+	"-c", "fetch.fsck.hasDot=error",
+	"-c", "fetch.fsck.hasDotdot=error",
+	"-c", "fetch.fsck.fullPathname=error",
+	"-c", "fetch.fsck.emptyName=error",
+}
+
+// The most a git command may print, and the most entries List returns, so
+// a hostile hub can't make poke hold hundreds of MB. Tests lower them.
+var (
+	maxOutput  = 16 << 20
+	maxEntries = 100_000
+)
+
+// repoEnv would point git at another repository or change how it reads one,
+// as when poke runs from a git hook: what `git rev-parse --local-env-vars`
+// lists, plus GIT_NAMESPACE. It is dropped from git's environment.
+var repoEnv = []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+	"GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
+	"GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+	"GIT_SHALLOW_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
+
+// Opts says whose poke home this is and how git runs.
+type Opts struct {
+	Paths  config.Paths
+	Handle string   // commits are by "<handle> <handle@users.poke.invalid>"
+	Env    []string // git's environment: os.Environ() in production
+}
+
+// Git is the Transport over a git hub. Locally it is a bare repo at
+// <data>/hub.git with no working tree: files only ever go into and come out
+// of git's object store, so no attribute, filter, ignore rule, symlink or
+// file-system quirk touches their bytes. Sync and Add take a lock on the
+// repo, so processes and goroutines take turns; Read and List need none.
+type Git struct {
+	cfg     Local
+	repo    string
+	opts    Opts
+	rejects atomic.Int64 // rejected pushes, for tests
+}
+
+var _ Transport = (*Git)(nil)
+
+func configFile(p config.Paths) string { return filepath.Join(p.Config, "hub.json") }
+
+// Open returns the hub this poke home is in, or ErrNotJoined.
+func Open(o Opts) (*Git, error) {
+	if err := identity.ValidHandle(o.Handle); err != nil {
+		return nil, err
+	}
+	// As for identity: a directory others can write lets them edit the
+	// repo's config, and git runs commands named there.
+	for _, dir := range []string{o.Paths.Config, o.Paths.Data, filepath.Join(o.Paths.Data, "hub.git")} {
+		if err := safefs.CheckDir(dir, os.Getuid(), 0o022, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	name := configFile(o.Paths)
+	b, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotJoined
+	} else if err != nil {
+		return nil, fmt.Errorf("read hub config: %w", err)
+	}
+	g := &Git{repo: filepath.Join(o.Paths.Data, "hub.git"), opts: o}
+	if err := decodeStrict(b, &g.cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	if err := identity.ValidHubID(g.cfg.ID); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return g, nil
+}
+
+// Init makes the repository at url, which must have no commits, a new hub
+// with the caller as its first admin, and joins it. A local path that
+// doesn't exist becomes a bare repository. name defaults to the repo's.
+func Init(ctx context.Context, o Opts, url, name string) (g *Git, err error) {
+	if g, err = start(o, url); err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = defaultName(g.cfg.URL)
+	}
+	info := Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: name, Admins: []string{o.Handle}, Created: now()}
+	if err := info.check(); err != nil {
+		return nil, err
+	}
+	if isLocal(g.cfg.URL) {
+		if _, err := os.Stat(g.cfg.URL); errors.Is(err, fs.ErrNotExist) {
+			if _, err := g.gitIn(ctx, g.cfg.URL, nil, nil, "init", "-q", "--bare", "--initial-branch="+branch); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := g.create(ctx); err != nil {
+		return nil, err
+	}
+	defer g.removeOnError(&err)
+	if refs, err := g.git(ctx, "ls-remote", g.cfg.URL); err != nil {
+		return nil, err
+	} else if refs != "" {
+		return nil, fmt.Errorf("%s has commits: a new hub needs an empty repo (to use an existing hub, run poke hub join)", Redact(g.cfg.URL))
+	}
+	// Unsigned until slice 5, which signs hub.json and pins the admins.
+	if err := g.Add(ctx, map[string][]byte{"hub.json": info.Marshal()}, "hub: init"); err != nil {
+		return nil, err
+	}
+	g.cfg.ID = info.ID
+	if err := g.save(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// Join fetches the hub at url, checks that its hub.json parses, and saves
+// the hub as this poke home's one hub.
+func Join(ctx context.Context, o Opts, url string) (g *Git, err error) {
+	if g, err = start(o, url); err != nil {
+		return nil, err
+	}
+	if err := g.create(ctx); err != nil {
+		return nil, err
+	}
+	defer g.removeOnError(&err)
+	if err := g.Sync(ctx); err != nil {
+		return nil, err
+	}
+	info, err := g.Info()
+	if err != nil {
+		return nil, fmt.Errorf("not a poke hub: %w", err)
+	}
+	g.cfg.ID = info.ID
+	if err := g.save(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// start checks that this poke home has no hub yet and that url is usable.
+func start(o Opts, url string) (*Git, error) {
+	if old, err := Open(o); err == nil {
+		return nil, fmt.Errorf("%w at %s: poke keeps one hub per poke home (set POKE_HOME for another)", ErrJoined, Redact(old.cfg.URL))
+	} else if !errors.Is(err, ErrNotJoined) {
+		return nil, err
+	}
+	if url == "" || url[0] == '-' || strings.ContainsFunc(url, unicode.IsControl) {
+		return nil, fmt.Errorf("invalid hub url %q", Redact(url))
+	}
+	if hasCredential(url) {
+		return nil, fmt.Errorf("hub url %s carries a password or token, and poke stores no git secrets: use a git credential helper or SSH", Redact(url))
+	}
+	if isLocal(url) {
+		abs, err := filepath.Abs(url)
+		if err != nil {
+			return nil, fmt.Errorf("hub path: %w", err)
+		}
+		url = abs
+	}
+	g := &Git{cfg: Local{URL: url}, repo: filepath.Join(o.Paths.Data, "hub.git"), opts: o}
+	if _, err := os.Lstat(g.repo); err == nil {
+		return nil, fmt.Errorf("%s exists, a leftover hub repo: remove it and try again", g.repo)
+	}
+	return g, nil
+}
+
+// create makes the local bare repo, private to the user whatever the umask.
+func (g *Git) create(ctx context.Context) error {
+	if err := os.MkdirAll(g.opts.Paths.Data, 0o700); err != nil {
+		return fmt.Errorf("create data directory: %w", err)
+	}
+	_, err := g.git(ctx, "init", "-q", "--bare", "--shared=0600")
+	return err
+}
+
+func (g *Git) removeOnError(err *error) {
+	if *err != nil {
+		os.RemoveAll(g.repo)
+	}
+}
+
+// save writes <config>/hub.json, 0600, failing if it exists.
+func (g *Git) save() error {
+	g.cfg.Joined = now()
+	name := configFile(g.opts.Paths)
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrJoined
+	} else if err != nil {
+		return fmt.Errorf("save hub config: %w", err)
+	}
+	b, _ := json.MarshalIndent(g.cfg, "", "  ")
+	if _, err = f.Write(append(b, '\n')); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(name)
+		return fmt.Errorf("save hub config: %w", err)
+	}
+	return nil
+}
+
+func (g *Git) ID() string    { return g.cfg.ID }
+func (g *Git) Config() Local { return g.cfg }
+func (g *Git) Dir() string   { return g.repo }
+
+// Info reads hub.json. Once joined, it must name the hub id pinned then.
+func (g *Git) Info() (Info, error) {
+	b, err := g.Read("hub.json")
+	if err != nil {
+		return Info{}, err
+	}
+	in, err := ParseInfo(b)
+	if err == nil && g.cfg.ID != "" && in.ID != g.cfg.ID {
+		err = fmt.Errorf("hub.json names hub %s, but this poke home joined %s", in.ID, g.cfg.ID)
+	}
+	return in, err
+}
+
+// Sync fetches the hub's main and makes it the local tip if it keeps the
+// append-only rule (see fetch).
+func (g *Git) Sync(ctx context.Context) error {
+	unlock, err := g.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return g.fetch(ctx)
+}
+
+// Add stores the files' exact bytes in git's object store, builds one
+// commit adding them to the local tip and pushes it with a lease on that
+// tip. A rejected push (another client pushed first) makes it fetch and
+// build again on the new tip, up to maxPushes attempts; a path the tip
+// already has is a *PathTakenError. Any other failure returns at once.
+// Nothing is written outside the object store, so a failed Add leaves
+// nothing behind.
+func (g *Git) Add(ctx context.Context, files map[string][]byte, msg string) error {
+	paths := slices.Sorted(maps.Keys(files))
+	if len(paths) == 0 || msg == "" {
+		return errors.New("add: no files or no commit message")
+	}
+	for _, p := range paths {
+		if err := CheckPath(p); err != nil {
+			return err
+		}
+		if len(files[p]) > MaxFileSize {
+			return fmt.Errorf("add %s: larger than %d bytes", p, MaxFileSize)
+		}
+	}
+	unlock, err := g.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	blobs := make(map[string]string, len(paths))
+	for _, p := range paths {
+		blob, err := g.gitIn(ctx, g.repo, files[p], nil, "hash-object", "-w", "--no-filters", "--stdin")
+		if err != nil {
+			return err
+		}
+		blobs[p] = strings.TrimSpace(blob)
+	}
+	for attempt := 1; ; attempt++ {
+		tip, err := g.tip(ctx)
+		if err != nil {
+			return err
+		}
+		commit, err := g.commit(ctx, tip, blobs, msg)
+		if err != nil || commit == "" {
+			return err // "": the hub has these exact files already
+		}
+		// The lease makes the push a compare-and-swap: it fails unless the
+		// hub's main is still tip ("": no main yet). commit descends from
+		// tip, so nothing is ever forced.
+		args := []string{"push", "--porcelain", "--force-with-lease=refs/heads/" + branch + ":" + tip}
+		if isLocal(g.cfg.URL) || strings.HasPrefix(g.cfg.URL, "file://") {
+			// For a local hub, git runs the hub's receive-pack, and so its
+			// hooks and auto gc, as the user.
+			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null -c receive.autogc=false receive-pack")
+		}
+		out, err := g.git(ctx, append(args, g.cfg.URL, commit+":refs/heads/"+branch)...)
+		if err == nil {
+			_, err = g.git(ctx, "update-ref", tipRef, commit, tip)
+			return err
+		}
+		// --porcelain marks each rejected ref with "!", in any language.
+		if !strings.Contains("\n"+out, "\n!\t") {
+			return err
+		}
+		g.rejects.Add(1)
+		if attempt == maxPushes {
+			return fmt.Errorf("the hub rejected %d pushes in a row, try again: %w", maxPushes, err)
+		}
+		if err := g.fetch(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// commit builds, in a temporary index, a commit adding the blobs to tip
+// ("" for the first commit). A path tip has with other content is taken.
+// One it has with the same content is done already, as when an earlier
+// push landed but its reply was lost; if all are, commit returns "".
+func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, msg string) (string, error) {
+	index := filepath.Join(g.repo, "poke-index")
+	os.Remove(index)
+	defer os.Remove(index)
+	env := []string{"GIT_INDEX_FILE=" + index}
+	paths := slices.Sorted(maps.Keys(blobs))
+	args := []string{"commit-tree", "", "-m", msg}
+	done := map[string]bool{}
+	if tip != "" {
+		out, err := g.git(ctx, append([]string{"ls-tree", "-z", tip, "--"}, paths...)...)
+		if err != nil {
+			return "", err
+		}
+		for rec := range strings.SplitSeq(out, "\x00") {
+			if meta, name, ok := strings.Cut(rec, "\t"); ok && meta != "100644 blob "+blobs[name] {
+				return "", &PathTakenError{Path: name}
+			} else if ok {
+				done[name] = true
+			}
+		}
+		if _, err := g.gitIn(ctx, g.repo, nil, env, "read-tree", tip); err != nil {
+			return "", err
+		}
+		args = append(args, "-p", tip)
+	}
+	update := []string{"update-index", "--add"}
+	for _, p := range paths {
+		if !done[p] {
+			update = append(update, "--cacheinfo", "100644,"+blobs[p]+","+p)
+		}
+	}
+	if len(update) == 2 {
+		return "", nil
+	}
+	if _, err := g.gitIn(ctx, g.repo, nil, env, update...); err != nil {
+		return "", err
+	}
+	tree, err := g.gitIn(ctx, g.repo, nil, env, "write-tree")
+	if args[1] = strings.TrimSpace(tree); err != nil {
+		return "", err
+	}
+	if tip != "" {
+		// read-tree folds a malformed tree, say one with a name twice, into
+		// a valid one, so the commit could change a file. fetch's fsck keeps
+		// such trees out; this is the second line.
+		changed, err := g.git(ctx, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=DMT", tip, args[1])
+		if err != nil {
+			return "", err
+		} else if changed != "" {
+			return "", historyError("the local hub tip is malformed: adding to it would change " + pathList(changed))
+		}
+	}
+	commit, err := g.git(ctx, args...)
+	return strings.TrimSpace(commit), err
+}
+
+// fetch fetches the hub's main and makes it the local tip, unless it breaks
+// the hub's append-only rule: it must descend from the old tip, and keep
+// every file the old tip has unchanged. Such a tip is never adopted.
+func (g *Git) fetch(ctx context.Context) error {
+	old, err := g.tip(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := g.git(ctx, "fetch", "-q", "--no-tags", g.cfg.URL, "+refs/heads/"+branch+":"+incoming); err != nil {
+		if _, lerr := g.git(ctx, "ls-remote", "--exit-code", g.cfg.URL, "refs/heads/"+branch); old != "" && exitCode(lerr) == 2 {
+			return errRewritten // the branch is gone
+		}
+		return err
+	}
+	out, err := g.git(ctx, "rev-parse", "--verify", incoming+"^{commit}")
+	tip := strings.TrimSpace(out)
+	if err != nil || tip == old {
+		return err
+	}
+	if old != "" {
+		if _, err := g.git(ctx, "merge-base", "--is-ancestor", old, tip); exitCode(err) == 1 {
+			return errRewritten
+		} else if err != nil {
+			return err
+		}
+		changed, err := g.git(ctx, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=DMT", old, tip)
+		if err != nil {
+			return err
+		} else if changed != "" {
+			return historyError("hub history changed an existing file: " + pathList(changed))
+		}
+	}
+	_, err = g.git(ctx, "update-ref", tipRef, tip, old)
+	return err
+}
+
+// Read returns a regular file's bytes at the local tip, exactly as stored.
+func (g *Git) Read(p string) ([]byte, error) {
+	if err := CheckPath(p); err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	out, err := g.git(ctx, "ls-tree", "-z", "--long", tipRef, "--", p) // <mode> <type> <object> <size>\t<path>
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, fmt.Errorf("read hub file %s: %w", p, fs.ErrNotExist)
+	}
+	recs := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	meta, name, _ := strings.Cut(recs[0], "\t")
+	f := strings.Fields(meta)
+	if len(recs) != 1 || name != p || len(f) != 4 {
+		return nil, fmt.Errorf("read hub file %s: unexpected ls-tree output", p)
+	}
+	if f[0] != "100644" && f[0] != "100755" {
+		return nil, fmt.Errorf("read hub file %s: not a regular file", p)
+	}
+	if size, err := strconv.Atoi(f[3]); err != nil || size > MaxFileSize {
+		return nil, fmt.Errorf("read hub file %s: larger than %d bytes", p, MaxFileSize)
+	}
+	b, err := g.git(ctx, "cat-file", "blob", f[2])
+	return []byte(b), err
+}
+
+// List returns the sorted names of the regular files and directories in dir
+// at the local tip. Symlinks, submodules and names CheckPath refuses are
+// left out.
+func (g *Git) List(dir string) ([]string, error) {
+	if err := CheckPath(dir); err != nil {
+		return nil, err
+	}
+	out, err := g.git(context.Background(), "ls-tree", "-z", tipRef, "--", dir+"/")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for entry := range strings.SplitSeq(out, "\x00") {
+		meta, full, _ := strings.Cut(entry, "\t")
+		mode, _, _ := strings.Cut(meta, " ")
+		name, ok := strings.CutPrefix(full, dir+"/")
+		if ok && (mode == "100644" || mode == "100755" || mode == "040000") && CheckPath(full) == nil {
+			names = append(names, name)
+		}
+	}
+	if len(names) > maxEntries {
+		return nil, fmt.Errorf("list hub directory %s: more than %d entries", dir, maxEntries)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// Head is the local tip, abbreviated.
+func (g *Git) Head(ctx context.Context) (string, error) {
+	out, err := g.git(ctx, "rev-parse", "--short=12", tipRef)
+	return strings.TrimSpace(out), err
+}
+
+// Added counts the files the local tip has gained since commit from.
+func (g *Git) Added(ctx context.Context, from string) (int, error) {
+	out, err := g.git(ctx, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", from, tipRef)
+	return strings.Count(out, "\x00"), err
+}
+
+// LastSync is when the hub was last fetched, or else joined.
+func (g *Git) LastSync() time.Time {
+	if st, err := os.Stat(filepath.Join(g.repo, "FETCH_HEAD")); err == nil {
+		return st.ModTime().UTC().Truncate(time.Second)
+	}
+	return g.cfg.Joined
+}
+
+// tip is the local tip, "" before the first commit.
+func (g *Git) tip(ctx context.Context) (string, error) {
+	out, err := g.git(ctx, "for-each-ref", "--format=%(objectname)", tipRef)
+	return strings.TrimSpace(out), err
+}
+
+// lock takes poke's lock on the repo. While poke holds it, no other poke git
+// command runs on the repo, and auto gc never runs detached, so a git lock
+// file in the repo is stale, left by a killed git: lock removes them.
+func (g *Git) lock(ctx context.Context) (unlock func(), err error) {
+	f, err := os.OpenFile(filepath.Join(g.repo, "poke.flock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("lock hub repo: %w", err)
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock hub repo: %w", err)
+	}
+	stale, _ := filepath.Glob(filepath.Join(g.repo, "*.lock"))
+	filepath.WalkDir(filepath.Join(g.repo, "refs"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".lock") {
+			stale = append(stale, p)
+		}
+		return nil
+	})
+	for _, p := range stale {
+		os.Remove(p)
+	}
+	return func() { f.Close() }, nil
+}
+
+func (g *Git) git(ctx context.Context, args ...string) (string, error) {
+	return g.gitIn(ctx, g.repo, nil, nil, args...)
+}
+
+// gitIn runs git on the repo at dir, with stdin and extra environment, and
+// returns stdout. Errors carry git's messages, redacted and without control
+// characters, but never the arguments, which may hold the URL.
+func (g *Git) gitIn(ctx context.Context, dir string, stdin []byte, extra []string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitConfig), args...)...)
+	// SIGTERM lets git remove its lock files; WaitDelay kills it if it hangs.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Stdin = bytes.NewReader(stdin)
+	h := g.opts.Handle
+	cmd.Env = append(slices.DeleteFunc(slices.Clone(g.opts.Env), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(repoEnv, k)
+	}), append([]string{"GIT_DIR=" + dir, "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=" + h, "GIT_AUTHOR_EMAIL=" + h + "@users.poke.invalid",
+		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.poke.invalid"}, extra...)...)
+	stdout, stderr := &capped{max: maxOutput}, &capped{max: 64 << 10, drop: true}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	if stdout.over {
+		return "", fmt.Errorf("git %s: output larger than %d bytes", args[0], maxOutput)
+	} else if err == nil {
+		return stdout.String(), nil
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
+	}
+	var msg []string
+	for line := range strings.Lines(stderr.String() + stdout.String()) {
+		if line = strings.TrimSpace(strings.Map(dropControl, line)); line != "" && !strings.HasPrefix(line, "hint:") {
+			msg = append(msg, line)
+		}
+	}
+	if len(msg) == 0 {
+		return stdout.String(), fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, Redact(strings.Join(msg, "; ")))
+}
+
+// capped keeps the first max bytes written to it. A longer Write fails,
+// which stops git, unless drop is set: then the rest is dropped. The buffer
+// is a field, not embedded, so io.Copy can't bypass Write with ReadFrom.
+type capped struct {
+	buf        bytes.Buffer
+	max        int
+	drop, over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := c.max - c.buf.Len(); n > room {
+		c.over = true
+		if !c.drop {
+			return 0, errors.New("output too large")
+		}
+		p = p[:room]
+	}
+	c.buf.Write(p)
+	return n, nil
+}
+
+func (c *capped) String() string { return c.buf.String() }
+
+// pathList shows the NUL-separated paths from git -z output, for an error.
+func pathList(z string) string {
+	s := strings.Map(dropControl, strings.ReplaceAll(strings.TrimSuffix(z, "\x00"), "\x00", ", "))
+	return fmt.Sprintf("%.300s", s)
+}
+
+// exitCode is git's exit status in err, or -1 for none (err nil, or git
+// didn't exit).
+func exitCode(err error) int {
+	var e *exec.ExitError
+	if errors.As(err, &e) {
+		return e.ExitCode()
+	}
+	return -1
+}
+
+// isLocal reports whether git reads u as a local path: not scheme://…, and
+// not the scp-like host:path form, which has a colon before any slash.
+func isLocal(u string) bool {
+	colon, slash := strings.IndexByte(u, ':'), strings.IndexByte(u, '/')
+	return !strings.Contains(u, "://") && (colon < 0 || slash >= 0 && slash < colon)
+}
+
+// hasCredential reports whether a scheme://user@host URL carries a secret:
+// a password in any scheme, or any user part at all in http(s), where it
+// may be a token. ssh://git@host is fine.
+func hasCredential(u string) bool {
+	scheme, rest, ok := strings.Cut(u, "://")
+	authority, _, _ := strings.Cut(rest, "/")
+	at := strings.LastIndexByte(authority, '@')
+	return ok && at >= 0 && (strings.Contains(authority[:at], ":") || strings.HasPrefix(strings.ToLower(scheme), "http"))
+}
+
+// defaultName is the repo's name: "team" for git@example.com:org/team.git.
+func defaultName(u string) string {
+	u = strings.TrimSuffix(strings.TrimRight(u, "/"), ".git")
+	if name := u[strings.LastIndexAny(u, "/:")+1:]; identity.ValidName(name) == nil {
+		return name
+	}
+	return "hub"
+}
+
+func dropControl(r rune) rune {
+	if unicode.IsControl(r) {
+		return -1
+	}
+	return r
+}
+
+func now() time.Time { return time.Now().UTC().Truncate(time.Second) }

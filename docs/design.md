@@ -175,7 +175,8 @@ type Harness interface {
   - `people/<handle>.json`
   - `projects/<slug>.json`
   - `threads/<yyyy>/<thread>/<seq>-<kind>.v<n>.md`, each with a `.sig`
-- Writes only add new files (one per message version), so concurrent pushes never conflict: on rejection, `pull --rebase` and retry. Registry files change only by their owner, and every change is signed.
+- The hub is **append-only**: writes only add new files (one per message version), so concurrent pushes never conflict. On rejection, poke fetches, rebuilds its commit on the new tip and retries. Clients refuse a new tip that deletes or changes an existing file (§3.2), so registry files (slice 5) must change by adding new versioned files, never by editing one. Every registry change is signed by its owner.
+- poke keeps no working tree of the hub, only a bare repo, so case-insensitive file systems (macOS) can't fold `A.md` and `a.md` into one file.
 - poke shells out to the system `git`. That gives the user's SSH config, credential helpers and every host for free, and poke stores no git secrets.
 - The hub holds only approved messages. Drafts, transcripts, snapshots and the audit log stay local.
 - The biggest downside is permanence: an approved secret stays in git history. Mitigations are the scanner and the gate; per-recipient encryption (age) later would shrink the readership.
@@ -184,10 +185,49 @@ type Harness interface {
 
 | Command | What it does |
 |---|---|
-| `poke hub init <git-url\|path>` | Clones the (empty) repo. Writes `hub.json` with the caller as the first admin, plus `people/`, `projects/`, `threads/`. Registers and self-countersigns the caller, then pushes. A local path that doesn't exist yet becomes a bare repo (`git init --bare`). |
-| `poke hub join <git-url\|path>` | Clones, verifies `hub.json` and admin signatures, and runs `register user`. Others see the newcomer as unapproved until an admin runs `poke team approve <handle>`. |
+| `poke hub init [--name <team>] <git-url\|path>` | Refuses a repo with any commits. A local path that doesn't exist yet becomes a bare repo (`git init --bare`, branch `main`). Writes `hub.json` with the caller as the first admin, and pushes it. Slice 5 adds signing `hub.json` and registering and self-countersigning the caller. |
+| `poke hub join <git-url\|path>` | Fetches the hub's `main` branch and parses `hub.json`. Slice 5 adds verifying `hub.json` and the admin signatures, and running `register user`. Others see the newcomer as unapproved until an admin runs `poke team approve <handle>`. |
+| `poke hub status` | Shows the URL (credentials redacted), hub id, name, admins, local tip and last sync. |
+| `poke hub sync` | Fetches, adopts the new tip if it only adds files, and reports how many files are new. |
 | `poke team approve <handle>` | An admin countersigns a member. |
 
+- **One hub per poke home** in v1: `init` and `join` refuse if this `POKE_HOME` is already in one.
+- **Local layout:**
+  - `<data>/hub.git/` is a bare repo with no working tree and no remote configured. The local tip is `refs/remotes/origin/main`, the hub's `main` as last fetched and checked.
+  - `<config>/hub.json` (0600) holds the URL (a local path made absolute), the hub id pinned at init or join, and the time joined. It is the only place the URL is stored.
+  - The URL may not carry a password or token (`https://user:token@…`, or any user part at all in an `http(s)` URL). `init` and `join` refuse it and point to a git credential helper or SSH. `ssh://git@host` is fine.
+  - directories are created 0700 on first write
+- **The hub's `hub.json`:**
+  - fields: `poke` (format version, 1), `id` (random, 26 characters of `[a-z0-9]`, the id §4.1 signatures bind), `name` (default: the repo's name), `admins` (handles), `created` (UTC)
+  - parsed strictly: at most 16 KiB, and unknown fields are an error
+  - **unsigned until slice 5.** Until the registry signs and verifies it, nothing may trust it beyond parsing it.
+  - `init` writes no empty `people/`, `projects/` or `threads/` directories, since git can't hold them. They appear with their first file.
+- **Branch and commits:** the hub has one branch, `main`, with linear history. Commits are by `<handle> <handle@users.poke.invalid>`, so no personal email lands in the shared repo and no git identity config is needed.
+- **How poke runs git:**
+  - It runs the system `git` with the user's SSH config, credential helpers and proxies.
+  - `GIT_TERMINAL_PROMPT=0` and a 2-minute timeout per command mean it never waits on a prompt. On timeout, git gets SIGTERM, so it can remove its own lock files.
+  - **Plumbing only.** Files go into git's object store with `hash-object -w --no-filters` and are read back with `cat-file blob`. Commits are built with `read-tree`, `update-index --cacheinfo`, `write-tree` and `commit-tree` in a temporary index. No filter, attribute (`eol`, `working-tree-encoding`, `filter=lfs`), ignore rule or checkout ever touches a file, so its bytes are exactly the bytes signed.
+  - Read and List show only regular files (modes 100644/100755) and directories at the local tip. Symlinks and submodules are never followed, and names the path rule refuses are left out. A name listed twice makes Read fail, not report "not found".
+  - Output is bounded: git output over 16 MiB is an error (git is stopped as soon as it passes the cap), and List refuses a directory of more than 100,000 entries. So a hostile hub can't make poke hold hundreds of MB.
+  - Every command sets `core.hooksPath=/dev/null`, `commit.gpgSign=false`, `push.gpgSign=false`, `merge.verifySignatures=false`, `submodule.recurse=false`, `protocol.ext.allow=never` and `gc.autoDetach=false`.
+  - Every command also sets `fetch.fsckObjects=true`, plus `fetch.fsck.hasDotgit`, `hasDot`, `hasDotdot`, `fullPathname` and `emptyName` set to `error`, so the user's own config can't turn these checks down. Every fetched object is checked: a tree with a duplicate name, a `.git` (or `GIT~1`), `.`, `..` or empty name, or a name containing `/`, is rejected at fetch. `read-tree` would fold such a tree into a valid one and so change a file without anyone editing it.
+  - For a hub on a local path, the push also runs the hub's receive-pack with `core.hooksPath=/dev/null` and `receive.autogc=false`, since git would otherwise run the hub repo's own hooks, and its gc, as the user.
+  - The variables `git rev-parse --local-env-vars` lists (`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, …), plus `GIT_NAMESPACE`, are dropped, so poke run from a git hook never touches the user's own repo.
+  - Credentials in URLs show as `https://***@host/…` in all output and errors, and control characters in git's messages are dropped.
+- **Paths:** the §4.1 path rule, plus no segment that starts with `.git` (in any case).
+- **Writes** only create files: one commit per write, built on the local tip, then a push.
+  - A path the tip already has fails with `ErrPathTaken` naming it, and slice 7 renumbers.
+  - The push carries a lease (`--force-with-lease=refs/heads/main:<tip>`) on that tip. This makes it a compare-and-swap, and the commit always descends from the tip, so nothing is forced.
+  - If the push is rejected, poke fetches (below), checks the paths against the new tip and builds the commit again on it, up to 5 attempts in all. Any other failure returns at once.
+  - A path the tip already has with exactly the same bytes counts as done, not taken. So a write whose push landed, but whose reply was lost, can simply be repeated. If every path is done, nothing is pushed.
+  - As a second line behind fetch's fsck, poke refuses to build a commit whose tree deletes or changes any file of the tip it sits on.
+  - Nothing is written outside the object store, so a failed write leaves nothing to clean up or to push later.
+- **Fetches are checked** before the local tip moves.
+  - The fetched `main` must descend from the old tip. If it doesn't, the error is "hub history was rewritten (force-push or branch deletion)"; a deleted `main` gives the same error.
+  - It may only add files: `diff-tree --diff-filter=DMT` from the old tip must be empty. Otherwise the error is "hub history changed an existing file: <paths>".
+  - Either way the tip is not adopted, and every later sync and write fails the same way. A recovery command comes later.
+  - **Hub hosts should protect `main`:** no force-push and no deletion.
+- **Locking:** Sync and writes take an flock on the local repo, so a background sync and a CLI command take turns. Holding it, poke removes stale `*.lock` files (in `refs/` and the repo root) that a killed git left. Reads need no lock: they read immutable objects at a tip that moves atomically.
 - **Trying poke alone, and tests:** `poke hub init ~/poke-hub.git` creates a local bare repo; any folder path works, since git accepts paths as remotes. Two poke homes (`POKE_HOME=…`) pointed at the same path simulate two people. This is exactly what the integration tests use.
 - **What a new user needs:**
   - read/write git access to the hub repo (granted on the host as usual)
@@ -204,7 +244,7 @@ type Harness interface {
 | `poke register project` (run in the repo) | hub `projects/<slug>.json` + `.sig` | slug, owners (handles), normalized remote URL, description, `allow` (default: all members), policy summary |
 | | local `~/.config/poke/projects.toml` | slug → local path (**never published**), default branch, model, budget cap |
 | | repo `.poke/policy.toml` (committed, optional) | `deny` globs (`.env*`, `**/*.pem`, `secrets/**`, `**/fixtures/prod/**`), extra rules for answering agents |
-| Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, the hub checkout. No database in v1: the index is rebuilt from the checkout at startup. |
+| Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, and the hub as a bare repo (`hub.git`, §3.2). No database in v1: the index is rebuilt from the hub repo at startup. |
 
 **Tokens and credentials:**
 - poke introduces no tokens of its own. Hub access uses the user's git credentials, and membership is access to the hub repo, managed on the host. Message identity comes from the signatures.

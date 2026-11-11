@@ -23,6 +23,7 @@ func newRoot() *command {
 	root.add(
 		auditCmd(),
 		helpCmd(root),
+		hubCmd(),
 		pathsCmd(),
 		registerCmd(),
 		versionCmd(),
