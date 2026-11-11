@@ -42,12 +42,12 @@ import (
 // Event names what happened.
 type Event string
 
-// The events. The first nine are the list in docs/design.md §5; the last
-// three came with the log.
+// The events, as listed in docs/design.md §5.
 const (
 	RequestReceived        Event = "request.received"          // a request or follow-up for my project arrived
 	ResponderStarted       Event = "responder.started"         // detail: snapshot, harness version, model, flags
 	ResponderTool          Event = "responder.tool"            // one read or search by the responder
+	ResponderFinished      Event = "responder.finished"        // content_sha256: the validated answer; detail: transcript hash, outcome
 	DraftCreated           Event = "draft.created"             // content_sha256: the draft's bytes
 	DraftEdited            Event = "draft.edited"              // content_sha256: the new bytes; detail: the hash they replace
 	FlagAcknowledged       Event = "flag.acknowledged"         // a scanner flag accepted before approval
@@ -61,7 +61,7 @@ const (
 
 // appendable are the events callers may append.
 var appendable = []Event{
-	RequestReceived, ResponderStarted, ResponderTool, DraftCreated, DraftEdited, FlagAcknowledged,
+	RequestReceived, ResponderStarted, ResponderTool, ResponderFinished, DraftCreated, DraftEdited, FlagAcknowledged,
 	MessageApproved, MessagePushed, AnswerDeliveredToAgent, AnswerReceived, DraftDeleted,
 }
 
