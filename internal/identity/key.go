@@ -4,8 +4,10 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -19,8 +21,30 @@ const (
 // it always has the length crypto/ed25519 needs, so Verify can't panic.
 type PublicKey [ed25519.PublicKeySize]byte
 
+// smallOrder is libsodium's has_small_order blocklist: the y-coordinates
+// (little-endian, sign bit cleared) of all eight points of order 1, 2, 4 or
+// 8, plus p and p+1, the non-canonical encodings of 0 and 1 that Go's
+// decoder also accepts. A small-order key yields signatures that verify for
+// many messages; with R = identity and S = 0, for any message at all.
+var smallOrder = []string{
+	"0000000000000000000000000000000000000000000000000000000000000000", // 0: order 4
+	"0100000000000000000000000000000000000000000000000000000000000000", // 1: order 1
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", // order 8
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", // order 8
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p-1: order 2
+	"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p: order 4
+	"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p+1: order 1
+}
+
+// hasSmallOrder reports whether k encodes a point of small order, with
+// either sign of x.
+func hasSmallOrder(k PublicKey) bool {
+	k[31] &= 0x7f
+	return slices.Contains(smallOrder, hex.EncodeToString(k[:]))
+}
+
 // ParsePublicKey parses the text form. It accepts only the canonical
-// encoding, the one String returns, and refuses the all-zero key.
+// encoding, the one String returns, and refuses small-order keys.
 func ParsePublicKey(s string) (PublicKey, error) {
 	var k PublicKey
 	b64, ok := strings.CutPrefix(s, pubPrefix)
@@ -31,8 +55,8 @@ func ParsePublicKey(s string) (PublicKey, error) {
 		return PublicKey{}, fmt.Errorf("invalid public key %.80q: want ed25519:<44 characters of base64>", s)
 	}
 	copy(k[:], b)
-	if k == (PublicKey{}) {
-		return PublicKey{}, errors.New("invalid public key: all zero")
+	if hasSmallOrder(k) {
+		return PublicKey{}, errors.New("invalid public key: a weak (small-order) key")
 	}
 	return k, nil
 }

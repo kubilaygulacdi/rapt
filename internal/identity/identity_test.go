@@ -16,7 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // newDir returns an identity directory under a fresh temp dir, never under
@@ -51,6 +53,22 @@ func writeFile(t *testing.T, path string, data []byte) {
 	}
 }
 
+func chmod(t *testing.T, path string, mode fs.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mode(t *testing.T, path string) fs.FileMode {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Mode() & (fs.ModeDir | fs.ModePerm)
+}
+
 func TestCreateLoad(t *testing.T) {
 	dir := newDir(t)
 	id := mustCreate(t, dir)
@@ -61,11 +79,7 @@ func TestCreateLoad(t *testing.T) {
 		filepath.Join(dir, keyFile):  0o600,
 		filepath.Join(dir, infoFile): 0o600,
 	} {
-		st, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := st.Mode() & (fs.ModeDir | fs.ModePerm); got != want {
+		if got := mode(t, path); got != want {
 			t.Errorf("%s mode %v, want %v", path, got, want)
 		}
 	}
@@ -102,6 +116,8 @@ func TestCreateKeepsExistingKey(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, infoFile)); err != nil {
 		t.Fatal(err)
 	}
+	stale := filepath.Join(dir, tempPrefix+"123")
+	writeFile(t, stale, key) // as if a Create was interrupted
 
 	id, newKey, err := Create(dir, "ada", "Ada")
 	if err != nil || newKey {
@@ -109,6 +125,9 @@ func TestCreateKeepsExistingKey(t *testing.T) {
 	}
 	if id.PublicKey() != first.PublicKey() || !bytes.Equal(readFile(t, filepath.Join(dir, keyFile)), key) {
 		t.Error("Create() replaced the existing key")
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Create() left the stale temp file %s (stat error %v)", stale, err)
 	}
 }
 
@@ -123,6 +142,50 @@ func TestCreateRefusesBadExistingKey(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(dir, keyFile)); string(got) != "not a key" {
 		t.Error("Create() overwrote the existing key file")
+	}
+}
+
+// An existing identity dir that group or others can write is refused and
+// left as it is: poke never chmods what it didn't create.
+func TestDirPermissions(t *testing.T) {
+	for _, tt := range []struct {
+		perm fs.FileMode
+		ok   bool
+	}{
+		{0o700, true}, {0o750, true}, {0o755, true},
+		{0o770, false}, {0o720, false}, {0o702, false}, {0o777, false},
+	} {
+		t.Run(fmt.Sprintf("%#o", tt.perm), func(t *testing.T) {
+			dir := newDir(t)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			chmod(t, dir, tt.perm)
+			_, _, err := Create(dir, "ada", "Ada")
+			checkRefusal(t, "Create()", err, tt.ok, "chmod 700 "+dir)
+			if got := mode(t, dir); got != fs.ModeDir|tt.perm {
+				t.Errorf("Create() changed the directory mode to %v", got)
+			}
+			if tt.ok {
+				return
+			}
+			// Load refuses the same directory once it holds an identity.
+			chmod(t, dir, 0o700)
+			mustCreate(t, dir)
+			chmod(t, dir, tt.perm)
+			_, err = Load(dir)
+			checkRefusal(t, "Load()", err, false, "chmod 700 "+dir)
+		})
+	}
+}
+
+func checkRefusal(t *testing.T, what string, err error, ok bool, want string) {
+	t.Helper()
+	if ok && err != nil {
+		t.Errorf("%s error: %v", what, err)
+	}
+	if !ok && (err == nil || !strings.Contains(err.Error(), want)) {
+		t.Errorf("%s error %v, want a refusal saying %q", what, err, want)
 	}
 }
 
@@ -151,17 +214,50 @@ func TestLoadKeyPermissions(t *testing.T) {
 			dir := newDir(t)
 			mustCreate(t, dir)
 			path := filepath.Join(dir, keyFile)
-			if err := os.Chmod(path, tt.perm); err != nil {
-				t.Fatal(err)
-			}
+			chmod(t, path, tt.perm)
 			_, err := Load(dir)
-			if tt.ok && err != nil {
-				t.Errorf("Load() error: %v", err)
-			}
-			if !tt.ok && (err == nil || !strings.Contains(err.Error(), "chmod 600 "+path)) {
-				t.Errorf("Load() error %v, want a refusal saying to chmod 600", err)
-			}
+			checkRefusal(t, "Load()", err, tt.ok, "chmod 600 "+path)
 		})
+	}
+}
+
+func TestLoadRefusesOtherOwner(t *testing.T) {
+	dir := newDir(t)
+	mustCreate(t, dir)
+	// Files can't be chowned without root, so pretend to be another user.
+	orig := getuid
+	t.Cleanup(func() { getuid = orig })
+	getuid = func() int { return orig() + 1 }
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "not owned by you") {
+		t.Errorf("Load() error %v, want a refusal of a file not owned by you", err)
+	}
+	if _, err := readKey(filepath.Join(dir, keyFile)); err == nil || !strings.Contains(err.Error(), keyFile+" is not owned by you") {
+		t.Errorf("readKey() error %v, want a refusal of a key not owned by you", err)
+	}
+}
+
+func TestLoadRefusesFIFO(t *testing.T) {
+	dir := newDir(t)
+	mustCreate(t, dir)
+	for _, name := range []string{keyFile, infoFile} {
+		path := filepath.Join(dir, name)
+		data := readFile(t, path)
+		os.Remove(path)
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { _, err := Load(dir); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+				t.Errorf("%s as a FIFO: Load() error %v, want a refusal", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s as a FIFO: Load() hung", name)
+		}
+		os.Remove(path)
+		writeFile(t, path, data)
 	}
 }
 
@@ -184,6 +280,11 @@ func TestLoadMalformed(t *testing.T) {
 	}{
 		{"key garbage", keyFile, func([]byte) []byte { return []byte("garbage") }},
 		{"key empty", keyFile, func([]byte) []byte { return nil }},
+		{"key leading junk", keyFile, func(old []byte) []byte { return append([]byte("comment\n"), old...) }},
+		{"key leading newline", keyFile, func(old []byte) []byte { return append([]byte("\n"), old...) }},
+		{"key extra trailing newline", keyFile, func(old []byte) []byte { return append(old, '\n') }},
+		{"key trailing data", keyFile, func(old []byte) []byte { return append(old, "junk"...) }},
+		{"key two blocks", keyFile, func(old []byte) []byte { return append(old, old...) }},
 		{"key wrong PEM type", keyFile, func(old []byte) []byte {
 			b, _ := pem.Decode(old)
 			return pemOf("RSA PRIVATE KEY", b.Bytes, nil)
@@ -192,13 +293,12 @@ func TestLoadMalformed(t *testing.T) {
 			b, _ := pem.Decode(old)
 			return pemOf(pemType, b.Bytes, map[string]string{"Proc-Type": "4,ENCRYPTED"})
 		}},
-		{"key trailing data", keyFile, func(old []byte) []byte { return append(old, "junk"...) }},
-		{"key two blocks", keyFile, func(old []byte) []byte { return append(old, old...) }},
 		{"key corrupt DER", keyFile, func([]byte) []byte { return pemOf(pemType, []byte{0x30, 0x03, 1, 2, 3}, nil) }},
 		{"key not ed25519", keyFile, func([]byte) []byte { return pemOf(pemType, ecDER, nil) }},
 		{"key does not match", keyFile, func([]byte) []byte { return pemOf(pemType, otherDER, nil) }},
-		{"key too large", keyFile, func(old []byte) []byte { return append(old, bytes.Repeat([]byte("\n"), maxKeyFileSize)...) }},
+		{"key too large", keyFile, func(old []byte) []byte { return append(old, bytes.Repeat([]byte("\n"), maxFileSize)...) }},
 		{"info garbage", infoFile, func([]byte) []byte { return []byte("{") }},
+		{"info too large", infoFile, func(old []byte) []byte { return append(old, bytes.Repeat([]byte(" "), maxFileSize)...) }},
 		{"info bad handle", infoFile, func(old []byte) []byte { return bytes.Replace(old, []byte(`"ada"`), []byte(`"Ada"`), 1) }},
 		{"info escape in name", infoFile, func(old []byte) []byte {
 			return bytes.Replace(old, []byte(`"Ada Lovelace"`), []byte(`"\u001b[31mAda"`), 1)
@@ -219,6 +319,15 @@ func TestLoadMalformed(t *testing.T) {
 			assertNoKey(t, err.Error(), id)
 		})
 	}
+	t.Run("key without final newline", func(t *testing.T) {
+		dir := newDir(t)
+		mustCreate(t, dir)
+		path := filepath.Join(dir, keyFile)
+		writeFile(t, path, bytes.TrimSuffix(readFile(t, path), []byte("\n")))
+		if _, err := Load(dir); err != nil {
+			t.Errorf("Load() error: %v", err)
+		}
+	})
 	t.Run("key missing", func(t *testing.T) {
 		dir := newDir(t)
 		mustCreate(t, dir)

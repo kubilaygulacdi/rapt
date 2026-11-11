@@ -1,6 +1,11 @@
 package cli
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,6 +44,22 @@ func TestRegisterUser(t *testing.T) {
 		}
 		if got := st.Mode() & (fs.ModeDir | fs.ModePerm); got != want {
 			t.Errorf("%s mode %v, want %v", path, got, want)
+		}
+	}
+
+	// stdout never carries the private key, in any common encoding.
+	block, _ := pem.Decode(readFile(t, filepath.Join(dir, "key.pem")))
+	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := k.(ed25519.PrivateKey)
+	for _, secret := range []string{
+		string(key.Seed()), hex.EncodeToString(key.Seed()), base64.StdEncoding.EncodeToString(key.Seed()),
+		hex.EncodeToString(key), base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(block.Bytes),
+	} {
+		if strings.Contains(stdout, secret) {
+			t.Fatalf("stdout contains the private key: %q", stdout)
 		}
 	}
 
@@ -87,4 +108,13 @@ func TestRegisterUserUsage(t *testing.T) {
 			check(t, "stderr", stderr, tt.wantStderr)
 		})
 	}
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

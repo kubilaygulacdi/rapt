@@ -4,12 +4,15 @@
 // File formats, the signed payload and the .sig layout are specified in
 // docs/design.md §4.1. The rules this package keeps:
 //   - the private key never appears in output, logs or errors;
-//   - an existing file, above all the key, is never overwritten;
-//   - a key file that group or others can access is refused, as ssh does;
+//   - an existing file, above all the key, is never overwritten, and nothing
+//     poke didn't create is ever chmod-ed;
+//   - like ssh, it refuses a key file that isn't the user's own or that
+//     group or others can access, and an identity directory they can write;
 //   - parsers accept exactly one encoding of each value and fail closed.
 package identity
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -22,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -29,12 +33,16 @@ import (
 )
 
 const (
-	keyFile        = "key.pem"       // PKCS#8 PEM private key, 0600
-	infoFile       = "identity.json" // handle, name, public key, 0600
-	pemType        = "PRIVATE KEY"
-	maxKeyFileSize = 4 << 10
-	maxNameLen     = 64 // characters
+	keyFile     = "key.pem"       // PKCS#8 PEM private key, 0600
+	infoFile    = "identity.json" // handle, name, public key, 0600
+	tempPrefix  = ".tmp-"
+	pemType     = "PRIVATE KEY"
+	maxFileSize = 4 << 10
+	maxNameLen  = 64 // characters
 )
+
+// getuid is the uid that must own the identity; tests replace it.
+var getuid = os.Getuid
 
 // ErrExists is returned by Create when the directory already holds an
 // identity.
@@ -58,14 +66,12 @@ type info struct {
 // Dir is where the identity lives: <config>/identity.
 func Dir(p config.Paths) string { return filepath.Join(p.Config, "identity") }
 
-// Create stores a new identity in dir, creating dir 0700. It keeps a valid
-// key.pem that is already there (newKey false) and generates one otherwise.
-// It never overwrites a file: if identity.json exists it returns ErrExists.
+// Create stores a new identity in dir, creating dir 0700 if it is missing.
+// It keeps a valid key.pem that is already there (newKey false) and
+// generates one otherwise. It never overwrites a file: if identity.json
+// exists it returns ErrExists.
 func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
-	if err := ValidHandle(handle); err != nil {
-		return Identity{}, false, err
-	}
-	if err := ValidName(name); err != nil {
+	if err := errors.Join(ValidHandle(handle), ValidName(name)); err != nil {
 		return Identity{}, false, err
 	}
 	infoPath := filepath.Join(dir, infoFile)
@@ -74,13 +80,15 @@ func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Identity{}, false, fmt.Errorf("check %s: %w", infoFile, err)
 	}
+	// MkdirAll leaves an existing directory alone; checkDir then refuses it
+	// if it is loose. poke never chmods a directory it didn't create.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Identity{}, false, fmt.Errorf("create identity directory: %w", err)
 	}
-	// MkdirAll leaves an existing directory's mode alone; tighten it.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return Identity{}, false, fmt.Errorf("restrict identity directory: %w", err)
+	if err := checkDir(dir); err != nil {
+		return Identity{}, false, err
 	}
+	removeStaleTemps(dir)
 
 	key, err := readKey(filepath.Join(dir, keyFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -104,11 +112,14 @@ func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
 	return id, newKey, nil
 }
 
-// Load reads and checks the identity in dir: identity.json must be valid,
-// and key.pem must be private to the user and hold the key whose public half
-// identity.json names.
+// Load reads and checks the identity in dir: the directory must be safe,
+// identity.json valid, and key.pem private to the user and holding the key
+// whose public half identity.json names.
 func Load(dir string) (Identity, error) {
-	data, err := os.ReadFile(filepath.Join(dir, infoFile))
+	if err := checkDir(dir); err != nil {
+		return Identity{}, err
+	}
+	data, err := readSmall(filepath.Join(dir, infoFile), nil)
 	if err != nil {
 		return Identity{}, fmt.Errorf("read identity: %w", err)
 	}
@@ -160,7 +171,7 @@ func ValidHandle(h string) error {
 		ok = c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-'
 	}
 	if !ok {
-		return fmt.Errorf("invalid handle %q: use 2-32 characters from a-z, 0-9 and -, starting with a letter, without a trailing or doubled -", h)
+		return fmt.Errorf("invalid handle %.40q: use 2-32 characters from a-z, 0-9 and -, starting with a letter, without a trailing or doubled -", h)
 	}
 	return nil
 }
@@ -178,6 +189,36 @@ func ValidName(name string) error {
 		return errors.New("invalid name: it contains a control or non-printing character")
 	}
 	return nil
+}
+
+// checkDir refuses an identity directory that isn't the user's own or that
+// group or others can write, since they could swap the files in it.
+func checkDir(dir string) error {
+	st, err := os.Stat(dir) // follows symlinks, as ssh does
+	if err != nil {
+		return fmt.Errorf("identity directory: %w", err)
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return checkOwner(dir, st, 0o022, "700")
+}
+
+// checkOwner refuses path unless the current user owns it and none of the
+// permission bits in mask are set; fix is the chmod mode to suggest.
+func checkOwner(path string, st fs.FileInfo, mask fs.FileMode, fix string) error {
+	if !ownedByMe(st) {
+		return fmt.Errorf("%s is not owned by you (uid %d)", path, getuid())
+	}
+	if perm := st.Mode().Perm(); perm&mask != 0 {
+		return fmt.Errorf("permissions %#o for %s are too open: it must be private to you; run: chmod %s %s", perm, path, fix, path)
+	}
+	return nil
+}
+
+func ownedByMe(st fs.FileInfo) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && int64(sys.Uid) == int64(getuid())
 }
 
 // generateKey makes a new key with crypto/rand and writes it to path as
@@ -198,32 +239,20 @@ func generateKey(path string) (ed25519.PrivateKey, error) {
 }
 
 // readKey reads the private key at path. Like ssh, it refuses a file that
-// group or others have any access to. Errors never quote the file.
+// isn't the user's own or that group or others have any access to. Errors
+// never quote the file.
 func readKey(path string) (ed25519.PrivateKey, error) {
-	f, err := os.Open(path)
+	data, err := readSmall(path, func(st fs.FileInfo) error { return checkOwner(path, st, 0o077, "600") })
 	if err != nil {
 		return nil, fmt.Errorf("read key: %w", err)
 	}
-	defer f.Close()
-	st, err := f.Stat() // the opened file, so no swap between check and read
-	if err != nil {
-		return nil, fmt.Errorf("read key: %w", err)
-	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	if perm := st.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("permissions %#o for %s are too open: the private key must be accessible only by you; run: chmod 600 %s", perm, path, path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxKeyFileSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("read key: %w", err)
-	}
-	// The parser's own error is dropped: it might quote key material.
+	// Exactly one block: the header first, nothing after the END line but
+	// its newline. The parser's own error is dropped: it might quote key
+	// material.
 	bad := fmt.Errorf("%s is not an unencrypted PKCS#8 PEM ed25519 private key", path)
 	block, rest := pem.Decode(data)
-	if len(data) > maxKeyFileSize || block == nil || block.Type != pemType ||
-		len(block.Headers) != 0 || strings.TrimSpace(string(rest)) != "" {
+	if !bytes.HasPrefix(data, []byte("-----BEGIN "+pemType+"-----\n")) || block == nil ||
+		block.Type != pemType || len(block.Headers) != 0 || len(rest) != 0 {
 		return nil, bad
 	}
 	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
@@ -234,12 +263,41 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 	return key, nil
 }
 
+// readSmall reads a regular file of at most maxFileSize bytes. It opens
+// with O_NONBLOCK so a FIFO can't hang it, then checks the opened file with
+// fstat (no race with the path) and with check, if set.
+func readSmall(path string, check func(fs.FileInfo) error) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if check != nil {
+		if err := check(st); err != nil {
+			return nil, err
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err == nil && len(data) > maxFileSize {
+		err = fmt.Errorf("%s is larger than %d bytes", path, maxFileSize)
+	}
+	return data, err
+}
+
 // writeNew writes data to a new file at path, mode 0600, atomically and
 // without ever replacing an existing file: it writes and syncs a temp file in
 // the same directory, then hard-links it to path. The link fails with
 // fs.ErrExist if path exists, where a rename would silently replace it.
 func writeNew(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, tempPrefix) // O_EXCL: never a symlink
 	if err != nil {
 		return err
 	}
@@ -254,8 +312,33 @@ func writeNew(path string, data []byte) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = os.Link(f.Name(), path)
 	}
-	return os.Link(f.Name(), path)
+	if err == nil {
+		syncDir(dir)
+	}
+	return err
+}
+
+// syncDir makes a new directory entry durable. It is best effort: some
+// filesystems refuse fsync on a directory, and the file is complete anyway.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+}
+
+// removeStaleTemps deletes temp files that an interrupted Create left in
+// dir. They may hold a copy of the key. Only the user's own regular files
+// are removed.
+func removeStaleTemps(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if st, err := e.Info(); err == nil && strings.HasPrefix(e.Name(), tempPrefix) &&
+			st.Mode().IsRegular() && ownedByMe(st) {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
