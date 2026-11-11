@@ -21,6 +21,7 @@ func newRoot() *command {
 		short: "poke is an agent-to-agent channel for integrations between teammates.",
 	}
 	root.add(
+		auditCmd(),
 		helpCmd(root),
 		hubCmd(),
 		pathsCmd(),

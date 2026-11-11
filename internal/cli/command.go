@@ -3,8 +3,9 @@
 // Each command is a *command built by its own constructor (versionCmd,
 // pathsCmd, …). A command with subcommands and no run func is a group, such
 // as the root; `poke hub init` will be a group "hub" holding a command
-// "init". Flags use the standard library flag package, so -h, -help and
-// --help work everywhere.
+// "init". A command with both runs itself unless its first argument names a
+// subcommand, as `poke audit` and `poke audit verify` do. Flags use the
+// standard library flag package, so -h, -help and --help work everywhere.
 package cli
 
 import (
@@ -108,6 +109,16 @@ func (c *command) exec(ctx context.Context, env Env, args []string) int {
 	}
 	args = fs.Args()
 
+	if len(args) > 0 && c.run != nil {
+		if sub := c.lookup(args[0]); sub != nil {
+			var set []string // c's own flags would be silently dropped
+			fs.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
+			if len(set) > 0 {
+				return c.fail(env, usageError{fmt.Sprintf("flag -%s of %q cannot be used with %q", set[0], c.path(), sub.name)})
+			}
+			return sub.exec(ctx, env, args[1:])
+		}
+	}
 	if c.run != nil {
 		if err := c.run(ctx, env, args); err != nil {
 			return c.fail(env, err)

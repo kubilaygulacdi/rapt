@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
 
 const (
@@ -88,7 +89,7 @@ func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
 	if err := checkDir(dir); err != nil {
 		return Identity{}, false, err
 	}
-	removeStaleTemps(dir)
+	safefs.RemoveStaleTemps(dir, tempPrefix, getuid())
 
 	key, err := readKey(filepath.Join(dir, keyFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -192,33 +193,13 @@ func ValidName(name string) error {
 }
 
 // checkDir refuses an identity directory that isn't the user's own or that
-// group or others can write, since they could swap the files in it.
+// group or others can write, since they could swap the files in it. Like
+// ssh, it follows a symlink.
 func checkDir(dir string) error {
-	st, err := os.Stat(dir) // follows symlinks, as ssh does
-	if err != nil {
+	if err := safefs.CheckDir(dir, getuid(), 0o022, true); err != nil {
 		return fmt.Errorf("identity directory: %w", err)
 	}
-	if !st.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
-	}
-	return checkOwner(dir, st, 0o022, "700")
-}
-
-// checkOwner refuses path unless the current user owns it and none of the
-// permission bits in mask are set; fix is the chmod mode to suggest.
-func checkOwner(path string, st fs.FileInfo, mask fs.FileMode, fix string) error {
-	if !ownedByMe(st) {
-		return fmt.Errorf("%s is not owned by you (uid %d)", path, getuid())
-	}
-	if perm := st.Mode().Perm(); perm&mask != 0 {
-		return fmt.Errorf("permissions %#o for %s are too open: it must be private to you; run: chmod %s %s", perm, path, fix, path)
-	}
 	return nil
-}
-
-func ownedByMe(st fs.FileInfo) bool {
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	return ok && int64(sys.Uid) == int64(getuid())
 }
 
 // generateKey makes a new key with crypto/rand and writes it to path as
@@ -242,7 +223,7 @@ func generateKey(path string) (ed25519.PrivateKey, error) {
 // isn't the user's own or that group or others have any access to. Errors
 // never quote the file.
 func readKey(path string) (ed25519.PrivateKey, error) {
-	data, err := readSmall(path, func(st fs.FileInfo) error { return checkOwner(path, st, 0o077, "600") })
+	data, err := readSmall(path, func(st fs.FileInfo) error { return safefs.CheckOwner(path, st, getuid(), 0o077) })
 	if err != nil {
 		return nil, fmt.Errorf("read key: %w", err)
 	}
@@ -316,29 +297,7 @@ func writeNew(path string, data []byte) error {
 		err = os.Link(f.Name(), path)
 	}
 	if err == nil {
-		syncDir(dir)
+		safefs.SyncDir(dir)
 	}
 	return err
-}
-
-// syncDir makes a new directory entry durable. It is best effort: some
-// filesystems refuse fsync on a directory, and the file is complete anyway.
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		d.Close()
-	}
-}
-
-// removeStaleTemps deletes temp files that an interrupted Create left in
-// dir. They may hold a copy of the key. Only the user's own regular files
-// are removed.
-func removeStaleTemps(dir string) {
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if st, err := e.Info(); err == nil && strings.HasPrefix(e.Name(), tempPrefix) &&
-			st.Mode().IsRegular() && ownedByMe(st) {
-			os.Remove(filepath.Join(dir, e.Name()))
-		}
-	}
 }
