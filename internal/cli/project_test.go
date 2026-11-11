@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -8,8 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/hub"
+	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/registry"
 	"github.com/kubilaygulacdi/poke/internal/responder"
 )
 
@@ -93,18 +99,22 @@ func TestProjectFlow(t *testing.T) {
 		t.Errorf("CanPoke(ada, core-api) after allow bora = %v, %q", ok, reason)
 	}
 
-	// Bora's key rotation stops the card; her re-claim keeps its fields,
-	// and Ada approves it by the new fingerprint.
+	// Bora's key rotation: her v1 claim no longer counts, so no card is in
+	// use; her re-claim has to say owners and allow, and Ada approves it by
+	// the new fingerprint.
 	tm.register("bora2", "bora")
 	tm.run("bora2", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
 	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora2"), "bora")
 	out = tm.run("ada", "", exitOK, "", "", "project", "list")
-	if got := row(t, out, "core-api", "stopped"); strings.Join(got, " ") != "core-api stopped v2: needs re-claim: bora, its author, signed with a key that is no longer theirs - - - -" || strings.Contains(out, " v1") {
-		t.Errorf("project list after the rotation:\n%s", out)
+	for _, n := range []string{"v1", "v2"} {
+		if got := row(t, out, "core-api", "invalid "+n); strings.Join(got[2:], " ") != n+": bora, its author, signed with a key that is no longer theirs - - - -" {
+			t.Errorf("project list after the rotation:\n%s", out)
+		}
 	}
 	tm.wd["bora2"] = core
-	tm.run("bora2", "", exitOK, "Proposed projects/core-api/v3.json (owners bora, allow bora). It is pending", "", "register", "project")
-	tm.run("ada", "", exitOK, "Approved core-api v3.", "", "project", "approve", "--fingerprint", tm.fp("bora2"), "core-api")
+	tm.run("bora2", "", exitUsage, "", "no card in use to start from: pass --owners and --allow", "register", "project")
+	tm.run("bora2", "", exitOK, "Proposed projects/core-api/v3.json (owners bora, allow bora). It is pending", "", "register", "project", "--owners", "bora", "--allow", "bora")
+	tm.run("ada", "", exitOK, "No card was in use before: each is a first claim.\n", "", "project", "approve", "--fingerprint", tm.fp("bora2"), "core-api")
 	if got := row(t, tm.run("ada", "", exitOK, "", "", "project", "list"), "core-api", "approved"); !slices.Equal(got[:5], []string{"core-api", "approved", "v3", "bora", "bora"}) {
 		t.Errorf("core-api's row = %q", got)
 	}
@@ -121,7 +131,7 @@ func TestProjectSquatFlow(t *testing.T) {
 		tm.wd[name] = repo(t, "core-api", "git@example.com:"+name+"/core-api.git")
 	}
 	tm.run("mallory", "", exitOK, "Proposed projects/core-api/v1.json", "", "register", "project")
-	tm.run("bora", "", exitOK, "Proposed projects/core-api/v2.json", "", "register", "project")
+	tm.run("bora", "", exitOK, "Proposed projects/core-api/v2.json", "", "register", "project", "--owners", "bora", "--allow", "team")
 	out := tm.run("ada", "", exitUsage, "  v1  by mallory  "+tm.fp("mallory"), "several versions are pending", "project", "approve", "core-api")
 	check(t, "approve stdout", out, "  v2  by bora     "+tm.fp("bora"))
 	tm.run("ada", "", exitOK, "Approved core-api v2.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
@@ -155,4 +165,79 @@ func TestNormalizeRemote(t *testing.T) {
 			t.Errorf("normalizeRemote(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// TestProjectReclaimFlow (re-review 1): Mallory floods Cem's people card,
+// which needs no key, and plants v2 naming herself owner, with a .sig that
+// names Cem. That stops the card. Bora's re-claim starts from v1, the last
+// card in use, not from v2; and approve shows Ada what a claim widens.
+func TestProjectReclaimFlow(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "cem", "mallory")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	for _, name := range []string{"bora", "cem", "mallory"} {
+		tm.run(name, "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+		tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp(name), name)
+	}
+	tm.wd["bora"] = repo(t, "core-api", "https://example.com/team/core-api.git")
+	tm.run("bora", "", exitOK, "", "", "register", "project", "--owners", "bora,cem", "--allow", "bora,cem", "--description", "Payments")
+	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
+
+	v1, err := hubRead(tm, "ada", "projects/core-api/v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := fmt.Sprintf("%x", sha256.Sum256(v1))
+	b := hub.EncodeJSON(registry.ProjectCard{Poke: 1, Slug: "core-api", Owners: []string{"bora", "mallory"}, Version: 2, Created: time.Now().UTC().Truncate(time.Second), Prev: &prev})
+	fakeCem, _, err := identity.Create(filepath.Join(t.TempDir(), "identity"), "cem", "Cem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := fakeCem.Sign(identity.Target{Hub: "0123456789abcdef", Path: "projects/core-api/v2.json", Purpose: identity.Author}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"projects/core-api/v2.json": b, "projects/core-api/v2.json.sig": sig}
+	for i := range registry.MaxPersonFiles + 1 {
+		files[fmt.Sprintf("people/cem/junk%d", i)] = []byte("x")
+	}
+	tm.push(files, nil)
+	out := tm.run("ada", "", exitOK, "", "", "project", "list")
+	if got := row(t, out, "core-api", "stopped"); strings.Join(got[1:4], " ") != "stopped v2: needs" || strings.Contains(out, "mallory") {
+		t.Errorf("project list after the attack:\n%s", out)
+	}
+
+	// Bora's re-claim with no flags starts from v1; then she widens it.
+	tm.run("bora", "", exitOK, "Proposed projects/core-api/v3.json (owners bora,cem, allow bora,cem).", "", "register", "project")
+	tm.run("bora", "", exitOK, "Proposed projects/core-api/v4.json (owners bora,mallory, allow team).", "", "register", "project", "--owners", "bora,mallory", "--allow", "team")
+	out = tm.run("ada", "", exitUsage, "", "several versions are pending", "project", "approve", "core-api")
+	check(t, "approve stdout", out, "Changes from v1, the last card in use (! widens who owns or may poke it):\n"+
+		"  v3    no change\n"+
+		"  v4  ! owners: adds mallory, removes cem\n"+
+		"      ! allow: bora,cem -> team\n")
+	// Approving v3 would put v4, Bora's update above it, in use too.
+	out = tm.run("ada", "", exitError, "", "not confirmed", "project", "approve", "--version", "3", "core-api")
+	check(t, "approve stdout", out, "Approving v3 also puts v4 in use, written by bora above it: owners bora,mallory, allow team.\n")
+	tm.run("bora", "", exitOK, "Proposed projects/core-api/v5.json (owners bora,cem, allow bora,cem).", "", "register", "project", "--owners", "bora,cem", "--allow", "bora,cem")
+	out = tm.run("ada", "", exitOK, "Approved core-api v5.", "", "project", "approve", "--version", "5", "--fingerprint", tm.fp("bora"), "core-api")
+	if strings.Contains(out, "also puts") {
+		t.Errorf("approve v5 stdout:\n%s", out)
+	}
+	r := tm.registry("ada")
+	if ok, _, _ := r.CanPoke("mallory", "core-api"); ok {
+		t.Error("mallory may poke core-api after the re-claim")
+	}
+	if p, _ := r.Project("core-api"); p.Current == nil || !slices.Equal(p.Current.Card.Owners, []string{"bora", "cem"}) {
+		t.Errorf("current after the re-claim: %+v", p.Current)
+	}
+}
+
+// hubRead reads a hub file as name's poke home sees it.
+func hubRead(tm *team, name, path string) ([]byte, error) {
+	home := tm.homes[name]
+	g, err := hub.Open(hub.Opts{Paths: config.Paths{Config: filepath.Join(home, "config"), Data: filepath.Join(home, "data")},
+		Handle: tm.ids[name].Handle, Env: []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}})
+	if err != nil {
+		return nil, err
+	}
+	return g.Read(path)
 }

@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os/exec"
 	"path/filepath"
@@ -33,9 +35,10 @@ directory, which is never published. Only members can register projects.
 
 A new project's card is pending until an admin approves it with 'poke project
 approve'. Run again in the repo to change the card: as an owner, your new
-version needs no approval. Flags you leave out keep the card's values (or
-your pending claim's); the remote is read from the repo's origin and
-published for display only, without any user or token in it.`,
+version needs no approval. Flags you leave out keep the values of the last
+card in use (or of your pending claim); a project with versions on the hub
+but no card in use needs --owners and --allow. The remote is read from the
+repo's origin and published for display only, without any user or token.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&slug, "slug", "", "the project's slug; defaults to the repo directory's name")
 			fs.Var(&desc, "description", "one line saying what the project is")
@@ -78,13 +81,20 @@ published for display only, without any user or token in it.`,
 			if err != nil {
 				return err
 			}
-			// Flags left out keep the last card in use (approved, or stopped
-			// by a key change), or your own pending claim above it.
-			c := registry.ProjectCard{Slug: slug, Owners: []string{id.Handle}}
-			for _, v := range p.Versions {
-				if v.Status == registry.Approved || v.Status == registry.Stopped || v.Status == registry.Pending && v.N > p.Settled && v.Author == id.Handle {
-					c = v.Card
+			// Flags left out keep the baseline, the last card the walk
+			// accepted (never a stopped version, whose fields anyone may have
+			// written), or your own pending claim above it.
+			base := p.Baseline()
+			for _, v := range p.Pending() {
+				if v.Author == id.Handle {
+					base = v
 				}
+			}
+			c := registry.ProjectCard{Slug: slug, Owners: []string{id.Handle}}
+			if base != nil {
+				c = base.Card
+			} else if len(p.Versions) > 0 && !(owners.set && allow.set) {
+				return usageError{fmt.Sprintf("%s has versions on the hub but no card in use to start from: pass --owners and --allow", slug)}
 			}
 			if desc.set {
 				c.Description = strings.TrimSpace(desc.s)
@@ -192,6 +202,7 @@ valid card, its owners change it without approval.`,
 				}
 			}
 			tw.Flush()
+			printChanges(env.Stdout, p.Baseline(), pending)
 			switch {
 			case version == 0 && len(match) > 1:
 				return usageError{"several versions are pending: pick one with --version, or --fingerprint if their authors differ"}
@@ -199,6 +210,18 @@ valid card, its owners change it without approval.`,
 				return errors.New("no pending version matches --version and --fingerprint; nothing was stored")
 			}
 			v := match[0]
+			after, err := r.ProjectIfApproved(p.Slug, v.N)
+			if err != nil {
+				return err
+			}
+			if c := after.Current; c == nil {
+				fmt.Fprintf(env.Stdout, "Approving v%d puts no card in use: a version above it stops the card.\n", v.N)
+			} else if c.N != v.N {
+				fmt.Fprintf(env.Stdout, "Approving v%d also puts v%d in use, written by %s above it: owners %s, allow %s.\n", v.N, c.N, c.Author, strings.Join(c.Card.Owners, ","), c.Card.Allow)
+				if b := p.Baseline(); b != nil {
+					printChanges(env.Stdout, b, []*registry.ProjectVersion{c})
+				}
+			}
 			if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's key (%s v%d's author)", v.Author, p.Slug, v.N), false); err != nil {
 				return err
 			}
@@ -256,6 +279,49 @@ or invalid versions above it.`,
 			return tw.Flush()
 		},
 	}
+}
+
+// printChanges shows what each pending version changes from b, the last
+// card in use, so an admin sees a claim that widens who owns or may poke
+// the project.
+func printChanges(w io.Writer, b *registry.ProjectVersion, pending []*registry.ProjectVersion) {
+	if b == nil {
+		fmt.Fprintln(w, "No card was in use before: each is a first claim.")
+		return
+	}
+	fmt.Fprintf(w, "Changes from v%d, the last card in use (! widens who owns or may poke it):\n", b.N)
+	for _, v := range pending {
+		lines, head := changes(b.Card, v.Card), fmt.Sprintf("  v%d  ", v.N)
+		if len(lines) == 0 {
+			lines = []string{"  no change"}
+		}
+		for _, l := range lines {
+			fmt.Fprintf(w, "%s%s\n", head, l)
+			head = strings.Repeat(" ", len(head))
+		}
+	}
+}
+
+// changes lists what c changes from b; a line that widens who owns or may
+// poke the project starts with "!".
+func changes(b, c registry.ProjectCard) []string {
+	minus := func(x, y []string) []string {
+		return slices.DeleteFunc(slices.Clone(x), func(h string) bool { return slices.Contains(y, h) })
+	}
+	names := func(hs []string) string { return cmp.Or(strings.Join(hs, ","), "none") }
+	mark := map[bool]string{true: "! ", false: "  "}
+	var out []string
+	if add, rm := minus(c.Owners, b.Owners), minus(b.Owners, c.Owners); len(add)+len(rm) > 0 {
+		out = append(out, fmt.Sprintf("%sowners: adds %s, removes %s", mark[len(add) > 0], names(add), names(rm)))
+	}
+	if b.Allow.String() != c.Allow.String() {
+		wider := b.Allow != nil && (c.Allow == nil || len(minus(c.Allow, b.Allow)) > 0)
+		out = append(out, fmt.Sprintf("%sallow: %s -> %s", mark[wider], b.Allow, c.Allow))
+	}
+	if b.Description != c.Description {
+		out = append(out, fmt.Sprintf("  description: %q -> %q", b.Description, c.Description))
+	}
+	return out
 }
 
 // optional is a string flag that knows whether it was given.

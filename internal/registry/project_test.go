@@ -413,7 +413,7 @@ func TestProjectRotationNoTakeover(t *testing.T) {
 	if v := p.Versions[2]; !strings.Contains(v.Reason, "needs re-claim: bora, its author, signed with a key that is no longer theirs") || p.Settled != 3 {
 		t.Errorf("v3: %q, settled %d", v.Reason, p.Settled)
 	}
-	walk(t, f, pin, "web", 0, Stopped) // a claim signed with an old key stops too
+	walk(t, f, pin, "web", 0, Invalid) // a claim signed with an old key: nothing to stop, a skip
 	for _, h := range []string{"bora", "mallory"} {
 		if ok, reason, _ := load(t, f, pin).CanPoke(h, "core-api"); ok || !strings.Contains(reason, "no current card") {
 			t.Errorf("CanPoke(%s) on a stopped card = %v, %q", h, ok, reason)
@@ -468,9 +468,9 @@ func TestProjectJunkNeverCurrent(t *testing.T) {
 	flood(t, f, "people/cem")
 	walk(t, f, pin, "core-api", 1, Approved, Invalid)
 	rotate(t, f, pin, ada, bora2)
-	walk(t, f, pin, "core-api", 0, Stopped, Invalid)
-	pcard(t, f, "core-api", 3, &bora2, &ada, nil) // the re-claim
-	walk(t, f, pin, "core-api", 3, Stopped, Invalid, Approved)
+	walk(t, f, pin, "core-api", 0, Invalid, Invalid) // v1, the claim, no longer counts
+	pcard(t, f, "core-api", 3, &bora2, &ada, nil)    // the re-claim
+	walk(t, f, pin, "core-api", 3, Invalid, Invalid, Approved)
 }
 
 // TestProposeNext: a junk version with a huge number, beyond a gap, takes
@@ -489,4 +489,83 @@ func TestProposeNext(t *testing.T) {
 	if path, err := load(t, f, pin).Propose(ctx, bora2, created); err != nil || path != "people/bora/v2.json" {
 		t.Errorf("Propose = %q, %v; want v2", path, err)
 	}
+}
+
+// TestProjectReclaimBaseline (re-review 1, 2): a re-claim starts from the
+// last card the walk accepted, never from a stopped version, whose fields
+// a flood stop lets anyone write; with none, there is no baseline.
+func TestProjectReclaimBaseline(t *testing.T) {
+	ada, bora, cem, mallory := newID(t, "ada"), newID(t, "bora"), newID(t, "cem"), newID(t, "mallory")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora, cem, mallory)
+	both := func(c *ProjectCard) { c.Owners, c.Allow = []string{"bora", "cem"}, Allow{"bora", "cem"} }
+	pcard(t, f, "core-api", 1, &bora, &ada, both)
+	flood(t, f, "people/cem")
+	fakeCem := newID(t, "cem") // no key needed: cem's card is flooded
+	pcard(t, f, "core-api", 2, &fakeCem, nil, func(c *ProjectCard) { c.Owners, c.Allow = []string{"bora", "mallory"}, nil })
+	p := walk(t, f, pin, "core-api", 0, Approved, Stopped)
+	if b := p.Baseline(); b == nil || b.N != 1 || !slices.Equal(b.Card.Owners, []string{"bora", "cem"}) || !slices.Equal(b.Card.Allow, Allow{"bora", "cem"}) {
+		t.Errorf("baseline after a flood stop: %+v, want v1", b)
+	}
+	if v := p.Versions[1]; v.Card.Owners != nil || v.Card.Allow != nil {
+		t.Errorf("the stopped v2 kept its card: %+v", v.Card)
+	}
+	// Bora's re-claims: approving v3 also puts v4, her update above it, in use.
+	for _, o := range [][]string{{"bora", "cem"}, {"bora", "mallory"}} {
+		if _, err := load(t, f, pin).ProposeProject(ctx, bora, ProjectCard{Slug: "core-api", Owners: o, Allow: Allow{"bora", "cem"}}, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after, err := load(t, f, pin).ProjectIfApproved("core-api", 3); err != nil || after.Current == nil || after.Current.N != 4 {
+		t.Errorf("ProjectIfApproved(3) = %+v, %v; want v4 in use", after.Current, err)
+	}
+	walk(t, f, pin, "core-api", 0, Approved, Stopped, Pending, Pending)
+
+	// A rotation of the claim's author: no card was accepted, so v1's older
+	// allow team can't come back; cem's v2 is a claim the admin can approve.
+	f, pin = genesis(t, ada)
+	members(t, f, pin, ada, bora, cem)
+	pcard(t, f, "web", 1, &bora, &ada, owners("bora", "cem")) // allow team
+	pcard(t, f, "web", 2, &cem, nil, func(c *ProjectCard) { c.Owners, c.Allow = []string{"bora", "cem"}, Allow{"cem"} })
+	rotate(t, f, pin, ada, newID(t, "bora"))
+	r := load(t, f, pin)
+	if p := project(t, r, "web"); p.Baseline() != nil {
+		t.Errorf("web's baseline after its claim's author rotated: v%d, want none", p.Baseline().N)
+	}
+	files, err := r.CountersignProject(ada, project(t, r, "web"), 2)
+	put(t, f, files, err)
+	if p := walk(t, f, pin, "web", 2, Invalid, Approved); !slices.Equal(p.Current.Card.Allow, Allow{"cem"}) {
+		t.Errorf("web's allow: %v", p.Current.Card.Allow)
+	}
+}
+
+// TestProjectNoStopWithoutCurrent (re-review 3): with no current card, a
+// would-be stop is a skip, so junk planted above a claim doesn't bury it.
+func TestProjectNoStopWithoutCurrent(t *testing.T) {
+	ada, bora, zed := newID(t, "ada"), newID(t, "bora"), newID(t, "zed")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	pcard(t, f, "core-api", 1, &bora, nil, nil)
+	flood(t, f, "people/zed")
+	pcard(t, f, "core-api", 2, &zed, nil, owners("zed"))
+	p := walk(t, f, pin, "core-api", 0, Pending, Invalid)
+	files, err := load(t, f, pin).CountersignProject(ada, p, 1)
+	put(t, f, files, err)
+	walk(t, f, pin, "core-api", 1, Approved, Invalid)
+}
+
+// TestProjectPastSignerRotation (re-review 4): a rotation by any past
+// signer on the current line, not only the current version's author,
+// leaves the card with no current version, until an admin approves a
+// claim.
+func TestProjectPastSignerRotation(t *testing.T) {
+	ada, bora, cem := newID(t, "ada"), newID(t, "bora"), newID(t, "cem")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora, cem)
+	pcard(t, f, "web", 1, &bora, &ada, nil)
+	pcard(t, f, "web", 2, &bora, nil, owners("cem"))
+	pcard(t, f, "web", 3, &cem, nil, owners("cem"))
+	walk(t, f, pin, "web", 3, Approved, Approved, Approved)
+	rotate(t, f, pin, ada, newID(t, "bora"))
+	walk(t, f, pin, "web", 0, Invalid, Invalid, Pending)
 }
