@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -71,14 +72,18 @@ func responderArgv(job ResponderJob) []string {
 	}
 }
 
-// requiredChoices are flag values the lock-down needs, as --help quotes them.
-var requiredChoices = []string{`"dontAsk"`, `"none"`, `"stream-json"`}
+// requiredChoices are flag values the lock-down needs, as --help quotes
+// them under each flag.
+var requiredChoices = map[string]string{
+	"--permission-mode": `"dontAsk"`, "--permission-prompts": `"none"`, "--output-format": `"stream-json"`,
+}
 
 var versionRe = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
 
 // Detect implements Harness. It runs claude --version and claude --help and
-// refuses a version older than MinClaudeVersion, or a help text that lacks
-// an option line for any flag of responderArgv, or any of requiredChoices.
+// refuses a version older than MinClaudeVersion, or a help text without an
+// option for every flag of responderArgv, or without requiredChoices in
+// those flags' own descriptions.
 func (c *Claude) Detect(ctx context.Context) (string, error) {
 	out, err := c.output(ctx, "--version")
 	if err != nil {
@@ -96,14 +101,34 @@ func (c *Claude) Detect(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, a := range append(responderArgv(ResponderJob{}), requiredChoices...) {
-		flag := strings.HasPrefix(a, "-")
-		if flag && !regexp.MustCompile(`(?m)^\s+(-[\w-]+, )*`+regexp.QuoteMeta(a)+`([\s,]|$)`).MatchString(help) ||
-			strings.HasPrefix(a, `"`) && !strings.Contains(help, a) {
-			return "", fmt.Errorf("claude %s lacks %s, which the responder lock-down needs", v, a)
+	for _, a := range responderArgv(ResponderJob{}) {
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		text, ok := option(help, a)
+		if choice := requiredChoices[a]; !ok || !strings.Contains(text, choice) {
+			return "", fmt.Errorf("claude %s lacks %s, which the responder lock-down needs", v, strings.TrimSpace(a+" "+choice))
 		}
 	}
 	return v, nil
+}
+
+var nextOption = regexp.MustCompile(`(?m)^(  -|\S)`)
+
+// option returns the --help text of flag: its option line and the
+// description under it, up to the next option or section.
+func option(help, flag string) (string, bool) {
+	loc := regexp.MustCompile(`(?m)^\s+(-[\w-]+, )*` + regexp.QuoteMeta(flag) + `([\s,]|$)`).FindStringIndex(help)
+	if loc == nil {
+		return "", false
+	}
+	rest := help[loc[1]:]
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 { // the description goes on until the next option line
+		if end := nextOption.FindStringIndex(rest[nl+1:]); end != nil {
+			rest = rest[:nl+1+end[0]]
+		}
+	}
+	return help[loc[0]:loc[1]] + rest, true
 }
 
 func parseVersion(s string) ([3]int, bool) {
@@ -126,7 +151,7 @@ func (c *Claude) output(ctx context.Context, arg string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.bin(), arg)
-	cmd.Env = c.Env
+	cmd.Env = c.env("", "")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("run claude %s: %w", arg, err)
@@ -134,28 +159,37 @@ func (c *Claude) output(ctx context.Context, arg string) (string, error) {
 	return string(out), nil
 }
 
+// waitDelay is how long a cancelled claude gets between SIGTERM and SIGKILL.
+var waitDelay = 5 * time.Second
+
 // RunResponder implements Harness. It runs claude in job.Dir with the
-// request on stdin and turns its stream-json output into Events. It stops
-// claude and fails if the stream is malformed or over the caps, or if claude
-// starts with a tool beyond readOnlyTools, an MCP server, or another
-// permission mode: the lock-down is checked, not assumed.
+// request on stdin, the environment env builds and a timeout, and turns its
+// stream-json output into Events. It stops claude and fails if the stream
+// is malformed or over the caps, or if claude's init event is not the
+// locked-down setup decode expects: the lock-down is checked, not assumed.
 func (c *Claude) RunResponder(ctx context.Context, job ResponderJob, emit func(Event) error) error {
-	ctx, cancel := context.WithCancel(ctx)
+	timeout := cmp.Or(job.Timeout, DefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	xdg, err := writeGitConfig()
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(xdg)
 	argv := responderArgv(job)
 	cmd := exec.CommandContext(ctx, c.bin(), argv...)
-	cmd.Dir, cmd.Env, cmd.Stdin = job.Dir, c.Env, bytes.NewReader(job.Prompt)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Dir, cmd.Env, cmd.Stdin = job.Dir, c.env(job.Dir, xdg), bytes.NewReader(job.Prompt)
+	killGroup(cmd)
+	stderr := &head{max: 64 << 10}
+	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
 	if err != nil {
 		return fmt.Errorf("start claude: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start claude: %w", err)
-	}
+	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // anything claude left running
 	var r io.Reader = stdout
 	if job.Raw != nil {
 		r = io.TeeReader(stdout, job.Raw)
@@ -166,12 +200,27 @@ func (c *Claude) RunResponder(ctx context.Context, job ResponderJob, emit func(E
 	}
 	werr := cmd.Wait()
 	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("claude did not finish within %v: %w", timeout, context.DeadlineExceeded)
 	case perr != nil:
 		return perr
 	case werr != nil:
-		return fmt.Errorf("claude: %w: %.300q", werr, bytes.TrimSpace(stderr.Bytes()))
+		return fmt.Errorf("claude: %w: %.300q", werr, bytes.TrimSpace(stderr.b))
 	}
 	return nil
+}
+
+// killGroup starts cmd in a process group of its own and makes cancelling
+// it stop the whole group: SIGTERM, then SIGKILL after waitDelay. So nothing
+// claude starts outlives the run, even if claude ignores SIGTERM.
+func killGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		pgid := cmd.Process.Pid
+		time.AfterFunc(waitDelay, func() { syscall.Kill(-pgid, syscall.SIGKILL) })
+		return syscall.Kill(-pgid, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = waitDelay
 }
 
 // parse reads stream-json lines from r and emits their Events. The first
@@ -211,12 +260,14 @@ func parse(r io.Reader, dir, flags string, emit func(Event) error) error {
 // streamLine holds the stream-json fields poke reads from the init,
 // assistant and result events.
 type streamLine struct {
-	Type       string            `json:"type"`
-	Subtype    string            `json:"subtype"`
-	Model      string            `json:"model"`
-	Tools      []string          `json:"tools"`
-	MCPServers []json.RawMessage `json:"mcp_servers"`
-	Permission string            `json:"permissionMode"`
+	Type       string             `json:"type"`
+	Subtype    string             `json:"subtype"`
+	Model      string             `json:"model"`
+	Cwd        string             `json:"cwd"`
+	Tools      *[]string          `json:"tools"`       // nil if missing, so a format change fails closed
+	MCPServers *[]json.RawMessage `json:"mcp_servers"` // likewise
+	AddDirs    []string           `json:"additional_directories"`
+	Permission string             `json:"permissionMode"`
 	Message    struct {
 		Content []struct {
 			Type  string         `json:"type"`
@@ -252,15 +303,10 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 	}
 	switch s.Type {
 	case "system":
-		for _, t := range s.Tools {
-			if !slices.Contains(readOnlyTools, t) {
-				return nil, fmt.Errorf("claude started with the tool %.40q; a responder may only read", t)
-			}
+		if err := checkInit(s, dir); err != nil {
+			return nil, err
 		}
-		if len(s.MCPServers) > 0 || s.Permission != "dontAsk" {
-			return nil, fmt.Errorf("claude started with MCP servers or in permission mode %.20q; refusing", s.Permission)
-		}
-		return []Event{{Kind: Init, Model: s.Model, Tools: s.Tools, Flags: flags}}, nil
+		return []Event{{Kind: Init, Model: s.Model, Tools: *s.Tools, Flags: flags}}, nil
 	case "assistant":
 		var evs []Event
 		for _, b := range s.Message.Content {
@@ -268,7 +314,12 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 			case "text":
 				evs = append(evs, Event{Kind: Text, Text: b.Text})
 			case "tool_use":
-				evs = append(evs, Event{Kind: Tool, Tool: b.Name, Target: target(b.Input, dir)})
+				str := func(k string) string { v, _ := b.Input[k].(string); return v }
+				p := cmp.Or(str("file_path"), str("path"))
+				if p == dir {
+					p = "."
+				}
+				evs = append(evs, Event{Kind: Tool, Tool: b.Name, Path: strings.TrimPrefix(p, dir+"/"), Pattern: str("pattern"), Glob: str("glob")})
 			}
 		}
 		return evs, nil
@@ -286,24 +337,32 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 	return []Event{ev}, nil
 }
 
-// target shows what a tool call was pointed at: its path, pattern and glob
-// inputs, with paths inside dir made relative to it.
-func target(in map[string]any, dir string) string {
-	var parts []string
-	for _, k := range []string{"file_path", "path", "pattern", "glob"} {
-		v, ok := in[k].(string)
-		if !ok || v == "" {
-			continue
-		}
-		if k == "file_path" || k == "path" {
-			if v == dir {
-				v = "."
-			}
-			v = strings.TrimPrefix(v, dir+"/")
-		}
-		parts = append(parts, k+"="+v)
+// checkInit checks claude's init event against the lock-down: the tools
+// and MCP servers it reports must be there, Read among the tools and none
+// beyond readOnlyTools, no MCP server, permission mode dontAsk, the
+// snapshot as the working directory and no other directory. A missing or
+// renamed field fails, so a format change cannot slip past.
+func checkInit(s streamLine, dir string) error {
+	switch {
+	case s.Tools == nil || s.MCPServers == nil:
+		return errors.New("claude's init event lacks its tools or MCP servers, so the lock-down cannot be checked")
+	case !slices.Contains(*s.Tools, "Read"):
+		return errors.New("claude started without the Read tool, so its tool list is not the one poke checks")
+	case len(*s.MCPServers) > 0:
+		return errors.New("claude started with MCP servers; refusing")
+	case s.Permission != "dontAsk":
+		return fmt.Errorf("claude started in permission mode %.20q, not dontAsk; refusing", s.Permission)
+	case s.Cwd != dir:
+		return fmt.Errorf("claude started in %.200q, not in the snapshot", s.Cwd)
+	case len(s.AddDirs) > 0:
+		return errors.New("claude started with additional directories; a responder may read the snapshot only")
 	}
-	return strings.Join(parts, " ")
+	for _, t := range *s.Tools {
+		if !slices.Contains(readOnlyTools, t) {
+			return fmt.Errorf("claude started with the tool %.40q; a responder may only read", t)
+		}
+	}
+	return nil
 }
 
 // flagSet shows argv for the audit log: flags and short values as they
@@ -322,4 +381,15 @@ func flagSet(argv []string) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// head keeps the first max bytes written to it and drops the rest.
+type head struct {
+	b   []byte
+	max int
+}
+
+func (h *head) Write(p []byte) (int, error) {
+	h.b = append(h.b, p[:min(len(p), max(h.max-len(h.b), 0))]...)
+	return len(p), nil
 }

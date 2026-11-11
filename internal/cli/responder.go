@@ -64,7 +64,11 @@ directory, and each step to the audit log.`,
 				Request: req, BudgetUSD: budget, Env: environ,
 			})
 			if res.RunID != "" {
-				fmt.Fprintf(env.Stderr, "run %s, cost $%.4f, transcript %s\n", res.RunID, res.CostUSD, res.Transcript)
+				cost := "unknown"
+				if res.CostUSD != nil {
+					cost = fmt.Sprintf("$%.4f", *res.CostUSD)
+				}
+				fmt.Fprintf(env.Stderr, "run %s, cost %s, transcript %s\n", res.RunID, cost, res.Transcript)
 			}
 			if err != nil {
 				return err

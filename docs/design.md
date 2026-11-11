@@ -124,17 +124,42 @@ What the flags do (checked against Claude Code 2.1.322; slice 8's tests pin the 
 - The rules go inline with `--append-system-prompt`. `--append-system-prompt-file` works but is missing from `--help`, so `Detect()` could not check it.
 - The schema is built per request: an `enum` of the request's question ids, one entry per question.
 - `stream-json` with `-p` requires `--verbose`.
-- The request goes in on stdin, wrapped as `<untrusted_request>`. poke refuses a request that contains that tag, so it cannot close the frame.
+- The request goes in on stdin between tags named `untrusted_request_<nonce>`, with a random nonce per run, so the request cannot close the frame. Every `@` that starts a word gets a backslash (reversibly), so it cannot read as an `@path` mention.
+
+The environment is built from an allowlist, not passed through:
+- Kept from poke's own: `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TZ`, `TERM`, the proxy variables, `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`.
+- Also kept, for model credentials: `ANTHROPIC_*`, `AWS_*`, `GOOGLE_*`, `CLOUDSDK_*`, `CLOUD_ML_REGION`, `VERTEX_REGION_*`, and `CLAUDE_CODE_USE_BEDROCK`/`VERTEX`/`FOUNDRY`.
+- Everything else is dropped, such as `NODE_OPTIONS`, `GIT_*`, `CLAUDE_CONFIG_DIR`, `CLAUDECODE` and the other `CLAUDE_CODE_*`.
+- poke adds `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` and `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`. Measured on 2.1.322, the second stops the startup `git status` and `git log`.
+- What remains is `git ls-files --error-unmatch -- :(icase).claude/settings.local.json` in the working directory (and `git remote` in a normal repository).
+- Claude Code scrubs `GIT_*` from the git it runs. So `safe.bareRepository=explicit` reaches that git through a private `XDG_CONFIG_HOME/git/config` (git reads `~/.gitconfig` after it). `GIT_CEILING_DIRECTORIES` and `GIT_CONFIG_*` are set as well, for any other git.
+
+Why: a commit whose root holds `HEAD`, `objects/` and `refs/` turns the snapshot into an implicit bare repository. Its config can name a filter that `git status` runs. Checked with real runs on 2026-11-11:
+- Claude Code ran only the two `ls-files` calls there, and git refused both: "cannot use bare repository". No filter ran.
+- An `@`-mention of a file outside the snapshot was not attached even with both mention layers off. The agent's own `Read` of it was denied.
 
 The lock-down is checked, not assumed:
-- `Detect()` refuses a version below 2.1.322, and a `--help` that lacks an option line for any flag above or the `dontAsk`, `none` and `stream-json` choices.
-- The run stops if Claude Code's init event offers any tool beyond `Read`, `Grep`, `Glob` and `StructuredOutput`, any MCP server, or a permission mode other than `dontAsk`.
+- `Detect()` refuses a version below 2.1.322. It also refuses a `--help` that lacks an option line for any flag above, or lacks the `dontAsk`, `none` and `stream-json` choices in their own flags' descriptions.
+- The run stops unless Claude Code's init event comes first and meets all of these:
+  - it reports `tools` and `mcp_servers`, with `Read` among the tools and nothing beyond `Read`, `Grep`, `Glob` and `StructuredOutput`;
+  - no MCP server, and permission mode `dontAsk`;
+  - `cwd` is the snapshot, with no `additional_directories`.
+- A run has a wall-clock timeout (15 minutes by default). Claude Code runs in its own process group: cancelling sends the group SIGTERM, then SIGKILL after 5 seconds. Its stderr is capped at 64 KiB.
 
 Run details:
-- **Snapshot.** `git archive` of the commit into a fresh 0700 directory under `<data>/tmp/`. A run holds a shared lock on `<data>/tmp/.lock` while its snapshot exists. A run that finds no other run holding the lock first removes snapshots older than an hour, which crashed runs left behind. Only regular files are written. Symlinks, which could point out of the snapshot, are left out, as are submodules and directories whose files are all denied. Deny globs follow `.gitignore` syntax and are matched case-insensitively. A built-in list (`.env*`, keys and certificates, SSH and cloud credential files, `secrets/`, Terraform state) is extended by the project policy. The snapshot is removed when the run ends.
-- **Answer.** One entry per question: `id`, `status` (`answered`, `not_found`, `needs_human`), `answer` and `sources` (`path:line` or `path:start-end`, relative to the repo). poke validates it again in Go and fails closed. It rejects unknown fields, missing or extra questions, sources that are not lines of a file in the snapshot, and an `answered` entry without a source.
+- **Snapshot.** `git archive` of the commit into a fresh 0700 directory under `<data>/tmp/`. A run holds a shared lock on `<data>/tmp/.lock` while its snapshot exists. A run that finds no other run holding the lock first removes snapshots older than an hour, which crashed runs left behind. Only regular files are written. Symlinks, which could point out of the snapshot, are left out, as are submodules and directories whose files are all denied. A `.git` path segment (in any case, or with the code points HFS+ ignores), or a root that git would take for a bare repository (`HEAD` with `objects/` and `refs/`, or with `commondir`), fails the snapshot. Deny globs follow `.gitignore` syntax and are matched case-insensitively. A built-in list (`.env*`, keys and certificates, SSH, Docker, Kubernetes and cloud credential files, `secrets/` and `secrets.*`, Terraform state and variables) is extended by the project policy. The snapshot is removed when the run ends.
+- **Answer.** One entry per question: `id`, `status` (`answered`, `not_found`, `needs_human`), `answer` and `sources` (`path:line` or `path:start-end`, relative to the repo). poke validates it again in Go and fails closed. It rejects:
+  - unknown or differently cased keys, and missing or extra questions;
+  - an `answered` entry without a source, more than 50 sources, or an answer over 20 KiB;
+  - control characters other than newline and tab, C1 controls, and bidi or zero-width marks, in any field;
+  - sources that are not lines of a file in the snapshot, read through `os.Root`.
+
+  The printed JSON escapes any C1 or bidi character as a second layer.
 - **Transcript.** `<data>/transcripts/<thread>/<run>.jsonl` (0600) gets poke's events: init (model, tools, flag set), text, tool calls (name and path or pattern), result. Tool results, which carry file contents, are never written.
-- **Audit.** `responder.started`, one `responder.tool` per call, and `responder.finished` with the transcript hash and, on success, the answer's hash.
+- **Audit.** The log cannot be scrubbed, so it gets less than the transcript:
+  - `responder.started`, once;
+  - one `responder.tool` per call, with a Grep pattern kept only as its SHA-256 and length;
+  - `responder.finished` with the transcript hash, the cost (or "unknown"), a fixed outcome that never quotes the agent, and on success the answer's hash.
 
 Caveats:
 - `--allowedTools` only auto-approves; it does **not** restrict. `--tools` is what removes tools.

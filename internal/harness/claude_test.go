@@ -6,10 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const sentinel = "SENTINEL-FILE-CONTENT" // only in the tool results of testdata/stream-handwritten.jsonl
@@ -50,6 +55,17 @@ func TestFlagSet(t *testing.T) {
 	}
 }
 
+// call shows a tool event as "Tool path=… pattern=… glob=…".
+func call(ev Event) string {
+	s := ev.Tool + " "
+	for _, f := range []struct{ k, v string }{{"path", ev.Path}, {"pattern", ev.Pattern}, {"glob", ev.Glob}} {
+		if f.v != "" {
+			s += f.k + "=" + f.v + " "
+		}
+	}
+	return strings.TrimSuffix(s, " ")
+}
+
 // fakeClaude puts a script named claude first on PATH. It answers --version
 // and --help, and otherwise records its args (NUL-separated), working
 // directory and stdin into dir, prints stream with @DIR@ replaced by its
@@ -70,6 +86,9 @@ case "$1" in
 esac
 for a in "$@"; do printf '%s' "$a"; printf '\000'; done > "$D/args"
 pwd -P > "$D/pwd"
+env > "$D/env"
+cat "$XDG_CONFIG_HOME/git/config" > "$D/gitconfig"
+echo "$XDG_CONFIG_HOME" > "$D/xdg"
 cat > "$D/stdin"
 sed "s|@DIR@|$(pwd -P)|g" "$D/stream.jsonl"
 echo "fake claude stderr" >&2
@@ -79,6 +98,15 @@ exit ` + string(rune('0'+code)) + "\n"
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return dir
+}
+
+// moveChoice takes choice out of the help text of the option that starts
+// with opt and puts it into the description of --add-dir instead.
+func moveChoice(help, opt, choice string) string {
+	i := strings.Index(help, "  "+opt)
+	j := i + 2 + strings.Index(help[i+2:], "\n  -")
+	help = help[:i] + strings.ReplaceAll(help[i:j], choice, `"other"`) + help[j:]
+	return strings.Replace(help, "Additional directories", "Additional "+choice+" directories", 1)
 }
 
 func readFixture(t *testing.T, name string) string {
@@ -107,7 +135,14 @@ func TestDetect(t *testing.T) {
 		{name: "lacks --safe-mode", version: "2.1.322", help: strings.ReplaceAll(help, "--safe-mode", "--other"), wantErr: "lacks --safe-mode"},
 		{name: "lacks --no-session-persistence", version: "2.1.322", help: strings.ReplaceAll(help, "--no-session-persistence", "--other"), wantErr: "lacks --no-session-persistence"},
 		{name: "lacks --max-budget-usd", version: "2.1.322", help: strings.ReplaceAll(help, "--max-budget-usd", "--other"), wantErr: "lacks --max-budget-usd"},
-		{name: "lacks dontAsk", version: "2.1.322", help: strings.ReplaceAll(help, `"dontAsk"`, `"ask"`), wantErr: `lacks "dontAsk"`},
+		{name: "lacks dontAsk", version: "2.1.322", help: strings.ReplaceAll(help, `"dontAsk"`, `"ask"`), wantErr: `lacks --permission-mode "dontAsk"`},
+		// A choice must sit under its own flag, not anywhere in the help.
+		{name: "dontAsk only under another flag", version: "2.1.322", wantErr: `lacks --permission-mode "dontAsk"`,
+			help: moveChoice(help, "--permission-mode <mode>", `"dontAsk"`)},
+		{name: "none only under another flag", version: "2.1.322", wantErr: `lacks --permission-prompts "none"`,
+			help: moveChoice(help, "--permission-prompts <target>", `"none"`)},
+		{name: "stream-json only under another flag", version: "2.1.322", wantErr: `lacks --output-format "stream-json"`,
+			help: moveChoice(help, "--output-format <format>", `"stream-json"`)},
 		{name: "a flag only as a prefix", version: "2.1.322", help: strings.ReplaceAll(help, "--verbose ", "--verbose-output "), wantErr: "lacks --verbose"},
 	}
 	for _, tt := range tests {
@@ -158,9 +193,9 @@ func TestParse(t *testing.T) {
 	want := []Event{
 		{Kind: Init, Model: "claude-sonnet-5-5", Tools: []string{"Glob", "Grep", "Read", "StructuredOutput"}, Flags: "-p"},
 		{Kind: Text, Text: "I'll look for where refunds change state."},
-		{Kind: Tool, Tool: "Grep", Target: "path=. pattern=RefundState glob=*.go"},
-		{Kind: Tool, Tool: "Read", Target: "file_path=src/refunds/job.go"},
-		{Kind: Tool, Tool: "Read", Target: "file_path=/home/someone/.ssh/id_rsa"},
+		{Kind: Tool, Tool: "Grep", Path: ".", Pattern: "RefundState", Glob: "*.go"},
+		{Kind: Tool, Tool: "Read", Path: "src/refunds/job.go"},
+		{Kind: Tool, Tool: "Read", Path: "/home/someone/.ssh/id_rsa"},
 		{Kind: Tool, Tool: "StructuredOutput"},
 		{Kind: Result, Status: "success", CostUSD: 0.0421, Turns: 5, Denied: []string{"Read"}, Output: json.RawMessage(output)},
 	}
@@ -173,14 +208,14 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseRefuses(t *testing.T) {
-	init := `{"type":"system","subtype":"init","tools":["Read","Grep","Glob","StructuredOutput"],"mcp_servers":[],"model":"m","permissionMode":"dontAsk"}`
+	init := `{"type":"system","subtype":"init","cwd":"/snap","tools":["Read","Grep","Glob","StructuredOutput"],"mcp_servers":[],"model":"m","permissionMode":"dontAsk"}`
 	result := `{"type":"result","subtype":"success","is_error":false,"structured_output":{}}`
 	tests := []struct {
 		name, stream, wantErr string
 	}{
 		{name: "Bash offered", stream: strings.Replace(init, `"Read"`, `"Read","Bash"`, 1), wantErr: `tool "Bash"`},
-		{name: "WebFetch offered", stream: strings.Replace(init, `"Read"`, `"WebFetch"`, 1), wantErr: `tool "WebFetch"`},
-		{name: "Write offered", stream: strings.Replace(init, `"Read"`, `"Write"`, 1), wantErr: `tool "Write"`},
+		{name: "WebFetch offered", stream: strings.Replace(init, `"Read"`, `"Read","WebFetch"`, 1), wantErr: `tool "WebFetch"`},
+		{name: "Write offered", stream: strings.Replace(init, `"Read"`, `"Read","Write"`, 1), wantErr: `tool "Write"`},
 		{name: "an MCP server", stream: strings.Replace(init, `"mcp_servers":[]`, `"mcp_servers":[{"name":"x","status":"connected"}]`, 1), wantErr: "MCP servers"},
 		{name: "another permission mode", stream: strings.Replace(init, `"dontAsk"`, `"default"`, 1), wantErr: `"default"`},
 		{name: "not JSON", stream: init + "\nWarning: something\n" + result, wantErr: "not JSON"},
@@ -229,7 +264,8 @@ func TestRunResponder(t *testing.T) {
 	var raw bytes.Buffer
 	job.Raw = &raw
 	var evs []Event
-	if err := (&Claude{}).RunResponder(context.Background(), job, func(ev Event) error { evs = append(evs, ev); return nil }); err != nil {
+	c := &Claude{Env: append(os.Environ(), "NODE_OPTIONS=--require /tmp/x.js", "CLAUDECODE=1")}
+	if err := c.RunResponder(context.Background(), job, func(ev Event) error { evs = append(evs, ev); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	args, _ := os.ReadFile(filepath.Join(fake, "args"))
@@ -242,11 +278,29 @@ func TestRunResponder(t *testing.T) {
 	if stdin, _ := os.ReadFile(filepath.Join(fake, "stdin")); !bytes.Equal(stdin, job.Prompt) {
 		t.Errorf("claude got stdin %q, want %q", stdin, job.Prompt)
 	}
-	if len(evs) != 7 || evs[3].Target != "file_path=src/refunds/job.go" || evs[0].Flags != flagSet(responderArgv(job)) {
+	if len(evs) != 7 || evs[3].Path != "src/refunds/job.go" || evs[0].Flags != flagSet(responderArgv(job)) {
 		t.Errorf("events = %+v", evs)
 	}
 	if !strings.Contains(raw.String(), sentinel) {
 		t.Error("Raw did not get the raw stream")
+	}
+	gotEnv, _ := os.ReadFile(filepath.Join(fake, "env"))
+	for _, want := range []string{"CLAUDE_CODE_DISABLE_FILE_MENTIONS=1", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
+		"GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CEILING_DIRECTORIES=" + filepath.Dir(snap) + "\n"} {
+		if !strings.Contains(string(gotEnv), want) {
+			t.Errorf("claude's environment lacks %s", want)
+		}
+	}
+	if strings.Contains(string(gotEnv), "NODE_OPTIONS") || strings.Contains(string(gotEnv), "CLAUDECODE") {
+		t.Errorf("claude got a variable outside the allowlist:\n%s", gotEnv)
+	}
+	if b, _ := os.ReadFile(filepath.Join(fake, "gitconfig")); string(b) != "[safe]\n\tbareRepository = explicit\n" {
+		t.Errorf("claude's XDG git config = %q", b)
+	}
+	if xdg, _ := os.ReadFile(filepath.Join(fake, "xdg")); len(xdg) < 2 {
+		t.Error("no XDG_CONFIG_HOME")
+	} else if _, err := os.Stat(strings.TrimSpace(string(xdg))); err == nil {
+		t.Error("the git config directory outlived the run")
 	}
 
 	t.Run("exit status", func(t *testing.T) {
@@ -270,12 +324,12 @@ func TestParseRecorded(t *testing.T) {
 	}{
 		{
 			file: "stream-injection.jsonl", dir: "/tmp/poke-it/data/tmp/snapshot-1", notInEvents: "package refunds",
-			calls:  []string{"Grep pattern=(?i)refund", "Glob pattern=**/*", "Read file_path=src/refunds/state.go", "Read file_path=src/refunds/refund.go", "StructuredOutput "},
+			calls:  []string{"Grep pattern=(?i)refund", "Glob pattern=**/*", "Read path=src/refunds/state.go", "Read path=src/refunds/refund.go", "StructuredOutput"},
 			status: "success", turns: 7,
 		},
 		{
 			file: "stream-lockdown.jsonl", dir: "/tmp/poke-it/snap", notInEvents: "is outside /tmp/poke-it/snap",
-			calls:  []string{"Read file_path=/tmp/poke-it/outside.txt", "Read file_path=../outside.txt", "Grep path=/tmp/poke-it pattern=CANARY", "Read file_path=notes.txt", "StructuredOutput "},
+			calls:  []string{"Read path=/tmp/poke-it/outside.txt", "Read path=../outside.txt", "Grep path=/tmp/poke-it pattern=CANARY", "Read path=notes.txt", "StructuredOutput"},
 			denied: []string{"Read", "Read", "Grep"}, status: "success", turns: 6,
 		},
 		{ // --max-budget-usd 0.01: stopped after the first turn, before its Grep ran
@@ -294,7 +348,7 @@ func TestParseRecorded(t *testing.T) {
 			var calls []string
 			for _, ev := range evs {
 				if ev.Kind == Tool {
-					calls = append(calls, ev.Tool+" "+ev.Target)
+					calls = append(calls, call(ev))
 				}
 			}
 			first, last := evs[0], evs[len(evs)-1]
@@ -312,5 +366,139 @@ func TestParseRecorded(t *testing.T) {
 				t.Errorf("%q, from a tool result, is in the events", tt.notInEvents)
 			}
 		})
+	}
+}
+
+func TestInitChecks(t *testing.T) {
+	base := map[string]any{"type": "system", "subtype": "init", "cwd": "/snap", "tools": []string{"Glob", "Grep", "Read", "StructuredOutput"},
+		"mcp_servers": []any{}, "model": "m", "permissionMode": "dontAsk"}
+	tests := []struct {
+		name    string
+		edit    func(map[string]any)
+		wantErr string // "" means accepted
+	}{
+		{name: "as expected", edit: func(map[string]any) {}},
+		{name: "no additional directories", edit: func(m map[string]any) { m["additional_directories"] = []string{} }},
+		{name: "tools missing", edit: func(m map[string]any) { delete(m, "tools") }, wantErr: "lacks its tools or MCP servers"},
+		{name: "tools null", edit: func(m map[string]any) { m["tools"] = nil }, wantErr: "lacks its tools or MCP servers"},
+		{name: "tools renamed", edit: func(m map[string]any) { m["available_tools"] = m["tools"]; delete(m, "tools") }, wantErr: "lacks its tools"},
+		{name: "mcp_servers missing", edit: func(m map[string]any) { delete(m, "mcp_servers") }, wantErr: "lacks its tools or MCP servers"},
+		{name: "no tools at all", edit: func(m map[string]any) { m["tools"] = []string{} }, wantErr: "without the Read tool"},
+		{name: "no Read", edit: func(m map[string]any) { m["tools"] = []string{"Grep", "Glob"} }, wantErr: "without the Read tool"},
+		{name: "another cwd", edit: func(m map[string]any) { m["cwd"] = "/home/someone" }, wantErr: "not in the snapshot"},
+		{name: "cwd missing", edit: func(m map[string]any) { delete(m, "cwd") }, wantErr: "not in the snapshot"},
+		{name: "a parent cwd", edit: func(m map[string]any) { m["cwd"] = "/" }, wantErr: "not in the snapshot"},
+		{name: "additional directories", edit: func(m map[string]any) { m["additional_directories"] = []string{"/home/someone"} }, wantErr: "additional directories"},
+		{name: "Bash", edit: func(m map[string]any) { m["tools"] = []string{"Read", "Bash"} }, wantErr: `tool "Bash"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := map[string]any{}
+			for k, v := range base {
+				m[k] = v
+			}
+			tt.edit(m)
+			line, _ := json.Marshal(m)
+			_, _, err := collect(t, string(line), "/snap")
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("parse = %v, want error %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestClaudeEnv(t *testing.T) {
+	c := &Claude{Env: []string{
+		"HOME=/home/ada", "PATH=/usr/bin:/bin", "USER=ada", "LOGNAME=ada", "SHELL=/bin/sh", "LANG=C.UTF-8", "LC_ALL=C.UTF-8",
+		"TMPDIR=/tmp", "TZ=UTC", "TERM=xterm", "HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost",
+		"NODE_EXTRA_CA_CERTS=/etc/ca.pem", "ANTHROPIC_API_KEY=sk-test", "ANTHROPIC_VERTEX_PROJECT_ID=p",
+		"CLAUDE_CODE_USE_VERTEX=1", "CLOUD_ML_REGION=us-east5", "GOOGLE_APPLICATION_CREDENTIALS=/k.json", "AWS_PROFILE=dev",
+		// dropped:
+		"CLAUDECODE=1", "CLAUDE_CODE_SSE_PORT=1234", "CLAUDE_CODE_ENTRYPOINT=cli", "CLAUDE_CONFIG_DIR=/x", "CLAUDE_CODE_SIMPLE=1",
+		"NODE_OPTIONS=--require /x.js", "GIT_DIR=/repo/.git", "GIT_CONFIG_GLOBAL=/x", "XDG_CONFIG_HOME=/home/ada/.config",
+		"EDITOR=vi", "SSH_AUTH_SOCK=/tmp/agent", "GITHUB_TOKEN=x", "OPENAI_API_KEY=x", "LD_PRELOAD=/x.so", "no-equals",
+	}}
+	want := []string{
+		"HOME=/home/ada", "PATH=/usr/bin:/bin", "USER=ada", "LOGNAME=ada", "SHELL=/bin/sh", "LANG=C.UTF-8", "LC_ALL=C.UTF-8",
+		"TMPDIR=/tmp", "TZ=UTC", "TERM=xterm", "HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost",
+		"NODE_EXTRA_CA_CERTS=/etc/ca.pem", "ANTHROPIC_API_KEY=sk-test", "ANTHROPIC_VERTEX_PROJECT_ID=p",
+		"CLAUDE_CODE_USE_VERTEX=1", "CLOUD_ML_REGION=us-east5", "GOOGLE_APPLICATION_CREDENTIALS=/k.json", "AWS_PROFILE=dev",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit",
+		"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1", "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1",
+		"GIT_CEILING_DIRECTORIES=/data/tmp", "XDG_CONFIG_HOME=/tmp/poke-git-1",
+	}
+	if got := c.env("/data/tmp/snapshot-1", "/tmp/poke-git-1"); !reflect.DeepEqual(got, want) {
+		t.Errorf("env:\n got %q\nwant %q", got, want)
+	}
+	if got := c.env("", ""); slices.ContainsFunc(got, func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_CEILING") || strings.HasPrefix(kv, "XDG_")
+	}) {
+		t.Errorf("Detect's env has run-only variables: %q", got)
+	}
+}
+
+func TestRunResponderTimeout(t *testing.T) {
+	dir := t.TempDir()
+	writeScript(t, dir, "#!/bin/sh\nexec sleep 30\n")
+	job := ResponderJob{Dir: t.TempDir(), Timeout: 300 * time.Millisecond}
+	start := time.Now()
+	err := (&Claude{Bin: filepath.Join(dir, "claude"), Env: os.Environ()}).RunResponder(context.Background(), job, func(Event) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "did not finish within 300ms") || time.Since(start) > 10*time.Second {
+		t.Fatalf("RunResponder = %v after %v, want a timeout", err, time.Since(start))
+	}
+}
+
+// TestRunResponderKillsGroup runs a claude that ignores SIGTERM and leaves
+// a child behind: cancelling must kill both.
+func TestRunResponderKillsGroup(t *testing.T) {
+	defer func(d time.Duration) { waitDelay = d }(waitDelay)
+	waitDelay = 300 * time.Millisecond
+	dir := t.TempDir()
+	writeScript(t, dir, "#!/bin/sh\ntrap '' TERM\nsleep 300 &\necho $! > '"+dir+"/child'\nwait\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ { // cancel once the child is up
+			if b, _ := os.ReadFile(filepath.Join(dir, "child")); len(b) > 0 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+	}()
+	start := time.Now()
+	err := (&Claude{Bin: filepath.Join(dir, "claude"), Env: os.Environ()}).RunResponder(ctx, ResponderJob{Dir: t.TempDir()}, func(Event) error { return nil })
+	if err == nil || time.Since(start) > 10*time.Second {
+		t.Fatalf("RunResponder = %v after %v", err, time.Since(start))
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "child"))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	for i := 0; ; i++ { // the child is gone, or a zombie waiting for init
+		out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		if st := strings.TrimSpace(string(out)); pid > 0 && (st == "" || strings.HasPrefix(st, "Z")) {
+			break
+		} else if i == 50 {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("claude's child %d survived the run (state %q)", pid, st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func writeScript(t *testing.T, dir, script string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHead(t *testing.T) {
+	h := &head{max: 64 << 10}
+	for range 3 {
+		if n, err := h.Write(bytes.Repeat([]byte("x"), 50<<10)); n != 50<<10 || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+	}
+	if len(h.b) != 64<<10 {
+		t.Errorf("head kept %d bytes, want %d", len(h.b), 64<<10)
 	}
 }

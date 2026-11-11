@@ -6,7 +6,7 @@
 package responder
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -20,7 +20,9 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/config"
@@ -36,13 +38,14 @@ const MaxBudgetUSD = 100
 type Opts struct {
 	Paths     config.Paths
 	Harness   harness.Harness
-	Repo      string    // the project's local git repository
-	Commit    string    // the revision to answer from; HEAD if empty
-	Request   []byte    // the request or follow-up file, as received
-	Deny      []string  // deny globs on top of DefaultDeny: the project's policy
-	BudgetUSD float64   // the most the run may spend
-	Env       []string  // git's environment: os.Environ() in production
-	Raw       io.Writer // optional: receives the harness's raw stream
+	Repo      string        // the project's local git repository
+	Commit    string        // the revision to answer from; HEAD if empty
+	Request   []byte        // the request or follow-up file, as received
+	Deny      []string      // deny globs on top of DefaultDeny: the project's policy
+	BudgetUSD float64       // the most the run may spend
+	Timeout   time.Duration // the most the agent may take; harness.DefaultTimeout if zero
+	Env       []string      // git's environment: os.Environ() in production
+	Raw       io.Writer     // optional: receives the harness's raw stream
 }
 
 // Result is what a run did. When Run fails, Answers and JSON are empty:
@@ -54,7 +57,7 @@ type Result struct {
 	Commit           string // the full id of the commit the snapshot holds
 	Harness          string // "<id> <version>"
 	Model            string
-	CostUSD          float64
+	CostUSD          *float64 // nil if the run ended before the agent reported it
 	Answers          []Answer
 	JSON             []byte // Answers as {"answers": […]}
 }
@@ -63,10 +66,12 @@ type Result struct {
 //
 // Before the agent starts, the transcript, <data>/transcripts/<thread>/
 // <run>.jsonl, is created 0600. It gets every harness event as a JSON line;
-// events never hold file contents. The audit log gets responder.started
-// when the agent reports its model and tools, one responder.tool per tool
-// call (the path or pattern only), and responder.finished with the
-// transcript's hash and, on success, the answer's hash in content_sha256.
+// tool results, which carry file contents, are never events. The audit log,
+// which cannot be scrubbed, gets less: responder.started when the agent
+// first reports its model and tools; one responder.tool per tool call, with
+// its path, glob or Glob pattern, but a Grep pattern only as its hash and
+// length; and responder.finished with the transcript's hash, a fixed
+// outcome and, on success, the answer's hash in content_sha256.
 // If the transcript or the audit log cannot be written, the agent is
 // stopped and Run fails. The snapshot is removed when Run returns; one a
 // crashed run left behind is removed by a later run (see lockTmp).
@@ -113,8 +118,9 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	}
 
 	var result *harness.Event
-	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions), Rules: rules,
-		Schema: schema(req.Questions), SessionID: res.RunID, BudgetUSD: o.BudgetUSD, Raw: o.Raw}
+	started := false
+	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), Rules: rules,
+		Schema: schema(req.Questions), SessionID: res.RunID, BudgetUSD: o.BudgetUSD, Timeout: o.Timeout, Raw: o.Raw}
 	err = o.Harness.RunResponder(ctx, job, func(ev harness.Event) error {
 		line, err := json.Marshal(ev)
 		if err != nil {
@@ -125,39 +131,54 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 		}
 		switch ev.Kind {
 		case harness.Init:
-			res.Model = ev.Model
+			if started { // a repeated init is checked by the harness, not audited again
+				return nil
+			}
+			started, res.Model = true, ev.Model
 			return record(audit.ResponderStarted, rel, "", fmt.Sprintf("commit %s harness %s model %s flags %s", res.Commit, res.Harness, ev.Model, ev.Flags))
 		case harness.Tool:
-			return record(audit.ResponderTool, "", "", ev.Tool+" "+ev.Target)
+			return record(audit.ResponderTool, "", "", toolDetail(ev))
 		case harness.Result:
-			result = &ev
-			res.CostUSD = ev.CostUSD
+			result, res.CostUSD = &ev, &ev.CostUSD
 		}
 		return nil
 	})
+	// outcome is what the audit log says: fixed words and the harness's
+	// status as a bare token, never the agent's text or quoted values.
+	var outcome string
 	switch {
 	case result != nil && result.Status != "success": // claude also exits 1 then; the status says why
-		msg := fmt.Sprintf("the agent's run failed: %s: %.200s", result.Status, result.Text)
+		outcome = "failed: the agent's run ended with " + token(result.Status)
+		msg := fmt.Sprintf("the agent's run failed: %q: %.200q", result.Status, result.Text)
 		if err != nil {
 			msg += " (" + err.Error() + ")"
 		}
 		err = errors.New(msg)
+	case errors.Is(err, context.DeadlineExceeded):
+		outcome = "failed: the agent timed out"
 	case err != nil:
+		outcome = "failed: the agent did not finish"
 	case result == nil:
-		err = errors.New("the agent ended without a result")
+		outcome, err = "failed: the agent ended without a result", errors.New("the agent ended without a result")
 	default:
-		res.Answers, res.JSON, err = validate(result.Output, req.Questions, dir)
+		if res.Answers, res.JSON, err = validate(ctx, result.Output, req.Questions, dir); err != nil {
+			outcome = "failed: the answer did not validate"
+		}
 	}
 	if serr := f.Sync(); err == nil && serr != nil {
-		err = fmt.Errorf("sync transcript: %w", serr)
+		outcome, err = "failed: the transcript could not be written", fmt.Errorf("sync transcript: %w", serr)
 	}
 	res.TranscriptSHA256 = hex.EncodeToString(sum.Sum(nil))
-	outcome, hash := "failed: "+fmt.Sprint(err), ""
+	hash := ""
 	if err == nil {
 		s := sha256.Sum256(res.JSON)
 		outcome, hash = "ok", hex.EncodeToString(s[:])
 	}
-	detail := fmt.Sprintf("transcript sha256:%s cost %.4f %s", res.TranscriptSHA256, res.CostUSD, outcome)
+	cost := "unknown"
+	if res.CostUSD != nil {
+		cost = fmt.Sprintf("%.4f", *res.CostUSD)
+	}
+	detail := fmt.Sprintf("transcript sha256:%s cost %s %s", res.TranscriptSHA256, cost, outcome)
 	if aerr := record(audit.ResponderFinished, rel, hash, detail); err == nil {
 		err = aerr
 	}
@@ -183,8 +204,6 @@ func check(o Opts) (message.Message, []string, error) {
 		return req, nil, fmt.Errorf("parse request: %w", err)
 	case req.Kind != message.KindRequest && req.Kind != message.KindFollowup:
 		return req, nil, fmt.Errorf("a %s has no questions to answer", req.Kind)
-	case bytes.Contains(bytes.ToLower(o.Request), []byte("untrusted_request")):
-		return req, nil, errors.New("the request holds the untrusted_request tag, which frames it for the agent; refusing it")
 	}
 	return req, deny, nil
 }
@@ -216,6 +235,45 @@ func printable(s string, n int) string {
 		b = append(b[:n-3], "..."...)
 	}
 	return string(b)
+}
+
+// toolDetail is a tool call as the audit log keeps it. A Grep pattern is
+// kept as its hash and length only: an injected request could have the
+// agent search for a secret, and the log cannot be scrubbed.
+func toolDetail(ev harness.Event) string {
+	d := ev.Tool
+	if ev.Path != "" {
+		d += " path=" + ev.Path
+	}
+	if ev.Pattern != "" && ev.Tool == "Grep" {
+		s := sha256.Sum256([]byte(ev.Pattern))
+		d += fmt.Sprintf(" pattern=sha256:%x/len:%d", s[:8], len(ev.Pattern))
+	} else if ev.Pattern != "" {
+		d += " pattern=" + ev.Pattern
+	}
+	if ev.Glob != "" {
+		d += " glob=" + ev.Glob
+	}
+	return d
+}
+
+// token keeps s to a short bare word for the audit log: lower-case
+// letters, digits and underscores.
+func token(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' {
+			return r
+		}
+		return -1
+	}, s)
+	return cmp.Or(s[:min(len(s), 40)], "unknown")
+}
+
+// nonce returns 16 random hex digits.
+func nonce() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // newUUID returns a random (version 4) UUID.

@@ -3,6 +3,7 @@ package responder
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,9 +30,11 @@ var DefaultDeny = []string{
 	"*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
 	"id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
 	".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials",
-	"credentials.json", ".aws", ".ssh", ".gnupg",
-	"*.tfstate", "*.tfstate.*",
-	"secrets", ".secrets",
+	"credentials.json", "application_default_credentials.json", "service-account*.json",
+	".aws", ".ssh", ".gnupg", ".docker", ".dockercfg", ".kube", "kubeconfig",
+	"*.ppk", "*.p8", "*.keytab", ".vault-token", ".s3cfg", ".boto", ".terraformrc",
+	"*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json",
+	"secrets", ".secrets", "secrets.*", // secrets.* also takes config/secrets.yml
 }
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -145,7 +148,32 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	if werr := cmd.Wait(); xerr == nil && werr != nil {
 		xerr = fmt.Errorf("git archive: %w: %.300s", werr, stderr.String())
 	}
+	if xerr == nil && gitDirLayout(dir) {
+		xerr = errors.New("the commit's root has a HEAD file with objects/ and refs/ (or a commondir file): " +
+			"git would take the snapshot for a repository and could run commands its config names; refusing it")
+	}
 	return xerr
+}
+
+// gitDirLayout reports whether git would take dir for a bare repository:
+// a HEAD file with objects/ and refs/ directories, or with a commondir file
+// that points to them elsewhere.
+func gitDirLayout(dir string) bool {
+	isDir := func(name string) bool { st, err := os.Lstat(filepath.Join(dir, name)); return err == nil && st.IsDir() }
+	exists := func(name string) bool { _, err := os.Lstat(filepath.Join(dir, name)); return err == nil }
+	return exists("HEAD") && (exists("commondir") || isDir("objects") && isDir("refs"))
+}
+
+// gitName reports whether a path segment names a git directory: ".git" in
+// any case, also with the code points HFS+ ignores in names, which macOS
+// would fold to .git.
+func gitName(seg string) bool {
+	return strings.EqualFold(strings.Map(func(r rune) rune {
+		if r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff {
+			return -1
+		}
+		return r
+	}, seg), ".git")
 }
 
 func extract(r io.Reader, dir string, deny []string) error {
@@ -162,6 +190,9 @@ func extract(r io.Reader, dir string, deny []string) error {
 		}
 		if !filepath.IsLocal(h.Name) || path.Clean(h.Name) != h.Name { // no a/../b: deny globs match clean paths
 			return fmt.Errorf("unsafe path %.100q in the archive", h.Name)
+		}
+		if slices.ContainsFunc(strings.Split(h.Name, "/"), gitName) {
+			return fmt.Errorf("the commit holds a .git path (%.100q), which git would read as a repository; refusing it", h.Name)
 		}
 		if denied(h.Name, deny) {
 			continue
