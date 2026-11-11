@@ -78,14 +78,13 @@ published for display only, without any user or token in it.`,
 			if err != nil {
 				return err
 			}
-			c, base := registry.ProjectCard{Slug: slug, Owners: []string{id.Handle}}, p.Current
-			for _, v := range p.Pending() { // pending only with no valid version: a claim
-				if v.Author == id.Handle {
-					base = v
+			// Flags left out keep the last card in use (approved, or stopped
+			// by a key change), or your own pending claim above it.
+			c := registry.ProjectCard{Slug: slug, Owners: []string{id.Handle}}
+			for _, v := range p.Versions {
+				if v.Status == registry.Approved || v.Status == registry.Stopped || v.Status == registry.Pending && v.N > p.Settled && v.Author == id.Handle {
+					c = v.Card
 				}
-			}
-			if base != nil {
-				c = base.Card
 			}
 			if desc.set {
 				c.Description = strings.TrimSpace(desc.s)
@@ -107,13 +106,14 @@ published for display only, without any user or token in it.`,
 			if err != nil {
 				return err
 			}
+			card := fmt.Sprintf("owners %s, allow %s", strings.Join(c.Owners, ","), c.Allow)
 			switch {
 			case path == "":
 				fmt.Fprintf(env.Stdout, "The card of %s on the hub already says this; nothing was published.\n", slug)
 			case p.Current == nil:
-				fmt.Fprintf(env.Stdout, "Proposed %s. It is pending until an admin approves it with\n'poke project approve %s'; give them your fingerprint, %s.\n", path, slug, id.PublicKey().Fingerprint())
+				fmt.Fprintf(env.Stdout, "Proposed %s (%s). It is pending until an admin approves it with\n'poke project approve %s'; give them your fingerprint, %s.\n", path, card, slug, id.PublicKey().Fingerprint())
 			default:
-				fmt.Fprintf(env.Stdout, "Published %s; it is valid now, since you own the project.\n", path)
+				fmt.Fprintf(env.Stdout, "Published %s (%s); it is valid now, since you own the project.\n", path, card)
 			}
 			return saveMapping(ctx, env, o.Paths, slug, top)
 		},
@@ -219,8 +219,9 @@ func projectListCmd() *command {
 	return &command{
 		name:  "list",
 		short: "List the hub's projects: approved, pending and invalid cards",
-		long: `Sync the hub and list every project's card: the valid version in use, and
-the pending or invalid versions above it, which are never used.`,
+		long: `Sync the hub and list every project's card: the version in use, or the
+version that stopped it until an admin approves a re-claim, and the pending
+or invalid versions above it.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -241,9 +242,9 @@ the pending or invalid versions above it, which are never used.`,
 				}
 				for _, v := range p.Versions {
 					switch {
-					case p.Current != nil && v.N < p.Current.N:
-					case v.Status == registry.Invalid:
-						fmt.Fprintf(tw, "%s\tinvalid v%d: %s\t-\t-\t-\t-\n", p.Slug, v.N, v.Reason)
+					case v.N < p.Settled: // history
+					case v.Status == registry.Invalid || v.Status == registry.Stopped:
+						fmt.Fprintf(tw, "%s\t%s v%d: %s\t-\t-\t-\t-\n", p.Slug, v.Status, v.N, v.Reason)
 					default:
 						fmt.Fprintf(tw, "%s\t%s v%d\t%s\t%s\t%q\t%q\n", p.Slug, v.Status, v.N, strings.Join(v.Card.Owners, ","), v.Card.Allow, v.Card.Description, v.Card.Remote)
 					}
@@ -291,10 +292,14 @@ func repoGit(ctx context.Context, env Env, dir string, args ...string) (string, 
 	return strings.TrimSpace(string(out)), err
 }
 
-var scpRe = regexp.MustCompile(`^(?:[^@/:]+@)?([A-Za-z0-9.-]+):(.+)$`)
+// scpRe is git's scp form, [user@]host:path. A user holding : or @, or a
+// path holding @, is ambiguous: where the host starts is a guess, and what
+// comes before it may be a token.
+var scpRe = regexp.MustCompile(`^(?:[^@:/]+@)?([A-Za-z0-9.-]+):([^@]+)$`)
 
 // normalizeRemote is a git remote as a project card shows it: no user,
-// password or token, no query, no trailing / or .git. Local paths, which
+// password or token (a URL's userinfo runs to the last @ before the host;
+// an ambiguous scp form gives ""), no query, no trailing / or .git. Local paths, which
 // would publish where a repo is on someone's disk, and anything but
 // printable ASCII give "".
 func normalizeRemote(s string) string {

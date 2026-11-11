@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -74,19 +76,14 @@ var mentionRe = regexp.MustCompile(`(^|\s)(\\*@)`)
 // before such an @ get one more.
 func escapeMentions(b []byte) []byte { return mentionRe.ReplaceAll(b, []byte(`${1}\${2}`)) }
 
-// badRune reports a rune no answer may hold: a C0 control but newline and
-// tab, DEL, a C1 control, or a bidi or zero-width mark, which makes text
-// read differently from what it is.
-func badRune(r rune) bool {
-	switch {
-	case r < 0x20:
-		return r != '\n' && r != '\t'
-	case r == 0x7f, r >= 0x80 && r <= 0x9f, r == 0x061c, r == 0x180e, r >= 0x200b && r <= 0x200f,
-		r >= 0x202a && r <= 0x202e, r >= 0x2060 && r <= 0x2064, r >= 0x2066 && r <= 0x2069, r == 0xfeff:
-		return true
-	}
-	return false
-}
+// badRune reports a rune no answer, and no project rule, may hold: any rune
+// but newline and tab that unicode.IsPrint refuses, the rule project cards'
+// printable uses. That is every control (C0, DEL, C1), format character
+// (bidi and zero-width marks, the soft hyphen, tag characters), private-use
+// and surrogate code point, line and paragraph separator, space other than
+// U+0020, and unassigned code point: text that reads differently from what
+// it is.
+func badRune(r rune) bool { return r != '\n' && r != '\t' && !unicode.IsPrint(r) }
 
 // badToken reports a rune an id or source may not hold: a badRune, newline
 // or tab.
@@ -94,13 +91,15 @@ func badToken(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return badRune(r) || r == '\n' || r == '\t' })
 }
 
-// escapeJSON rewrites the C1 controls and bidi and zero-width marks that
-// encoding/json leaves raw as \u escapes, so the JSON is safe to print.
-// validate already rejects them in answers; this is a second layer.
+// escapeJSON rewrites the non-ASCII badRunes that encoding/json leaves raw
+// as \u escapes (a surrogate pair above U+FFFF), so the JSON is safe to
+// print. validate already rejects them in answers; this is a second layer.
 func escapeJSON(b []byte) []byte {
 	out := make([]byte, 0, len(b))
 	for _, r := range string(b) {
-		if r >= 0x80 && badRune(r) {
+		if r1, r2 := utf16.EncodeRune(r); r > 0xffff && badRune(r) {
+			out = fmt.Appendf(out, `\u%04x\u%04x`, r1, r2)
+		} else if r >= 0x80 && badRune(r) {
 			out = fmt.Appendf(out, `\u%04x`, r)
 		} else {
 			out = utf8.AppendRune(out, r)

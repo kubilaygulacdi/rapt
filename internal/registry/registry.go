@@ -70,8 +70,9 @@ type Card struct {
 type Status string
 
 const (
-	Approved Status = "approved" // valid, see the package doc
+	Approved Status = "approved" // valid, see the package doc; for a project, it became current
 	Pending  Status = "pending"  // valid but for an admin countersignature
+	Stopped  Status = "stopped"  // a project version that left the project with no current card (project.go)
 	Invalid  Status = "invalid"
 )
 
@@ -95,28 +96,34 @@ type Version = entry[Card]
 // versions are the versions in a card directory.
 type versions[C any] struct {
 	Flooded  bool        // more than MaxPersonFiles entries: nothing was read
-	Current  *entry[C]   // the highest valid version; nil if none is
+	Current  *entry[C]   // the card in use: the last version approved, unless a later one stopped it
+	Settled  int         // the last version approved or stopped; versions up to it are history
 	Versions []*entry[C] // every v<n>.json listed, ascending
 }
 
-// Pending returns the pending versions above Current: the ones an admin
+// Pending returns the pending versions above Settled: the ones an admin
 // can approve.
 func (vs versions[C]) Pending() []*entry[C] {
 	var out []*entry[C]
 	for _, v := range vs.Versions {
-		if v.Status == Pending && (vs.Current == nil || v.N > vs.Current.N) {
+		if v.Status == Pending && v.N > vs.Settled {
 			out = append(out, v)
 		}
 	}
 	return out
 }
 
-// top is the highest version number listed, 0 if none.
-func (vs versions[C]) top() int {
-	if len(vs.Versions) == 0 {
-		return 0
+// next is the version a proposal takes: 1 + the end of the unbroken run
+// v1, v2, … on the hub, whatever their status. A junk version beyond a gap,
+// however high, takes no number from anyone.
+func (vs versions[C]) next() int {
+	n := 1
+	for _, v := range vs.Versions { // ascending
+		if v.N == n {
+			n++
+		}
 	}
-	return vs.Versions[len(vs.Versions)-1].N
+	return n
 }
 
 // Person is a handle's cards.
@@ -236,8 +243,9 @@ func (r *Registry) load(handle string) (Person, error) {
 }
 
 // loadVersions reads the card versions in dir, ascending; judge judges v<n>
-// given the highest valid version below it. A directory with more than
-// MaxPersonFiles entries, or too many to list, is flooded.
+// given the current version so far. An approved version becomes current, a
+// stopped one leaves none. A directory with more than MaxPersonFiles
+// entries, or too many to list, is flooded.
 func loadVersions[C any](r *Registry, dir string, judge func(n int, below *entry[C]) (*entry[C], error)) (versions[C], error) {
 	var vs versions[C]
 	names, err := r.t.List(dir)
@@ -261,8 +269,11 @@ func loadVersions[C any](r *Registry, dir string, judge func(n int, below *entry
 			return vs, err
 		}
 		vs.Versions = append(vs.Versions, v)
-		if v.Status == Approved {
-			vs.Current = v
+		switch v.Status {
+		case Approved:
+			vs.Current, vs.Settled = v, n
+		case Stopped:
+			vs.Current, vs.Settled = nil, n
 		}
 	}
 	return vs, nil
@@ -293,17 +304,19 @@ func (r *Registry) version(handle string, n int) (*Version, error) {
 	if v.Reason == "" {
 		v.Reason, err = r.checkPrev(dir, n, c.Prev)
 	}
+	var sig []byte
 	if err == nil && v.Reason == "" {
-		v.Author, err = r.signedBy(path, b, map[string]identity.PublicKey{handle: v.Key})
-		if v.Author == "" {
-			v.Reason = "no valid author signature with the card's own key"
-		}
+		sig, _, err = r.read(path + ".sig")
+	}
+	if err == nil && v.Reason == "" && identity.Verify(v.Key, handle, target(r.hub, path, identity.Author), b, sig) != nil {
+		v.Reason = "no valid author signature with the card's own key"
 	}
 	if err != nil {
 		return nil, err
 	} else if v.Reason != "" {
 		return v, nil
 	}
+	v.Author = handle
 	return accept(r, v, c, b, true)
 }
 
@@ -334,18 +347,6 @@ func (r *Registry) checkPrev(dir string, n int, prev *string) (string, error) {
 	b, why, err := r.read(vpath(dir, n-1))
 	if err == nil && (why == "missing" || prev == nil || *prev != sum(b)) {
 		return fmt.Sprintf("prev is not the SHA-256 of v%d", n-1), nil
-	}
-	return "", err
-}
-
-// signedBy returns which of signers, tried in handle order, made the author
-// signature of b, the card at path; "" if none did.
-func (r *Registry) signedBy(path string, b []byte, signers map[string]identity.PublicKey) (string, error) {
-	sig, _, err := r.read(path + ".sig")
-	for _, h := range slices.Sorted(maps.Keys(signers)) {
-		if err == nil && identity.Verify(signers[h], h, target(r.hub, path, identity.Author), b, sig) == nil {
-			return h, nil
-		}
 	}
 	return "", err
 }
@@ -395,7 +396,7 @@ func Genesis(admin identity.Identity, in hub.Info) (map[string][]byte, error) {
 }
 
 // Propose publishes id's card, pending until an admin approves it, as the
-// version above the highest one on the hub, linked to it. So a squatter's
+// version after the unbroken run v1, v2, … on the hub, linked to it. So a squatter's
 // card or junk never blocks it; it is also how a key is rotated, with no
 // old key needed. If another client takes that version first, it tries the
 // next. It publishes nothing, and returns "", if id's key is already the
@@ -415,9 +416,8 @@ func (r *Registry) Propose(ctx context.Context, id identity.Identity, created ti
 }
 
 // propose publishes the files mk makes for version n of the card in dir,
-// given v<n-1>'s bytes: n is the version above the highest one on the hub,
-// so junk never blocks it. If another client takes n first, it tries the
-// next. state reads the card's versions as they are, and whether there is
+// given v<n-1>'s bytes: n is versions.next. If n is taken (by another
+// client, or by something List doesn't show), it tries the next. state reads the card's versions as they are, and whether there is
 // nothing to publish; then propose publishes nothing and returns "".
 func propose[C any](r *Registry, ctx context.Context, dir string, state func() (versions[C], bool, error),
 	mk func(n int, prev []byte) (map[string][]byte, error)) (string, error) {
@@ -430,7 +430,7 @@ func propose[C any](r *Registry, ctx context.Context, dir string, state func() (
 		} else if done {
 			return "", nil
 		}
-		n := max(floor, vs.top()+1)
+		n := max(floor, vs.next())
 		if n > maxVersion {
 			return "", fmt.Errorf("%s has no version numbers left: ask an admin", dir)
 		}

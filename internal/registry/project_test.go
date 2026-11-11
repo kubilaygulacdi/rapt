@@ -89,16 +89,16 @@ func TestProjectValidity(t *testing.T) {
 		}, 0, nil, Pending, "countersignature"},
 		{"v1 by a member not among its owners", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &carol, &ada, nil)
-		}, 0, nil, Invalid, "one of its owners"},
-		{"v1 owned by a non-member", func(t *testing.T, f *fakeHub) {
+		}, 0, nil, Invalid, "not signed by one of its own owners"},
+		{"v1 naming a non-member owner, who just can't sign", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &bora, &ada, owners("bora", "zed"))
-		}, 0, nil, Invalid, "owner zed is not a member"},
-		{"v1 owned by a pending member", func(t *testing.T, f *fakeHub) {
+		}, 1, []string{"bora", "zed"}, Approved, ""},
+		{"v1 signed by a pending member", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &dan, &ada, owners("dan"))
-		}, 0, nil, Invalid, "owner dan is not a member"},
-		{"v1 signed by a non-member owner", func(t *testing.T, f *fakeHub) {
+		}, 0, nil, Invalid, "no valid author signature by dan"},
+		{"v1 signed by a non-member", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &zed, &ada, owners("zed"))
-		}, 0, nil, Invalid, "owner zed is not a member"},
+		}, 0, nil, Invalid, "no valid author signature by zed"},
 		{"v2 by an owner of v1, no admin", func(t *testing.T, f *fakeHub) {
 			ok(t, f)
 			pcard(t, f, "core-api", 2, &bora, nil, func(c *ProjectCard) { c.Description, c.Allow = "Refunds", Allow{"ada", "carol"} })
@@ -106,7 +106,7 @@ func TestProjectValidity(t *testing.T) {
 		{"v2 by a non-owner, even countersigned", func(t *testing.T, f *fakeHub) {
 			ok(t, f)
 			pcard(t, f, "core-api", 2, &mallory, &ada, owners("mallory"))
-		}, 1, []string{"bora"}, Invalid, "owner of v1"},
+		}, 1, []string{"bora"}, Invalid, "not signed by an owner of v1"},
 		{"owner change by an owner", func(t *testing.T, f *fakeHub) {
 			ok(t, f)
 			pcard(t, f, "core-api", 2, &bora, nil, owners("bora", "carol"))
@@ -120,7 +120,7 @@ func TestProjectValidity(t *testing.T) {
 		{"an owner change to a non-member", func(t *testing.T, f *fakeHub) {
 			ok(t, f)
 			pcard(t, f, "core-api", 2, &bora, nil, owners("zed"))
-		}, 1, []string{"bora"}, Invalid, "owner zed is not a member"},
+		}, 2, []string{"zed"}, Approved, ""},
 		{"invalid versions are skipped", func(t *testing.T, f *fakeHub) {
 			ok(t, f)
 			put(t, f, map[string][]byte{"projects/core-api/v2.json": []byte("junk")}, nil)
@@ -274,7 +274,7 @@ func TestProjectHubContent(t *testing.T) {
 	if want := []string{"invalid: not a regular file", "invalid: too large", "invalid: larger than 4096 bytes"}; p.Current == nil || p.Current.N != 1 || !slices.Equal(reasons, want) {
 		t.Errorf("core-api: current %+v, above it %q; want v1, then %q", p.Current, reasons, want)
 	}
-	if v := project(t, r, "web").Versions; len(v) != 1 || v[0].Status != Invalid || !strings.Contains(v[0].Reason, "author signature") {
+	if v := project(t, r, "web").Versions; len(v) != 1 || v[0].Status != Invalid || !strings.Contains(v[0].Reason, "not signed by") {
 		t.Errorf("web: %+v", v)
 	}
 	if v := project(t, r, "docs").Versions; len(v) != 1 || v[0].Status != Pending {
@@ -324,9 +324,9 @@ func TestCanPoke(t *testing.T) {
 		{"Ada", "core-api", false, "not a member"},
 		{"carol", "billing", true, ""},
 		{"ada", "billing", false, "allow list"},
-		{"ada", "web", false, "no valid card"},
-		{"ada", "nope", false, "no valid card"},
-		{"ada", "Core-API", false, "no valid card"},
+		{"ada", "web", false, "no current card"},
+		{"ada", "nope", false, "no current card"},
+		{"ada", "Core-API", false, "no current card"},
 	} {
 		ok, reason, err := r.CanPoke(c.sender, c.slug)
 		if ok != c.want || err != nil || !strings.Contains(reason, c.reason) || ok && reason != "" {
@@ -336,5 +336,157 @@ func TestCanPoke(t *testing.T) {
 	f.failAt = "projects/"
 	if ok, _, err := load(t, f, pin).CanPoke("ada", "core-api"); ok || !errors.Is(err, errIO) {
 		t.Errorf("CanPoke with the hub unreadable = %v, %v; want false and the error", ok, err)
+	}
+}
+
+// flood gives dir more entries than poke reads, as a hostile hub writer can.
+func flood(t *testing.T, f *fakeHub, dir string) {
+	t.Helper()
+	files := map[string][]byte{}
+	for i := range MaxPersonFiles + 1 {
+		files[fmt.Sprintf("%s/junk%d", dir, i)] = []byte("x")
+	}
+	put(t, f, files, nil)
+}
+
+// rotate approves a new key for id's handle, as people/<handle>/v2.
+func rotate(t *testing.T, f *fakeHub, pin hub.Pin, admin, id identity.Identity) {
+	t.Helper()
+	if _, err := load(t, f, pin).Propose(ctx, id, created); err != nil {
+		t.Fatal(err)
+	}
+	r := load(t, f, pin)
+	files, err := r.Countersign(admin, person(t, r, id.Handle), 2)
+	put(t, f, files, err)
+}
+
+// walk checks slug's card as r sees it: the current version (0: none),
+// what can poke it, and the statuses of all its versions.
+func walk(t *testing.T, f *fakeHub, pin hub.Pin, slug string, current int, statuses ...Status) Project {
+	t.Helper()
+	p := project(t, load(t, f, pin), slug)
+	var got []Status
+	for _, v := range p.Versions {
+		got = append(got, v.Status)
+	}
+	n := 0
+	if p.Current != nil {
+		n = p.Current.N
+	}
+	if n != current || !slices.Equal(got, statuses) {
+		t.Fatalf("%s: current v%d, statuses %v; want v%d, %v", slug, n, got, current, statuses)
+	}
+	return p
+}
+
+// TestProjectFloodNoRollback (review a): flooding a co-owner added in v2
+// takes nothing back: v1's wider allow doesn't return.
+func TestProjectFloodNoRollback(t *testing.T) {
+	ada, bora, cem, mallory := newID(t, "ada"), newID(t, "bora"), newID(t, "cem"), newID(t, "mallory")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora, cem, mallory)
+	pcard(t, f, "core-api", 1, &bora, &ada, nil) // allow team
+	pcard(t, f, "core-api", 2, &bora, nil, func(c *ProjectCard) { c.Owners, c.Allow = []string{"bora", "cem"}, Allow{"bora", "cem"} })
+	flood(t, f, "people/cem")
+	walk(t, f, pin, "core-api", 2, Approved, Approved)
+	if ok, _, err := load(t, f, pin).CanPoke("mallory", "core-api"); ok || err != nil {
+		t.Errorf("after flooding a co-owner, CanPoke(mallory) = %v, %v", ok, err)
+	}
+}
+
+// TestProjectRotationNoTakeover (review b): a removed co-owner's planted v4
+// doesn't become current when an owner's key rotation stops the card;
+// the admin ends the stop by approving the real owner's re-claim.
+func TestProjectRotationNoTakeover(t *testing.T) {
+	ada, bora, bora2, mallory := newID(t, "ada"), newID(t, "bora"), newID(t, "bora"), newID(t, "mallory")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora, mallory)
+	pcard(t, f, "core-api", 1, &mallory, &ada, owners("mallory"))
+	pcard(t, f, "core-api", 2, &mallory, nil, owners("bora", "mallory"))
+	pcard(t, f, "core-api", 3, &bora, nil, owners("bora")) // mallory removed
+	pcard(t, f, "core-api", 4, &mallory, nil, func(c *ProjectCard) { c.Owners, c.Allow = []string{"mallory"}, Allow{"mallory"} })
+	pcard(t, f, "web", 1, &bora, &ada, nil)
+	walk(t, f, pin, "core-api", 3, Approved, Approved, Approved, Invalid)
+
+	rotate(t, f, pin, ada, bora2)
+	p := walk(t, f, pin, "core-api", 0, Approved, Approved, Stopped, Pending)
+	if v := p.Versions[2]; !strings.Contains(v.Reason, "needs re-claim: bora, its author, signed with a key that is no longer theirs") || p.Settled != 3 {
+		t.Errorf("v3: %q, settled %d", v.Reason, p.Settled)
+	}
+	walk(t, f, pin, "web", 0, Stopped) // a claim signed with an old key stops too
+	for _, h := range []string{"bora", "mallory"} {
+		if ok, reason, _ := load(t, f, pin).CanPoke(h, "core-api"); ok || !strings.Contains(reason, "no current card") {
+			t.Errorf("CanPoke(%s) on a stopped card = %v, %q", h, ok, reason)
+		}
+	}
+
+	// The re-claim: bora's new key, approved by the admin.
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora2, ProjectCard{Slug: "core-api", Owners: []string{"bora"}}, created); err != nil || path != "projects/core-api/v5.json" {
+		t.Fatalf("re-claim: %q, %v", path, err)
+	}
+	r := load(t, f, pin)
+	files, err := r.CountersignProject(ada, project(t, r, "core-api"), 5)
+	put(t, f, files, err)
+	p = walk(t, f, pin, "core-api", 5, Approved, Approved, Stopped, Pending, Approved)
+	if _, err := r.CountersignProject(ada, p, 4); err == nil {
+		t.Error("the planted v4 is still approvable below the re-claim")
+	}
+}
+
+// TestProjectFloodNoTakeover (review c): flooding a co-owner who wrote
+// nothing changes nothing; flooding the current version's author stops
+// the card, and the planted v4 is at most a claim an admin must approve.
+func TestProjectFloodNoTakeover(t *testing.T) {
+	ada, bora, cem, mallory := newID(t, "ada"), newID(t, "bora"), newID(t, "cem"), newID(t, "mallory")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora, cem, mallory)
+	pcard(t, f, "core-api", 1, &mallory, &ada, owners("mallory"))
+	pcard(t, f, "core-api", 2, &mallory, nil, owners("bora", "mallory"))
+	pcard(t, f, "core-api", 3, &bora, nil, owners("bora", "cem")) // mallory removed, cem added
+	pcard(t, f, "core-api", 4, &mallory, nil, owners("mallory"))
+	flood(t, f, "people/cem")
+	walk(t, f, pin, "core-api", 3, Approved, Approved, Approved, Invalid)
+	flood(t, f, "people/bora")
+	p := walk(t, f, pin, "core-api", 0, Approved, Approved, Stopped, Pending)
+	if !strings.Contains(p.Versions[2].Reason, "people card of bora, its author, can't be read") {
+		t.Errorf("v3: %q", p.Versions[2].Reason)
+	}
+}
+
+// TestProjectJunkNeverCurrent: junk, even signed by an owner and
+// countersigned by the admin, never becomes current, whatever happens
+// later: a rotation, a flood, a re-claim.
+func TestProjectJunkNeverCurrent(t *testing.T) {
+	ada, bora, bora2, cem := newID(t, "ada"), newID(t, "bora"), newID(t, "bora"), newID(t, "cem")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora, cem)
+	pcard(t, f, "core-api", 1, &bora, &ada, owners("bora", "cem"))
+	put(t, f, map[string][]byte{"projects/core-api/v2.json": []byte(`{"poke": 1, "slug": "core-api"}`)}, nil)
+	signAs(t, f, bora, "projects/core-api/v2.json", A)
+	signAs(t, f, ada, "projects/core-api/v2.json", C)
+	walk(t, f, pin, "core-api", 1, Approved, Invalid)
+	flood(t, f, "people/cem")
+	walk(t, f, pin, "core-api", 1, Approved, Invalid)
+	rotate(t, f, pin, ada, bora2)
+	walk(t, f, pin, "core-api", 0, Stopped, Invalid)
+	pcard(t, f, "core-api", 3, &bora2, &ada, nil) // the re-claim
+	walk(t, f, pin, "core-api", 3, Stopped, Invalid, Approved)
+}
+
+// TestProposeNext: a junk version with a huge number, beyond a gap, takes
+// no number from anyone: the next version is 1 + the end of the run from v1.
+func TestProposeNext(t *testing.T) {
+	ada, bora, bora2 := newID(t, "ada"), newID(t, "bora"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	pcard(t, f, "core-api", 1, &bora, &ada, nil)
+	put(t, f, map[string][]byte{"projects/core-api/v1048576.json": []byte("junk"), "people/bora/v1048576.json": []byte("junk"),
+		"projects/core-api/v3.json": []byte("junk after a gap")}, nil)
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora, ProjectCard{Slug: "core-api", Owners: []string{"bora"}, Allow: Allow{"bora"}}, created); err != nil || path != "projects/core-api/v2.json" {
+		t.Errorf("ProposeProject = %q, %v; want v2", path, err)
+	}
+	walk(t, f, pin, "core-api", 2, Approved, Approved, Invalid, Invalid)
+	if path, err := load(t, f, pin).Propose(ctx, bora2, created); err != nil || path != "people/bora/v2.json" {
+		t.Errorf("Propose = %q, %v; want v2", path, err)
 	}
 }

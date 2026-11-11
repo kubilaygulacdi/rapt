@@ -120,7 +120,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 
 	var result *harness.Event
 	started := false
-	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), Rules: rules + projectRules(o.Rules),
+	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), Rules: rules + projectRules(o.Rules, "project_rules_"+nonce()),
 		Schema: schema(req.Questions), SessionID: res.RunID, BudgetUSD: o.BudgetUSD, Timeout: o.Timeout, Raw: o.Raw}
 	err = o.Harness.RunResponder(ctx, job, func(ev harness.Event) error {
 		line, err := json.Marshal(ev)

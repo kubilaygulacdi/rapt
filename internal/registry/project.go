@@ -3,23 +3,33 @@ package registry
 // Project cards (docs/design.md §4.3) are projects/<slug>/v<n>.json, read
 // like people cards: at most MaxCardSize bytes, canonical, with the author
 // signature <file>.sig and maybe an admin's countersignature
-// <file>.sig.d/<admin>.sig. Version n is valid when:
-//   - it is a canonical card whose slug is its directory and whose version
-//     is n, with poke 1, created in UTC, a printable description and remote,
-//     1 to MaxOwners owners, and allow "team" or a list of handles; owners
-//     and allow are sorted lists of distinct handles;
-//   - prev links it to v<n-1> as for people cards;
-//   - every owner is a member now (has a valid people card);
-//   - with a valid version below it, the author signature verifies with the
-//     member key of an owner of the highest such version; no admin needed;
-//   - with none, it is a claim: the author signature verifies with the
-//     member key of one of its own owners, and a pinned admin countersigned
-//     it. Without the countersignature, it is pending.
+// <file>.sig.d/<admin>.sig. A version is well-formed when it is a canonical
+// card whose slug is its directory and whose version is n, with poke 1,
+// created in UTC, a printable description and remote, 1 to MaxOwners owners
+// and allow "team" or a list, both sorted lists of distinct handles, and
+// prev linking it to v<n-1> as for people cards (whatever v<n-1>'s status).
 //
-// Anything else is invalid, and the highest valid version is the card. So a
-// squatter's v1 stays pending, the real owner proposes v2 above it, and the
-// admin approves that one by its author's fingerprint; from then on only an
-// owner can change the card.
+// The card is a forward-only walk over the versions, v1 first, that never
+// falls back. current starts as none. Each well-formed version's author is
+// the signer its .sig names, and then:
+//   - claim: with current none, it becomes current if its author is one of
+//     its own owners, the signature verifies with the author's current
+//     member key, and a pinned admin countersigned it. Without the
+//     countersignature it is pending, for an admin to approve.
+//   - update: with current set, it becomes current if its author is an
+//     owner of current and the signature verifies with the author's current
+//     member key. No admin needed.
+//   - stop: if its author is an owner of current (with current none, one of
+//     its own owners) and the signature verifies only with one of the
+//     author's previous approved keys, or the author's people card is
+//     flooded, current becomes none: the project needs a re-claim.
+//   - skip: anything else (junk, another author, a bad signature, a broken
+//     prev) is invalid and leaves current as it is.
+//
+// Owners need not be members; one who isn't just can't sign. So no later
+// event (a key rotation, a flood, a membership change) makes an older or
+// planted version current: at worst it stops the card, a denial of service
+// an admin ends by approving a re-claim, by its author's fingerprint.
 
 import (
 	"cmp"
@@ -123,7 +133,7 @@ func (r *Registry) CanPoke(sender, slug string) (bool, string, error) {
 	case err != nil:
 		return false, "the hub could not be read", err
 	case p.Current == nil:
-		return false, fmt.Sprintf("project %.50q has no valid card", slug), nil
+		return false, fmt.Sprintf("project %.50q has no current card", slug), nil
 	case p.Current.Card.Allow != nil && !slices.Contains(p.Current.Card.Allow, sender):
 		return false, fmt.Sprintf("%s is not on project %s's allow list", sender, slug), nil
 	}
@@ -144,7 +154,7 @@ func (r *Registry) loadProject(slug string) (Project, error) {
 
 // projectVersion reads and judges v<n> of slug's card, given the highest
 // valid version below it.
-func (r *Registry) projectVersion(slug string, n int, below *ProjectVersion) (*ProjectVersion, error) {
+func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion) (*ProjectVersion, error) {
 	dir := "projects/" + slug
 	v, c := &ProjectVersion{N: n, Path: vpath(dir, n), Status: Invalid}, ProjectCard{}
 	b, why, err := r.readCard(v.Path, &c)
@@ -162,34 +172,40 @@ func (r *Registry) projectVersion(slug string, n int, below *ProjectVersion) (*P
 	} else if v.Reason != "" {
 		return v, nil
 	}
-	signers := c.Owners
-	if below != nil {
-		signers = below.Card.Owners
+	signers, whose := c.Owners, "one of its own owners"
+	if cur != nil {
+		signers, whose = cur.Card.Owners, fmt.Sprintf("an owner of v%d", cur.N)
 	}
-	keys := map[string]identity.PublicKey{}
-	for _, o := range slices.Concat(c.Owners, signers) {
-		k, ok, err := r.Member(o)
-		if err != nil {
-			return nil, err
-		} else if !ok {
-			v.Reason = fmt.Sprintf("owner %s is not a member", o)
-			return v, nil
-		}
-		if slices.Contains(signers, o) {
-			keys[o] = k
-		}
-	}
-	if v.Author, err = r.signedBy(v.Path, b, keys); err != nil {
+	sig, _, err := r.read(v.Path + ".sig")
+	s, perr := identity.ParseSig(sig)
+	if err != nil {
 		return nil, err
-	} else if v.Author == "" && below != nil {
-		v.Reason = fmt.Sprintf("no valid author signature by an owner of v%d", below.N)
-		return v, nil
-	} else if v.Author == "" {
-		v.Reason = "no valid author signature by one of its owners"
+	} else if perr != nil || !slices.Contains(signers, s.Signer) {
+		v.Reason = "not signed by " + whose
 		return v, nil
 	}
-	v.Key = keys[v.Author]
-	return accept(r, v, c, b, below == nil)
+	p, err := r.Person(s.Signer)
+	if err != nil {
+		return nil, err
+	}
+	verifies := func(k identity.PublicKey) bool {
+		return identity.Verify(k, s.Signer, target(r.hub, v.Path, identity.Author), b, sig) == nil
+	}
+	old := func(pv *Version) bool { return pv.Status == Approved && verifies(pv.Key) }
+	switch {
+	case p.Current != nil && verifies(p.Current.Key):
+		v.Author, v.Key = s.Signer, p.Current.Key
+		return accept(r, v, c, b, cur == nil)
+	case p.Flooded:
+		v.Reason = fmt.Sprintf("needs re-claim: the people card of %s, its author, can't be read", s.Signer)
+	case slices.ContainsFunc(p.Versions, old):
+		v.Reason = fmt.Sprintf("needs re-claim: %s, its author, signed with a key that is no longer theirs", s.Signer)
+	default:
+		v.Reason = fmt.Sprintf("no valid author signature by %s, %s", s.Signer, whose)
+		return v, nil
+	}
+	v.Status, v.Author, v.Card = Stopped, s.Signer, c
+	return v, nil
 }
 
 // fieldsOK checks the fields a proposer chooses.
@@ -216,13 +232,14 @@ func printable(s string, n int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= n && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
 
-// ProposeProject publishes c, signed by id, as the version of its card
-// above the highest one on the hub, filling in Poke, Version, Created and
-// Prev. With a valid version on the hub, id must be one of its owners, and
-// the new version is valid at once. Without, it is a claim: c's owners
-// must include id, and it is pending until an admin approves it. id and
-// every owner must be members. It publishes nothing, and returns "", if the
-// current version, or a pending one id wrote, already says what c says.
+// ProposeProject publishes c, signed by id, as the next version of its card
+// (versions.next), filling in Poke, Version, Created and Prev. With a
+// current version, id must be one of its owners, and the new version is an
+// update, current at once. Without (none yet, or stopped), it is a claim:
+// c's owners must include id, and it is pending until an admin approves it.
+// id and, as a guard against typos, every owner must be members. It
+// publishes nothing, and returns "", if the current version, or a pending
+// claim id wrote, already says what c says.
 func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c ProjectCard, created time.Time) (string, error) {
 	if !c.fieldsOK() {
 		return "", errors.New("the card's slug, description, owners, allow or remote is not valid")
@@ -242,7 +259,7 @@ func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c P
 		if err == nil && cur != nil && !slices.Contains(cur.Card.Owners, id.Handle) {
 			err = fmt.Errorf("project %s belongs to %s: only an owner can change its card", c.Slug, strings.Join(cur.Card.Owners, ", "))
 		} else if err == nil && cur == nil && !slices.Contains(c.Owners, id.Handle) {
-			err = fmt.Errorf("project %s has no valid card yet, so a new one must list you among its owners", c.Slug)
+			err = fmt.Errorf("project %s has no current card, so a claim must list you among its owners", c.Slug)
 		}
 		mine := func(v *ProjectVersion) bool { return v.Author == id.Handle && sameCard(v.Card, c) }
 		return p.versions, cur != nil && sameCard(cur.Card, c) || slices.ContainsFunc(p.Pending(), mine), err

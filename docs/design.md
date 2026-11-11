@@ -151,7 +151,7 @@ Run details:
 - **Answer.** One entry per question: `id`, `status` (`answered`, `not_found`, `needs_human`), `answer` and `sources` (`path:line` or `path:start-end`, relative to the repo). poke validates it again in Go and fails closed. It rejects:
   - unknown or differently cased keys, and missing or extra questions;
   - an `answered` entry without a source, more than 50 sources, or an answer over 20 KiB;
-  - control characters other than newline and tab, C1 controls, and bidi or zero-width marks, in any field;
+  - any character but newline and tab that Go's `unicode.IsPrint` refuses, in any field: controls, format characters (bidi and zero-width marks, the soft hyphen, tag characters), private use, surrogates, line and paragraph separators, spaces other than U+0020, unassigned code points;
   - sources that are not lines of a file in the snapshot, read through `os.Root`.
 
   The printed JSON escapes any C1 or bidi character as a second layer.
@@ -291,7 +291,9 @@ type Harness interface {
 | `poke register project` (run in the repo) | hub `projects/<slug>/v<n>.json` + `.sig` | versioned project card (§4.3): slug, description, owners (handles), `allow` (`"team"` or handles), normalized remote (display only), version, created, prev; a new project's claim also needs an **admin countersignature** |
 | | local `~/.config/poke/projects.json` (0600) | slug → absolute local repo path and default branch (**never published**); model and budget cap later |
 | | repo `.poke/deny` (committed, optional) | deny globs in `.gitignore` syntax, one per line, on top of the built-in list (§2.5); `#` comments; a `!` line is refused |
-| | repo `.poke/rules.md` (committed, optional) | extra rules for the answering agent, at most 8 KiB, appended after poke's mandatory rules under "The project's rules" |
+| | repo `.poke/rules.md` (committed, optional) | extra rules for the answering agent, at most 8 KiB, printable text; appended after poke's mandatory rules between per-run `project_rules_<nonce>` tags, and the mandatory rules say they rank below them |
+
+Both `.poke` files are read from git at the **tip of the project's mapped branch** (`projects.json`), never from a commit a requester names, since an older commit could carry a weaker policy; slice 7 wires this into the responder call site, and makes `poke responder run` honour `.poke/deny`.
 | Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, and the hub as a bare repo (`hub.git`, §3.2). No database in v1: the index is rebuilt from the hub repo at startup. |
 
 **Tokens and credentials:**
@@ -371,7 +373,7 @@ sig: <base64 of the 64-byte signature, 88 characters>
 - `.sig`: the author signature, made with the key the card declares. `.sig.d/<admin>.sig`: an admin's countersignature.
 - Each version is judged on its own. **Valid** version n: a canonical card whose `handle` is the directory and `version` is n, with `poke` 1, `created` in UTC (`Z`), a valid name (no leading, trailing or doubled spaces) and key; for an admin's handle, the admin's pinned key; `prev` null for v1, otherwise the hex SHA-256 of `v<n-1>.json`'s bytes **whatever that version's status** (it must exist; one that isn't a regular file of at most 1 MiB counts as empty); an author signature with the card's own key; and a countersignature by a **pinned** admin key. All but the countersignature: *pending*. Anything else: *invalid*.
 - The member's key is the one in the **highest valid version**. Older, pending and invalid versions never count, and none blocks a later one. `prev` is never "the highest valid version below": approving an old pending version later would then break a newer approved one.
-- **Proposing** (join, rotation, lost-key recovery) writes the version above the highest one on the hub, linked to it, and takes the next number if another client got there first. So a squatter who publishes `people/bora/v1.json` first doesn't keep Bora out: her card becomes v2, and the admin approves it by her fingerprint. Rotation needs no old key; `team approve` shows the key it replaces and then requires `--fingerprint`, even on a terminal.
+- **Proposing** (join, rotation, lost-key recovery) writes the version after the unbroken run v1, v2, … on the hub (whatever their status; numbers beyond a gap don't count), linked to it, and takes the next number if another client got there first. So a squatter who publishes `people/bora/v1.json` first doesn't keep Bora out: her card becomes v2, and the admin approves it by her fingerprint. Rotation needs no old key; `team approve` shows the key it replaces and then requires `--fingerprint`, even on a terminal.
 - **Admin keys are fixed at genesis.** An admin's card must carry the admin's pinned key, so no one, not even with an admin's countersignature, can put another key on an admin's handle, and an admin can't rotate. A lost admin key stops approvals, and a compromised one can't be revoked, until a signed successor to the admin set exists; that is tracked for before the first public release.
 - **Hub content never fails a load.** A symlink, directory or oversized file at a card or signature path makes that version invalid, with a reason. Each handle is read on its own (`people/<handle>/` only), so junk elsewhere costs a lookup nothing. A handle with more than 256 entries is *flooded*: none is read, it has no key, and `team list` shows it so. Only a failure to read the hub is an error.
 - Caps: 4 KiB per card; 256 entries per handle; `team list` reads the first 256 handles and says how many more there are, which never decides membership.
@@ -396,11 +398,17 @@ sig: <base64 of the 64-byte signature, 88 characters>
 }
 ```
 
-- **Valid** version n: a canonical card whose `slug` is the directory and `version` is n, with `poke` 1, `created` in UTC, a printable one-line `description` (≤ 200 characters) and `remote` (≤ 300), 1–16 `owners` and `allow` either `"team"` or a non-empty list, both sorted lists of distinct handles; `prev` as for people; **every owner a member at load time**; and:
-  - with a valid version below it, an author signature by an owner of the **highest valid version below it**, with that owner's member key. No admin needed, so owners change the description, `allow` and owners (including handing the project over) themselves.
-  - with none, it is a **claim**: an author signature by one of its own owners, plus a pinned admin's countersignature. Without the countersignature it is *pending*.
-- Anything else is *invalid*; the highest valid version is the card. A squatter's claim stays pending; the real owner's claim goes above it; the admin approves that one by its author's fingerprint (`poke project approve`, confirmed like `team approve`). From then on only an owner can change the card.
-- The verifier uses the owner's **current** member key, so an owner's key rotation invalidates the versions they signed and the project falls back to the highest version still valid, or needs a new claim an admin approves (accepted for v1).
+- **Well-formed** version n: a canonical card whose `slug` is the directory and `version` is n, with `poke` 1, `created` in UTC, a printable one-line `description` (≤ 200 characters) and `remote` (≤ 300), 1–16 `owners` and `allow` either `"team"` or a non-empty list, both sorted lists of distinct handles, and `prev` as for people (the hash of `v<n-1>`'s bytes, whatever its status).
+- The card is a **forward-only walk** over the versions, v1 first, that **never falls back**. *current* starts as none. Each well-formed version's author is the signer its `.sig` names; then:
+  - **claim** (current none): it becomes current if its author is one of its own owners, the signature verifies with the author's **current** member key, and a pinned admin countersigned it. Without the countersignature it is *pending*.
+  - **update** (current set): it becomes current if its author is an owner of current and the signature verifies with the author's current member key. No admin: owners change the description, `allow` and owners (handing the project over, too) themselves.
+  - **stop**: if its author is an owner of current (with current none, one of its own owners) and the signature verifies only with one of the author's **previous** approved keys, or the author's people card is flooded, current becomes none: the project **needs a re-claim**.
+  - **skip**: anything else (junk, another author, a bad signature, a broken `prev`) is *invalid* and leaves current as it is.
+- Owners need not be members: one who isn't just can't sign. `CanPoke` checks the sender's own membership.
+- What this means: no later event (a key rotation, a flood, a membership change) makes an older or a planted version current. An attacker holding an owner's old leaked key, or one who floods an owner's people card, can at worst stop the project ("needs re-claim"): a denial of service, not a takeover. The admin ends it by approving a re-claim by its author's fingerprint. A version planted while a card was current can surface as a pending claim after a stop; like any claim, only the admin can make it current.
+- A squatter's claim stays pending; the real owner's claim goes above it; the admin approves that one by its author's fingerprint (`poke project approve`, confirmed like `team approve`). Versions up to the last approved or stopped one are history: never approvable, not listed.
+- An owner's key rotation therefore stops the cards they wrote the current version of, and the owner re-claims (accepted for v1); `register project` keeps the last card's fields.
+- Proposing takes 1 + the end of the unbroken run v1, v2, … on the hub (people cards too), so a junk version with a huge number blocks no one.
 - **Known limit:** no admin recovery yet for a project whose owners are all gone, or whose squatter's claim an admin approved by mistake. It comes with the signed successor to the admin set (§4.2), before the first public release.
 - `remote` is shown, never trusted: credentials, query and `.git` are stripped, and local paths are dropped so no one's disk layout is published.
 - Poking P (§4 table): the sender is a member and P's card has `allow` `"team"` or lists the sender (`registry.CanPoke`).

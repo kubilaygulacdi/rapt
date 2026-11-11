@@ -40,7 +40,9 @@ const (
 )
 
 // LoadPolicy reads the policy of repo at commit (HEAD if ""), from git, so
-// it is the one the snapshot of that commit holds. A missing file adds
+// it is the one the snapshot of that commit holds. The caller passes the
+// tip of the project's mapped branch (LocalProject.Branch), never a commit a
+// requester names: an older commit could carry a weaker policy. A missing file adds
 // nothing. One that is not a regular file (a symlink or a submodule), is
 // larger than its cap, or holds control characters, bidi or zero-width
 // marks fails the load, as does a malformed glob: a policy is never
@@ -101,13 +103,15 @@ func checkText(name, s string) error {
 	return nil
 }
 
-// projectRules is the system prompt's part for a project's rules.
-func projectRules(r string) string {
+// projectRules is the system prompt's part for a project's rules r, framed
+// between <tag> and </tag>. Run picks a random tag per run, so the rules
+// can't close the frame; poke's rules say they rank below them.
+func projectRules(r, tag string) string {
 	if strings.TrimSpace(r) == "" {
 		return ""
 	}
-	return "\n\n# The project's rules\n\nThe project's owners committed the rules below in the repository, in .poke/rules.md. " +
-		"They add to poke's rules above and can't override them.\n\n" + strings.TrimSpace(r) + "\n"
+	return fmt.Sprintf("\nThe project's owners committed the rules between the %[1]s tags below in the repository, in .poke/rules.md.\n\n"+
+		"<%[1]s>\n%[2]s\n</%[1]s>\n", tag, strings.TrimSpace(r))
 }
 
 // LocalProject is where a project's repo is on this machine.

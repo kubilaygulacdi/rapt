@@ -326,6 +326,8 @@ func TestValidate(t *testing.T) {
 		{"C1 CSI in the answer", both(entry("Q3", "not_found", `x\u009b2J`, `[]`)), "control, bidi or zero-width"},
 		{"bidi override in the answer", both(entry("Q3", "not_found", `x\u202eevil`, `[]`)), "control, bidi or zero-width"},
 		{"zero-width space in the answer", both(entry("Q3", "not_found", `x\u200by`, `[]`)), "control, bidi or zero-width"},
+		{"tag characters in the answer", both(entry("Q3", "not_found", `x\udb40\udc49y`, `[]`)), "control, bidi or zero-width"},
+		{"line separator in the answer", both(entry("Q3", "not_found", `x\u2028y`, `[]`)), "control, bidi or zero-width"},
 		{"bidi override in a source", both(entry("Q3", "answered", "Yes.", `["src/a.go\u202e:1"]`)), "not path:line"},
 		{"tab in a source", both(entry("Q3", "answered", "Yes.", `["src/a.go\t:1"]`)), "not path:line"},
 		{"ESC in an id", both(entry(`Q3\u001b`, "not_found", "No.", `[]`)), "is not a question"},
@@ -760,13 +762,13 @@ func TestSourceCachesLineCounts(t *testing.T) {
 }
 
 func TestEscapeJSON(t *testing.T) {
-	in := []byte("{\"a\":\"x\u009by\u202ez\u200b é ✓\"}")
-	want := `{"a":"x\u009by\u202ez\u200b é ✓"}`
+	in := []byte("{\"a\":\"x\u009by\u202ez\u200b é ✓\U000E0049\"}")
+	want := `{"a":"x\u009by\u202ez\u200b é ✓\udb40\udc49"}`
 	if got := escapeJSON(in); string(got) != want {
 		t.Errorf("escapeJSON = %s, want %s", got, want)
 	}
 	var v map[string]string
-	if err := json.Unmarshal(escapeJSON(in), &v); err != nil || v["a"] != "x\u009by\u202ez\u200b é ✓" {
+	if err := json.Unmarshal(escapeJSON(in), &v); err != nil || v["a"] != "x\u009by\u202ez\u200b é ✓\U000E0049" {
 		t.Errorf("the escaped JSON decodes to %q, %v", v, err)
 	}
 }
