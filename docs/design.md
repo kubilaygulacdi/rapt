@@ -110,7 +110,7 @@ cd $SNAPSHOT && claude -p \
   --append-system-prompt "$RULES" \
   --json-schema "$ANSWER_SCHEMA" \
   --output-format stream-json --verbose \
-  --session-id $UUID --max-budget-usd $CAP \
+  --session-id $UUID --no-session-persistence --max-budget-usd $CAP \
   < request-as-data.md
 ```
 
@@ -119,6 +119,8 @@ What the flags do (checked against Claude Code 2.1.322; slice 8's tests pin the 
 - `--safe-mode` also drops CLAUDE.md files, memory, hooks and custom agents, so the owner's personal setup neither steers the answer nor leaks into it.
 - `--tools` narrows the set to three read-only tools. Claude Code adds `StructuredOutput`, the tool that returns the `--json-schema` answer.
 - `--permission-mode dontAsk` with `--permission-prompts none` denies anything that would ask.
+- `--no-session-persistence` keeps the session, and the file contents it holds, out of `~/.claude/projects/`. Slice 14 revisits this for "take over".
+- `--max-budget-usd` caps the run. Checked 2026-11-11 with a subscription login: at `0.01` the run stopped after its first turn at $0.0127 (`error_max_budget_usd`, "Reached maximum budget"), and the stream shows no result for the tool call it had just made. So a run can overshoot the cap by one turn. poke treats a capped run as failed: no answer. An API-key login is not checked yet.
 - The rules go inline with `--append-system-prompt`. `--append-system-prompt-file` works but is missing from `--help`, so `Detect()` could not check it.
 - The schema is built per request: an `enum` of the request's question ids, one entry per question.
 - `stream-json` with `-p` requires `--verbose`.
@@ -129,7 +131,7 @@ The lock-down is checked, not assumed:
 - The run stops if Claude Code's init event offers any tool beyond `Read`, `Grep`, `Glob` and `StructuredOutput`, any MCP server, or a permission mode other than `dontAsk`.
 
 Run details:
-- **Snapshot.** `git archive` of the commit into a fresh 0700 directory under `<data>/tmp/`. Only regular files are written. Symlinks, which could point out of the snapshot, are left out, as are submodules and directories whose files are all denied. Deny globs follow `.gitignore` syntax and are matched case-insensitively. A built-in list (`.env*`, keys and certificates, SSH and cloud credential files, `secrets/`, Terraform state) is extended by the project policy. The snapshot is removed when the run ends.
+- **Snapshot.** `git archive` of the commit into a fresh 0700 directory under `<data>/tmp/`. A run holds a shared lock on `<data>/tmp/.lock` while its snapshot exists. A run that finds no other run holding the lock first removes snapshots older than an hour, which crashed runs left behind. Only regular files are written. Symlinks, which could point out of the snapshot, are left out, as are submodules and directories whose files are all denied. Deny globs follow `.gitignore` syntax and are matched case-insensitively. A built-in list (`.env*`, keys and certificates, SSH and cloud credential files, `secrets/`, Terraform state) is extended by the project policy. The snapshot is removed when the run ends.
 - **Answer.** One entry per question: `id`, `status` (`answered`, `not_found`, `needs_human`), `answer` and `sources` (`path:line` or `path:start-end`, relative to the repo). poke validates it again in Go and fails closed. It rejects unknown fields, missing or extra questions, sources that are not lines of a file in the snapshot, and an `answered` entry without a source.
 - **Transcript.** `<data>/transcripts/<thread>/<run>.jsonl` (0600) gets poke's events: init (model, tools, flag set), text, tool calls (name and path or pattern), result. Tool results, which carry file contents, are never written.
 - **Audit.** `responder.started`, one `responder.tool` per call, and `responder.finished` with the transcript hash and, on success, the answer's hash.
@@ -137,7 +139,6 @@ Run details:
 Caveats:
 - `--allowedTools` only auto-approves; it does **not** restrict. `--tools` is what removes tools.
 - `--permission-prompt-tool` (an MCP tool that answers prompts in `-p` mode) is a later option for approving individual tool calls live.
-- `--max-budget-usd` is passed through. Neither integration run reached it, so whether the cap stops a run is not yet verified, with either an API key or a subscription login.
 
 ### 2.6 Harness adapter (keeps "other harnesses later" cheap)
 

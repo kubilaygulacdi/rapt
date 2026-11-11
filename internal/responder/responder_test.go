@@ -15,7 +15,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/config"
@@ -149,10 +151,16 @@ func TestSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := snapshot(context.Background(), o, commit, append(slices.Clone(DefaultDeny), "docs/private/**"))
+	dir, release, err := snapshot(context.Background(), o, commit, append(slices.Clone(DefaultDeny), "docs/private/**"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		release()
+		if _, err := os.Stat(dir); err == nil {
+			t.Error("release left the snapshot")
+		}
+	}()
 	want := []string{".gitignore", "README.md", "docs", "docs/public.md", "src", "src/refunds", "src/refunds/job.go"}
 	if got := listFiles(t, dir); !reflect.DeepEqual(got, want) {
 		t.Errorf("snapshot holds %q, want %q", got, want)
@@ -170,6 +178,69 @@ func TestSnapshot(t *testing.T) {
 		if _, err := resolve(context.Background(), Opts{Repo: repo, Commit: rev, Env: gitEnv(t)}); err == nil {
 			t.Errorf("resolve(%q) succeeded", rev)
 		}
+	}
+}
+
+func TestStaleSnapshots(t *testing.T) {
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: newRepo(t, map[string]string{"README.md": "x\n"}), Env: gitEnv(t)}
+	commit, err := resolve(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(o.Paths.Data, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, age := range map[string]time.Duration{"snapshot-crashed": 2 * time.Hour, "snapshot-recent": time.Minute, "other": 2 * time.Hour} {
+		writeFiles(t, tmp, map[string]string{name + "/f": "x"})
+		mtime := time.Now().Add(-age)
+		if err := os.Chtimes(filepath.Join(tmp, name), mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(name string) bool { _, err := os.Stat(filepath.Join(tmp, name)); return err == nil }
+	lockFile := func(how int) (*os.File, error) {
+		f, err := os.OpenFile(filepath.Join(tmp, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
+	}
+
+	// While another run is live, nothing is removed: the old snapshot may be its.
+	live, err := lockFile(syscall.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := snapshot(context.Background(), o, commit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	live.Close()
+	if !exists("snapshot-crashed") {
+		t.Fatal("a snapshot was removed while another run held the lock")
+	}
+
+	// With no run live, the old snapshot goes; recent ones and other files stay.
+	dir, release, err := snapshot(context.Background(), o, commit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists("snapshot-crashed") || !exists("snapshot-recent") || !exists("other") || !exists(filepath.Base(dir)) {
+		t.Errorf("after the sweep tmp holds %v", listFiles(t, tmp))
+	}
+	// A run holds the lock until release, so no sweep can take its snapshot.
+	f, err := lockFile(syscall.LOCK_EX)
+	if err == nil {
+		t.Error("the lock could be taken exclusively during a run")
+	}
+	f.Close()
+	release()
+	if f, err := lockFile(syscall.LOCK_EX); err != nil {
+		t.Errorf("release kept the lock: %v", err)
+	} else {
+		f.Close()
 	}
 }
 
@@ -351,7 +422,7 @@ func events(entries []audit.Entry) []audit.Event {
 
 func assertNoSnapshot(t *testing.T, o Opts) {
 	t.Helper()
-	if left, _ := os.ReadDir(filepath.Join(o.Paths.Data, "tmp")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(o.Paths.Data, "tmp", "snapshot-*")); len(left) > 0 {
 		t.Errorf("the snapshot was not removed: %v", left)
 	}
 }
@@ -435,6 +506,10 @@ func TestRunFailsClosed(t *testing.T) {
 		{"output citing a denied file", emitAll(initEvent, result("success", strings.Replace(goodOutput, "src/refunds/job.go:6-9", ".env:1", 1))), "not a file in the snapshot"},
 		{"no output", emitAll(initEvent, result("success", "")), "does not match the schema"},
 		{"budget spent", emitAll(initEvent, result("error_max_budget_usd", "")), "error_max_budget_usd"},
+		{"budget spent, exit status 1", func(emit func(harness.Event) error) error {
+			emitAll(initEvent, harness.Event{Kind: harness.Result, Status: "error_max_budget_usd", Text: "Reached maximum budget ($0.01)"})(emit)
+			return stop
+		}, "error_max_budget_usd: Reached maximum budget ($0.01) (claude: exit status 1)"},
 		{"no result", emitAll(initEvent, toolEvents[0]), "without a result"},
 		{"harness fails", func(emit func(harness.Event) error) error { emit(initEvent); return stop }, "exit status 1"},
 	}

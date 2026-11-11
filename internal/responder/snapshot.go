@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
@@ -59,30 +60,67 @@ func resolve(ctx context.Context, o Opts) (string, error) {
 	return sha, nil
 }
 
+// staleAfter is the age at which lockTmp removes a snapshot no run holds.
+const staleAfter = time.Hour
+
 // snapshot writes the files of commit, minus the denied ones, into a new
-// private directory under <data>/tmp and returns its real path. That is
-// what git archive gives: committed files only, no .git. Only regular files
-// are written, with their directories: symlinks, which could point out of
-// the snapshot, and submodules are left out, and so is a directory whose
-// files are all denied. The caller removes the snapshot.
-func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string, error) {
+// private directory under <data>/tmp and returns its real path, and release,
+// which removes it. That is what git archive gives: committed files only, no
+// .git. Only regular files are written, with their directories: symlinks,
+// which could point out of the snapshot, and submodules are left out, and so
+// is a directory whose files are all denied. Until release, the run holds
+// the snapshot lock; see lockTmp.
+func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string, func(), error) {
 	tmp := filepath.Join(o.Paths.Data, "tmp")
 	if err := privateDir(tmp); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	tmp, err := filepath.EvalSymlinks(tmp) // the agent reports real paths
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	lock, err := lockTmp(tmp)
+	if err != nil {
+		return "", nil, err
 	}
 	dir, err := os.MkdirTemp(tmp, "snapshot-")
 	if err != nil {
-		return "", fmt.Errorf("create snapshot: %w", err)
+		err = fmt.Errorf("create snapshot: %w", err)
+	} else if err = archive(ctx, o, commit, deny, dir); err != nil {
+		err = fmt.Errorf("snapshot %.12s: %w", commit, err)
 	}
-	if err := archive(ctx, o, commit, deny, dir); err != nil {
-		os.RemoveAll(dir)
-		return "", fmt.Errorf("snapshot %.12s: %w", commit, err)
+	release := func() { os.RemoveAll(dir); lock.Close() }
+	if err != nil {
+		release()
+		return "", nil, err
 	}
-	return dir, nil
+	return dir, release, nil
+}
+
+// lockTmp takes a shared flock on <data>/tmp/.lock, which a run holds while
+// its snapshot exists. If no other run holds it, lockTmp first takes it
+// exclusively and removes the snapshots older than staleAfter: with no run
+// live, they are what crashed runs left, and they hold copies of a repo.
+func lockTmp(tmp string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(tmp, ".lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open snapshot lock: %w", err)
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		entries, _ := os.ReadDir(tmp)
+		for _, e := range entries {
+			st, err := e.Info()
+			if err == nil && e.IsDir() && strings.HasPrefix(e.Name(), "snapshot-") &&
+				time.Since(st.ModTime()) > staleAfter && safefs.OwnedBy(st, os.Getuid()) {
+				os.RemoveAll(filepath.Join(tmp, e.Name()))
+			}
+		}
+	}
+	if err := safefs.Lock(f, syscall.LOCK_SH); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock snapshots: %w", err)
+	}
+	return f, nil
 }
 
 func archive(ctx context.Context, o Opts, commit string, deny []string, dir string) error {

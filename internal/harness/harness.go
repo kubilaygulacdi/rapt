@@ -43,7 +43,7 @@ const (
 	Init   Kind = "init"   // the agent started: Model, Tools, Flags
 	Text   Kind = "text"   // the agent wrote text: Text
 	Tool   Kind = "tool"   // the agent called a tool: Tool, Target
-	Result Kind = "result" // the run ended: Status, CostUSD, Turns, Denied, Output; Text on error
+	Result Kind = "result" // the run ended: Status, CostUSD, Turns, Denied, Output; Text: why it failed
 )
 
 // Event is one thing the agent did. It never holds file contents: tool

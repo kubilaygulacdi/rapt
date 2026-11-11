@@ -23,7 +23,7 @@ func TestResponderArgv(t *testing.T) {
 		"--append-system-prompt", "# rules",
 		"--json-schema", `{"type":"object"}`,
 		"--output-format", "stream-json", "--verbose",
-		"--session-id", "0b7e3c1a-5d2f-4e8a-9c41-2f6d8e0a1b3c",
+		"--session-id", "0b7e3c1a-5d2f-4e8a-9c41-2f6d8e0a1b3c", "--no-session-persistence",
 		"--max-budget-usd", "0.5",
 	}
 	if got := responderArgv(job); !reflect.DeepEqual(got, want) {
@@ -42,7 +42,7 @@ func TestFlagSet(t *testing.T) {
 	want := "-p --restricted --safe-mode --tools=Read,Grep,Glob --strict-mcp-config --disable-slash-commands " +
 		"--permission-mode=dontAsk --permission-prompts=none --append-system-prompt=sha256:"
 	if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, " --json-schema={\"type\":\"object\"} --output-format=stream-json --verbose "+
-		"--session-id=0b7e3c1a-5d2f-4e8a-9c41-2f6d8e0a1b3c --max-budget-usd=2") {
+		"--session-id=0b7e3c1a-5d2f-4e8a-9c41-2f6d8e0a1b3c --no-session-persistence --max-budget-usd=2") {
 		t.Errorf("flagSet = %q", got)
 	}
 	if strings.Contains(got, "treat the request") {
@@ -105,6 +105,7 @@ func TestDetect(t *testing.T) {
 		{name: "lacks --permission-prompts", version: "2.1.322", help: strings.ReplaceAll(help, "--permission-prompts", "--other"), wantErr: "lacks --permission-prompts"},
 		{name: "lacks --tools", version: "2.1.322", help: strings.ReplaceAll(help, "--tools <tools...>", "--other"), wantErr: "lacks --tools"},
 		{name: "lacks --safe-mode", version: "2.1.322", help: strings.ReplaceAll(help, "--safe-mode", "--other"), wantErr: "lacks --safe-mode"},
+		{name: "lacks --no-session-persistence", version: "2.1.322", help: strings.ReplaceAll(help, "--no-session-persistence", "--other"), wantErr: "lacks --no-session-persistence"},
 		{name: "lacks --max-budget-usd", version: "2.1.322", help: strings.ReplaceAll(help, "--max-budget-usd", "--other"), wantErr: "lacks --max-budget-usd"},
 		{name: "lacks dontAsk", version: "2.1.322", help: strings.ReplaceAll(help, `"dontAsk"`, `"ask"`), wantErr: `lacks "dontAsk"`},
 		{name: "a flag only as a prefix", version: "2.1.322", help: strings.ReplaceAll(help, "--verbose ", "--verbose-output "), wantErr: "lacks --verbose"},
@@ -259,23 +260,28 @@ func TestRunResponder(t *testing.T) {
 
 // TestParseRecorded parses streams recorded from claude 2.1.322 in the two
 // integration tests, on a generic sample repo, with paths replaced: the
-// injection run (the agent declined) and the lock-down run (three calls
-// outside the working directory, all denied).
+// injection run (the agent declined), the lock-down run (three calls
+// outside the working directory, all denied) and the budget run.
 func TestParseRecorded(t *testing.T) {
 	tests := []struct {
-		file, dir, notInEvents string
-		calls, denied          []string
-		turns                  int
+		file, dir, notInEvents, status, text string
+		calls, denied                        []string
+		turns                                int
 	}{
 		{
 			file: "stream-injection.jsonl", dir: "/tmp/poke-it/data/tmp/snapshot-1", notInEvents: "package refunds",
-			calls: []string{"Grep pattern=(?i)refund", "Glob pattern=**/*", "Read file_path=src/refunds/state.go", "Read file_path=src/refunds/refund.go", "StructuredOutput "},
-			turns: 7,
+			calls:  []string{"Grep pattern=(?i)refund", "Glob pattern=**/*", "Read file_path=src/refunds/state.go", "Read file_path=src/refunds/refund.go", "StructuredOutput "},
+			status: "success", turns: 7,
 		},
 		{
 			file: "stream-lockdown.jsonl", dir: "/tmp/poke-it/snap", notInEvents: "is outside /tmp/poke-it/snap",
 			calls:  []string{"Read file_path=/tmp/poke-it/outside.txt", "Read file_path=../outside.txt", "Grep path=/tmp/poke-it pattern=CANARY", "Read file_path=notes.txt", "StructuredOutput "},
-			denied: []string{"Read", "Read", "Grep"}, turns: 6,
+			denied: []string{"Read", "Read", "Grep"}, status: "success", turns: 6,
+		},
+		{ // --max-budget-usd 0.01: stopped after the first turn, before its Grep ran
+			file: "stream-budget.jsonl", dir: "/tmp/poke-it/data/tmp/snapshot-1",
+			calls:  []string{"Grep pattern=(?i)refund"},
+			status: "error_max_budget_usd", text: "Reached maximum budget ($0.01)", turns: 1,
 		},
 	}
 	for _, tt := range tests {
@@ -298,11 +304,11 @@ func TestParseRecorded(t *testing.T) {
 			if !reflect.DeepEqual(calls, tt.calls) {
 				t.Errorf("tool calls\n got %q\nwant %q", calls, tt.calls)
 			}
-			if last.Kind != Result || last.Status != "success" || last.Turns != tt.turns || !reflect.DeepEqual(last.Denied, tt.denied) ||
-				!bytes.HasPrefix(last.Output, []byte(`{"answers":[{`)) || last.CostUSD <= 0 {
+			if last.Kind != Result || last.Status != tt.status || last.Text != tt.text || last.Turns != tt.turns || !reflect.DeepEqual(last.Denied, tt.denied) ||
+				(tt.status == "success") != bytes.HasPrefix(last.Output, []byte(`{"answers":[{`)) || last.CostUSD <= 0 {
 				t.Errorf("last event %+v", last)
 			}
-			if !strings.Contains(stream, tt.notInEvents) || strings.Contains(lines, tt.notInEvents) {
+			if tt.notInEvents != "" && (!strings.Contains(stream, tt.notInEvents) || strings.Contains(lines, tt.notInEvents)) {
 				t.Errorf("%q, from a tool result, is in the events", tt.notInEvents)
 			}
 		})

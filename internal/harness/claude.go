@@ -55,7 +55,9 @@ func (c *Claude) bin() string { return cmp.Or(c.Bin, "claude") }
 // user, project and local settings and confines the file tools to the
 // working directory; --safe-mode also drops CLAUDE.md files, memory, hooks
 // and custom agents; --tools leaves three read-only tools; dontAsk with
-// --permission-prompts none denies anything that would ask.
+// --permission-prompts none denies anything that would ask;
+// --no-session-persistence keeps the session, and the file contents it
+// holds, out of ~/.claude.
 func responderArgv(job ResponderJob) []string {
 	return []string{"-p",
 		"--restricted", "--safe-mode", "--tools", "Read,Grep,Glob",
@@ -64,7 +66,7 @@ func responderArgv(job ResponderJob) []string {
 		"--append-system-prompt", job.Rules,
 		"--json-schema", string(job.Schema),
 		"--output-format", "stream-json", "--verbose",
-		"--session-id", job.SessionID,
+		"--session-id", job.SessionID, "--no-session-persistence",
 		"--max-budget-usd", strconv.FormatFloat(job.BudgetUSD, 'f', -1, 64),
 	}
 }
@@ -225,6 +227,7 @@ type streamLine struct {
 	} `json:"message"`
 	IsError    bool            `json:"is_error"`
 	Result     string          `json:"result"`
+	Errors     []string        `json:"errors"`
 	CostUSD    float64         `json:"total_cost_usd"`
 	Turns      int             `json:"num_turns"`
 	Structured json.RawMessage `json:"structured_output"`
@@ -278,7 +281,7 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 		if ev.Status == "success" {
 			ev.Status = "error"
 		}
-		ev.Text = s.Result
+		ev.Text = cmp.Or(s.Result, strings.Join(s.Errors, "; "))
 	}
 	return []Event{ev}, nil
 }

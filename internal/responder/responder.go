@@ -68,7 +68,8 @@ type Result struct {
 // call (the path or pattern only), and responder.finished with the
 // transcript's hash and, on success, the answer's hash in content_sha256.
 // If the transcript or the audit log cannot be written, the agent is
-// stopped and Run fails. The snapshot is removed when Run returns.
+// stopped and Run fails. The snapshot is removed when Run returns; one a
+// crashed run left behind is removed by a later run (see lockTmp).
 func Run(ctx context.Context, o Opts) (Result, error) {
 	var res Result
 	req, deny, err := check(o)
@@ -89,11 +90,11 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	if err := safefs.CheckDir(o.Paths.Data, os.Getuid(), 0o022, true); err != nil {
 		return res, err
 	}
-	dir, err := snapshot(ctx, o, res.Commit, deny)
+	dir, release, err := snapshot(ctx, o, res.Commit, deny)
 	if err != nil {
 		return res, err
 	}
-	defer os.RemoveAll(dir)
+	defer release()
 
 	res.RunID = newUUID()
 	rel := path.Join("transcripts", req.Thread, res.RunID+".jsonl")
@@ -135,11 +136,15 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 		return nil
 	})
 	switch {
+	case result != nil && result.Status != "success": // claude also exits 1 then; the status says why
+		msg := fmt.Sprintf("the agent's run failed: %s: %.200s", result.Status, result.Text)
+		if err != nil {
+			msg += " (" + err.Error() + ")"
+		}
+		err = errors.New(msg)
 	case err != nil:
 	case result == nil:
 		err = errors.New("the agent ended without a result")
-	case result.Status != "success":
-		err = fmt.Errorf("the agent's run failed: %s %.200s", result.Status, result.Text)
 	default:
 		res.Answers, res.JSON, err = validate(result.Output, req.Questions, dir)
 	}
