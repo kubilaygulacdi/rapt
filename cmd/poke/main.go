@@ -17,7 +17,19 @@ func main() {
 		Stderr:  os.Stderr,
 		Getenv:  os.Getenv,
 		Environ: os.Environ,
+
+		Stdin:      os.Stdin,
+		IsTerminal: func() bool { return isTerminal(os.Stdin) },
 	})
 	stop()
 	os.Exit(code)
+}
+
+// isTerminal reports whether f is a character device other than /dev/null:
+// the closest the standard library comes to isatty. A pipe or file never
+// counts.
+func isTerminal(f *os.File) bool {
+	st, err := f.Stat()
+	null, nerr := os.Stat(os.DevNull)
+	return err == nil && st.Mode()&os.ModeCharDevice != 0 && (nerr != nil || !os.SameFile(st, null))
 }
