@@ -55,7 +55,7 @@ func TestDispatch(t *testing.T) {
 		wantStderr string // substring; "" means stderr must be empty
 	}{
 		{name: "no args", args: nil, wantCode: exitUsage, wantStderr: "Usage: poke <command>"},
-		{name: "help", args: []string{"help"}, wantCode: exitOK, wantStdout: "paths    Print the config and data directories"},
+		{name: "help", args: []string{"help"}, wantCode: exitOK, wantStdout: "paths     Print the config and data directories"},
 		{name: "--help", args: []string{"--help"}, wantCode: exitOK, wantStdout: "Usage: poke <command>"},
 		{name: "-h", args: []string{"-h"}, wantCode: exitOK, wantStdout: "Usage: poke <command>"},
 		{name: "help paths", args: []string{"help", "paths"}, wantCode: exitOK, wantStdout: "Usage: poke paths\n"},
