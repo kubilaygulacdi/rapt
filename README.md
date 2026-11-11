@@ -18,6 +18,17 @@ Pre-alpha. The design is done ([docs/design.md](docs/design.md)), and implementa
 
 poke runs as a terminal workspace: your agents run in panes, with the inbox and approvals beside them.
 
+## Build from source
+
+You need Go (the version in `go.mod`) and `make`.
+
+```sh
+make build
+./bin/poke version
+```
+
+`make check` runs `gofmt`, `go vet` and the tests with the race detector, like CI does.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/version"
+)
+
+// Run runs the poke command line args (without the program name) and returns
+// the process exit code.
+func Run(ctx context.Context, args []string, env Env) int {
+	return newRoot().exec(ctx, env, args)
+}
+
+func newRoot() *command {
+	root := &command{
+		name:  "poke",
+		short: "poke is an agent-to-agent channel for integrations between teammates.",
+	}
+	root.add(
+		helpCmd(root),
+		pathsCmd(),
+		versionCmd(),
+	)
+	return root
+}
+
+func helpCmd(root *command) *command {
+	return &command{
+		name:  "help",
+		args:  "[command...]",
+		short: "Show help for poke or one of its commands",
+		run: func(_ context.Context, env Env, args []string) error {
+			c := root
+			for _, name := range args {
+				if c = c.lookup(name); c == nil {
+					return usageError{fmt.Sprintf("unknown command %q", strings.Join(args, " "))}
+				}
+			}
+			c.printHelp(env.Stdout)
+			return nil
+		},
+	}
+}
+
+func versionCmd() *command {
+	return &command{
+		name:  "version",
+		short: "Print the version",
+		run: func(_ context.Context, env Env, args []string) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
+			fmt.Fprintln(env.Stdout, version.String())
+			return nil
+		},
+	}
+}
+
+func pathsCmd() *command {
+	return &command{
+		name:  "paths",
+		short: "Print the config and data directories",
+		long: `Print the directories poke uses. They are not created.
+
+With POKE_HOME set, everything lives under it: $POKE_HOME/config and
+$POKE_HOME/data. Otherwise poke uses $XDG_CONFIG_HOME/poke and
+$XDG_DATA_HOME/poke, defaulting to ~/.config/poke and ~/.local/share/poke,
+on Linux and macOS alike.`,
+		run: func(_ context.Context, env Env, args []string) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
+			p, err := config.Resolve(env.Getenv)
+			if err != nil {
+				return fmt.Errorf("resolve paths: %w", err)
+			}
+			fmt.Fprintf(env.Stdout, "config  %s\ndata    %s\n", p.Config, p.Data)
+			return nil
+		},
+	}
+}
