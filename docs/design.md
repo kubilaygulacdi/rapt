@@ -400,7 +400,8 @@ sig: <base64 of the 64-byte signature, 88 characters>
   - with a valid version below it, an author signature by an owner of the **highest valid version below it**, with that owner's member key. No admin needed, so owners change the description, `allow` and owners (including handing the project over) themselves.
   - with none, it is a **claim**: an author signature by one of its own owners, plus a pinned admin's countersignature. Without the countersignature it is *pending*.
 - Anything else is *invalid*; the highest valid version is the card. A squatter's claim stays pending; the real owner's claim goes above it; the admin approves that one by its author's fingerprint (`poke project approve`, confirmed like `team approve`). From then on only an owner can change the card.
-- The verifier uses the owner's **current** member key. An owner's key rotation therefore invalidates the versions they signed, and the project falls back to the highest version still valid, or needs a new claim.
+- The verifier uses the owner's **current** member key, so an owner's key rotation invalidates the versions they signed and the project falls back to the highest version still valid, or needs a new claim an admin approves (accepted for v1).
+- **Known limit:** no admin recovery yet for a project whose owners are all gone, or whose squatter's claim an admin approved by mistake. It comes with the signed successor to the admin set (§4.2), before the first public release.
 - `remote` is shown, never trusted: credentials, query and `.git` are stripped, and local paths are dropped so no one's disk layout is published.
 - Poking P (§4 table): the sender is a member and P's card has `allow` `"team"` or lists the sender (`registry.CanPoke`).
 
