@@ -17,6 +17,13 @@ func main() {
 		Stderr:  os.Stderr,
 		Getenv:  os.Getenv,
 		Environ: os.Environ,
+
+		Stdin: os.Stdin,
+		IsTerminal: func() bool {
+			st, err := os.Stdin.Stat()
+			null, nerr := os.Stat(os.DevNull)
+			return err == nil && st.Mode()&os.ModeCharDevice != 0 && (nerr != nil || !os.SameFile(st, null))
+		},
 	})
 	stop()
 	os.Exit(code)

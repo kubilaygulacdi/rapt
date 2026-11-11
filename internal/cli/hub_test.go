@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,8 +15,14 @@ import (
 )
 
 // runHome runs poke as the person whose POKE_HOME is home, with a plain git
-// config.
+// config and no terminal.
 func runHome(t *testing.T, home string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	return runTTY(t, home, nil, args...)
+}
+
+// runTTY is runHome with stdin a terminal that reads typed, unless nil.
+func runTTY(t *testing.T, home string, typed io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code = Run(context.Background(), args, Env{
@@ -25,6 +32,8 @@ func runHome(t *testing.T, home string, args ...string) (code int, stdout, stder
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
+		Stdin:      typed,
+		IsTerminal: func() bool { return typed != nil },
 	})
 	return code, out.String(), errOut.String()
 }
@@ -61,9 +70,11 @@ func TestHubCommands(t *testing.T) {
 	idLine := out[strings.Index(out, "\nid")+1:]
 	idLine = idLine[:strings.Index(idLine, "\n")+1]
 
-	check(t, "join stdout", expect(bora, exitOK, "Joined the hub.\n", "", "hub", "join", remote), idLine)
+	fp := out[strings.Index(out, "--admin-fingerprint ")+20:]
+	fp = fp[:strings.Index(fp, " ")]
+	check(t, "join stdout", expect(bora, exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", fp, remote), idLine)
 	check(t, "status stdout", expect(bora, exitOK, "url ", "", "hub", "status"), idLine)
-	expect(bora, exitError, "", "already in a hub at "+remote, "hub", "join", remote)
+	expect(bora, exitError, "", "already in a hub at "+remote, "hub", "join", "--admin-fingerprint", fp, remote)
 
 	g, err := hub.Open(hub.Opts{Paths: config.Paths{Config: filepath.Join(ada, "config"), Data: filepath.Join(ada, "data")},
 		Handle: "ada", Env: []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}})

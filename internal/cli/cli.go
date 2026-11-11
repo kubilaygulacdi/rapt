@@ -26,6 +26,7 @@ func newRoot() *command {
 		hubCmd(),
 		pathsCmd(),
 		registerCmd(),
+		teamCmd(),
 		versionCmd(),
 	)
 	return root

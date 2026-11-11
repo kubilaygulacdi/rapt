@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -60,16 +61,29 @@ func person(t *testing.T, handle string) Opts {
 	}
 }
 
+// testID creates handle's identity in a directory of its own.
+func testID(t *testing.T, handle string) identity.Identity {
+	t.Helper()
+	id, _, err := identity.Create(filepath.Join(t.TempDir(), "identity"), handle, "Test "+handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// none is a Setup that trusts the hub and publishes nothing more.
+func none(*Git, Info) (map[string][]byte, error) { return nil, nil }
+
 // newHub has ada init a hub in a new local bare repo, and bora join it.
 func newHub(t *testing.T) (remote string, ada, bora *Git) {
 	t.Helper()
 	needGit(t)
 	remote = filepath.Join(t.TempDir(), "team.git")
-	ada, err := Init(ctx, person(t, "ada"), remote, "")
+	ada, err := Init(ctx, person(t, "ada"), testID(t, "ada"), remote, "", none)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	bora, err = Join(ctx, person(t, "bora"), remote)
+	bora, err = Join(ctx, person(t, "bora"), remote, none)
 	if err != nil {
 		t.Fatalf("Join: %v", err)
 	}
@@ -221,7 +235,7 @@ func TestInitJoin(t *testing.T) {
 		t.Errorf("hub ids: ada %q (%v), bora %q", ada.ID(), err, bora.ID())
 	}
 	info, err := bora.Info()
-	if err != nil || info.Poke != 1 || info.Name != "team" || !slices.Equal(info.Admins, []string{"ada"}) || info.Created.IsZero() {
+	if err != nil || info.Poke != 1 || info.Name != "team" || (len(info.Admins) != 1 || info.Admins[0].Handle != "ada") || info.Created.IsZero() {
 		t.Errorf("bora's hub.json: %+v, %v", info, err)
 	}
 	if b, err := bora.Read("hub.json"); err != nil || string(b) != blob(t, remote, "hub.json") {
@@ -252,7 +266,7 @@ func TestInitJoin(t *testing.T) {
 		}
 	}
 	again, err := Open(bora.opts)
-	if err != nil || again.Config() != bora.Config() || again.Config().URL != remote || again.LastSync().IsZero() {
+	if err != nil || !reflect.DeepEqual(again.Config(), bora.Config()) || again.Config().URL != remote || again.LastSync().IsZero() {
 		t.Errorf("Open = %+v, %v; want %+v", again.Config(), err, bora.Config())
 	}
 }
@@ -327,7 +341,7 @@ func TestAddRetry(t *testing.T) {
 		t.Errorf("ada's pushes rejected %d times, want 1", n)
 	}
 	checkHistory(t, remote, 3, ada)
-	if got := gitOut(t, remote, "ls-tree", "-r", "--name-only", "main"); got != "hub.json\nthreads/a.md\nthreads/b.md" {
+	if got := gitOut(t, remote, "ls-tree", "-r", "--name-only", "main"); got != "hub.json\nhub.json.sig\nthreads/a.md\nthreads/b.md" {
 		t.Errorf("hub files:\n%s", got)
 	}
 }
@@ -680,7 +694,7 @@ func TestOutputBounds(t *testing.T) {
 	if _, err := bora.List("threads"); err == nil || !strings.Contains(err.Error(), "output larger than") {
 		t.Errorf("List over maxOutput = %v", err)
 	}
-	if _, err := Init(ctx, person(t, "carol"), remote, ""); err == nil || !strings.Contains(err.Error(), "git ls-remote: output larger than") {
+	if _, err := Init(ctx, person(t, "carol"), testID(t, "carol"), remote, "", none); err == nil || !strings.Contains(err.Error(), "git ls-remote: output larger than") {
 		t.Errorf("Init on a hub with 300 refs, ls-remote over maxOutput = %v", err)
 	}
 }
@@ -741,7 +755,7 @@ func TestLocalHubHooks(t *testing.T) {
 	o := person(t, "ada")
 	o.Env = append(slices.DeleteFunc(o.Env, func(kv string) bool { return strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") }),
 		"GIT_CONFIG_GLOBAL=/dev/null") // no user hooksPath, so the hub's hooks directory is in force
-	ada, err := Init(ctx, o, remote, "")
+	ada, err := Init(ctx, o, testID(t, "ada"), remote, "", none)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -802,7 +816,7 @@ func TestDirChecks(t *testing.T) {
 	if err := os.Chmod(carol.Paths.Data, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Join(ctx, carol, filepath.Join(t.TempDir(), "x.git")); err == nil || !strings.Contains(err.Error(), "too open") {
+	if _, err := Join(ctx, carol, filepath.Join(t.TempDir(), "x.git"), none); err == nil || !strings.Contains(err.Error(), "too open") {
 		t.Errorf("Join with a world-writable data dir = %v, want a refusal", err)
 	}
 }
@@ -810,7 +824,7 @@ func TestDirChecks(t *testing.T) {
 func TestInitRefused(t *testing.T) {
 	remote, ada, _ := newHub(t)
 	carol := person(t, "carol")
-	if _, err := Init(ctx, carol, remote, ""); err == nil || !strings.Contains(err.Error(), "has commits") {
+	if _, err := Init(ctx, carol, testID(t, "carol"), remote, "", none); err == nil || !strings.Contains(err.Error(), "has commits") {
 		t.Errorf("Init on a hub with commits = %v", err)
 	}
 	if _, err := Open(carol); !errors.Is(err, ErrNotJoined) {
@@ -822,8 +836,8 @@ func TestInitRefused(t *testing.T) {
 
 	other := filepath.Join(t.TempDir(), "other.git")
 	for name, f := range map[string]func() error{
-		"init": func() error { _, err := Init(ctx, ada.opts, other, ""); return err },
-		"join": func() error { _, err := Join(ctx, ada.opts, remote); return err },
+		"init": func() error { _, err := Init(ctx, ada.opts, testID(t, "ada"), other, "", none); return err },
+		"join": func() error { _, err := Join(ctx, ada.opts, remote, none); return err },
 	} {
 		if err := f(); !errors.Is(err, ErrJoined) || !strings.Contains(err.Error(), remote) {
 			t.Errorf("%s when joined = %v, want ErrJoined naming %s", name, err, remote)
@@ -846,7 +860,7 @@ func TestJoinNotAHub(t *testing.T) {
 	gitOut(t, filepath.Join(dir, "work"), "push", "-q", filepath.Join(dir, "plain.git"), "main")
 	for _, name := range []string{"plain.git", "empty.git", "missing.git"} {
 		carol := person(t, "carol")
-		if _, err := Join(ctx, carol, filepath.Join(dir, name)); err == nil {
+		if _, err := Join(ctx, carol, filepath.Join(dir, name), none); err == nil {
 			t.Errorf("Join(%s) succeeded", name)
 		}
 		if _, err := os.Stat(filepath.Join(carol.Paths.Data, "hub.git")); !errors.Is(err, fs.ErrNotExist) {
@@ -865,8 +879,8 @@ func TestCredentialURLs(t *testing.T) {
 	for _, url := range []string{"https://ada:s3cret@example.com/team.git", "https://s3cret@example.com/team.git",
 		"ssh://ada:s3cret@example.com/team.git", "HTTP://s3cret@example.com/team.git"} {
 		for name, f := range map[string]func(Opts) error{
-			"init": func(o Opts) error { _, err := Init(ctx, o, url, ""); return err },
-			"join": func(o Opts) error { _, err := Join(ctx, o, url); return err },
+			"init": func(o Opts) error { _, err := Init(ctx, o, testID(t, "carol"), url, "", none); return err },
+			"join": func(o Opts) error { _, err := Join(ctx, o, url, none); return err },
 		} {
 			o := person(t, "carol")
 			err := f(o)

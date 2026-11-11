@@ -171,8 +171,8 @@ type Harness interface {
 ### 3.1 Hub layout and sync
 
 - Layout:
-  - `hub.json` (schema version, team name, admins)
-  - `people/<handle>.json`
+  - `hub.json` (schema version, team name, admins with their keys) + `hub.json.sig`
+  - `people/<handle>/v<n>.json`, each with a `.sig` and an admin's `.sig.d/<admin>.sig` (§4.2)
   - `projects/<slug>.json`
   - `threads/<yyyy>/<thread>/<seq>-<kind>.v<n>.md`, each with a `.sig`
 - The hub is **append-only**: writes only add new files (one per message version), so concurrent pushes never conflict. On rejection, poke fetches, rebuilds its commit on the new tip and retries. Clients refuse a new tip that deletes or changes an existing file (§3.2), so registry files (slice 5) must change by adding new versioned files, never by editing one. Every registry change is signed by its owner.
@@ -185,22 +185,25 @@ type Harness interface {
 
 | Command | What it does |
 |---|---|
-| `poke hub init [--name <team>] <git-url\|path>` | Refuses a repo with any commits. A local path that doesn't exist yet becomes a bare repo (`git init --bare`, branch `main`). Writes `hub.json` with the caller as the first admin, and pushes it. Slice 5 adds signing `hub.json` and registering and self-countersigning the caller. |
-| `poke hub join <git-url\|path>` | Fetches the hub's `main` branch and parses `hub.json`. Slice 5 adds verifying `hub.json` and the admin signatures, and running `register user`. Others see the newcomer as unapproved until an admin runs `poke team approve <handle>`. |
+| `poke hub init [--name <team>] <git-url\|path>` | Refuses a repo with any commits. A local path that doesn't exist yet becomes a bare repo (`git init --bare`, branch `main`). Writes `hub.json` with the caller (handle and key) as the admin, signed by the caller, and the caller's people card v1, self-countersigned, and pushes them in one commit. Pins that `hub.json`. |
+| `poke hub join [--admin-fingerprint SHA256:…] <git-url\|path>` | Fetches the hub's `main` branch, verifies `hub.json` and `hub.json.sig`, shows the hub id, name and every admin's fingerprint, and pins them only once the user confirms (§4.2). Then publishes the joiner's people card v1, pending until an admin runs `poke team approve <handle>`. Unconfirmed, it stores nothing. |
 | `poke hub status` | Shows the URL (credentials redacted), hub id, name, admins, local tip and last sync. |
 | `poke hub sync` | Fetches, adopts the new tip if it only adds files, and reports how many files are new. |
-| `poke team approve <handle>` | An admin countersigns a member. |
+| `poke team approve [--fingerprint SHA256:…] <handle>` | An admin, after confirming the fingerprint, countersigns the handle's pending card version. |
+| `poke team list` | Syncs, then lists each person's approved and pending (or invalid) card version, fingerprints and the admin marker. |
 
 - **One hub per poke home** in v1: `init` and `join` refuse if this `POKE_HOME` is already in one.
 - **Local layout:**
   - `<data>/hub.git/` is a bare repo with no working tree and no remote configured. The local tip is `refs/remotes/origin/main`, the hub's `main` as last fetched and checked.
-  - `<config>/hub.json` (0600) holds the URL (a local path made absolute), the hub id pinned at init or join, and the time joined. It is the only place the URL is stored.
+  - `<config>/hub.json` (0600) holds the URL (a local path made absolute), the pin made at init or join (`id`, `hub_json_sha256`, `admins` with their keys) and the time joined. It is the only place the URL is stored. A config without a pin (from before hubs were signed) is refused: join again.
   - The URL may not carry a password or token (`https://user:token@…`, or any user part at all in an `http(s)` URL). `init` and `join` refuse it and point to a git credential helper or SSH. `ssh://git@host` is fine.
   - directories are created 0700 on first write
 - **The hub's `hub.json`:**
-  - fields: `poke` (format version, 1), `id` (random, 26 characters of `[a-z0-9]`, the id §4.1 signatures bind), `name` (default: the repo's name), `admins` (handles), `created` (UTC)
+  - fields, in this order: `poke` (format version, 1), `id` (random, 26 characters of `[a-z0-9]`, the id §4.1 signatures bind), `name` (default: the repo's name), `created` (UTC), `admins` (a list of `{handle, public_key}`, so trusting an admin depends on no people card)
   - parsed strictly: at most 16 KiB, and unknown fields are an error
-  - **unsigned until slice 5.** Until the registry signs and verifies it, nothing may trust it beyond parsing it.
+  - parsed from its exact canonical bytes: they must equal the re-encoding (two-space indent, fields in order, final newline). encoding/json alone would take keys in any case, a key twice, other spacing and escapes.
+  - signed: `hub.json.sig`, an author signature (§4.1) by an admin it lists. It never changes (the hub is append-only), so the v1 admin set is the genesis set.
+  - pinned: every later fetch refuses a tip whose `hub.json` doesn't hash to the pin, before adopting it, and the registry checks it again on every load.
   - `init` writes no empty `people/`, `projects/` or `threads/` directories, since git can't hold them. They appear with their first file.
 - **Branch and commits:** the hub has one branch, `main`, with linear history. Commits are by `<handle> <handle@users.poke.invalid>`, so no personal email lands in the shared repo and no git identity config is needed.
 - **How poke runs git:**
@@ -240,7 +243,7 @@ type Harness interface {
 | Item | Stored where | Contents |
 |---|---|---|
 | `poke register user` | local `~/.config/poke/identity/` (directory 0700, files 0600; OS keychain later) | ed25519 signing key (`key.pem`), handle and display name (`identity.json`), hub URL; formats in §4.1 |
-| | hub `people/<handle>.json` + `.sig` | handle, display name, public key, optional git host usernames, created; plus an **admin countersignature** once approved |
+| | hub `people/<handle>/v<n>.json` + `.sig` | versioned people card (§4.2): handle, display name, public key, version, created, prev; plus an **admin countersignature** once approved |
 | `poke register project` (run in the repo) | hub `projects/<slug>.json` + `.sig` | slug, owners (handles), normalized remote URL, description, `allow` (default: all members), policy summary |
 | | local `~/.config/poke/projects.toml` | slug → local path (**never published**), default branch, model, budget cap |
 | | repo `.poke/policy.toml` (committed, optional) | `deny` globs (`.env*`, `**/*.pem`, `secrets/**`, `**/fixtures/prod/**`), extra rules for answering agents |
@@ -257,6 +260,8 @@ type Harness interface {
 | Answer on P | signature from a key in `P.owners` | the requester's client |
 | Change `people/X` or `projects/P` | signed by X or by an owner of P (owners can add co-owners) | every client verifies registry signatures |
 | Add or remove members | an admin listed in `hub.json` (`hub init` makes the caller one) | every client |
+
+v1 admins are the genesis set in `hub.json`, which never changes; adding admins after genesis is out of scope for now.
 | Rate | at most N open requests per sender per project (default 5) | the responder's client |
 
 ### 4.1 Signature format
@@ -298,7 +303,32 @@ sig: <base64 of the 64-byte signature, 88 characters>
 
 **Where signatures go:** the author's is `<file>.sig`; each countersignature is `<file>.sig.d/<handle>.sig`. Signatures never collide with each other or with a signed file. Hub writes only add files (§3.1), so countersigning never edits one.
 
-**Known limit:** after a key rotation, an old people card restored with its `.sig` and countersignature still verifies. The registry (slice 5) needs a signed, increasing version, with clients remembering the highest version seen.
+**Rotation and rollback:** cards are versioned (§4.2). Old versions can't be deleted (the hub refuses that) and a lower version never wins, so an old card can't be replayed after a rotation.
+
+### 4.2 Hub trust root and people cards
+
+**Trust on first use, made explicit.** `hub init` signs `hub.json` with the admin's key. `hub join` verifies `hub.json.sig` against the admin keys inside `hub.json`; that proves only that an admin key wrote it. It then shows the hub id, name and every admin's fingerprint and pins them only if `--admin-fingerprint` matches an admin, or the user types `yes` on a terminal (a character device other than `/dev/null`; a pipe never counts). Otherwise it explains how to check a fingerprint with the admin out of band, exits 1 and stores nothing. The pin (hub id, SHA-256 of `hub.json`'s bytes, admin keys) lives in `<config>/hub.json`.
+
+**People cards:** `people/<handle>/v<n>.json`, at most 4 KiB, parsed from exact canonical bytes like `hub.json`:
+
+```json
+{
+  "poke": 1,
+  "handle": "bora",
+  "name": "Bora",
+  "public_key": "ed25519:…",
+  "version": 1,
+  "created": "2026-11-11T10:00:00Z",
+  "prev": null
+}
+```
+
+- `.sig`: the author signature, made with the key the card declares. `.sig.d/<admin>.sig`: an admin's countersignature.
+- **Valid** version n: a canonical card whose `handle` is the directory and `version` is n; its author signature verifies with its own `public_key`; a countersignature verifies with a **pinned** admin key; and it links to the previous valid version: v1 has `prev` null, vn needs v<n-1> valid and `prev` the hex SHA-256 of v<n-1>'s bytes.
+- The member's key is the one in the **highest valid version**. Versions are read from v1 up; the first one that isn't valid is *pending* (it lacks only the countersignature) or *invalid*, and nothing after it is read, since it could never link to a valid version.
+- **Rotation** (also the recovery for a lost key) is a new version, self-signed with the new key and countersigned by an admin; the old key is not needed. `hub join` from a new identity with the same handle proposes it; `team approve` shows the key it replaces.
+- Caps: 256 entries in `people/` (more is an error), 64 versions read per person, 4 KiB per card.
+- `team approve` countersigns the pending version after `--fingerprint` matches it or the admin types `yes` on a terminal. `team list` prints only validated fields; an invalid version shows only its handle, path and reason.
 
 ## 5. Security and privacy
 

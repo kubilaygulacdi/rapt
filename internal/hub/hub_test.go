@@ -1,10 +1,16 @@
 package hub
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kubilaygulacdi/poke/internal/identity"
 )
 
 func TestCheckPath(t *testing.T) {
@@ -37,38 +43,90 @@ func TestPathTakenError(t *testing.T) {
 	}
 }
 
+// testInfo is a valid hub.json listing ada, with ada's identity.
+func testInfo(t *testing.T) (Info, identity.Identity) {
+	ada := testID(t, "ada")
+	return Info{Poke: 1, ID: "0123456789abcdefghij", Name: "Team", Created: time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC),
+		Admins: []Admin{{Handle: "ada", PublicKey: ada.PublicKey().String()}}}, ada
+}
+
 func TestParseInfo(t *testing.T) {
-	valid := Info{Poke: 1, ID: "0123456789abcdefghij", Name: "Team", Admins: []string{"ada", "bora"},
-		Created: time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)}
-	got, err := ParseInfo(valid.Marshal())
-	if err != nil || got.ID != valid.ID || got.Name != valid.Name || !got.Created.Equal(valid.Created) ||
-		strings.Join(got.Admins, ",") != "ada,bora" {
+	valid, ada := testInfo(t)
+	b := valid.Marshal()
+	got, err := ParseInfo(b)
+	if err != nil || !reflect.DeepEqual(got, valid) {
 		t.Fatalf("round trip: %+v, %v", got, err)
 	}
-	if want := `"created": "2026-11-11T10:00:00Z"`; !strings.Contains(string(valid.Marshal()), want) {
-		t.Errorf("Marshal = %s, want it to contain %s", valid.Marshal(), want)
+	want := "{\n  \"poke\": 1,\n  \"id\": \"0123456789abcdefghij\",\n  \"name\": \"Team\",\n  \"created\": \"2026-11-11T10:00:00Z\",\n" +
+		"  \"admins\": [\n    {\n      \"handle\": \"ada\",\n      \"public_key\": \"" + ada.PublicKey().String() + "\"\n    }\n  ]\n}\n"
+	if string(b) != want {
+		t.Errorf("Marshal =\n%s\nwant\n%s", b, want)
 	}
 
-	good := `"poke":1,"id":"0123456789abcdef","name":"Team","admins":["ada"],"created":"2026-11-11T10:00:00Z"`
-	if _, err := ParseInfo([]byte("{" + good + "}\n")); err != nil {
-		t.Fatalf("ParseInfo(good) = %v", err)
+	with := func(f func(*Info)) string {
+		in := valid
+		in.Admins = slices.Clone(valid.Admins)
+		f(&in)
+		return string(in.Marshal())
 	}
-	for name, b := range map[string]string{
-		"unknown field":   `{` + good + `,"extra":1}`,
-		"trailing data":   `{` + good + `}{}`,
-		"not an object":   `[]`,
-		"empty":           ``,
-		"too large":       `{` + good + `,"name":"` + strings.Repeat("x", maxInfoSize) + `"}`,
-		"version 2":       strings.Replace(`{`+good+`}`, `"poke":1`, `"poke":2`, 1),
-		"bad id":          strings.Replace(`{`+good+`}`, `0123456789abcdef`, `0123456789ABCDEF`, 1),
-		"control in name": strings.Replace(`{`+good+`}`, `"Team"`, `"Te\u001bam"`, 1),
-		"no admins":       strings.Replace(`{`+good+`}`, `["ada"]`, `[]`, 1),
-		"bad admin":       strings.Replace(`{`+good+`}`, `["ada"]`, `["Ada"]`, 1),
-		"duplicate admin": strings.Replace(`{`+good+`}`, `["ada"]`, `["ada","ada"]`, 1),
-		"no created":      strings.Replace(`{`+good+`}`, `,"created":"2026-11-11T10:00:00Z"`, ``, 1),
+	edit := func(old, new string) string { return strings.Replace(string(b), old, new, 1) }
+	compact, _ := json.Marshal(valid)
+	for name, s := range map[string]string{
+		"unknown field":    edit("\n}\n", ",\n  \"extra\": 1\n}\n"),
+		"trailing data":    string(b) + "{}",
+		"not an object":    "[]",
+		"empty":            "",
+		"too large":        string(b) + strings.Repeat(" ", maxInfoSize),
+		"duplicate key":    edit(`  "name": "Team",`, `  "name": "Evil",`+"\n"+`  "name": "Team",`),
+		"case-folded key":  edit(`"name":`, `"Name":`),
+		"other spacing":    string(compact),
+		"escaped letter":   edit(`"Team"`, `"T\u0065am"`),
+		"no final newline": strings.TrimSuffix(string(b), "\n"),
+		"version 2":        edit(`"poke": 1`, `"poke": 2`),
+		"bad id":           edit("0123456789abcdefghij", "0123456789ABCDEFGHIJ"),
+		"control in name":  with(func(in *Info) { in.Name = "Te\x1bam" }),
+		"no created":       with(func(in *Info) { in.Created = time.Time{} }),
+		"no admins":        with(func(in *Info) { in.Admins = nil }),
+		"bad admin":        with(func(in *Info) { in.Admins[0].Handle = "Ada" }),
+		"bad admin key":    with(func(in *Info) { in.Admins[0].PublicKey = "ed25519:" + strings.Repeat("A", 43) + "=" }),
+		"duplicate admin":  with(func(in *Info) { in.Admins = append(in.Admins, in.Admins[0]) }),
 	} {
-		if _, err := ParseInfo([]byte(b)); err == nil {
+		if _, err := ParseInfo([]byte(s)); err == nil {
 			t.Errorf("ParseInfo(%s) = nil, want an error", name)
+		}
+	}
+}
+
+// TestVerifyInfo: hub.json.sig must be an author signature of these exact
+// bytes, for this hub and path, by an admin hub.json lists.
+func TestVerifyInfo(t *testing.T) {
+	in, ada := testInfo(t)
+	eve, ada2 := testID(t, "eve"), testID(t, "ada") // ada2: another key, same handle
+	b := in.Marshal()
+	sign := func(id identity.Identity, hub, path string, p identity.Purpose, b []byte) []byte {
+		sig, err := id.Sign(identity.Target{Hub: hub, Path: path, Purpose: p}, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	good := sign(ada, in.ID, InfoFile, identity.Author, b)
+	if got, err := VerifyInfo(b, good); err != nil || got.ID != in.ID {
+		t.Fatalf("VerifyInfo(genesis) = %+v, %v", got, err)
+	}
+	tampered := bytes.Replace(b, []byte(`"Team"`), []byte(`"Evil"`), 1)
+	for name, c := range map[string]struct{ b, sig []byte }{
+		"tampered hub.json":   {tampered, good},
+		"no signature":        {b, nil},
+		"by a non-admin":      {b, sign(eve, in.ID, InfoFile, identity.Author, b)},
+		"by another ada key":  {b, sign(ada2, in.ID, InfoFile, identity.Author, b)},
+		"countersign purpose": {b, sign(ada, in.ID, InfoFile, identity.Countersign, b)},
+		"another path":        {b, sign(ada, in.ID, "people/ada/v1.json", identity.Author, b)},
+		"another hub":         {b, sign(ada, "zzzzzzzzzzzzzzzzzzzz", InfoFile, identity.Author, b)},
+		"signed the tampered": {tampered, sign(eve, in.ID, InfoFile, identity.Author, tampered)},
+	} {
+		if _, err := VerifyInfo(c.b, c.sig); err == nil {
+			t.Errorf("VerifyInfo(%s) = nil, want an error", name)
 		}
 	}
 }

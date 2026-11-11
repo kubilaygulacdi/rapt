@@ -1,14 +1,17 @@
 // Package hub is poke's transport: the hub, a git repository the team
 // brings, that every member clones (docs/design.md §3).
 //
-// This package moves files and trusts nothing it reads beyond parsing it.
-// hub.json is written unsigned for now; slice 5 (the registry) signs and
-// verifies it, and every other trust decision lives there too.
+// This package moves files. The one trust decision it makes is the hub's
+// root: hub init signs hub.json, join verifies that signature, and the
+// poke home pins hub.json's hash and admin keys (see Pin). Everything
+// else, people cards first, is checked by internal/registry.
 package hub
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,26 +89,37 @@ func CheckPath(p string) error {
 	return nil
 }
 
-// Info is the hub's own hub.json, written by hub init. It is unsigned until
-// slice 5, so nothing may trust it beyond parsing it.
+// InfoFile is the hub's genesis file. It never changes: the hub only adds
+// files.
+const InfoFile = "hub.json"
+
+// Info is hub.json, written once by hub init with its author signature,
+// hub.json.sig, by an admin it lists.
 type Info struct {
 	Poke    int       `json:"poke"`    // format version, 1
 	ID      string    `json:"id"`      // random; see identity.ValidHubID
 	Name    string    `json:"name"`    // the team's name for the hub
-	Admins  []string  `json:"admins"`  // handles; hub init makes the caller one
 	Created time.Time `json:"created"` // UTC, whole seconds
+	Admins  []Admin   `json:"admins"`  // hub init makes the caller the one admin
+}
+
+// Admin is an admin as hub.json and the pin list it: the key is here, so
+// trusting an admin depends on no people card.
+type Admin struct {
+	Handle    string `json:"handle"`
+	PublicKey string `json:"public_key"` // identity.PublicKey text form
 }
 
 const maxInfoSize = 16 << 10
 
-// ParseInfo parses hub.json strictly: at most 16 KiB, one JSON object, no
-// unknown fields, and valid values.
+// ParseInfo parses hub.json strictly: at most 16 KiB, valid values, and
+// exactly the bytes Marshal gives back, so one hub.json has one encoding.
 func ParseInfo(b []byte) (Info, error) {
 	var in Info
 	if len(b) > maxInfoSize {
 		return in, fmt.Errorf("hub.json is larger than %d bytes", maxInfoSize)
 	}
-	if err := decodeStrict(b, &in); err != nil {
+	if err := DecodeCanonical(b, &in); err != nil {
 		return Info{}, fmt.Errorf("parse hub.json: %w", err)
 	}
 	return in, in.check()
@@ -123,9 +137,10 @@ func (in Info) check() error {
 		errs = append(errs, errors.New("admins is empty"))
 	}
 	for i, a := range in.Admins {
-		errs = append(errs, identity.ValidHandle(a))
-		if slices.Contains(in.Admins[:i], a) {
-			errs = append(errs, fmt.Errorf("admin %s is listed twice", a))
+		_, err := identity.ParsePublicKey(a.PublicKey)
+		errs = append(errs, identity.ValidHandle(a.Handle), err)
+		if slices.ContainsFunc(in.Admins[:i], func(b Admin) bool { return b.Handle == a.Handle }) {
+			errs = append(errs, fmt.Errorf("admin %s is listed twice", a.Handle))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -134,17 +149,62 @@ func (in Info) check() error {
 	return nil
 }
 
-// Marshal encodes in the way hub init writes it. Slice 5 signs this.
-func (in Info) Marshal() []byte {
-	b, _ := json.MarshalIndent(in, "", "  ") // plain fields: can't fail
-	return append(b, '\n')
+// Marshal encodes in the way hub init writes and signs it.
+func (in Info) Marshal() []byte { return EncodeJSON(in) }
+
+// VerifyInfo parses hub.json and checks hub.json.sig: an author signature
+// for this hub id and path, by an admin hub.json lists, with the key it
+// lists. That proves only that an admin key wrote it; join then pins it
+// only once the user confirms an admin's fingerprint.
+func VerifyInfo(b, sig []byte) (Info, error) {
+	in, err := ParseInfo(b)
+	if err != nil {
+		return Info{}, err
+	}
+	t := identity.Target{Hub: in.ID, Path: InfoFile, Purpose: identity.Author}
+	for _, a := range in.Admins {
+		k, _ := identity.ParsePublicKey(a.PublicKey) // checked by ParseInfo
+		if identity.Verify(k, a.Handle, t, b, sig) == nil {
+			return in, nil
+		}
+	}
+	return Info{}, errors.New("hub.json.sig is not a valid signature by an admin hub.json lists")
+}
+
+// Pin is what a poke home trusts about its hub, fixed at init or join:
+// the hub id, the SHA-256 of hub.json's bytes and the admins' keys, which
+// registry.Load parses.
+type Pin struct {
+	ID     string  `json:"id"`
+	SHA256 string  `json:"hub_json_sha256"` // lowercase hex
+	Admins []Admin `json:"admins"`
+}
+
+func pinOf(in Info, b []byte) Pin {
+	sum := sha256.Sum256(b)
+	return Pin{ID: in.ID, SHA256: hex.EncodeToString(sum[:]), Admins: in.Admins}
+}
+
+// Match checks that b, hub.json as read from the hub, is the pinned one.
+func (p Pin) Match(b []byte) error {
+	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != p.SHA256 {
+		return errors.New("hub.json is not the one pinned when this poke home joined the hub")
+	}
+	return nil
+}
+
+func (p Pin) check() error {
+	if len(p.SHA256) != 2*sha256.Size || strings.Trim(p.SHA256, "0123456789abcdef") != "" || len(p.Admins) == 0 {
+		return errors.New("the pin is incomplete: want hub_json_sha256 in lowercase hex, and admins")
+	}
+	return identity.ValidHubID(p.ID)
 }
 
 // Local is this poke home's hub, saved by hub init or join in
 // <config>/hub.json, 0600.
 type Local struct {
-	URL    string    `json:"url"`    // as given; local paths made absolute
-	ID     string    `json:"id"`     // pinned from hub.json at init or join
+	URL string `json:"url"` // as given; local paths made absolute
+	Pin
 	Joined time.Time `json:"joined"` // UTC
 }
 
@@ -158,6 +218,26 @@ func decodeStrict(b []byte, v any) error {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("trailing data after the JSON object")
+	}
+	return nil
+}
+
+// EncodeJSON is the encoding of signed hub JSON files: indented by two
+// spaces, fields in struct order, a final newline.
+func EncodeJSON(v any) []byte {
+	b, _ := json.MarshalIndent(v, "", "  ") // plain fields: can't fail
+	return append(b, '\n')
+}
+
+// DecodeCanonical decodes b into v, a pointer, accepting only the exact
+// bytes EncodeJSON gives back for the result. encoding/json alone would
+// take keys in any case, a key twice, other spacing and escapes.
+func DecodeCanonical(b []byte, v any) error {
+	if err := decodeStrict(b, v); err != nil {
+		return err
+	}
+	if !bytes.Equal(EncodeJSON(v), b) {
+		return errors.New("not in canonical form (key case or order, a duplicate key, spacing or escaping)")
 	}
 	return nil
 }

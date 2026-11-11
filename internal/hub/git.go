@@ -117,24 +117,37 @@ func Open(o Opts) (*Git, error) {
 	if err := decodeStrict(b, &g.cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
-	if err := identity.ValidHubID(g.cfg.ID); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+	if err := g.cfg.Pin.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w (a poke home that joined before hubs were signed must join again)", name, err)
 	}
 	return g, nil
 }
 
+// Setup is the caller's part of hub init and join, run once hub.json is
+// known and before anything is saved: it returns the files to publish
+// with it (people cards), or an error that undoes the init or join.
+type Setup func(g *Git, in Info) (map[string][]byte, error)
+
 // Init makes the repository at url, which must have no commits, a new hub
-// with the caller as its first admin, and joins it. A local path that
+// with id, the caller (o.Handle), as its one admin, and joins it. A local path that
 // doesn't exist becomes a bare repository. name defaults to the repo's.
-func Init(ctx context.Context, o Opts, url, name string) (g *Git, err error) {
+// The first commit holds hub.json, signed by id, and the files setup
+// returns. The poke home pins that hub.json.
+func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, setup Setup) (g *Git, err error) {
 	if g, err = start(o, url); err != nil {
 		return nil, err
 	}
 	if name == "" {
 		name = defaultName(g.cfg.URL)
 	}
-	info := Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: name, Admins: []string{o.Handle}, Created: now()}
+	info := Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: name, Created: now(),
+		Admins: []Admin{{Handle: id.Handle, PublicKey: id.PublicKey().String()}}}
 	if err := info.check(); err != nil {
+		return nil, err
+	}
+	b := info.Marshal()
+	sig, err := id.Sign(identity.Target{Hub: info.ID, Path: InfoFile, Purpose: identity.Author}, b)
+	if err != nil {
 		return nil, err
 	}
 	if isLocal(g.cfg.URL) {
@@ -153,20 +166,27 @@ func Init(ctx context.Context, o Opts, url, name string) (g *Git, err error) {
 	} else if refs != "" {
 		return nil, fmt.Errorf("%s has commits: a new hub needs an empty repo (to use an existing hub, run poke hub join)", Redact(g.cfg.URL))
 	}
-	// Unsigned until slice 5, which signs hub.json and pins the admins.
-	if err := g.Add(ctx, map[string][]byte{"hub.json": info.Marshal()}, "hub: init"); err != nil {
+	files, more := map[string][]byte{}, map[string][]byte(nil)
+	if more, err = setup(g, info); err != nil {
 		return nil, err
 	}
-	g.cfg.ID = info.ID
+	maps.Copy(files, more)
+	files[InfoFile], files[InfoFile+".sig"] = b, sig
+	if err := g.Add(ctx, files, "hub: init"); err != nil {
+		return nil, err
+	}
+	g.cfg.Pin = pinOf(info, b)
 	if err := g.save(); err != nil {
 		return nil, err
 	}
 	return g, nil
 }
 
-// Join fetches the hub at url, checks that its hub.json parses, and saves
-// the hub as this poke home's one hub.
-func Join(ctx context.Context, o Opts, url string) (g *Git, err error) {
+// Join fetches the hub at url and verifies hub.json and its signature
+// (VerifyInfo). setup, which must confirm the hub with the user, then
+// decides: if it fails, Join stores nothing. Otherwise the poke home pins
+// hub.json, publishes setup's files and saves the hub as its one hub.
+func Join(ctx context.Context, o Opts, url string, setup Setup) (g *Git, err error) {
 	if g, err = start(o, url); err != nil {
 		return nil, err
 	}
@@ -177,12 +197,24 @@ func Join(ctx context.Context, o Opts, url string) (g *Git, err error) {
 	if err := g.Sync(ctx); err != nil {
 		return nil, err
 	}
-	info, err := g.Info()
-	if err != nil {
-		return nil, fmt.Errorf("not a poke hub: %w", err)
+	b, err := g.Read(InfoFile)
+	sig, serr := g.Read(InfoFile + ".sig")
+	if err = errors.Join(err, serr); err != nil {
+		return nil, fmt.Errorf("not a signed poke hub: %w", err)
 	}
-	g.cfg.ID = info.ID
-	if err := g.save(); err != nil {
+	info, err := VerifyInfo(b, sig)
+	if err != nil {
+		return nil, err
+	}
+	g.cfg.Pin = pinOf(info, b)
+	files, err := setup(g, info)
+	if err == nil && len(files) > 0 {
+		err = g.Add(ctx, files, "hub: join "+o.Handle)
+	}
+	if err == nil {
+		err = g.save()
+	}
+	if err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -258,17 +290,16 @@ func (g *Git) ID() string    { return g.cfg.ID }
 func (g *Git) Config() Local { return g.cfg }
 func (g *Git) Dir() string   { return g.repo }
 
-// Info reads hub.json. Once joined, it must name the hub id pinned then.
+// Info reads hub.json, which must be the pinned one.
 func (g *Git) Info() (Info, error) {
-	b, err := g.Read("hub.json")
+	b, err := g.Read(InfoFile)
+	if err == nil {
+		err = g.cfg.Match(b)
+	}
 	if err != nil {
 		return Info{}, err
 	}
-	in, err := ParseInfo(b)
-	if err == nil && g.cfg.ID != "" && in.ID != g.cfg.ID {
-		err = fmt.Errorf("hub.json names hub %s, but this poke home joined %s", in.ID, g.cfg.ID)
-	}
-	return in, err
+	return ParseInfo(b)
 }
 
 // Sync fetches the hub's main and makes it the local tip if it keeps the
@@ -414,7 +445,9 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 
 // fetch fetches the hub's main and makes it the local tip, unless it breaks
 // the hub's append-only rule: it must descend from the old tip, and keep
-// every file the old tip has unchanged. Such a tip is never adopted.
+// every file the old tip has unchanged. Once the poke home has pinned
+// hub.json, the new tip's must also match the pin. Such a tip is never
+// adopted.
 func (g *Git) fetch(ctx context.Context) error {
 	old, err := g.tip(ctx)
 	if err != nil {
@@ -444,17 +477,29 @@ func (g *Git) fetch(ctx context.Context) error {
 			return historyError("hub history changed an existing file: " + pathList(changed))
 		}
 	}
+	if g.cfg.SHA256 != "" {
+		b, err := g.readAt(tip, InfoFile)
+		if err == nil {
+			err = g.cfg.Match(b)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	_, err = g.git(ctx, "update-ref", tipRef, tip, old)
 	return err
 }
 
 // Read returns a regular file's bytes at the local tip, exactly as stored.
-func (g *Git) Read(p string) ([]byte, error) {
+func (g *Git) Read(p string) ([]byte, error) { return g.readAt(tipRef, p) }
+
+// readAt returns a regular file's bytes at commit rev.
+func (g *Git) readAt(rev, p string) ([]byte, error) {
 	if err := CheckPath(p); err != nil {
 		return nil, err
 	}
 	ctx := context.Background()
-	out, err := g.git(ctx, "ls-tree", "-z", "--long", tipRef, "--", p) // <mode> <type> <object> <size>\t<path>
+	out, err := g.git(ctx, "ls-tree", "-z", "--long", rev, "--", p) // <mode> <type> <object> <size>\t<path>
 	if err != nil {
 		return nil, err
 	}
