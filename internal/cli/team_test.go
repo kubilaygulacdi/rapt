@@ -24,6 +24,7 @@ type team struct {
 	t      *testing.T
 	remote string
 	homes  map[string]string // name -> POKE_HOME
+	wd     map[string]string // name -> working directory
 	ids    map[string]identity.Identity
 }
 
@@ -32,7 +33,7 @@ func newTeam(t *testing.T, people ...string) *team {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("skipping: the team commands need git on PATH")
 	}
-	tm := &team{t: t, remote: filepath.Join(t.TempDir(), "team.git"), homes: map[string]string{}, ids: map[string]identity.Identity{}}
+	tm := &team{t: t, remote: filepath.Join(t.TempDir(), "team.git"), homes: map[string]string{}, wd: map[string]string{}, ids: map[string]identity.Identity{}}
 	for _, name := range people {
 		tm.register(name, strings.TrimRight(name, "0123456789"))
 	}
@@ -60,9 +61,9 @@ func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, a
 	var code int
 	var stdout, stderr string
 	if typed == "" {
-		code, stdout, stderr = runHome(tm.t, tm.homes[name], args...)
+		code, stdout, stderr = runIn(tm.t, tm.homes[name], tm.wd[name], nil, args...)
 	} else {
-		code, stdout, stderr = runTTY(tm.t, tm.homes[name], strings.NewReader(typed), args...)
+		code, stdout, stderr = runIn(tm.t, tm.homes[name], tm.wd[name], strings.NewReader(typed), args...)
 	}
 	if code != wantCode || !strings.Contains(stdout, wantOut) || !strings.Contains(stderr, wantErr) {
 		tm.t.Fatalf("%s: poke %s: code %d, stdout:\n%s\nstderr: %s\nwant code %d, stdout with %q, stderr with %q",

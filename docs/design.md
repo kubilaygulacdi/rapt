@@ -151,7 +151,7 @@ Run details:
 - **Answer.** One entry per question: `id`, `status` (`answered`, `not_found`, `needs_human`), `answer` and `sources` (`path:line` or `path:start-end`, relative to the repo). poke validates it again in Go and fails closed. It rejects:
   - unknown or differently cased keys, and missing or extra questions;
   - an `answered` entry without a source, more than 50 sources, or an answer over 20 KiB;
-  - control characters other than newline and tab, C1 controls, and bidi or zero-width marks, in any field;
+  - any character but newline and tab that Go's `unicode.IsPrint` refuses, in any field: controls, format characters (bidi and zero-width marks, the soft hyphen, tag characters), private use, surrogates, line and paragraph separators, spaces other than U+0020, unassigned code points;
   - sources that are not lines of a file in the snapshot, read through `os.Root`.
 
   The printed JSON escapes any C1 or bidi character as a second layer.
@@ -217,7 +217,7 @@ type Harness interface {
 - Layout:
   - `hub.json` (schema version, team name, admins with their keys) + `hub.json.sig`
   - `people/<handle>/v<n>.json`, each with a `.sig` and an admin's `.sig.d/<admin>.sig` (§4.2)
-  - `projects/<slug>.json`
+  - `projects/<slug>/v<n>.json`, each with a `.sig`, and an admin's `.sig.d/<admin>.sig` on a claim (§4.3)
   - `threads/<yyyy>/<thread>/<seq>-<kind>.v<n>.md`, each with a `.sig`
 - The hub is **append-only**: writes only add new files (one per message version), so concurrent pushes never conflict. On rejection, poke fetches, rebuilds its commit on the new tip and retries. Clients refuse a new tip that deletes or changes an existing file (§3.2), so registry files (slice 5) must change by adding new versioned files, never by editing one. Every registry change is signed by its owner.
 - poke keeps no working tree of the hub, only a bare repo, so case-insensitive file systems (macOS) can't fold `A.md` and `a.md` into one file.
@@ -288,9 +288,12 @@ type Harness interface {
 |---|---|---|
 | `poke register user` | local `~/.config/poke/identity/` (directory 0700, files 0600; OS keychain later) | ed25519 signing key (`key.pem`), handle and display name (`identity.json`), hub URL; formats in §4.1 |
 | | hub `people/<handle>/v<n>.json` + `.sig` | versioned people card (§4.2): handle, display name, public key, version, created, prev; plus an **admin countersignature** once approved |
-| `poke register project` (run in the repo) | hub `projects/<slug>.json` + `.sig` | slug, owners (handles), normalized remote URL, description, `allow` (default: all members), policy summary |
-| | local `~/.config/poke/projects.toml` | slug → local path (**never published**), default branch, model, budget cap |
-| | repo `.poke/policy.toml` (committed, optional) | `deny` globs (`.env*`, `**/*.pem`, `secrets/**`, `**/fixtures/prod/**`), extra rules for answering agents |
+| `poke register project` (run in the repo) | hub `projects/<slug>/v<n>.json` + `.sig` | versioned project card (§4.3): slug, description, owners (handles), `allow` (`"team"` or handles), normalized remote (display only), version, created, prev; a new project's claim also needs an **admin countersignature** |
+| | local `~/.config/poke/projects.json` (0600) | slug → absolute local repo path and default branch (**never published**); model and budget cap later |
+| | repo `.poke/deny` (committed, optional) | deny globs in `.gitignore` syntax, one per line, on top of the built-in list (§2.5); `#` comments; a `!` line is refused |
+| | repo `.poke/rules.md` (committed, optional) | extra rules for the answering agent, at most 8 KiB, printable text; appended after poke's mandatory rules between per-run `project_rules_<nonce>` tags, and the mandatory rules say they rank below them |
+
+Both `.poke` files are read from git at the **tip of the project's mapped branch** (`projects.json`), never from a commit a requester names, since an older commit could carry a weaker policy; slice 7 wires this into the responder call site, and makes `poke responder run` honour `.poke/deny`.
 | Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, and the hub as a bare repo (`hub.git`, §3.2). No database in v1: the index is rebuilt from the hub repo at startup. |
 
 **Tokens and credentials:**
@@ -370,12 +373,48 @@ sig: <base64 of the 64-byte signature, 88 characters>
 - `.sig`: the author signature, made with the key the card declares. `.sig.d/<admin>.sig`: an admin's countersignature.
 - Each version is judged on its own. **Valid** version n: a canonical card whose `handle` is the directory and `version` is n, with `poke` 1, `created` in UTC (`Z`), a valid name (no leading, trailing or doubled spaces) and key; for an admin's handle, the admin's pinned key; `prev` null for v1, otherwise the hex SHA-256 of `v<n-1>.json`'s bytes **whatever that version's status** (it must exist; one that isn't a regular file of at most 1 MiB counts as empty); an author signature with the card's own key; and a countersignature by a **pinned** admin key. All but the countersignature: *pending*. Anything else: *invalid*.
 - The member's key is the one in the **highest valid version**. Older, pending and invalid versions never count, and none blocks a later one. `prev` is never "the highest valid version below": approving an old pending version later would then break a newer approved one.
-- **Proposing** (join, rotation, lost-key recovery) writes the version above the highest one on the hub, linked to it, and takes the next number if another client got there first. So a squatter who publishes `people/bora/v1.json` first doesn't keep Bora out: her card becomes v2, and the admin approves it by her fingerprint. Rotation needs no old key; `team approve` shows the key it replaces and then requires `--fingerprint`, even on a terminal.
+- **Proposing** (join, rotation, lost-key recovery) writes the version after the unbroken run v1, v2, … on the hub (whatever their status; numbers beyond a gap don't count), linked to it, and takes the next number if another client got there first. So a squatter who publishes `people/bora/v1.json` first doesn't keep Bora out: her card becomes v2, and the admin approves it by her fingerprint. Rotation needs no old key; `team approve` shows the key it replaces and then requires `--fingerprint`, even on a terminal.
 - **Admin keys are fixed at genesis.** An admin's card must carry the admin's pinned key, so no one, not even with an admin's countersignature, can put another key on an admin's handle, and an admin can't rotate. A lost admin key stops approvals, and a compromised one can't be revoked, until a signed successor to the admin set exists; that is tracked for before the first public release.
 - **Hub content never fails a load.** A symlink, directory or oversized file at a card or signature path makes that version invalid, with a reason. Each handle is read on its own (`people/<handle>/` only), so junk elsewhere costs a lookup nothing. A handle with more than 256 entries is *flooded*: none is read, it has no key, and `team list` shows it so. Only a failure to read the hub is an error.
 - Caps: 4 KiB per card; 256 entries per handle; `team list` reads the first 256 handles and says how many more there are, which never decides membership.
 - `team approve` lists the versions pending above the current one and picks one by `--fingerprint` or `--version` (a single one needs neither), refusing anything at or below the current version. It confirms like join: the flag, or the fingerprint typed on a terminal. `team list` prints only validated fields, names quoted; an invalid version shows only its handle, number and reason.
 - Load cost: about two git processes per file read, so a handle with one version costs about seven; `team list` reads every listed handle. Batching the reads (`ls-tree -r` plus `cat-file --batch`) is left for when teams grow.
+
+### 4.3 Project cards
+
+**Project cards:** `projects/<slug>/v<n>.json`, read with the people-card machinery: at most 4 KiB, canonical bytes, per-version judgement, `prev` as for people cards, hub content never fails a load, 256 entries per slug, `project list` capped at 256 slugs. Slugs: `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, 2–39 characters.
+
+```json
+{
+  "poke": 1,
+  "slug": "core-api",
+  "description": "Payments and refunds API",
+  "owners": ["bora"],
+  "allow": "team",
+  "remote": "https://example.com/team/core-api",
+  "version": 1,
+  "created": "2026-11-11T10:00:00Z",
+  "prev": null
+}
+```
+
+- **Well-formed** version n: a canonical card whose `slug` is the directory and `version` is n, with `poke` 1, `created` in UTC, a printable one-line `description` (≤ 200 characters) and `remote` (≤ 300), 1–16 `owners` and `allow` either `"team"` or a non-empty list, both sorted lists of distinct handles, and `prev` as for people (the hash of `v<n-1>`'s bytes, whatever its status).
+- The card is a **forward-only walk** over the versions, v1 first, that **never falls back**. *current* starts as none. Each well-formed version's author is the signer its `.sig` names; then:
+  - **claim** (current none): it becomes current if its author is one of its own owners, the signature verifies with the author's **current** member key, and a pinned admin countersigned it. Without the countersignature it is *pending*.
+  - **update** (current set): it becomes current if its author is an owner of current and the signature verifies with the author's current member key. No admin: owners change the description, `allow` and owners (handing the project over, too) themselves.
+  - **stop** (current set): if its author is an owner of current and the signature verifies only with one of the author's **previous** approved keys, or the author's people card is flooded, current becomes none: the project **needs a re-claim**. A stopped version keeps **no card**: a flood stop needs no key (the `.sig` only has to name an owner), so anyone could have written its fields.
+  - **skip**: anything else (junk, another author, a bad signature, a broken `prev`, and what would be a stop while current is none) is *invalid* and leaves current, and what an admin can approve, as they are. So junk planted above a pending claim never buries it.
+- Owners need not be members: one who isn't just can't sign. `CanPoke` checks the sender's own membership. Proposing refuses only *added* owners who aren't members, as a guard against typos.
+- **Re-claims start from the baseline**: the last card the walk accepted (approved), never a stopped version. `register project` keeps the baseline's fields for flags left out (or the user's own latest pending claim's); if the slug has versions but no baseline, `--owners` and `--allow` are required. `project approve` shows, for each pending version, what it changes from the baseline (owners added or removed, `allow` before and after, description), marking with `!` any line that widens who owns or may poke the project; and, since a version its owners wrote above an approved claim follows as an update, what approving it actually puts in use. The admin confirms with the author's fingerprint as before.
+- What this means: no later event (a key rotation, a flood, a membership change) makes an older or a planted version current, and no stopped version's fields reach a re-claim. An attacker holding an owner's old leaked key, or one who floods an owner's people card, can at worst stop the project ("needs re-claim"): a denial of service, not a takeover. The admin ends it by approving a re-claim by its author's fingerprint, seeing what it changes from the last card in use. A version planted while a card was current can surface as a pending claim after a stop; like any claim, only the admin can make it current.
+- A squatter's claim stays pending; the real owner's claim goes above it; the admin approves that one by its author's fingerprint (`poke project approve`, confirmed like `team approve`). Versions up to the last approved or stopped one are history: never approvable, not listed.
+- **Scope of a stop:** the walk re-checks all history against today's keys, so a rotation or flood of **any past signer on the current line**, not only the current version's author, leaves the card with no current version: an update they signed stops it, and a claim they signed no longer counts. Accepted for v1: rotation is rare, and an admin-approved re-claim fixes it.
+- Proposing takes 1 + the end of the unbroken run v1, v2, … on the hub (people cards too), so a junk version with a huge number blocks no one.
+- **Known limits:**
+  - No admin recovery yet for a project whose owners are all gone, or whose squatter's claim an admin approved by mistake. It comes with the signed successor to the admin set (§4.2), before the first public release.
+  - More than 256 entries under `projects/<slug>/` flood that slug for good, as for people cards: none is read, and no re-claim helps, since a re-claim is one more entry there. A real fix needs a hub cleanup path; not in v1.
+- `remote` is shown, never trusted: credentials, query and `.git` are stripped, and local paths are dropped so no one's disk layout is published.
+- Poking P (§4 table): the sender is a member and P's card has `allow` `"team"` or lists the sender (`registry.CanPoke`).
 
 ## 5. Security and privacy
 

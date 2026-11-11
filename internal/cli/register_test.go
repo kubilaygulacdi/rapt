@@ -84,7 +84,7 @@ func TestRegisterUserUsage(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "group alone", args: []string{"register"}, wantCode: exitUsage, wantStderr: "Usage: poke register <command>"},
-		{name: "help register", args: []string{"help", "register"}, wantCode: exitOK, wantStdout: "user  Create your identity"},
+		{name: "help register", args: []string{"help", "register"}, wantCode: exitOK, wantStdout: "user     Create your identity"},
 		{name: "help register user", args: []string{"help", "register", "user"}, wantCode: exitOK, wantStdout: "-handle string"},
 		{name: "no flags", args: []string{"register", "user"}, wantCode: exitUsage, wantStderr: "--handle and --name are required"},
 		{name: "no name", args: []string{"register", "user", "--handle", "ada"}, wantCode: exitUsage, wantStderr: "--handle and --name are required"},

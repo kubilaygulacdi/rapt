@@ -32,6 +32,9 @@ type Env struct {
 	// isatty; a pipe or file never counts).
 	Stdin      io.Reader
 	IsTerminal func() bool
+	// Getwd is the working directory: os.Getwd in production. Commands
+	// that work on "the repo you are in" use it.
+	Getwd func() (string, error)
 }
 
 // Exit codes.

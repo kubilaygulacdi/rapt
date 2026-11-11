@@ -41,7 +41,8 @@ type Opts struct {
 	Repo      string        // the project's local git repository
 	Commit    string        // the revision to answer from; HEAD if empty
 	Request   []byte        // the request or follow-up file, as received
-	Deny      []string      // deny globs on top of DefaultDeny: the project's policy
+	Deny      []string      // deny globs on top of DefaultDeny: Policy.Deny
+	Rules     string        // the project's rules, appended after poke's: Policy.Rules
 	BudgetUSD float64       // the most the run may spend
 	Timeout   time.Duration // the most the agent may take; harness.DefaultTimeout if zero
 	Env       []string      // git's environment: os.Environ() in production
@@ -119,7 +120,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 
 	var result *harness.Event
 	started := false
-	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), Rules: rules,
+	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), Rules: rules + projectRules(o.Rules, "project_rules_"+nonce()),
 		Schema: schema(req.Questions), SessionID: res.RunID, BudgetUSD: o.BudgetUSD, Timeout: o.Timeout, Raw: o.Raw}
 	err = o.Harness.RunResponder(ctx, job, func(ev harness.Event) error {
 		line, err := json.Marshal(ev)
@@ -195,8 +196,10 @@ func check(o Opts) (message.Message, []string, error) {
 		return message.Message{}, nil, fmt.Errorf("the budget must be more than 0 and at most %d USD", MaxBudgetUSD)
 	}
 	deny := slices.Concat(DefaultDeny, o.Deny)
-	if err := checkGlobs(deny); err != nil {
+	if err := errors.Join(checkGlobs(deny), checkText("the project's rules", o.Rules)); err != nil {
 		return message.Message{}, nil, err
+	} else if len(o.Rules) > MaxRules {
+		return message.Message{}, nil, fmt.Errorf("the project's rules are larger than %d bytes", MaxRules)
 	}
 	req, err := message.Parse(o.Request)
 	switch {
