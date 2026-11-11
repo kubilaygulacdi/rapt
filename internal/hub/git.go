@@ -36,7 +36,9 @@ const (
 // gitConfig goes on every git command. The user's own config stays in force
 // (SSH, credential helpers, proxies), but nothing may run code, sign or
 // recurse: no hooks, no gpg, no submodules, no ext:: transport. Auto gc
-// runs inside the command, under poke's lock, never detached.
+// runs inside the command, under poke's lock, never detached. Every fetched
+// object is checked, and malformed tree names (.git, ., .., a/b, empty) are
+// errors, not warnings: read-tree would fold such a tree into another.
 var gitConfig = []string{
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "commit.gpgSign=false",
@@ -46,7 +48,20 @@ var gitConfig = []string{
 	"-c", "protocol.ext.allow=never",
 	"-c", "gc.autoDetach=false",
 	"-c", "maintenance.autoDetach=false",
+	"-c", "fetch.fsckObjects=true",
+	"-c", "fetch.fsck.hasDotgit=error",
+	"-c", "fetch.fsck.hasDot=error",
+	"-c", "fetch.fsck.hasDotdot=error",
+	"-c", "fetch.fsck.fullPathname=error",
+	"-c", "fetch.fsck.emptyName=error",
 }
+
+// The most a git command may print, and the most entries List returns, so
+// a hostile hub can't make poke hold hundreds of MB. Tests lower them.
+var (
+	maxOutput  = 16 << 20
+	maxEntries = 100_000
+)
 
 // repoEnv would point git at another repository or change how it reads one,
 // as when poke runs from a git hook: what `git rev-parse --local-env-vars`
@@ -292,22 +307,22 @@ func (g *Git) Add(ctx context.Context, files map[string][]byte, msg string) erro
 		return err
 	}
 	defer unlock()
-	update := []string{"update-index", "--add"}
+	blobs := make(map[string]string, len(paths))
 	for _, p := range paths {
 		blob, err := g.gitIn(ctx, g.repo, files[p], nil, "hash-object", "-w", "--no-filters", "--stdin")
 		if err != nil {
 			return err
 		}
-		update = append(update, "--cacheinfo", "100644,"+strings.TrimSpace(blob)+","+p)
+		blobs[p] = strings.TrimSpace(blob)
 	}
 	for attempt := 1; ; attempt++ {
 		tip, err := g.tip(ctx)
 		if err != nil {
 			return err
 		}
-		commit, err := g.commit(ctx, tip, paths, update, msg)
-		if err != nil {
-			return err
+		commit, err := g.commit(ctx, tip, blobs, msg)
+		if err != nil || commit == "" {
+			return err // "": the hub has these exact files already
 		}
 		// The lease makes the push a compare-and-swap: it fails unless the
 		// hub's main is still tip ("": no main yet). commit descends from
@@ -315,8 +330,8 @@ func (g *Git) Add(ctx context.Context, files map[string][]byte, msg string) erro
 		args := []string{"push", "--porcelain", "--force-with-lease=refs/heads/" + branch + ":" + tip}
 		if isLocal(g.cfg.URL) || strings.HasPrefix(g.cfg.URL, "file://") {
 			// For a local hub, git runs the hub's receive-pack, and so its
-			// hooks, as the user.
-			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null receive-pack")
+			// hooks and auto gc, as the user.
+			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null -c receive.autogc=false receive-pack")
 		}
 		out, err := g.git(ctx, append(args, g.cfg.URL, commit+":refs/heads/"+branch)...)
 		if err == nil {
@@ -337,35 +352,62 @@ func (g *Git) Add(ctx context.Context, files map[string][]byte, msg string) erro
 	}
 }
 
-// commit builds, in a temporary index, a commit adding update's files to
-// tip ("" for the first commit). A path tip already has is taken.
-func (g *Git) commit(ctx context.Context, tip string, paths, update []string, msg string) (string, error) {
+// commit builds, in a temporary index, a commit adding the blobs to tip
+// ("" for the first commit). A path tip has with other content is taken.
+// One it has with the same content is done already, as when an earlier
+// push landed but its reply was lost; if all are, commit returns "".
+func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, msg string) (string, error) {
 	index := filepath.Join(g.repo, "poke-index")
 	os.Remove(index)
 	defer os.Remove(index)
 	env := []string{"GIT_INDEX_FILE=" + index}
+	paths := slices.Sorted(maps.Keys(blobs))
 	args := []string{"commit-tree", "", "-m", msg}
+	done := map[string]bool{}
 	if tip != "" {
-		out, err := g.git(ctx, append([]string{"ls-tree", "-z", "--name-only", tip, "--"}, paths...)...)
+		out, err := g.git(ctx, append([]string{"ls-tree", "-z", tip, "--"}, paths...)...)
 		if err != nil {
 			return "", err
 		}
-		if taken, _, _ := strings.Cut(out, "\x00"); taken != "" {
-			return "", &PathTakenError{Path: taken}
+		for rec := range strings.SplitSeq(out, "\x00") {
+			if meta, name, ok := strings.Cut(rec, "\t"); ok && meta != "100644 blob "+blobs[name] {
+				return "", &PathTakenError{Path: name}
+			} else if ok {
+				done[name] = true
+			}
 		}
 		if _, err := g.gitIn(ctx, g.repo, nil, env, "read-tree", tip); err != nil {
 			return "", err
 		}
 		args = append(args, "-p", tip)
 	}
+	update := []string{"update-index", "--add"}
+	for _, p := range paths {
+		if !done[p] {
+			update = append(update, "--cacheinfo", "100644,"+blobs[p]+","+p)
+		}
+	}
+	if len(update) == 2 {
+		return "", nil
+	}
 	if _, err := g.gitIn(ctx, g.repo, nil, env, update...); err != nil {
 		return "", err
 	}
 	tree, err := g.gitIn(ctx, g.repo, nil, env, "write-tree")
-	if err != nil {
+	if args[1] = strings.TrimSpace(tree); err != nil {
 		return "", err
 	}
-	args[1] = strings.TrimSpace(tree)
+	if tip != "" {
+		// read-tree folds a malformed tree, say one with a name twice, into
+		// a valid one, so the commit could change a file. fetch's fsck keeps
+		// such trees out; this is the second line.
+		changed, err := g.git(ctx, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=DMT", tip, args[1])
+		if err != nil {
+			return "", err
+		} else if changed != "" {
+			return "", historyError("the local hub tip is malformed: adding to it would change " + pathList(changed))
+		}
+	}
 	commit, err := g.git(ctx, args...)
 	return strings.TrimSpace(commit), err
 }
@@ -399,8 +441,7 @@ func (g *Git) fetch(ctx context.Context) error {
 		if err != nil {
 			return err
 		} else if changed != "" {
-			names := strings.Map(dropControl, strings.ReplaceAll(strings.TrimSuffix(changed, "\x00"), "\x00", ", "))
-			return historyError(fmt.Sprintf("hub history changed an existing file: %.300s", names))
+			return historyError("hub history changed an existing file: " + pathList(changed))
 		}
 	}
 	_, err = g.git(ctx, "update-ref", tipRef, tip, old)
@@ -417,10 +458,14 @@ func (g *Git) Read(p string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, name, _ := strings.Cut(strings.TrimSuffix(out, "\x00"), "\t")
-	f := strings.Fields(meta)
-	if name != p || len(f) != 4 {
+	if out == "" {
 		return nil, fmt.Errorf("read hub file %s: %w", p, fs.ErrNotExist)
+	}
+	recs := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	meta, name, _ := strings.Cut(recs[0], "\t")
+	f := strings.Fields(meta)
+	if len(recs) != 1 || name != p || len(f) != 4 {
+		return nil, fmt.Errorf("read hub file %s: unexpected ls-tree output", p)
 	}
 	if f[0] != "100644" && f[0] != "100755" {
 		return nil, fmt.Errorf("read hub file %s: not a regular file", p)
@@ -451,6 +496,9 @@ func (g *Git) List(dir string) ([]string, error) {
 		if ok && (mode == "100644" || mode == "100755" || mode == "040000") && CheckPath(full) == nil {
 			names = append(names, name)
 		}
+	}
+	if len(names) > maxEntries {
+		return nil, fmt.Errorf("list hub directory %s: more than %d entries", dir, maxEntries)
 	}
 	slices.Sort(names)
 	return names, nil
@@ -541,10 +589,12 @@ func (g *Git) gitIn(ctx context.Context, dir string, stdin []byte, extra []strin
 	}), append([]string{"GIT_DIR=" + dir, "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=" + h, "GIT_AUTHOR_EMAIL=" + h + "@users.poke.invalid",
 		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.poke.invalid"}, extra...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdout, stderr := &capped{max: maxOutput}, &capped{max: 64 << 10, drop: true}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
-	if err == nil {
+	if stdout.over {
+		return "", fmt.Errorf("git %s: output larger than %d bytes", args[0], maxOutput)
+	} else if err == nil {
 		return stdout.String(), nil
 	}
 	if ctx.Err() != nil {
@@ -560,6 +610,36 @@ func (g *Git) gitIn(ctx context.Context, dir string, stdin []byte, extra []strin
 		return stdout.String(), fmt.Errorf("git %s: %w", args[0], err)
 	}
 	return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, Redact(strings.Join(msg, "; ")))
+}
+
+// capped keeps the first max bytes written to it. A longer Write fails,
+// which stops git, unless drop is set: then the rest is dropped. The buffer
+// is a field, not embedded, so io.Copy can't bypass Write with ReadFrom.
+type capped struct {
+	buf        bytes.Buffer
+	max        int
+	drop, over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := c.max - c.buf.Len(); n > room {
+		c.over = true
+		if !c.drop {
+			return 0, errors.New("output too large")
+		}
+		p = p[:room]
+	}
+	c.buf.Write(p)
+	return n, nil
+}
+
+func (c *capped) String() string { return c.buf.String() }
+
+// pathList shows the NUL-separated paths from git -z output, for an error.
+func pathList(z string) string {
+	s := strings.Map(dropControl, strings.ReplaceAll(strings.TrimSuffix(z, "\x00"), "\x00", ", "))
+	return fmt.Sprintf("%.300s", s)
 }
 
 // exitCode is git's exit status in err, or -1 for none (err nil, or git

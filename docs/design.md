@@ -207,9 +207,11 @@ type Harness interface {
   - It runs the system `git` with the user's SSH config, credential helpers and proxies.
   - `GIT_TERMINAL_PROMPT=0` and a 2-minute timeout per command mean it never waits on a prompt. On timeout, git gets SIGTERM, so it can remove its own lock files.
   - **Plumbing only.** Files go into git's object store with `hash-object -w --no-filters` and are read back with `cat-file blob`. Commits are built with `read-tree`, `update-index --cacheinfo`, `write-tree` and `commit-tree` in a temporary index. No filter, attribute (`eol`, `working-tree-encoding`, `filter=lfs`), ignore rule or checkout ever touches a file, so its bytes are exactly the bytes signed.
-  - Read and List show only regular files (modes 100644/100755) and directories at the local tip. Symlinks and submodules are never followed, and names the path rule refuses are left out.
+  - Read and List show only regular files (modes 100644/100755) and directories at the local tip. Symlinks and submodules are never followed, and names the path rule refuses are left out. A name listed twice makes Read fail, not report "not found".
+  - Output is bounded: git output over 16 MiB is an error (git is stopped as soon as it passes the cap), and List refuses a directory of more than 100,000 entries. So a hostile hub can't make poke hold hundreds of MB.
   - Every command sets `core.hooksPath=/dev/null`, `commit.gpgSign=false`, `push.gpgSign=false`, `merge.verifySignatures=false`, `submodule.recurse=false`, `protocol.ext.allow=never` and `gc.autoDetach=false`.
-  - For a hub on a local path, the push also runs the hub's receive-pack with `core.hooksPath=/dev/null`, since git would otherwise run the hub repo's own hooks as the user.
+  - Every command also sets `fetch.fsckObjects=true`, plus `fetch.fsck.hasDotgit`, `hasDot`, `hasDotdot`, `fullPathname` and `emptyName` set to `error`, so the user's own config can't turn these checks down. Every fetched object is checked: a tree with a duplicate name, a `.git` (or `GIT~1`), `.`, `..` or empty name, or a name containing `/`, is rejected at fetch. `read-tree` would fold such a tree into a valid one and so change a file without anyone editing it.
+  - For a hub on a local path, the push also runs the hub's receive-pack with `core.hooksPath=/dev/null` and `receive.autogc=false`, since git would otherwise run the hub repo's own hooks, and its gc, as the user.
   - The variables `git rev-parse --local-env-vars` lists (`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, …), plus `GIT_NAMESPACE`, are dropped, so poke run from a git hook never touches the user's own repo.
   - Credentials in URLs show as `https://***@host/…` in all output and errors, and control characters in git's messages are dropped.
 - **Paths:** the §4.1 path rule, plus no segment that starts with `.git` (in any case).
@@ -217,6 +219,8 @@ type Harness interface {
   - A path the tip already has fails with `ErrPathTaken` naming it, and slice 7 renumbers.
   - The push carries a lease (`--force-with-lease=refs/heads/main:<tip>`) on that tip. This makes it a compare-and-swap, and the commit always descends from the tip, so nothing is forced.
   - If the push is rejected, poke fetches (below), checks the paths against the new tip and builds the commit again on it, up to 5 attempts in all. Any other failure returns at once.
+  - A path the tip already has with exactly the same bytes counts as done, not taken. So a write whose push landed, but whose reply was lost, can simply be repeated. If every path is done, nothing is pushed.
+  - As a second line behind fetch's fsck, poke refuses to build a commit whose tree deletes or changes any file of the tip it sits on.
   - Nothing is written outside the object store, so a failed write leaves nothing to clean up or to push later.
 - **Fetches are checked** before the local tip moves.
   - The fetched `main` must descend from the old tip. If it doesn't, the error is "hub history was rewritten (force-push or branch deletion)"; a deleted `main` gives the same error.

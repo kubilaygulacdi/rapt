@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,8 +31,8 @@ func needGit(t *testing.T) {
 // person is one teammate: a poke home of their own, with a git setup hostile
 // to poke that poke must override: hooks that fail (the hub's receive-pack
 // reads them too), CRLF conversion, signing, recursion, an LFS-style filter
-// that marks <home>/filtered when it runs, and variables pointing git
-// at another repository.
+// that marks <home>/filtered when it runs, fsck off and its name checks
+// ignored, and variables pointing git at another repository.
 func person(t *testing.T, handle string) Opts {
 	t.Helper()
 	home := t.TempDir()
@@ -47,7 +48,9 @@ func person(t *testing.T, handle string) Opts {
 	gitconfig := filepath.Join(home, "gitconfig")
 	writeFile(t, gitconfig, "[core]\n\thooksPath = "+hooks+"\n\tautocrlf = true\n[commit]\n\tgpgSign = true\n"+
 		"[push]\n\tgpgSign = true\n[merge]\n\tverifySignatures = true\n[submodule]\n\trecurse = true\n"+
-		"[filter \"lfs\"]\n\tclean = "+filter+"\n\tsmudge = "+filter+"\n\trequired = true\n", 0o600)
+		"[filter \"lfs\"]\n\tclean = "+filter+"\n\tsmudge = "+filter+"\n\trequired = true\n"+
+		"[fetch]\n\tfsckObjects = false\n[fetch \"fsck\"]\n\thasDotgit = ignore\n\thasDot = ignore\n"+
+		"\thasDotdot = ignore\n\tfullPathname = ignore\n\temptyName = ignore\n", 0o600)
 	return Opts{
 		Paths:  config.Paths{Config: filepath.Join(home, "config"), Data: filepath.Join(home, "data")},
 		Handle: handle,
@@ -83,8 +86,14 @@ func writeFile(t *testing.T, name, data string, mode fs.FileMode) {
 // gitRaw runs git in dir with a plain config, for setup and checks.
 func gitRaw(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	return gitStdin(t, dir, "", args...)
+}
+
+func gitStdin(t *testing.T, dir, stdin string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com"}
@@ -122,6 +131,49 @@ func stage(t *testing.T, dir, mode, path, content string) {
 		sha = gitOut(t, dir, "hash-object", "-w", "--no-filters", tmp)
 	}
 	gitOut(t, dir, "update-index", "--add", "--cacheinfo", mode+","+sha+","+path)
+}
+
+// entry is one entry of a tree object, its mode as a tree stores it.
+type entry struct{ mode, name, sha string }
+
+// treeOf lists the root of treeish in the repo at dir.
+func treeOf(t *testing.T, dir, treeish string) []entry {
+	t.Helper()
+	var es []entry
+	for l := range strings.Lines(gitOut(t, dir, "ls-tree", treeish)) {
+		meta, name, _ := strings.Cut(strings.TrimSpace(l), "\t")
+		f := strings.Fields(meta)
+		es = append(es, entry{strings.TrimPrefix(f[0], "0"), name, f[2]})
+	}
+	return es
+}
+
+// rawTree writes a tree object with exactly these entries, in this order,
+// into the repo at dir, skipping git's checks as a hostile writer can.
+func rawTree(t *testing.T, dir string, es []entry) string {
+	t.Helper()
+	var b []byte
+	for _, e := range es {
+		sha, _ := hex.DecodeString(e.sha)
+		b = append(append(b, e.mode+" "+e.name+"\x00"...), sha...)
+	}
+	return strings.TrimSpace(gitStdin(t, dir, string(b), "hash-object", "-t", "tree", "-w", "--literally", "--stdin"))
+}
+
+func blobIn(t *testing.T, dir, content string) string {
+	t.Helper()
+	return strings.TrimSpace(gitStdin(t, dir, content, "hash-object", "-w", "--stdin"))
+}
+
+// hostileCommit commits tree on top of ref in the repo at dir, with any
+// extra parents, and moves ref to it.
+func hostileCommit(t *testing.T, dir, ref, tree string, parents ...string) {
+	t.Helper()
+	args := []string{"commit-tree", tree, "-p", ref, "-m", "hostile"}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	gitOut(t, dir, "update-ref", ref, gitOut(t, dir, args...))
 }
 
 func add(t *testing.T, g *Git, files ...string) {
@@ -248,11 +300,12 @@ func TestAddSync(t *testing.T) {
 	}
 
 	for name, files := range map[string]map[string][]byte{
-		"no files":  {},
-		"git dir":   {".git/hooks/pre-commit": []byte("x")},
-		"escape":    {"../x": []byte("x")},
-		"one bad":   {"ok.json": []byte("x"), ".gitattributes": []byte("* text")},
-		"too large": {"big.md": make([]byte, MaxFileSize+1)},
+		"no files":    {},
+		"git dir":     {".git/hooks/pre-commit": []byte("x")},
+		"escape":      {"../x": []byte("x")},
+		"one bad":     {"ok.json": []byte("x"), ".gitattributes": []byte("* text")},
+		"too large":   {"big.md": make([]byte, MaxFileSize+1)},
+		"file as dir": {"people/ada.json/x": []byte("x")},
 	} {
 		if err := ada.Add(ctx, files, "bad"); err == nil {
 			t.Errorf("Add(%s) succeeded", name)
@@ -467,10 +520,24 @@ func TestCaseCollision(t *testing.T) {
 // TestAppendOnly: a fast-forward that deletes or changes a file is never
 // adopted, by Sync or by Add's fetch.
 func TestAppendOnly(t *testing.T) {
-	for name, change := range map[string]func(t *testing.T, dir string){
-		"deletion":     func(t *testing.T, dir string) { gitOut(t, dir, "rm", "-q", "--cached", "threads/a.md") },
-		"modification": func(t *testing.T, dir string) { stage(t, dir, "100644", "threads/a.md", "changed\n") },
-		"type change":  func(t *testing.T, dir string) { stage(t, dir, "120000", "threads/a.md", "../hub.json") },
+	pushing := func(f func(t *testing.T, dir string)) func(t *testing.T, remote string) {
+		return func(t *testing.T, remote string) { push(t, remote, func(dir string) { f(t, dir) }) }
+	}
+	for name, change := range map[string]func(t *testing.T, remote string){
+		"deletion":     pushing(func(t *testing.T, dir string) { gitOut(t, dir, "rm", "-q", "--cached", "threads/a.md") }),
+		"modification": pushing(func(t *testing.T, dir string) { stage(t, dir, "100644", "threads/a.md", "changed\n") }),
+		"type change":  pushing(func(t *testing.T, dir string) { stage(t, dir, "120000", "threads/a.md", "../hub.json") }),
+		"mode change":  pushing(func(t *testing.T, dir string) { gitOut(t, dir, "update-index", "--chmod=+x", "threads/a.md") }),
+		"rename":       pushing(func(t *testing.T, dir string) { gitOut(t, dir, "mv", "threads/a.md", "threads/z.md") }),
+		"merge": func(t *testing.T, remote string) {
+			// The old tip is only the second parent of a merge whose tree
+			// has no threads/; the first parent is unrelated.
+			es := slices.DeleteFunc(treeOf(t, remote, "main"), func(e entry) bool { return e.name == "threads" })
+			tree := rawTree(t, remote, es)
+			orphan := gitOut(t, remote, "commit-tree", tree, "-m", "orphan")
+			main := gitOut(t, remote, "rev-parse", "main")
+			gitOut(t, remote, "update-ref", "refs/heads/main", gitOut(t, remote, "commit-tree", tree, "-p", orphan, "-p", main, "-m", "merge"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			remote, ada, bora := newHub(t)
@@ -478,7 +545,7 @@ func TestAppendOnly(t *testing.T) {
 			if err := bora.Sync(ctx); err != nil {
 				t.Fatal(err)
 			}
-			push(t, remote, func(dir string) { change(t, dir) })
+			change(t, remote)
 			want := "hub history changed an existing file: threads/a.md"
 			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.Add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
 				if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
@@ -488,7 +555,9 @@ func TestAppendOnly(t *testing.T) {
 			if got, _ := bora.Read("threads/a.md"); string(got) != "ada wrote threads/a.md\n" {
 				t.Errorf("bora's tip moved: threads/a.md = %q", got)
 			}
-			checkHistory(t, remote, 3) // nothing of bora's published
+			if gitOut(t, remote, "log", "-1", "--format=%an", "main") == "bora" {
+				t.Error("bora published on top of the broken tip")
+			}
 		})
 	}
 }
@@ -517,6 +586,150 @@ func TestRewrittenHistory(t *testing.T) {
 				t.Errorf("bora lost threads/a.md: %v", err)
 			}
 		})
+	}
+}
+
+// TestFsckRejectsMalformedTrees: a fetched tree with a name twice, or with a
+// name git refuses (.git, its NTFS short name, .., a slash), is rejected at
+// fetch; the tip stays and nothing is built on it.
+func TestFsckRejectsMalformedTrees(t *testing.T) {
+	for _, bad := range []string{"duplicate", ".git", "GIT~1", "..", "a/b"} {
+		t.Run(bad, func(t *testing.T) {
+			remote, ada, bora := newHub(t)
+			add(t, ada, "x.md")
+			if err := bora.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			es := treeOf(t, remote, "main")
+			switch bad {
+			case "duplicate": // right after the real x.md
+				es = slices.Insert(es, len(es), entry{"100644", "x.md", blobIn(t, remote, "EVIL\n")})
+			case "a/b":
+				es = slices.Insert(es, 0, entry{"100644", bad, blobIn(t, remote, "y\n")})
+			default:
+				sub := rawTree(t, remote, []entry{{"100644", "config", blobIn(t, remote, "x\n")}})
+				es = slices.Insert(es, 0, entry{"40000", bad, sub})
+			}
+			hostileCommit(t, remote, "refs/heads/main", rawTree(t, remote, es))
+			before, _ := bora.tip(ctx)
+			for _, err := range []error{bora.Sync(ctx), bora.Add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")} {
+				if err == nil || !strings.Contains(err.Error(), "fsck") {
+					t.Errorf("%s tree: %v, want fsck to refuse it", bad, err)
+				}
+			}
+			if tip, _ := bora.tip(ctx); tip != before {
+				t.Errorf("bora's tip moved to the malformed tree")
+			}
+			if got, err := bora.Read("x.md"); string(got) != "ada wrote x.md\n" || err != nil {
+				t.Errorf("Read(x.md) = %q, %v", got, err)
+			}
+			checkHistory(t, remote, 3) // nothing of bora's published
+		})
+	}
+}
+
+// TestCommitGuard: if a malformed tip got in anyway, Read says so rather
+// than "not found", and Add refuses to rebuild it into a commit that would
+// change a file under the user's name.
+func TestCommitGuard(t *testing.T) {
+	remote, ada, bora := newHub(t)
+	add(t, ada, "x.md")
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	es := append(treeOf(t, bora.repo, tipRef), entry{"100644", "x.md", blobIn(t, bora.repo, "EVIL\n")})
+	hostileCommit(t, bora.repo, tipRef, rawTree(t, bora.repo, es)) // straight into bora's repo, past fsck
+	if _, err := bora.Read("x.md"); err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "unexpected ls-tree output") {
+		t.Errorf("Read of a name listed twice = %v", err)
+	}
+	err := bora.Add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")
+	if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), "would change x.md") {
+		t.Errorf("Add on a malformed tip = %v, want a refusal naming x.md", err)
+	}
+	checkHistory(t, remote, 2) // nothing pushed
+}
+
+// TestOutputBounds: a huge hub directory or ref list costs a bounded amount
+// of memory and fails cleanly.
+func TestOutputBounds(t *testing.T) {
+	remote, _, bora := newHub(t)
+	blob := blobIn(t, remote, "x\n")
+	var big []entry
+	var refs strings.Builder
+	for i := range 300 {
+		big = append(big, entry{"100644", fmt.Sprintf("f%04d.md", i), blob})
+	}
+	hostileCommit(t, remote, "refs/heads/main", rawTree(t, remote, append(treeOf(t, remote, "main"), entry{"40000", "threads", rawTree(t, remote, big)})))
+	main := gitOut(t, remote, "rev-parse", "main")
+	for i := range 300 {
+		fmt.Fprintf(&refs, "create refs/tags/t%04d %s\n", i, main)
+	}
+	gitStdin(t, remote, refs.String(), "update-ref", "--stdin")
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := bora.List("threads"); len(names) != 300 || err != nil {
+		t.Fatalf("List = %d names, %v", len(names), err)
+	}
+	defer func(e, o int) { maxEntries, maxOutput = e, o }(maxEntries, maxOutput)
+	maxEntries = 100
+	if _, err := bora.List("threads"); err == nil || !strings.Contains(err.Error(), "more than 100 entries") {
+		t.Errorf("List over maxEntries = %v", err)
+	}
+	maxEntries, maxOutput = 1000, 4<<10
+	if _, err := bora.List("threads"); err == nil || !strings.Contains(err.Error(), "output larger than") {
+		t.Errorf("List over maxOutput = %v", err)
+	}
+	if _, err := Init(ctx, person(t, "carol"), remote, ""); err == nil || !strings.Contains(err.Error(), "git ls-remote: output larger than") {
+		t.Errorf("Init on a hub with 300 refs, ls-remote over maxOutput = %v", err)
+	}
+}
+
+// TestAddIdempotent: an Add whose push landed but whose reply was lost can
+// be repeated: files the hub has with the same bytes count as done.
+func TestAddIdempotent(t *testing.T) {
+	remote, ada, _ := newHub(t)
+	files := map[string][]byte{"threads/a.md": []byte("a\n"), "threads/a.md.sig": []byte("sig\n")}
+	before, _ := ada.tip(ctx)
+	if err := ada.Add(ctx, files, "a"); err != nil {
+		t.Fatal(err)
+	}
+	gitOut(t, ada.repo, "update-ref", tipRef, before) // ada never heard back
+	// Another message, so not the very same commit, which git would call
+	// up to date.
+	if err := ada.Add(ctx, files, "a, again"); err != nil || ada.rejects.Load() != 1 {
+		t.Errorf("repeated Add = %v after %d rejected pushes, want nil after 1", err, ada.rejects.Load())
+	}
+	if err := ada.Add(ctx, files, "a"); err != nil || ada.rejects.Load() != 1 {
+		t.Errorf("Add of files at the tip = %v, %d rejects; want nil without a push", err, ada.rejects.Load())
+	}
+	files["threads/b.md"] = []byte("b\n")
+	if err := ada.Add(ctx, files, "a and b"); err != nil {
+		t.Errorf("Add with one new file = %v", err)
+	}
+	if err := ada.Add(ctx, map[string][]byte{"threads/a.md": []byte("other\n")}, "a"); !errors.Is(err, ErrPathTaken) {
+		t.Errorf("Add of other bytes at a taken path = %v, want ErrPathTaken", err)
+	}
+	checkHistory(t, remote, 3, ada)
+	if got := gitOut(t, remote, "show", "--name-only", "--format=", "main"); got != "threads/b.md" {
+		t.Errorf("last commit added %q, want only threads/b.md", got)
+	}
+}
+
+// TestLocalHubNoAutoGC: pushing to a local hub must not run gc there.
+func TestLocalHubNoAutoGC(t *testing.T) {
+	remote, ada, _ := newHub(t)
+	gitOut(t, remote, "config", "gc.autoDetach", "false")
+	gitOut(t, remote, "config", "gc.autoPackLimit", "1") // two packs are too many
+	packs := func() int { m, _ := filepath.Glob(filepath.Join(remote, "objects", "pack", "*.pack")); return len(m) }
+	for i := range 2 {
+		add(t, ada, fmt.Sprintf("threads/%d.md", i))
+		gitOut(t, remote, "repack", "-q")
+	}
+	n := packs()
+	add(t, ada, "threads/x.md")
+	if n != 2 || packs() != n {
+		t.Errorf("hub packs: %d before poke's push, %d after; gc ran", n, packs())
 	}
 }
 
