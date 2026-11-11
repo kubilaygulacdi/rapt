@@ -14,8 +14,8 @@ import (
 )
 
 func registerCmd() *command {
-	c := &command{name: "register", short: "Register yourself"}
-	c.add(registerUserCmd())
+	c := &command{name: "register", short: "Register yourself and your projects"}
+	c.add(registerUserCmd(), registerProjectCmd())
 	return c
 }
 

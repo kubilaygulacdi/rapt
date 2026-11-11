@@ -20,6 +20,7 @@ func main() {
 
 		Stdin:      os.Stdin,
 		IsTerminal: func() bool { return isTerminal(os.Stdin) },
+		Getwd:      os.Getwd,
 	})
 	stop()
 	os.Exit(code)

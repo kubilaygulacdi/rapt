@@ -217,7 +217,7 @@ type Harness interface {
 - Layout:
   - `hub.json` (schema version, team name, admins with their keys) + `hub.json.sig`
   - `people/<handle>/v<n>.json`, each with a `.sig` and an admin's `.sig.d/<admin>.sig` (§4.2)
-  - `projects/<slug>.json`
+  - `projects/<slug>/v<n>.json`, each with a `.sig`, and an admin's `.sig.d/<admin>.sig` on a claim (§4.3)
   - `threads/<yyyy>/<thread>/<seq>-<kind>.v<n>.md`, each with a `.sig`
 - The hub is **append-only**: writes only add new files (one per message version), so concurrent pushes never conflict. On rejection, poke fetches, rebuilds its commit on the new tip and retries. Clients refuse a new tip that deletes or changes an existing file (§3.2), so registry files (slice 5) must change by adding new versioned files, never by editing one. Every registry change is signed by its owner.
 - poke keeps no working tree of the hub, only a bare repo, so case-insensitive file systems (macOS) can't fold `A.md` and `a.md` into one file.
@@ -288,9 +288,10 @@ type Harness interface {
 |---|---|---|
 | `poke register user` | local `~/.config/poke/identity/` (directory 0700, files 0600; OS keychain later) | ed25519 signing key (`key.pem`), handle and display name (`identity.json`), hub URL; formats in §4.1 |
 | | hub `people/<handle>/v<n>.json` + `.sig` | versioned people card (§4.2): handle, display name, public key, version, created, prev; plus an **admin countersignature** once approved |
-| `poke register project` (run in the repo) | hub `projects/<slug>.json` + `.sig` | slug, owners (handles), normalized remote URL, description, `allow` (default: all members), policy summary |
-| | local `~/.config/poke/projects.toml` | slug → local path (**never published**), default branch, model, budget cap |
-| | repo `.poke/policy.toml` (committed, optional) | `deny` globs (`.env*`, `**/*.pem`, `secrets/**`, `**/fixtures/prod/**`), extra rules for answering agents |
+| `poke register project` (run in the repo) | hub `projects/<slug>/v<n>.json` + `.sig` | versioned project card (§4.3): slug, description, owners (handles), `allow` (`"team"` or handles), normalized remote (display only), version, created, prev; a new project's claim also needs an **admin countersignature** |
+| | local `~/.config/poke/projects.json` (0600) | slug → absolute local repo path and default branch (**never published**); model and budget cap later |
+| | repo `.poke/deny` (committed, optional) | deny globs in `.gitignore` syntax, one per line, on top of the built-in list (§2.5); `#` comments; a `!` line is refused |
+| | repo `.poke/rules.md` (committed, optional) | extra rules for the answering agent, at most 8 KiB, appended after poke's mandatory rules under "The project's rules" |
 | Local state | `~/.local/share/poke/` | drafts, transcripts, audit log, and the hub as a bare repo (`hub.git`, §3.2). No database in v1: the index is rebuilt from the hub repo at startup. |
 
 **Tokens and credentials:**
@@ -376,6 +377,32 @@ sig: <base64 of the 64-byte signature, 88 characters>
 - Caps: 4 KiB per card; 256 entries per handle; `team list` reads the first 256 handles and says how many more there are, which never decides membership.
 - `team approve` lists the versions pending above the current one and picks one by `--fingerprint` or `--version` (a single one needs neither), refusing anything at or below the current version. It confirms like join: the flag, or the fingerprint typed on a terminal. `team list` prints only validated fields, names quoted; an invalid version shows only its handle, number and reason.
 - Load cost: about two git processes per file read, so a handle with one version costs about seven; `team list` reads every listed handle. Batching the reads (`ls-tree -r` plus `cat-file --batch`) is left for when teams grow.
+
+### 4.3 Project cards
+
+**Project cards:** `projects/<slug>/v<n>.json`, read with the people-card machinery: at most 4 KiB, canonical bytes, per-version judgement, `prev` as for people cards, hub content never fails a load, 256 entries per slug, `project list` capped at 256 slugs. Slugs: `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, 2–39 characters.
+
+```json
+{
+  "poke": 1,
+  "slug": "core-api",
+  "description": "Payments and refunds API",
+  "owners": ["bora"],
+  "allow": "team",
+  "remote": "https://example.com/team/core-api",
+  "version": 1,
+  "created": "2026-11-11T10:00:00Z",
+  "prev": null
+}
+```
+
+- **Valid** version n: a canonical card whose `slug` is the directory and `version` is n, with `poke` 1, `created` in UTC, a printable one-line `description` (≤ 200 characters) and `remote` (≤ 300), 1–16 `owners` and `allow` either `"team"` or a non-empty list, both sorted lists of distinct handles; `prev` as for people; **every owner a member at load time**; and:
+  - with a valid version below it, an author signature by an owner of the **highest valid version below it**, with that owner's member key. No admin needed, so owners change the description, `allow` and owners (including handing the project over) themselves.
+  - with none, it is a **claim**: an author signature by one of its own owners, plus a pinned admin's countersignature. Without the countersignature it is *pending*.
+- Anything else is *invalid*; the highest valid version is the card. A squatter's claim stays pending; the real owner's claim goes above it; the admin approves that one by its author's fingerprint (`poke project approve`, confirmed like `team approve`). From then on only an owner can change the card.
+- The verifier uses the owner's **current** member key. An owner's key rotation therefore invalidates the versions they signed, and the project falls back to the highest version still valid, or needs a new claim.
+- `remote` is shown, never trusted: credentials, query and `.git` are stripped, and local paths are dropped so no one's disk layout is published.
+- Poking P (§4 table): the sender is a member and P's card has `allow` `"team"` or lists the sender (`registry.CanPoke`).
 
 ## 5. Security and privacy
 

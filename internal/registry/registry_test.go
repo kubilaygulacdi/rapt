@@ -54,6 +54,8 @@ func (f *fakeHub) Read(p string) ([]byte, error) {
 func (f *fakeHub) List(dir string) ([]string, error) {
 	if f.failAt != "" && strings.HasPrefix(dir+"/", f.failAt) {
 		return nil, errIO
+	} else if err := f.bad[dir+"/"]; err != nil { // a directory too large to list
+		return nil, err
 	}
 	names := map[string]bool{}
 	for _, p := range append(slices.Collect(maps.Keys(f.files)), slices.Collect(maps.Keys(f.bad))...) {

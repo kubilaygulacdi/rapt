@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -24,6 +25,12 @@ func runHome(t *testing.T, home string, args ...string) (code int, stdout, stder
 // runTTY is runHome with stdin a terminal that reads typed, unless nil.
 func runTTY(t *testing.T, home string, typed io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runIn(t, home, "", typed, args...)
+}
+
+// runIn is runTTY in the working directory wd; "" is none.
+func runIn(t *testing.T, home, wd string, typed io.Reader, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	code = Run(context.Background(), args, Env{
 		Stdout: &out,
@@ -34,6 +41,12 @@ func runTTY(t *testing.T, home string, typed io.Reader, args ...string) (code in
 		},
 		Stdin:      typed,
 		IsTerminal: func() bool { return typed != nil },
+		Getwd: func() (string, error) {
+			if wd == "" {
+				return "", errors.New("no working directory in this test")
+			}
+			return wd, nil
+		},
 	})
 	return code, out.String(), errOut.String()
 }

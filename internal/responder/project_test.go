@@ -1,0 +1,142 @@
+package responder
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/harness"
+)
+
+// TestPolicyDeny: .poke/deny, read from the commit, adds to DefaultDeny,
+// and the snapshot the agent sees leaves its paths out; .poke/rules.md
+// goes after poke's rules, marked as the project's.
+func TestPolicyDeny(t *testing.T) {
+	h := &fakeHarness{version: "1.2.3", run: emitAll(initEvent, result("success", goodOutput))}
+	o := newOpts(t, h)
+	o.Repo = newRepo(t, map[string]string{
+		"src/refunds/job.go":      "package refunds\n\n// x\n\n\n\nconst (\n\tA = 1\n\tB = 2\n)\n",
+		"internal/billing/ach.go": "package billing\n",
+		"db/dump.SQL":             "INSERT\n",
+		".env":                    "TOKEN=x\n",
+		".poke/deny":              "# the project's own\n\ninternal/billing/\n  *.sql  \n",
+		".poke/rules.md":          "Never describe the billing code.\n",
+	})
+	writeFiles(t, o.Repo, map[string]string{".poke/deny": "# not committed: ignored\n"})
+	pol, err := LoadPolicy(context.Background(), o.Repo, "", o.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pol.Deny, []string{"internal/billing/", "*.sql"}) || len(pol.Commit) != 40 {
+		t.Fatalf("policy = %+v", pol)
+	}
+	o.Commit, o.Deny, o.Rules = pol.Commit, pol.Deny, pol.Rules
+	if _, err := Run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".poke", ".poke/deny", ".poke/rules.md", "src", "src/refunds", "src/refunds/job.go"}; !reflect.DeepEqual(h.files, want) {
+		t.Errorf("the agent saw %q, want %q", h.files, want)
+	}
+	if want := rules + "\n\n# The project's rules\n"; !strings.HasPrefix(h.job.Rules, want) || !strings.HasSuffix(h.job.Rules, "\n\nNever describe the billing code.\n") {
+		t.Errorf("rules = %q", h.job.Rules)
+	}
+	if pol, err := LoadPolicy(context.Background(), newRepo(t, map[string]string{"a.go": "x\n"}), "", o.Env); err != nil || pol.Deny != nil || pol.Rules != "" {
+		t.Errorf("no policy: %+v, %v", pol, err)
+	}
+}
+
+func TestPolicyRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"negation", map[string]string{".poke/deny": "!.env\n"}, "never fewer"},
+		{"malformed glob", map[string]string{".poke/deny": "src/[\n"}, "malformed"},
+		{"deny a symlink", map[string]string{".poke/deny": "->../x", "x": "*.go\n"}, "not a regular file"},
+		{"rules too large", map[string]string{".poke/rules.md": strings.Repeat("x", MaxRules+1)}, "larger than"},
+		{"rules with a bidi mark", map[string]string{".poke/rules.md": "ok ‮\n"}, "bidi"},
+		{"rules with an escape", map[string]string{".poke/rules.md": "ok \x1b[2J\n"}, "control"},
+		{"deny not UTF-8", map[string]string{".poke/deny": "\xff\n"}, "control"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := LoadPolicy(context.Background(), newRepo(t, c.files), "", gitEnv(t)); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("LoadPolicy = %v, want %q", err, c.want)
+			}
+		})
+	}
+	o := newOpts(t, &fakeHarness{version: "1", run: emitAll(initEvent, result("success", goodOutput))})
+	o.Rules = strings.Repeat("x", MaxRules+1)
+	if _, err := Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("Run with rules over the cap = %v", err)
+	}
+}
+
+// TestProjects: the local mapping round-trips, private, and anything but
+// its exact form is refused.
+func TestProjects(t *testing.T) {
+	p := config.Paths{Config: filepath.Join(t.TempDir(), "config")}
+	if m, err := LoadProjects(p); err != nil || len(m) != 0 {
+		t.Fatalf("no file: %v, %v", m, err)
+	}
+	want := map[string]LocalProject{"core-api": {Path: "/src/core-api", Branch: "main"}, "web": {Path: "/src/web"}}
+	for slug, l := range want {
+		if err := SaveProject(p, slug, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m, err := LoadProjects(p); err != nil || !maps.Equal(m, want) {
+		t.Errorf("LoadProjects = %v, %v; want %v", m, err, want)
+	}
+	for name, perm := range map[string]os.FileMode{p.Config: 0o700, ProjectsFile(p): 0o600} {
+		if st, err := os.Stat(name); err != nil || st.Mode().Perm() != perm {
+			t.Errorf("%s: %v, %v; want %v", name, st.Mode().Perm(), err, perm)
+		}
+	}
+	for _, c := range []struct{ slug, path, branch string }{{"Core", "/x", ""}, {"x", "/x", ""}, {"core", "x", ""}, {"core", "/x/../y", ""}, {"core", "/x", "-f"}} {
+		if err := SaveProject(p, c.slug, LocalProject{Path: c.path, Branch: c.branch}); err == nil {
+			t.Errorf("SaveProject(%q, %q, %q) succeeded", c.slug, c.path, c.branch)
+		}
+	}
+
+	good, _ := os.ReadFile(ProjectsFile(p))
+	for name, b := range map[string]string{
+		"other spacing":    strings.Replace(string(good), "  ", "    ", 1),
+		"unknown field":    strings.Replace(string(good), `"branch": "main"`, `"branch": "main", "model": "x"`, 1),
+		"duplicate key":    strings.Replace(string(good), `"web"`, `"core-api"`, 1),
+		"trailing data":    string(good) + "{}\n",
+		"invalid slug":     strings.Replace(string(good), `"web"`, `"Web"`, 1),
+		"relative path":    strings.Replace(string(good), `"/src/web"`, `"src/web"`, 1),
+		"unclean path":     strings.Replace(string(good), `"/src/web"`, `"/src/../web"`, 1),
+		"branch with ..":   strings.Replace(string(good), `"main"`, `"a..b"`, 1),
+		"branch with ctrl": strings.Replace(string(good), `"main"`, `"ma\u001bin"`, 1),
+		"not an object":    "[]\n",
+	} {
+		if err := os.WriteFile(ProjectsFile(p), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadProjects(p); err == nil {
+			t.Errorf("%s: LoadProjects accepted %q", name, b)
+		}
+	}
+	os.WriteFile(ProjectsFile(p), good, 0o620)
+	os.Chmod(ProjectsFile(p), 0o620)
+	if _, err := LoadProjects(p); err == nil || !strings.Contains(err.Error(), "too open") {
+		t.Errorf("a group-writable file: %v", err)
+	}
+	os.Remove(ProjectsFile(p))
+	other := filepath.Join(t.TempDir(), "x.json")
+	os.WriteFile(other, good, 0o600)
+	os.Symlink(other, ProjectsFile(p))
+	if _, err := LoadProjects(p); err == nil {
+		t.Error("LoadProjects followed a symlink")
+	}
+}
+
+var _ harness.Harness = &fakeHarness{}

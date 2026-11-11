@@ -110,9 +110,12 @@ var (
 	sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// validHandle matches identity's handle rule; validSlug is for project slugs.
+// validHandle matches identity's handle rule.
 func validHandle(s string) bool { return len(s) >= 2 && len(s) <= 32 && nameRe.MatchString(s) }
-func validSlug(s string) bool   { return len(s) <= 39 && nameRe.MatchString(s) }
+
+// ValidSlug reports whether s is a project slug: 2–39 characters,
+// ^[a-z][a-z0-9]*(-[a-z0-9]+)*$.
+func ValidSlug(s string) bool { return len(s) >= 2 && len(s) <= 39 && nameRe.MatchString(s) }
 
 // field reports a missing or malformed front matter value.
 func field(name, v string, ok bool) error {
@@ -136,7 +139,7 @@ func (m Message) Validate() error {
 		field("id", m.ID, ValidID(m.ID)),
 		field("thread", m.Thread, ValidThreadID(m.Thread)),
 		field("from", m.From, validHandle(m.From)),
-		field("to.project", m.To.Project, validSlug(m.To.Project)),
+		field("to.project", m.To.Project, ValidSlug(m.To.Project)),
 	); err != nil {
 		return err
 	}
@@ -169,7 +172,7 @@ func (m Message) Validate() error {
 	}
 	if rules.ref || m.Ref != (Ref{}) {
 		if err := cmp.Or(
-			field("ref.project", m.Ref.Project, validSlug(m.Ref.Project)),
+			field("ref.project", m.Ref.Project, ValidSlug(m.Ref.Project)),
 			field("ref.commit", m.Ref.Commit, commitRe.MatchString(m.Ref.Commit)),
 		); err != nil {
 			return err

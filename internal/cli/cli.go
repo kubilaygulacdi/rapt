@@ -25,6 +25,7 @@ func newRoot() *command {
 		helpCmd(root),
 		hubCmd(),
 		pathsCmd(),
+		projectCmd(),
 		registerCmd(),
 		responderCmd(),
 		teamCmd(),

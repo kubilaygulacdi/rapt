@@ -1,0 +1,272 @@
+package registry
+
+// Project cards (docs/design.md §4.3) are projects/<slug>/v<n>.json, read
+// like people cards: at most MaxCardSize bytes, canonical, with the author
+// signature <file>.sig and maybe an admin's countersignature
+// <file>.sig.d/<admin>.sig. Version n is valid when:
+//   - it is a canonical card whose slug is its directory and whose version
+//     is n, with poke 1, created in UTC, a printable description and remote,
+//     1 to MaxOwners owners, and allow "team" or a list of handles; owners
+//     and allow are sorted lists of distinct handles;
+//   - prev links it to v<n-1> as for people cards;
+//   - every owner is a member now (has a valid people card);
+//   - with a valid version below it, the author signature verifies with the
+//     member key of an owner of the highest such version; no admin needed;
+//   - with none, it is a claim: the author signature verifies with the
+//     member key of one of its own owners, and a pinned admin countersigned
+//     it. Without the countersignature, it is pending.
+//
+// Anything else is invalid, and the highest valid version is the card. So a
+// squatter's v1 stays pending, the real owner proposes v2 above it, and the
+// admin approves that one by its author's fingerprint; from then on only an
+// owner can change the card.
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/kubilaygulacdi/poke/internal/hub"
+	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/message"
+)
+
+// Caps on a project card's fields.
+const (
+	MaxOwners      = 16  // each owner costs a people lookup
+	MaxDescription = 200 // characters
+	MaxRemote      = 300 // characters
+)
+
+// ProjectCard is one version of a project's card.
+type ProjectCard struct {
+	Poke        int       `json:"poke"`        // format version, 1
+	Slug        string    `json:"slug"`        // must be the directory's name; message.ValidSlug
+	Description string    `json:"description"` // one printable line, may be empty
+	Owners      []string  `json:"owners"`      // handles of members
+	Allow       Allow     `json:"allow"`       // who may poke the project
+	Remote      string    `json:"remote"`      // the repo's git remote, normalised: display only, never trusted
+	Version     int       `json:"version"`     // n in v<n>.json
+	Created     time.Time `json:"created"`     // UTC
+	Prev        *string   `json:"prev"`        // hex SHA-256 of v<n-1>.json's bytes; null for v1
+}
+
+// Allow is who may poke a project: every member (nil, "team" in JSON) or
+// the handles listed.
+type Allow []string
+
+func (a Allow) MarshalJSON() ([]byte, error) {
+	if a == nil {
+		return []byte(`"team"`), nil
+	}
+	return json.Marshal([]string(a))
+}
+
+func (a *Allow) UnmarshalJSON(b []byte) error {
+	if string(b) == `"team"` {
+		*a = nil
+		return nil
+	}
+	return json.Unmarshal(b, (*[]string)(a))
+}
+
+// String is allow as list commands show it.
+func (a Allow) String() string { return cmp.Or(strings.Join(a, ","), "team") }
+
+// ProjectVersion is a project card version. Author is the owner whose
+// signature counts, Key their member key.
+type ProjectVersion = entry[ProjectCard]
+
+// Project is a slug's cards.
+type Project struct {
+	Slug string
+	versions[ProjectCard]
+}
+
+// Project reads slug's cards, projects/<slug>/, and the people cards of the
+// owners they name.
+func (r *Registry) Project(slug string) (Project, error) {
+	r.pmu.Lock()
+	defer r.pmu.Unlock()
+	if p, ok := r.projects[slug]; ok {
+		return p, nil
+	}
+	p, err := r.loadProject(slug)
+	if err == nil {
+		r.projects[slug] = p
+	}
+	return p, err
+}
+
+// Projects returns, sorted by slug, the projects of the first MaxListed
+// slugs in projects/, and how many more slugs there are.
+func (r *Registry) Projects() ([]Project, int, error) {
+	return list(r, "projects", message.ValidSlug, r.Project)
+}
+
+// CanPoke reports whether sender may poke slug: sender is a member, and
+// slug's card allows the team or lists sender. If not, reason, our own
+// text, says why. A hub that can't be read is an error, and also a no.
+func (r *Registry) CanPoke(sender, slug string) (bool, string, error) {
+	if _, ok, err := r.Member(sender); err != nil || !ok {
+		return false, fmt.Sprintf("%.40q is not a member of this hub", sender), err
+	}
+	p, err := r.Project(slug)
+	switch {
+	case err != nil:
+		return false, "the hub could not be read", err
+	case p.Current == nil:
+		return false, fmt.Sprintf("project %.50q has no valid card", slug), nil
+	case p.Current.Card.Allow != nil && !slices.Contains(p.Current.Card.Allow, sender):
+		return false, fmt.Sprintf("%s is not on project %s's allow list", sender, slug), nil
+	}
+	return true, "", nil
+}
+
+func (r *Registry) loadProject(slug string) (Project, error) {
+	p := Project{Slug: slug}
+	if !message.ValidSlug(slug) {
+		return p, nil
+	}
+	var err error
+	p.versions, err = loadVersions(r, "projects/"+slug, func(n int, below *ProjectVersion) (*ProjectVersion, error) {
+		return r.projectVersion(slug, n, below)
+	})
+	return p, err
+}
+
+// projectVersion reads and judges v<n> of slug's card, given the highest
+// valid version below it.
+func (r *Registry) projectVersion(slug string, n int, below *ProjectVersion) (*ProjectVersion, error) {
+	dir := "projects/" + slug
+	v, c := &ProjectVersion{N: n, Path: vpath(dir, n), Status: Invalid}, ProjectCard{}
+	b, why, err := r.readCard(v.Path, &c)
+	switch {
+	case err != nil:
+	case why != "":
+		v.Reason = why
+	case c.Poke != 1 || c.Slug != slug || c.Version != n || c.Created.IsZero() || c.Created.Location() != time.UTC || !c.fieldsOK():
+		v.Reason = "a field is wrong: poke, slug, version, created, description, owners, allow or remote"
+	default:
+		v.Reason, err = r.checkPrev(dir, n, c.Prev)
+	}
+	if err != nil {
+		return nil, err
+	} else if v.Reason != "" {
+		return v, nil
+	}
+	signers := c.Owners
+	if below != nil {
+		signers = below.Card.Owners
+	}
+	keys := map[string]identity.PublicKey{}
+	for _, o := range slices.Concat(c.Owners, signers) {
+		k, ok, err := r.Member(o)
+		if err != nil {
+			return nil, err
+		} else if !ok {
+			v.Reason = fmt.Sprintf("owner %s is not a member", o)
+			return v, nil
+		}
+		if slices.Contains(signers, o) {
+			keys[o] = k
+		}
+	}
+	if v.Author, err = r.signedBy(v.Path, b, keys); err != nil {
+		return nil, err
+	} else if v.Author == "" && below != nil {
+		v.Reason = fmt.Sprintf("no valid author signature by an owner of v%d", below.N)
+		return v, nil
+	} else if v.Author == "" {
+		v.Reason = "no valid author signature by one of its owners"
+		return v, nil
+	}
+	v.Key = keys[v.Author]
+	return accept(r, v, c, b, below == nil)
+}
+
+// fieldsOK checks the fields a proposer chooses.
+func (c ProjectCard) fieldsOK() bool {
+	return message.ValidSlug(c.Slug) && printable(c.Description, MaxDescription) && printable(c.Remote, MaxRemote) &&
+		handles(c.Owners) && len(c.Owners) <= MaxOwners && (c.Allow == nil || handles(c.Allow))
+}
+
+// handles reports whether hs is a sorted list of distinct valid handles,
+// not empty.
+func handles(hs []string) bool {
+	for i, h := range hs {
+		if identity.ValidHandle(h) != nil || i > 0 && hs[i-1] >= h {
+			return false
+		}
+	}
+	return len(hs) > 0
+}
+
+// printable reports whether s is at most n printable characters: no
+// control, format (bidi, zero-width) or line-break character, since other
+// people's terminals show it.
+func printable(s string, n int) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= n && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
+}
+
+// ProposeProject publishes c, signed by id, as the version of its card
+// above the highest one on the hub, filling in Poke, Version, Created and
+// Prev. With a valid version on the hub, id must be one of its owners, and
+// the new version is valid at once. Without, it is a claim: c's owners
+// must include id, and it is pending until an admin approves it. id and
+// every owner must be members. It publishes nothing, and returns "", if the
+// current version, or a pending one id wrote, already says what c says.
+func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c ProjectCard, created time.Time) (string, error) {
+	if !c.fieldsOK() {
+		return "", errors.New("the card's slug, description, owners, allow or remote is not valid")
+	}
+	for _, h := range append([]string{id.Handle}, c.Owners...) {
+		if k, ok, err := r.Member(h); err != nil {
+			return "", err
+		} else if !ok || h == id.Handle && k != id.PublicKey() {
+			return "", fmt.Errorf("%s is not a member of this hub (with this key): an admin approves members with 'poke team approve'", h)
+		}
+	}
+	dir := "projects/" + c.Slug
+	defer func() { r.pmu.Lock(); delete(r.projects, c.Slug); r.pmu.Unlock() }()
+	return propose(r, ctx, dir, func() (versions[ProjectCard], bool, error) {
+		p, err := r.loadProject(c.Slug)
+		cur := p.Current
+		if err == nil && cur != nil && !slices.Contains(cur.Card.Owners, id.Handle) {
+			err = fmt.Errorf("project %s belongs to %s: only an owner can change its card", c.Slug, strings.Join(cur.Card.Owners, ", "))
+		} else if err == nil && cur == nil && !slices.Contains(c.Owners, id.Handle) {
+			err = fmt.Errorf("project %s has no valid card yet, so a new one must list you among its owners", c.Slug)
+		}
+		mine := func(v *ProjectVersion) bool { return v.Author == id.Handle && sameCard(v.Card, c) }
+		return p.versions, cur != nil && sameCard(cur.Card, c) || slices.ContainsFunc(p.Pending(), mine), err
+	}, func(n int, prev []byte) (map[string][]byte, error) {
+		c.Poke, c.Version, c.Created, c.Prev = 1, n, created, nil
+		if n > 1 {
+			h := sum(prev)
+			c.Prev = &h
+		}
+		b := hub.EncodeJSON(c)
+		files := map[string][]byte{vpath(dir, n): b}
+		return files, sign(id, r.hub, vpath(dir, n), identity.Author, b, files)
+	})
+}
+
+// sameCard reports whether a and b say the same: description, owners,
+// allow and remote.
+func sameCard(a, b ProjectCard) bool {
+	return a.Description == b.Description && a.Remote == b.Remote && slices.Equal(a.Owners, b.Owners) &&
+		(a.Allow == nil) == (b.Allow == nil) && slices.Equal(a.Allow, b.Allow)
+}
+
+// CountersignProject returns admin's countersignature of p's version n,
+// which must be pending above its current version, as the file to publish.
+func (r *Registry) CountersignProject(admin identity.Identity, p Project, n int) (map[string][]byte, error) {
+	return countersign(r, admin, p.Slug, p.versions, n)
+}
