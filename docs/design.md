@@ -69,7 +69,7 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 |---|---|---|
 | **MCP server** (`poke mcp`, stdio; registered by `poke integration install claude`) | The mechanism: typed tools with validated arguments | Every serious harness speaks MCP, and arguments arrive structured, so nothing has to be parsed out of markdown. |
 | **Skill** (`poke --skill`) | The know-how: the request → answer → follow-up shape, phrasing numbered questions, never pasting secrets or customer data, asking for `file:line` | Keeps tool descriptions short; the guidance changes more often than the code. |
-| **CLI** (`poke ask/inbox/show/approve/deliver`) | For humans, scripts, and harnesses without MCP | Also works without the TUI running. |
+| **CLI** (`poke ask/reply/inbox/show/approve/deliver`) | For humans, scripts, and harnesses without MCP | Also works without the TUI running. |
 
 | MCP tool | Effect | Leaves the machine? |
 |---|---|---|
@@ -263,7 +263,7 @@ type Harness interface {
   - Credentials in URLs show as `https://***@host/…` in all output and errors, and control characters in git's messages are dropped.
 - **Paths:** the §4.1 path rule, plus no segment that starts with `.git` (in any case).
 - **Writes** only create files: one commit per write, built on the local tip, then a push.
-  - A path the tip already has fails with `ErrPathTaken` naming it, and slice 7 renumbers.
+  - A path the tip already has fails with `ErrPathTaken` naming it; slice 7b renumbers (7a stops and keeps the draft).
   - The push carries a lease (`--force-with-lease=refs/heads/main:<tip>`) on that tip. This makes it a compare-and-swap, and the commit always descends from the tip, so nothing is forced.
   - If the push is rejected, poke fetches (below), checks the paths against the new tip and builds the commit again on it, up to 5 attempts in all. Any other failure returns at once.
   - A path the tip already has with exactly the same bytes counts as done, not taken. So a write whose push landed, but whose reply was lost, can simply be repeated. If every path is done, nothing is pushed.
@@ -458,6 +458,16 @@ Principle: **every inbound message is hostile, and every outbound message is a l
 - The shared trail is git history plus signatures.
 - `poke audit [--thread T-…]` prints the log; `poke audit verify` checks the chain.
 
+**The gate** (`internal/flow`, from slice 7a):
+- The only path from a draft to the hub is `poke approve <thread>` on a terminal, where the user types the thread id. There is no `--yes`, no other non-interactive path and no MCP tool, so the requester's own coding agent, which has a shell, can draft but not send with a plain command. As for `hub join` (§4.2), a program driving a pseudo-terminal can still type: this stops an agent's shell command, not a determined local program.
+- `hub.Git.Add` refuses paths under `threads/`. Messages go through `hub.Git.AddMessage`, used only by `flow.Approve`, which is used only by the `approve` command. A source test in `internal/flow` fails on any other use, even a method value.
+- What is signed and pushed is byte for byte what was shown (through `$PAGER` if set). `--edit` opens `$EDITOR` on a 0600 copy in the data directory. The front matter is poke's and must stay unchanged; the questions or answer statuses are read again from the new body, the draft is saved (`draft.edited`), and the re-rendered bytes are shown before the confirmation.
+- `ask`, `reply` and `approve` refuse bytes holding a character a terminal may not show as written (control, bidi, zero-width and other non-printing runes), so what the user reads is what is signed.
+- Before showing, `approve` checks the draft against the hub as it is now, as `ask` and `reply` did: the sender is a member signing with their current key; a request's sender may poke the project and its thread is new; an answer's sender owns the project, and the answer replies to the thread's valid request, about the same project and only its questions.
+- Order: `message.approved` (content hash) is audited before the push, `message.pushed` (hub commit) after it, then the draft is deleted. A wrong id, no terminal, a failed check or a failed push sends nothing and keeps the draft. If someone else wrote that seq first (`ErrPathTaken`), approve stops and keeps the draft; renumbering is slice 7b.
+- Reading (`inbox`, `show`): every message file is parsed strictly; its `.sig` is verified with the sender's **current** member key from the registry, never with what the `.sig` names; and the sender's right to write it is checked at read time (a request: `CanPoke`; an answer: an owner of the request's project on its current card). A message failing any check is listed invalid with the reason, its content isn't shown, and it is never acted on. `show` prints bodies with such characters made visible (`<U+202E>`).
+- `inbox` audits `request.received` and `answer.received` once per message id.
+
 ### 5.1 Audit log format
 
 **What it is for:** the chain catches accidents (crashes, partial writes) and naive edits. It is not proof against someone who can write the file. Its hash has no key, so such a person can do any of the following, and nothing detects it:
@@ -517,7 +527,7 @@ supersedes: null
 from: ada
 to: { project: core-api, owners: [bora] }
 created: 2026-11-10T14:02:11Z
-ref: { project: checkout-web, commit: 9c1e2ab }  # answer: core-api@<sha> it was based on
+ref: { project: checkout-web, commit: 9c1e2ab }  # request: optional, the asker's repo if it is a mapped project; answer: core-api@<sha>
 questions: [Q1, Q2, Q3, Q4]
 ---
 # Refund webhook: checkout-web ↔ core-api
@@ -530,10 +540,11 @@ questions: [Q1, Q2, Q3, Q4]
 | Kind | Required sections | Extra front matter |
 |---|---|---|
 | request | Context, What we plan, What we need, Questions, Rules, Answer format | `questions` |
-| answer | Sources used, Read first, Answers (`A1 [answered] … — src/refunds/job.go:40@4d5e6f7`), Still open | `in_reply_to`, `answers: {Q1: answered, Q2: not_found, Q3: by_human}`, `agent: {harness, version, model}`, `transcript_sha256` |
+| answer | Sources used, Read first, Answers (`**A1.** [answered] … — src/refunds/job.go:40@4d5e6f7`), Still open | `in_reply_to`, `answers: {Q1: answered, Q2: not_found, Q3: by_human}`, `agent: {harness, version, model}` and `transcript_sha256` (both, or neither for an answer written by hand) |
 | followup | Why (referencing A-numbers), Questions (continue numbering), Rules | `in_reply_to`, `questions` |
 | note / close | free text / reason | — |
 
+- Every message of a thread carries the request's `to`: the project asked and its owners when the message was written. An answer's `to.project` must be its request's.
 - The responder's JSON (validated by `--json-schema`) is rendered into markdown by deterministic code. The human edits that markdown, and **the markdown is what gets signed and sent**.
 - Thread state is computed, never stored: `draft → sent → (received → drafting → needs_human → awaiting_approval) → answered → followup… → closed`.
 - The states in brackets are local to the responder and never reach the hub.

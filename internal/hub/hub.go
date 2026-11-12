@@ -46,6 +46,8 @@ type Transport interface {
 	// Add publishes new files in one commit. It never replaces a file: if a
 	// path exists at the local tip, or at the hub's once a rejected push
 	// makes it fetch, it returns a *PathTakenError and publishes nothing.
+	// Messages, under threads/, are refused: they go through the approval
+	// gate (Git.AddMessage).
 	Add(ctx context.Context, files map[string][]byte, msg string) error
 }
 

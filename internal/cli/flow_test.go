@@ -1,0 +1,291 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kubilaygulacdi/poke/internal/audit"
+	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/hub"
+	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/message"
+)
+
+const reqBody = `# Refund webhook: checkout-web and core-api
+
+## Context
+
+checkout-web polls core-api for refund states.
+
+## What we plan
+
+A webhook that core-api calls when a refund changes state.
+
+## What we need from core-api
+
+Where refunds change state, and what a call could carry.
+
+## Questions
+
+**Q1.** Where does a refund change state?
+**Q2.** Which refund fields are safe to send?
+
+## Rules for the answering agent
+
+Cite file:line.
+
+## Answer format
+
+One section per question.
+`
+
+const ansBody = `# Answer: refund webhook
+
+## Sources used
+
+- src/refunds/job.go
+
+## Read first
+
+src/refunds/job.go drives every state change.
+
+## Answers
+
+**A1.** [answered] In advance(), src/refunds/job.go:40.
+**A2.** [not_found] There is no field list yet.
+
+## Still open
+
+Q2, Q3.
+`
+
+var (
+	threadRe = regexp.MustCompile(`T-[0-9a-z]{6}`)
+	sentRe   = regexp.MustCompile(`Sent (\S+) \(hub commit`)
+)
+
+// TestFlow is the first end-to-end flow on a local bare hub: Ada asks
+// core-api, Bora's project, and sends the request through the gate; Bora
+// sees it in her inbox, answers and sends that through the gate; Ada sees
+// the answer. Forged messages are listed as invalid.
+func TestFlow(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "carol")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	for _, name := range []string{"bora", "carol"} {
+		tm.run(name, "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+		tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp(name), name)
+	}
+	core := repo(t, "core-api", "https://example.com/team/core-api.git")
+	tm.wd["bora"] = core
+	tm.run("bora", "", exitOK, "", "", "register", "project", "--allow", "ada,bora")
+	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	req, ans := file("req.md", reqBody), file("ans.md", ansBody)
+
+	// Ada drafts the request: nothing reaches the hub.
+	tm.run("ada", "", exitUsage, "", "want one argument, <project>, and --file", "ask", "core-api")
+	tm.run("carol", "", exitError, "", "carol is not on project core-api's allow list", "ask", "--file", req, "core-api")
+	tm.run("ada", "", exitError, "", "line 18 holds U+202E, which a terminal may not show", "ask", "--file", file("bidi.md", strings.Replace(reqBody, "polls", "polls‮", 1)), "core-api")
+	out := tm.run("ada", "", exitOK, "Drafted the request in thread T-", "", "ask", "--file", req, "core-api")
+	t.Logf("ada: poke ask --file req.md core-api\n%s", out)
+	thread := threadRe.FindString(out)
+	check(t, "ask stdout", out, "Nothing was sent; review it with 'poke approve "+thread+"'.\n")
+	noThreads := func() {
+		t.Helper()
+		if files := hubFiles(t, tm); strings.Contains(files, "threads/") {
+			t.Fatalf("the hub has messages:\n%s", files)
+		}
+	}
+	noThreads()
+
+	// The gate: no terminal, no --yes, the front matter is poke's, and
+	// anything but the thread id stops it.
+	tm.run("ada", "", exitError, "", "approve works only on a terminal", "approve", thread)
+	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", thread)
+	clobber, addQ3 := file("clobber", "#!/bin/sh\necho hi >\"$1\"\n"), file("add-q3", "#!/bin/sh\necho '**Q3.** Is the refund job retried?' >>\"$1\"\n")
+	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
+	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is poke's")
+	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--edit", thread)
+	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n**Q3.** Is the refund job retried?\n") {
+		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
+	}
+	check(t, "approve stderr", stderr, "nothing was sent and the draft is kept")
+	noThreads()
+
+	// Typing the thread id sends exactly the bytes shown.
+	out = tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	t.Logf("ada: poke approve %s (typed %s)\n%s", thread, thread, out)
+	shown := sent(t, tm, out)
+	tm.run("ada", thread+"\n", exitError, "", "you have 0 drafts in thread "+thread, "approve", thread)
+	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
+	sum := sha256.Sum256([]byte(shown))
+	if events(entries) != "draft.created draft.edited message.approved message.pushed draft.deleted" || err != nil || entries[2].ContentSHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("ada's audit log: %s, %v; %+v", events(entries), err, entries)
+	}
+
+	// Bora sees the request, answers it and sends the answer the same way.
+	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
+	t.Logf("bora: poke inbox\n%s", out)
+	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
+	tm.run("bora", "", exitOK, "", "", "inbox")
+	tm.run("ada", "", exitError, "", "core-api is not mapped to a repo on this machine", "reply", "--file", ans, thread)
+	tm.run("bora", "", exitError, "", "is not on the hub as a valid request alone", "reply", "--file", ans, "T-zzzzzz")
+	out = tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
+	t.Logf("bora: poke reply --file ans.md %s\n%s", thread, out)
+	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	t.Logf("bora: poke approve %s (typed %s)\n%s", thread, thread, out)
+	sent(t, tm, out)
+	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
+	entries, _ = audit.New(filepath.Join(tm.homes["bora"], "data", "audit.jsonl")).Read()
+	if got := events(entries); got != "request.received draft.created message.approved message.pushed draft.deleted" {
+		t.Errorf("bora's audit log: %s", got)
+	}
+
+	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
+	out = tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
+	t.Logf("ada: poke inbox\n%s", out)
+	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
+	for _, name := range []string{"ada", "bora"} {
+		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread)
+		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", "\n**A1.** [answered] In advance()"} {
+			check(t, name+"'s show", out, want)
+		}
+	}
+
+	// Forgeries, pushed by hand, are listed invalid and never acted on.
+	hubID := hubOf(t, tm, "ada").ID()
+	mallory, _, err := identity.Create(filepath.Join(t.TempDir(), "identity"), "mallory", "Mallory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	request := func(from string) message.Message {
+		return message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindRequest, Seq: 1, Version: 1, From: from,
+			To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: now, Questions: []int{1, 2}, Body: reqBody}
+	}
+	files := map[string][]byte{}
+	forge := func(by identity.Identity, m message.Message, tamper bool) string {
+		b, err := message.Render(m)
+		p := message.LocationOf(now.Year(), m).Path()
+		sig, serr := by.Sign(identity.Target{Hub: hubID, Path: p, Purpose: identity.Author}, b)
+		if err != nil || serr != nil {
+			t.Fatal(err, serr)
+		}
+		if tamper {
+			b = bytes.Replace(b, []byte("safe"), []byte("SAFE"), 1)
+		}
+		files[p], files[p+".sig"] = b, sig
+		return p
+	}
+	byAda := request("ada")
+	forge(tm.ids["ada"], byAda, false)
+	invalid := map[string]string{
+		forge(mallory, request("mallory"), false):       "its sender mallory is not a member",
+		forge(tm.ids["carol"], request("carol"), false): "carol is not on project core-api's allow list",
+		forge(tm.ids["ada"], request("ada"), true):      "verify: signature does not match",
+		forge(tm.ids["carol"], message.Message{ID: message.NewID(now), Thread: byAda.Thread, Kind: message.KindAnswer, Seq: 2, Version: 1, From: "carol",
+			To: byAda.To, Created: now, Ref: message.Ref{Project: "core-api", Commit: "4d5e6f7"}, InReplyTo: byAda.ID,
+			Answers: map[int]message.AnswerStatus{1: message.Answered}, Body: ansBody}, false): "carol is not an owner of core-api",
+	}
+	tm.push(files, nil)
+	for _, name := range []string{"ada", "bora"} {
+		out = tm.run(name, "", exitOK, "Invalid, never acted on (4):\n", "", "inbox")
+		for p, why := range invalid {
+			check(t, name+"'s inbox", out, "  "+p+": "+why+"\n")
+		}
+	}
+	t.Logf("bora: poke inbox, after the forgeries\n%s", out)
+	check(t, "bora's inbox", out, "Requests to your projects (1):\n  "+byAda.Thread+"  request from ada")
+	tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread, "", "inbox")
+	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
+}
+
+// sent checks that what approve showed, between the cut lines, is the file
+// on the hub's main, byte for byte, and returns it.
+func sent(t *testing.T, tm *team, out string) string {
+	t.Helper()
+	_, shown, _ := strings.Cut(out, cut+"\n")
+	shown, _, _ = strings.Cut(shown, cut+"\n")
+	m := sentRe.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("approve stdout:\n%s", out)
+	}
+	if blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1]); blob != shown || shown == "" {
+		t.Errorf("the hub has %s as %q, shown as %q", m[1], blob, shown)
+	}
+	return shown
+}
+
+// runWith runs poke as name on a terminal where typed is typed, with env
+// on top of POKE_HOME.
+func runWith(tm *team, name, typed string, env map[string]string, args ...string) (int, string, string) {
+	var out, errOut bytes.Buffer
+	code := Run(context.Background(), args, Env{
+		Stdout: &out, Stderr: &errOut,
+		Getenv: func(k string) string {
+			if k == "POKE_HOME" {
+				return tm.homes[name]
+			}
+			return env[k]
+		},
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+		Stdin:      strings.NewReader(typed),
+		IsTerminal: func() bool { return true },
+	})
+	return code, out.String(), errOut.String()
+}
+
+func hubOf(t *testing.T, tm *team, name string) *hub.Git {
+	t.Helper()
+	home := tm.homes[name]
+	g, err := hub.Open(hub.Opts{Paths: config.Paths{Config: filepath.Join(home, "config"), Data: filepath.Join(home, "data")},
+		Handle: tm.ids[name].Handle, Env: []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// hubFiles lists the files on the hub's main.
+func hubFiles(t *testing.T, tm *team) string {
+	t.Helper()
+	return gitIn(t, tm.remote, "ls-tree", "-r", "--name-only", "main")
+}
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
+}
+
+func events(es []audit.Entry) string {
+	var s []string
+	for _, e := range es {
+		s = append(s, string(e.Event))
+	}
+	return strings.Join(slices.Clip(s), " ")
+}
