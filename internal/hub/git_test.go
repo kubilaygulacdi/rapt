@@ -196,7 +196,7 @@ func add(t *testing.T, g *Git, files ...string) {
 	for _, f := range files {
 		m[f] = []byte(g.opts.Handle + " wrote " + f + "\n")
 	}
-	if err := g.Add(ctx, m, "add "+strings.Join(files, " ")); err != nil {
+	if err := g.add(ctx, m, "add "+strings.Join(files, " ")); err != nil {
 		t.Fatalf("%s: Add(%v): %v", g.opts.Handle, files, err)
 	}
 }
@@ -277,7 +277,7 @@ func TestAddSync(t *testing.T) {
 		"people/ada.json":     []byte("{\r\n  \"crlf\": true\r\n}\n"), // exact despite autocrlf=true
 		"people/ada.json.sig": []byte("sig\n"),
 	}
-	if err := ada.Add(ctx, files, "register ada"); err != nil {
+	if err := ada.add(ctx, files, "register ada"); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := bora.Head(ctx)
@@ -320,6 +320,7 @@ func TestAddSync(t *testing.T) {
 		"one bad":     {"ok.json": []byte("x"), ".gitattributes": []byte("* text")},
 		"too large":   {"big.md": make([]byte, MaxFileSize+1)},
 		"file as dir": {"people/ada.json/x": []byte("x")},
+		"a message":   {"threads/2026/T-7f3k9q/001-request.v1.md": []byte("x")},
 	} {
 		if err := ada.Add(ctx, files, "bad"); err == nil {
 			t.Errorf("Add(%s) succeeded", name)
@@ -327,6 +328,9 @@ func TestAddSync(t *testing.T) {
 	}
 	if err := ada.Add(ctx, map[string][]byte{"x": nil}, ""); err == nil {
 		t.Error("Add with no message succeeded")
+	}
+	if err := ada.AddMessage(ctx, map[string][]byte{"threads/2026/T-7f3k9q/001-request.v1.md": []byte("x"), "people/x.json": []byte("x")}, "bad"); err == nil {
+		t.Error("AddMessage outside threads/ succeeded")
 	}
 	checkHistory(t, remote, 2, ada, bora)
 }
@@ -370,7 +374,7 @@ func TestAddSamePath(t *testing.T) {
 	add(t, ada, "threads/x.md")
 
 	// bora is behind: her push is rejected, and the fetch shows x is taken.
-	err := bora.Add(ctx, map[string][]byte{"threads/x.md": []byte("bora's"), "threads/x.md.sig": nil}, "x")
+	err := bora.add(ctx, map[string][]byte{"threads/x.md": []byte("bora's"), "threads/x.md.sig": nil}, "x")
 	var taken *PathTakenError
 	if !errors.Is(err, ErrPathTaken) || !errors.As(err, &taken) || taken.Path != "threads/x.md" {
 		t.Fatalf("bora.Add(x) = %v, want a PathTakenError for threads/x.md", err)
@@ -382,7 +386,7 @@ func TestAddSamePath(t *testing.T) {
 	add(t, bora, "threads/y.md")
 
 	// ada has x at her tip: taken without a push.
-	if err := ada.Add(ctx, map[string][]byte{"threads/x.md": nil}, "x"); !errors.Is(err, ErrPathTaken) || ada.rejects.Load() != 0 {
+	if err := ada.add(ctx, map[string][]byte{"threads/x.md": nil}, "x"); !errors.Is(err, ErrPathTaken) || ada.rejects.Load() != 0 {
 		t.Errorf("ada.Add(x) again = %v (rejects %d), want ErrPathTaken without a push", err, ada.rejects.Load())
 	}
 
@@ -390,7 +394,7 @@ func TestAddSamePath(t *testing.T) {
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
 	for i, g := range []*Git{ada, bora} {
-		wg.Go(func() { errs[i] = g.Add(ctx, map[string][]byte{"threads/z.md": []byte(g.opts.Handle)}, "z") })
+		wg.Go(func() { errs[i] = g.add(ctx, map[string][]byte{"threads/z.md": []byte(g.opts.Handle)}, "z") })
 	}
 	wg.Wait()
 	if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), ErrPathTaken) {
@@ -452,7 +456,7 @@ func TestHostileAttributes(t *testing.T) {
 				t.Errorf("Info: %v", err)
 			}
 			want := "a\r\nb $Id$\n\xff"
-			if err := bora.Add(ctx, map[string][]byte{"threads/b.md": []byte(want)}, "b"); err != nil {
+			if err := bora.add(ctx, map[string][]byte{"threads/b.md": []byte(want)}, "b"); err != nil {
 				t.Fatal(err)
 			}
 			if got := blob(t, remote, "threads/b.md"); got != want {
@@ -512,7 +516,7 @@ func TestSymlinkGitlink(t *testing.T) {
 	if names, err := bora.List("people"); err != nil || names != nil {
 		t.Errorf("List(people) = %q, %v; want empty", names, err)
 	}
-	if err := bora.Add(ctx, map[string][]byte{"threads/link.md": nil}, "x"); !errors.Is(err, ErrPathTaken) {
+	if err := bora.add(ctx, map[string][]byte{"threads/link.md": nil}, "x"); !errors.Is(err, ErrPathTaken) {
 		t.Errorf("Add over a symlink = %v, want ErrPathTaken", err)
 	}
 }
@@ -568,7 +572,7 @@ func TestAppendOnly(t *testing.T) {
 			}
 			change(t, remote)
 			want := "hub history changed an existing file: threads/a.md"
-			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.Add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
+			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
 				if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
 					t.Errorf("after a %s: %v, want %q", name, err, want)
 				}
@@ -598,7 +602,7 @@ func TestRewrittenHistory(t *testing.T) {
 			}
 			gitOut(t, remote, rewrite...)
 			want := "hub history was rewritten (force-push or branch deletion)"
-			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.Add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
+			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
 				if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
 					t.Errorf("after a %s: %v, want %q", name, err, want)
 				}
@@ -613,6 +617,53 @@ func TestRewrittenHistory(t *testing.T) {
 // TestFsckRejectsMalformedTrees: a fetched tree with a name twice, or with a
 // name git refuses (.git, its NTFS short name, .., a slash), is rejected at
 // fetch; the tip stays and nothing is built on it.
+// TestMergeRefused: the hub's history is one chain. Carol pushes a merge of
+// main and an orphan commit backdated to 2000 that adds her own request for
+// Ada's thread, which a date-ordered walk would list first. Sync never
+// adopts it and keeps the local tip, and a hub whose history already has a
+// merge can't be joined.
+func TestMergeRefused(t *testing.T) {
+	remote, ada, bora := newHub(t)
+	add(t, ada, "threads/2026/T-aaaaaa/001-request.v1.md")
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := bora.Head(ctx)
+	dir := filepath.Join(t.TempDir(), "w")
+	gitOut(t, "", "clone", "-q", "--branch", "main", remote, dir)
+	gitOut(t, dir, "checkout", "-q", "--orphan", "carol")
+	gitOut(t, dir, "rm", "-rqf", ".")
+	stage(t, dir, "100644", "threads/2000/T-aaaaaa/001-request.v1.md", "carol's\n")
+	backdated := exec.Command("git", "-C", dir, "commit", "-q", "-m", "carol")
+	backdated.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=c", "GIT_AUTHOR_EMAIL=c@example.com", "GIT_COMMITTER_NAME=c", "GIT_COMMITTER_EMAIL=c@example.com",
+		"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
+	if out, err := backdated.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	gitOut(t, dir, "checkout", "-q", "main")
+	gitOut(t, dir, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "carol")
+	gitOut(t, dir, "push", "-q", "origin", "HEAD:main")
+
+	want := "hub history has a merge commit " + gitOut(t, remote, "rev-parse", "--short=12", "main") + "; a poke hub is written only by poke"
+	for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx)} {
+		if !errors.Is(err, ErrHistory) || err.Error() != want {
+			t.Errorf("Sync after a merge = %v, want %q", err, want)
+		}
+	}
+	if head, _ := bora.Head(ctx); head != before {
+		t.Errorf("bora's tip moved from %s to %s", before, head)
+	}
+	if _, err := bora.Read("threads/2000/T-aaaaaa/001-request.v1.md"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("bora reads carol's file: %v", err)
+	}
+	carol := person(t, "carol")
+	if _, err := Join(ctx, carol, remote, none); !errors.Is(err, ErrHistory) || err.Error() != want {
+		t.Errorf("Join of a hub with a merge = %v, want %q", err, want)
+	}
+	noJoin(t, carol, "a join of a hub with a merge")
+}
+
 func TestFsckRejectsMalformedTrees(t *testing.T) {
 	for _, bad := range []string{"duplicate", ".git", "GIT~1", "..", "a/b"} {
 		t.Run(bad, func(t *testing.T) {
@@ -633,7 +684,7 @@ func TestFsckRejectsMalformedTrees(t *testing.T) {
 			}
 			hostileCommit(t, remote, "refs/heads/main", rawTree(t, remote, es))
 			before, _ := bora.tip(ctx)
-			for _, err := range []error{bora.Sync(ctx), bora.Add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")} {
+			for _, err := range []error{bora.Sync(ctx), bora.add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")} {
 				if err == nil || !strings.Contains(err.Error(), "fsck") {
 					t.Errorf("%s tree: %v, want fsck to refuse it", bad, err)
 				}
@@ -663,7 +714,7 @@ func TestCommitGuard(t *testing.T) {
 	if _, err := bora.Read("x.md"); err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "unexpected ls-tree output") {
 		t.Errorf("Read of a name listed twice = %v", err)
 	}
-	err := bora.Add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")
+	err := bora.add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")
 	if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), "would change x.md") {
 		t.Errorf("Add on a malformed tip = %v, want a refusal naming x.md", err)
 	}
@@ -712,23 +763,23 @@ func TestAddIdempotent(t *testing.T) {
 	remote, ada, _ := newHub(t)
 	files := map[string][]byte{"threads/a.md": []byte("a\n"), "threads/a.md.sig": []byte("sig\n")}
 	before, _ := ada.tip(ctx)
-	if err := ada.Add(ctx, files, "a"); err != nil {
+	if err := ada.add(ctx, files, "a"); err != nil {
 		t.Fatal(err)
 	}
 	gitOut(t, ada.repo, "update-ref", tipRef, before) // ada never heard back
 	// Another message, so not the very same commit, which git would call
 	// up to date.
-	if err := ada.Add(ctx, files, "a, again"); err != nil || ada.rejects.Load() != 1 {
+	if err := ada.add(ctx, files, "a, again"); err != nil || ada.rejects.Load() != 1 {
 		t.Errorf("repeated Add = %v after %d rejected pushes, want nil after 1", err, ada.rejects.Load())
 	}
-	if err := ada.Add(ctx, files, "a"); err != nil || ada.rejects.Load() != 1 {
+	if err := ada.add(ctx, files, "a"); err != nil || ada.rejects.Load() != 1 {
 		t.Errorf("Add of files at the tip = %v, %d rejects; want nil without a push", err, ada.rejects.Load())
 	}
 	files["threads/b.md"] = []byte("b\n")
-	if err := ada.Add(ctx, files, "a and b"); err != nil {
+	if err := ada.add(ctx, files, "a and b"); err != nil {
 		t.Errorf("Add with one new file = %v", err)
 	}
-	if err := ada.Add(ctx, map[string][]byte{"threads/a.md": []byte("other\n")}, "a"); !errors.Is(err, ErrPathTaken) {
+	if err := ada.add(ctx, map[string][]byte{"threads/a.md": []byte("other\n")}, "a"); !errors.Is(err, ErrPathTaken) {
 		t.Errorf("Add of other bytes at a taken path = %v, want ErrPathTaken", err)
 	}
 	checkHistory(t, remote, 3, ada)

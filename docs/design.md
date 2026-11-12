@@ -69,7 +69,7 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 |---|---|---|
 | **MCP server** (`poke mcp`, stdio; registered by `poke integration install claude`) | The mechanism: typed tools with validated arguments | Every serious harness speaks MCP, and arguments arrive structured, so nothing has to be parsed out of markdown. |
 | **Skill** (`poke --skill`) | The know-how: the request → answer → follow-up shape, phrasing numbered questions, never pasting secrets or customer data, asking for `file:line` | Keeps tool descriptions short; the guidance changes more often than the code. |
-| **CLI** (`poke ask/inbox/show/approve/deliver`) | For humans, scripts, and harnesses without MCP | Also works without the TUI running. |
+| **CLI** (`poke ask/reply/inbox/show/approve/deliver`) | For humans, scripts, and harnesses without MCP | Also works without the TUI running. |
 
 | MCP tool | Effect | Leaves the machine? |
 |---|---|---|
@@ -219,7 +219,7 @@ type Harness interface {
   - `people/<handle>/v<n>.json`, each with a `.sig` and an admin's `.sig.d/<admin>.sig` (§4.2)
   - `projects/<slug>/v<n>.json`, each with a `.sig`, and an admin's `.sig.d/<admin>.sig` on a claim (§4.3)
   - `threads/<yyyy>/<thread>/<seq>-<kind>.v<n>.md`, each with a `.sig`
-- The hub is **append-only**: writes only add new files (one per message version), so concurrent pushes never conflict. On rejection, poke fetches, rebuilds its commit on the new tip and retries. Clients refuse a new tip that deletes or changes an existing file (§3.2), so registry files (slice 5) must change by adding new versioned files, never by editing one. Every registry change is signed by its owner.
+- The hub is **append-only** and its history is **linear**: writes only add new files (one per message version), in single-parent commits, so concurrent pushes never conflict. A fetched tip with a merge commit is refused, so nobody should merge pull requests into the hub's branch on the git host. On rejection, poke fetches, rebuilds its commit on the new tip and retries. Clients refuse a new tip that deletes or changes an existing file (§3.2), so registry files (slice 5) must change by adding new versioned files, never by editing one. Every registry change is signed by its owner.
 - poke keeps no working tree of the hub, only a bare repo, so case-insensitive file systems (macOS) can't fold `A.md` and `a.md` into one file.
 - poke shells out to the system `git`. That gives the user's SSH config, credential helpers and every host for free, and poke stores no git secrets.
 - The hub holds only approved messages. Drafts, transcripts, snapshots and the audit log stay local.
@@ -263,7 +263,7 @@ type Harness interface {
   - Credentials in URLs show as `https://***@host/…` in all output and errors, and control characters in git's messages are dropped.
 - **Paths:** the §4.1 path rule, plus no segment that starts with `.git` (in any case).
 - **Writes** only create files: one commit per write, built on the local tip, then a push.
-  - A path the tip already has fails with `ErrPathTaken` naming it, and slice 7 renumbers.
+  - A path the tip already has fails with `ErrPathTaken` naming it; slice 7b renumbers (7a stops and keeps the draft).
   - The push carries a lease (`--force-with-lease=refs/heads/main:<tip>`) on that tip. This makes it a compare-and-swap, and the commit always descends from the tip, so nothing is forced.
   - If the push is rejected, poke fetches (below), checks the paths against the new tip and builds the commit again on it, up to 5 attempts in all. Any other failure returns at once.
   - A path the tip already has with exactly the same bytes counts as done, not taken. So a write whose push landed, but whose reply was lost, can simply be repeated. If every path is done, nothing is pushed.
@@ -272,6 +272,7 @@ type Harness interface {
 - **Fetches are checked** before the local tip moves.
   - The fetched `main` must descend from the old tip. If it doesn't, the error is "hub history was rewritten (force-push or branch deletion)"; a deleted `main` gives the same error.
   - It may only add files: `diff-tree --diff-filter=DMT` from the old tip must be empty. Otherwise the error is "hub history changed an existing file: <paths>".
+  - It must be one chain: `rev-list --min-parents=2` over the new commits (all of them on the first fetch or a join) must be empty. Otherwise the error is "hub history has a merge commit <sha>; a poke hub is written only by poke". A merge could bring in a side branch, backdated, whose files a walk of the history lists before older ones.
   - Either way the tip is not adopted, and every later sync and write fails the same way. A recovery command comes later.
   - **Hub hosts should protect `main`:** no force-push and no deletion.
 - **Locking:** Sync and writes take an flock on the local repo, so a background sync and a CLI command take turns. Holding it, poke removes stale `*.lock` files (in `refs/` and the repo root) that a killed git left. Reads need no lock: they read immutable objects at a tip that moves atomically.
@@ -458,6 +459,23 @@ Principle: **every inbound message is hostile, and every outbound message is a l
 - The shared trail is git history plus signatures.
 - `poke audit [--thread T-…]` prints the log; `poke audit verify` checks the chain.
 
+**The gate** (`internal/flow`, from slice 7a):
+- The only path from a draft to the hub is `poke approve <thread>`. It opens the controlling terminal, `/dev/tty`, and works only if it is that terminal's foreground job (`tcgetpgrp == getpgrp`); it shows the draft there and reads the typed thread id from there, never from stdin. There is no `--yes`, no other non-interactive path and no MCP tool. So a background job, or a process whose stdin is the person's terminal (`poke approve T </dev/pts/N &`), can't read what the person types. Refused, approve says to run it yourself in a terminal, not through an agent or a `!` shell.
+- One approve per thread at a time: an exclusive `flock` on `<data>/locks/<thread>.lock` (0600) from loading the draft to deleting it, so an accidental second approve fails with "another approve of T-… is running". It guards against mistakes, not against the agent, which can hold the lock or remove the file; the barrier is the terminal check. After the typed line, the draft is read again; if it no longer renders to the bytes shown, nothing is sent.
+- `hub.Git.Add` refuses paths under `threads/`. Messages go through `hub.Git.AddMessage`, used only by `flow.Approve`, which is used only by the `approve` command; inside `internal/hub` the unexported `add` is used only by `Add` and `AddMessage`; no package imports `reflect` or uses `go:linkname`. A source test in `internal/flow` fails on any other use, even a method value, and a second test checks that it catches such bypasses.
+- What is signed and pushed is byte for byte what was shown. Every shown line starts with the gutter `│ `, so no line of the text can pass for poke's own output. A line too long for the terminal (its width from `TIOCGWINSZ`, else 80; a non-ASCII rune counted as two columns) is hard-wrapped, each continuation after `│↪ `, so the terminal never wraps one onto column 0. A tab shows as `→` padded to the next 8-column stop, here and in `show`. The byte count and SHA-256 of the exact bytes come right before the prompt; through `$PAGER` (if set) the pager gets the same text. Only the display wraps: the signed bytes are the draft's. `--edit` opens `$EDITOR` on a 0600 copy in the data directory. The front matter is poke's and must stay unchanged; the questions or answer statuses are read again from the new body, the draft is saved (`draft.edited`), and the re-rendered bytes are shown before the confirmation.
+- `ask`, `reply` and `approve` refuse text a terminal doesn't show as written: control and other non-printing runes; default-ignorable ones (format characters such as bidi controls and zero-width ones, variation selectors, the combining grapheme joiner, the Hangul fillers); the blank braille pattern U+2800 and the Khitan filler U+16FE4; and spaces or tabs that end a line. `show` and `inbox` mark the same in messages other clients sent, as `<U+FE00>`: one predicate (`flow.Printable`) does both, and the gate refuses any text it would change.
+- Before showing, `approve` checks the draft against the hub as it is now, as `ask` and `reply` did: the sender is a member signing with their current key; a request's sender may poke the project and its thread is new; an answer's sender owns the project, and the answer replies to the thread's valid request, about the same project and only its questions.
+- Order: `message.approved` (content hash) is audited before the push, `message.pushed` (hub commit) after it, then the draft is deleted. A wrong id, a refused terminal, a failed check or a failed push sends nothing and keeps the draft. Once the message is on the hub, approve prints `Sent <path> (hub commit …)` and exits 0; a later failure (the hub head, the `message.pushed` entry, deleting the draft) is a warning. If someone else wrote that seq first (`ErrPathTaken`), approve stops and keeps the draft; renumbering a written draft is slice 7b.
+- Reading (`inbox`, `show`): every message file is parsed strictly; its `.sig` is verified with the sender's **current** member key from the registry, never with what the `.sig` names; and the sender's right to write it is checked at read time (a request: `CanPoke`; an answer: an owner of the request's project on its current card). A thread has one request, at seq 1; only its sender writes a later version of it, and no two messages of a thread share an id. A message failing any check is listed invalid with the reason, its content isn't shown, and it is never acted on.
+- Invalid files never block a valid thread: a thread lives in the folder whose `001-request.v1.md` the hub's history added first (never one picked by the year in its name, so a later push can't take a thread over; this holds because fetch adopts only linear, append-only history, §3.2), the files of its other year folders are listed invalid ("thread T-… started in threads/<y>/ first"), and `reply` drafts at the next seq no file name of the thread claims, valid or not. "My request" is the thread's `001-request.v1.md` with me as its sender, not an id.
+- `inbox` audits `request.received` and `answer.received` once per event, hub path and content SHA-256 (never by message id, which the sender picks).
+
+**Known limits of the gate:**
+- Any process in the person's own terminal session can make itself that terminal's foreground job, so it can run `poke approve` there and type the thread id itself, as can a program that drives a pseudo-terminal (as for `hub join`, §4.2). An agent that runs in that session, or runs approve itself there (a `!` shell), is such a process, and approve then takes `$PAGER` from the agent's environment. The terminal check stops an agent in its own session, not one in the person's.
+- The gate stops an agent from sending **through poke**: with a plain command, or with another poke process (a background approve, one reading another terminal, a draft changed under an open approve). It does not stop a malicious program running as the user. `key.pem` is an unencrypted file in the config directory, so such a program can sign a message itself and push it with the user's git credentials; it can also change the poke binary or the shell setup. Decided (2026-11-12): `key.pem` stays unencrypted in v1, and the mitigation is sandboxing the coding agent; slice 10 (MCP and skill install) writes Claude Code deny rules so the agent can't read poke's config and data directories.
+- So run the coding agent sandboxed, with poke's config and data directories (`poke paths`) unreadable to it, and approve in a terminal the agent does not run in.
+
 ### 5.1 Audit log format
 
 **What it is for:** the chain catches accidents (crashes, partial writes) and naive edits. It is not proof against someone who can write the file. Its hash has no key, so such a person can do any of the following, and nothing detects it:
@@ -517,7 +535,7 @@ supersedes: null
 from: ada
 to: { project: core-api, owners: [bora] }
 created: 2026-11-10T14:02:11Z
-ref: { project: checkout-web, commit: 9c1e2ab }  # answer: core-api@<sha> it was based on
+ref: { project: checkout-web, commit: 9c1e2ab }  # request: optional, the asker's repo if it is a mapped project; answer: core-api@<sha>
 questions: [Q1, Q2, Q3, Q4]
 ---
 # Refund webhook: checkout-web ↔ core-api
@@ -530,10 +548,11 @@ questions: [Q1, Q2, Q3, Q4]
 | Kind | Required sections | Extra front matter |
 |---|---|---|
 | request | Context, What we plan, What we need, Questions, Rules, Answer format | `questions` |
-| answer | Sources used, Read first, Answers (`A1 [answered] … — src/refunds/job.go:40@4d5e6f7`), Still open | `in_reply_to`, `answers: {Q1: answered, Q2: not_found, Q3: by_human}`, `agent: {harness, version, model}`, `transcript_sha256` |
+| answer | Sources used, Read first, Answers (`**A1.** [answered] … — src/refunds/job.go:40@4d5e6f7`), Still open | `in_reply_to`, `answers: {Q1: answered, Q2: not_found, Q3: by_human}`, `agent: {harness, version, model}` and `transcript_sha256` (both, or neither for an answer written by hand) |
 | followup | Why (referencing A-numbers), Questions (continue numbering), Rules | `in_reply_to`, `questions` |
 | note / close | free text / reason | — |
 
+- Every message of a thread carries the request's `to`: the project asked and its owners when the message was written. An answer's `to.project` must be its request's.
 - The responder's JSON (validated by `--json-schema`) is rendered into markdown by deterministic code. The human edits that markdown, and **the markdown is what gets signed and sent**.
 - Thread state is computed, never stored: `draft → sent → (received → drafting → needs_human → awaiting_approval) → answered → followup… → closed`.
 - The states in brackets are local to the responder and never reach the hub.

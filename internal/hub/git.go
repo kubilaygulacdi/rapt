@@ -314,14 +314,40 @@ func (g *Git) Sync(ctx context.Context) error {
 	return g.fetch(ctx)
 }
 
-// Add stores the files' exact bytes in git's object store, builds one
+// Add publishes files other than messages: a path under threads/ is
+// refused, since messages reach the hub only through AddMessage.
+func (g *Git) Add(ctx context.Context, files map[string][]byte, msg string) error {
+	for p := range files {
+		if strings.HasPrefix(p, threads) {
+			return fmt.Errorf("add %s: messages reach the hub only through the approval gate", p)
+		}
+	}
+	return g.add(ctx, files, msg)
+}
+
+// AddMessage is Add for messages, the files under threads/. Only
+// internal/flow's Approve calls it, once the author has typed the
+// confirmation on a terminal; a test in internal/flow checks that.
+func (g *Git) AddMessage(ctx context.Context, files map[string][]byte, msg string) error {
+	for p := range files {
+		if !strings.HasPrefix(p, threads) {
+			return fmt.Errorf("add message %s: not under %s", p, threads)
+		}
+	}
+	return g.add(ctx, files, msg)
+}
+
+// threads is the hub directory that holds the messages.
+const threads = "threads/"
+
+// add stores the files' exact bytes in git's object store, builds one
 // commit adding them to the local tip and pushes it with a lease on that
 // tip. A rejected push (another client pushed first) makes it fetch and
 // build again on the new tip, up to maxPushes attempts; a path the tip
 // already has is a *PathTakenError. Any other failure returns at once.
 // Nothing is written outside the object store, so a failed Add leaves
 // nothing behind.
-func (g *Git) Add(ctx context.Context, files map[string][]byte, msg string) error {
+func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) error {
 	paths := slices.Sorted(maps.Keys(files))
 	if len(paths) == 0 || msg == "" {
 		return errors.New("add: no files or no commit message")
@@ -478,6 +504,18 @@ func (g *Git) fetch(ctx context.Context) error {
 			return historyError("hub history changed an existing file: " + pathList(changed))
 		}
 	}
+	// One chain: a merge could bring in a side branch whose files a walk of
+	// the history lists before older ones (FirstAdded). poke's own commits
+	// have one parent.
+	rng := tip
+	if old != "" {
+		rng = old + ".." + tip
+	}
+	if out, err := g.git(ctx, "rev-list", "--min-parents=2", "-n", "1", rng); err != nil {
+		return err
+	} else if merge := strings.TrimSpace(out); merge != "" {
+		return historyError(fmt.Sprintf("hub history has a merge commit %.12s; a poke hub is written only by poke", merge))
+	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
 		if err == nil {
@@ -548,6 +586,26 @@ func (g *Git) List(dir string) ([]string, error) {
 	}
 	slices.Sort(names)
 	return names, nil
+}
+
+// FirstAdded returns those of paths the local tip has, in the order its
+// history added them, oldest first. The order is safe because fetch adopts
+// only linear, append-only history: no later push can put a file before one
+// already there.
+func (g *Git) FirstAdded(paths ...string) ([]string, error) {
+	for _, p := range paths {
+		if err := CheckPath(p); err != nil {
+			return nil, err
+		}
+	}
+	out, err := g.git(context.Background(), append([]string{"log", "--reverse", "--topo-order", "--diff-filter=A", "--no-renames", "--name-only", "-z", "--format=", tipRef, "--"}, paths...)...)
+	var order []string
+	for p := range strings.SplitSeq(out, "\x00") {
+		if p = strings.Trim(p, "\n"); slices.Contains(paths, p) && !slices.Contains(order, p) {
+			order = append(order, p)
+		}
+	}
+	return order, err
 }
 
 // Head is the local tip, abbreviated.

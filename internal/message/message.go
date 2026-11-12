@@ -61,12 +61,12 @@ type Message struct {
 	From             string               // the sender's handle
 	To               To                   //
 	Created          time.Time            // UTC, whole seconds
-	Ref              Ref                  // the sender's repo state; optional for note and close
+	Ref              Ref                  // the sender's repo state; optional for request, note and close
 	Questions        []int                // question numbers asked, Q<n> in the file (request, followup)
 	InReplyTo        string               // the id replied to (answer, followup; optional for note, close)
 	Answers          map[int]AnswerStatus // by question number (answer)
-	Agent            Agent                // the harness that drafted the answer (answer)
-	TranscriptSHA256 string               // hex SHA-256 of the responder's transcript (answer)
+	Agent            Agent                // the harness that drafted the answer (answer; absent if written by hand)
+	TranscriptSHA256 string               // hex SHA-256 of the responder's transcript (with Agent)
 	Body             string               // markdown with LF line endings, ending in a newline
 }
 
@@ -96,7 +96,7 @@ var kindRules = map[Kind]struct {
 	sections              []string
 	questions, reply, ref bool
 }{
-	KindRequest:  {sections: []string{"Context", "What we plan", "What we need", "Questions", "Rules", "Answer format"}, questions: true, ref: true},
+	KindRequest:  {sections: []string{"Context", "What we plan", "What we need", "Questions", "Rules", "Answer format"}, questions: true},
 	KindAnswer:   {sections: []string{"Sources used", "Read first", "Answers", "Still open"}, reply: true, ref: true},
 	KindFollowup: {sections: []string{"Why", "Questions", "Rules"}, questions: true, reply: true, ref: true},
 	KindNote:     {},
@@ -210,6 +210,9 @@ func (m Message) Validate() error {
 		if s != Answered && s != NotFound && s != ByHuman {
 			return fmt.Errorf("Q%d has unknown answer status %q", q, s)
 		}
+	}
+	if m.Agent == (Agent{}) && m.TranscriptSHA256 == "" {
+		return checkBody(m.Body, rules.sections) // written by hand
 	}
 	if err := cmp.Or(
 		field("agent.harness", m.Agent.Harness, tokenRe.MatchString(m.Agent.Harness)),

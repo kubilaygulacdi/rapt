@@ -184,6 +184,26 @@ func TestQuoting(t *testing.T) {
 	}
 }
 
+// TestOptional: a request may have no ref (the asker's repo is not a
+// project), and an answer written by hand has no agent and no transcript.
+func TestOptional(t *testing.T) {
+	for _, m := range []Message{
+		with(examples()[0], func(m *Message) { m.Ref = Ref{} }),
+		with(examples()[1], func(m *Message) { m.Agent, m.TranscriptSHA256 = Agent{}, "" }),
+	} {
+		data, err := Render(m)
+		if err != nil {
+			t.Fatalf("Render %s: %v", m.Kind, err)
+		}
+		if s := string(data); strings.Contains(s, "ref:") == (m.Kind == KindRequest) || strings.Contains(s, "agent:") || strings.Contains(s, "transcript_sha256:") {
+			t.Errorf("rendered %s:\n%s", m.Kind, s)
+		}
+		if got, err := Parse(data); err != nil || !reflect.DeepEqual(got, m) {
+			t.Errorf("Parse(Render(%s)) = %+v, %v; want m back", m.Kind, got, err)
+		}
+	}
+}
+
 func TestRenderRejects(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -253,7 +273,7 @@ func TestParseRejects(t *testing.T) {
 		{"created with a fraction", swap(t, req, "14:02:11Z", "14:02:11.5Z"), "must be UTC in whole seconds"},
 		{"created not a time", swap(t, req, "2026-11-10T14:02:11Z", "yesterday"), "not an RFC 3339 time"},
 		// ref
-		{"request without ref", swap(t, req, "ref: { project: checkout-web, commit: 9c1e2ab }\n", ""), "ref.project is missing"},
+		{"followup without ref", swap(t, fup, "ref: { project: checkout-web, commit: 9c1e2ab }\n", ""), "ref.project is missing"},
 		{"short commit", swap(t, req, "commit: 9c1e2ab", "commit: 9c1e"), `ref.commit "9c1e" is malformed`},
 		// questions
 		{"request without questions", swap(t, req, "questions: [Q1, Q2, Q3, Q4]\n", ""), "must have questions only if it asks them"},
