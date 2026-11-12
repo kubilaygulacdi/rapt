@@ -555,3 +555,42 @@ func TestTabs(t *testing.T) {
 	thread, _, _ := r.send(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
 	r.tm.run("bora", "", exitOK, "\n→       Cite file:line.\n", "", "show", thread)
 }
+
+// TestLongNameFreeze (final check of PR #10): junk with very long names
+// never stops an inbox. Two year folders hold a thread-folder name of 4070
+// characters, so its 001-request.v1.md path is over the hub path limit: the
+// junk files are listed invalid and the rest goes on. With a 30-character
+// year folder as well, that thread can't be read at all: it is listed
+// invalid as a whole, and the rest goes on.
+func TestLongNameFreeze(t *testing.T) {
+	r := newReview(t)
+	r.send(reqBody)
+	name := strings.Repeat("a", 4070)
+	junk := func(paths ...string) {
+		w := t.TempDir()
+		git := func(stdin string, args ...string) string {
+			cmd := exec.Command("git", append([]string{"-c", "user.name=x", "-c", "user.email=x@example.com"}, args...)...)
+			cmd.Dir, cmd.Env = w, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+			cmd.Stdin = strings.NewReader(stdin)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args[0], err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		git("", "clone", "-q", "--no-checkout", r.tm.remote, ".")
+		git("", "read-tree", "HEAD")
+		blob := git("x\n", "hash-object", "-w", "--stdin")
+		for _, p := range paths {
+			git("", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+p)
+		}
+		git("", "commit", "-q", "-m", "junk")
+		git("", "push", "-q", "origin", "HEAD:main")
+	}
+	junk("threads/2026/"+name+"/x", "threads/2027/"+name+"/x")
+	out := r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
+	check(t, "inbox", out, "Invalid, never acted on (2):\n  threads/2026/"+name+"/x: ")
+	junk("threads/" + strings.Repeat("y", 30) + "/x")
+	out = r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
+	check(t, "inbox", out, "Invalid, never acted on (1):\n  threads/*/"+name[:64]+": invalid hub path ")
+}

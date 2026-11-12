@@ -271,13 +271,16 @@ func (f *Flow) thread(thread string, years []string) (dir string, msgs []Msg, er
 			return "", nil, err
 		}
 		if len(ms) > 0 {
-			folders, requests, byDir[d] = append(folders, d), append(requests, d+"/001-request.v1.md"), ms
+			folders, byDir[d] = append(folders, d), ms
+		}
+		if r := d + "/001-request.v1.md"; len(ms) > 0 && hub.CheckPath(r) == nil {
+			requests = append(requests, r)
 		}
 	}
 	home := ""
 	if len(folders) == 1 {
 		home = folders[0]
-	} else if len(folders) > 1 {
+	} else if len(folders) > 1 && len(requests) > 0 {
 		first, err := f.Hub.FirstAdded(requests...)
 		if err != nil {
 			return "", nil, err
@@ -396,8 +399,9 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 
 // Inbox lists the valid requests to projects I own that I have not
 // answered, the valid answers to threads whose request is mine, and every
-// invalid message. It audits request.received and answer.received once per
-// hub path and content.
+// invalid message; a thread that can't be read at all is listed invalid
+// too, so it never stops the rest. It audits request.received and
+// answer.received once per hub path and content.
 func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	entries, err := f.Log.Read()
 	if errors.As(err, new(audit.Breaks)) {
@@ -422,7 +426,8 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		dir, msgs, err := f.thread(id, years)
 		if err != nil {
-			return nil, nil, nil, err
+			invalid = append(invalid, Msg{Path: fmt.Sprintf("threads/*/%.64s", id), Err: err})
+			continue
 		}
 		mine := func(kind message.Kind, p string) bool {
 			return slices.ContainsFunc(msgs, func(x Msg) bool {
