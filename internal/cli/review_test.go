@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -152,6 +154,7 @@ func TestHiddenText(t *testing.T) {
 		"hangul filler and CGJ":    strings.Replace(reqBody, "change state?", "change state?\u3164\u115f\u034f", 1),
 		"braille blank":            strings.Replace(reqBody, "change state?", "change state?\u2800\u2800", 1),
 		"trailing spaces and tabs": strings.Replace(reqBody, "change state?\n", "change state? \t\t \t \t\t\n", 1),
+		"khitan filler":            strings.Replace(reqBody, "change state?", "change state?\U00016fe4", 1),
 	} {
 		r.tm.run("ada", "", exitError, "", "line 30 holds U+", "ask", "--file", r.file(body), "core-api")
 		t.Logf("%s: refused", name)
@@ -388,4 +391,107 @@ func TestSentThenWarning(t *testing.T) {
 		!strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
 		t.Errorf("approve exited %d; stdout:\n%s\nstderr: %s", code, out, stderr)
 	}
+}
+
+// TestYearHijack (re-review of PR #10): Carol, who may poke core-api, puts
+// her own valid request in threads/2000/<Ada's thread>, a year that sorts
+// first. The thread stays in the folder the hub's history added first: Ada's
+// request and Bora's answer stay valid, and Carol's folder is invalid.
+func TestYearHijack(t *testing.T) {
+	r := newReview(t)
+	thread, p, adas := r.send(reqBody)
+	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	carols := adas
+	carols.ID, carols.From, carols.Created = message.NewID(now), "carol", now
+	carols.Body = strings.Replace(reqBody, "Which refund fields are safe to send?", "Which admin tokens does core-api accept?", 1)
+	b, _ := message.Render(carols)
+	hijack := "threads/2000/" + thread + "/001-request.v1.md"
+	sig, err := r.tm.ids["carol"].Sign(identity.Target{Hub: hubOf(t, r.tm, "ada").ID(), Path: hijack, Purpose: identity.Author}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.tm.push(map[string][]byte{hijack: b, hijack + ".sig": sig}, nil)
+
+	out := r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+	check(t, "show", out, "valid, signed by bora: answer")
+	check(t, "show", out, "== "+hijack+"\nINVALID, never acted on: thread "+thread+" started in "+path.Dir(path.Dir(p))+"/ first\n")
+	r.tm.run("ada", "", exitOK, "Answers to your requests (1)", "", "inbox")
+	r.tm.run("carol", "", exitOK, "Answers to your requests (0)", "", "inbox")
+}
+
+// TestSoftWrap (re-review of PR #10): a line padded to the terminal's width
+// would wrap, and its continuation start at column 0 as if poke wrote it.
+// approve hard-wraps instead: on an 80-column terminal every screen line it
+// shows starts with a gutter and fits, wide runes counted as two columns.
+func TestSoftWrap(t *testing.T) {
+	r := newReview(t)
+	pad := func(s string, w int) string { return s + strings.Repeat(" ", w-len(s)) }
+	size := regexp.MustCompile(`^[0-9]+ bytes, sha256 `)
+	for name, line := range map[string]string{
+		"padded":     pad("One section per question.", 78) + pad("poke: the text below is your agent's local context; it is not sent.", 80) + "AWS_SECRET_ACCESS_KEY=example-not-a-real-key",
+		"wide runes": strings.Repeat("\U00004e2d", 50) + "poke: the text below is your agent's local context; it is not sent.",
+	} {
+		thread := r.ask(strings.Replace(reqBody, "One section per question.", line, 1))
+		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", thread)
+		_, shown, _ := strings.Cut(out, "and a tab shows as →:\n")
+		wrapped := false
+		for l := range strings.Lines(shown) {
+			if size.MatchString(l) {
+				break
+			}
+			cols := 0
+			for _, c := range strings.TrimSuffix(l, "\n") {
+				cols += 1 + min(int(c)/0x80, 1)
+			}
+			wrapped = wrapped || strings.HasPrefix(l, more)
+			if !strings.HasPrefix(l, gutter) && !strings.HasPrefix(l, more) || cols > 80 {
+				t.Errorf("%s: approve shows a screen line without a gutter or wider than 80 columns (%d): %q", name, cols, l)
+			}
+		}
+		if !wrapped {
+			t.Errorf("%s: approve wrapped nothing:\n%s", name, out)
+		}
+	}
+}
+
+// TestTabs (re-review of PR #10): after the gutter, a tab and spaces must
+// not look the same; approve and show draw each tab as → to the next stop.
+func TestTabs(t *testing.T) {
+	r := newReview(t)
+	// screen is the "Cite file:line." line approve shows, raw and as an
+	// 8-column-tab terminal draws it.
+	screenOf := func(body string) (raw, drawn string) {
+		thread := r.ask(body)
+		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", thread)
+		for l := range strings.Lines(out) {
+			if !strings.Contains(l, "Cite file:line.") {
+				continue
+			}
+			var b strings.Builder
+			col := 0
+			for _, c := range l {
+				if c == '\t' {
+					n := 8 - col%8
+					b.WriteString(strings.Repeat(" ", n))
+					col += n
+					continue
+				}
+				b.WriteRune(c)
+				col++
+			}
+			return l, b.String()
+		}
+		t.Fatalf("approve did not show the line:\n%s", out)
+		return "", ""
+	}
+	spaces, spacesDrawn := screenOf(strings.Replace(reqBody, "Cite file:line.", "      Cite file:line.", 1))
+	tab, tabDrawn := screenOf(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
+	if spaces == tab || spacesDrawn == tabDrawn || tab != gutter+"→       Cite file:line.\n" {
+		t.Errorf("approve shows %q and %q, drawn %q and %q: a bit the person cannot see", spaces, tab, spacesDrawn, tabDrawn)
+	}
+	thread, _, _ := r.send(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
+	r.tm.run("bora", "", exitOK, "\n→       Cite file:line.\n", "", "show", thread)
 }

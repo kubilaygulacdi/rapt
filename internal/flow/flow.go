@@ -248,9 +248,11 @@ func (f *Flow) Approve(ctx context.Context, o Outgoing, typed string) (sent bool
 }
 
 // Thread reads thread's year folders, threads/<year>/<thread>, and checks
-// each message (see check). The thread lives in dir, the first folder whose
-// 001-request.v1.md is valid ("" if none); msgs are its messages in name,
-// so seq, order, then the files of its other folders, listed invalid.
+// each message (see check). The thread lives in the folder whose
+// 001-request.v1.md the hub's history added first, never one picked by the
+// year in its name; dir is that folder if its request is valid, else "".
+// msgs are that folder's messages in name (so seq) order, then the files of
+// every other folder with the thread's id, listed invalid.
 func (f *Flow) Thread(thread string) (dir string, msgs []Msg, err error) {
 	years, err := f.Hub.List("threads")
 	if err != nil {
@@ -260,22 +262,44 @@ func (f *Flow) Thread(thread string) (dir string, msgs []Msg, err error) {
 }
 
 func (f *Flow) thread(thread string, years []string) (dir string, msgs []Msg, err error) {
-	var others []Msg
+	byDir := map[string][]Msg{}
+	var folders, requests []string
 	for _, y := range years {
 		d := "threads/" + y + "/" + thread
 		ms, err := f.read(d)
 		if err != nil {
 			return "", nil, err
 		}
-		if dir == "" && slices.ContainsFunc(ms, func(m Msg) bool { return m.Err == nil && m.Path == d+"/001-request.v1.md" }) {
-			dir, msgs = d, ms
-		} else {
-			others = append(others, ms...)
+		if len(ms) > 0 {
+			folders, requests, byDir[d] = append(folders, d), append(requests, d+"/001-request.v1.md"), ms
 		}
 	}
-	for i := range others {
-		if dir != "" && others[i].Err == nil {
-			others[i].Msg, others[i].Err = message.Message{}, fmt.Errorf("thread %s has its request in %s", thread, dir)
+	home := ""
+	if len(folders) == 1 {
+		home = folders[0]
+	} else if len(folders) > 1 {
+		first, err := f.Hub.FirstAdded(requests...)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(first) > 0 {
+			home = path.Dir(first[0])
+		}
+	}
+	var others []Msg
+	for _, d := range folders {
+		if d == home {
+			msgs = byDir[d]
+			if slices.ContainsFunc(msgs, func(m Msg) bool { return m.Err == nil && m.Path == d+"/001-request.v1.md" }) {
+				dir = d
+			}
+			continue
+		}
+		for _, m := range byDir[d] {
+			if home != "" {
+				m.Msg, m.Err = message.Message{}, fmt.Errorf("thread %s started in %s/ first", thread, path.Dir(home))
+			}
+			others = append(others, m)
 		}
 	}
 	return dir, append(msgs, others...), nil
@@ -495,9 +519,10 @@ func numbered(m *message.Message) error {
 // hidden reports a rune a terminal does not show as written: a control or
 // other non-printing rune, a default-ignorable one (format characters such
 // as bidi controls and zero-width ones, variation selectors, the combining
-// grapheme joiner, the Hangul fillers) or the blank braille pattern U+2800.
+// grapheme joiner, the Hangul fillers), the blank braille pattern U+2800 or
+// the Khitan filler U+16FE4.
 func hidden(r rune) bool {
-	return r != '\n' && r != '\t' && (!unicode.IsPrint(r) || r == 0x2800 ||
+	return r != '\n' && r != '\t' && (!unicode.IsPrint(r) || r == 0x2800 || r == 0x16FE4 ||
 		unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point))
 }
 

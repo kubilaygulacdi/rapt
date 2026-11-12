@@ -18,7 +18,8 @@ import (
 // and Approve only in the CLI's approve command, which shows the draft and
 // reads the typed thread id on the terminal it is the foreground job of. In
 // internal/hub, the unexported add, which writes any path, is used only by
-// Add (which refuses threads/) and AddMessage. No package imports reflect
+// Add (which refuses threads/) and AddMessage, and what add builds on, commit
+// and a "push" git call, only by add. No package imports reflect
 // (MethodByName("AddMessage")) or uses go:linkname. Any new use fails, even
 // a method value.
 func TestOneWayOut(t *testing.T) {
@@ -27,7 +28,10 @@ func TestOneWayOut(t *testing.T) {
 		"AddMessage": {"internal/flow.Approve"},
 		"Approve":    {"internal/cli.approveCmd"},
 		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
+		"commit":     {"internal/hub.add"},
+		`"push"`:     {"internal/hub.add"},
 	}
+	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
 	got := map[string][]string{}
 	var banned []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -61,8 +65,14 @@ func TestOneWayOut(t *testing.T) {
 				where = dir + "." + fn.Name.Name
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok && want[sel.Sel.Name] != nil && (sel.Sel.Name != "add" || dir == "internal/hub") {
-					got[sel.Sel.Name] = append(got[sel.Sel.Name], where)
+				name := ""
+				if sel, ok := n.(*ast.SelectorExpr); ok {
+					name = sel.Sel.Name
+				} else if lit, ok := n.(*ast.BasicLit); ok && lit.Value == `"push"` {
+					name = lit.Value
+				}
+				if want[name] != nil && (!hubOnly[name] || dir == "internal/hub") {
+					got[name] = append(got[name], where)
 				}
 				return true
 			})
@@ -117,6 +127,55 @@ import (
 
 func send(ctx context.Context, g *hub.Git, files map[string][]byte) {
 	reflect.ValueOf(g).MethodByName("Add" + "Message").Call([]reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(files), reflect.ValueOf("m")})
+}
+`},
+		"commit and push from a new hub helper": {"internal/hub/zz_publish.go", `package hub
+
+import "context"
+
+// Publish commits blobs (paths to blob ids), messages included, and pushes.
+func (g *Git) Publish(ctx context.Context, blobs map[string]string, msg string) error {
+	tip, err := g.tip(ctx)
+	if err != nil {
+		return err
+	}
+	c, err := g.commit(ctx, tip, blobs, msg)
+	if err == nil {
+		_, err = g.git(ctx, "push", g.cfg.URL, c+":refs/heads/"+branch)
+	}
+	return err
+}
+`},
+		"commit from a new hub helper, push spelled apart": {"internal/hub/zz_publish.go", `package hub
+
+import "context"
+
+func (g *Git) Publish(ctx context.Context, blobs map[string]string, msg string) error {
+	tip, err := g.tip(ctx)
+	c, cerr := g.commit(ctx, tip, blobs, msg)
+	if err = cmpErr(err, cerr); err == nil {
+		_, err = g.git(ctx, "pu"+"sh", g.cfg.URL, c+":refs/heads/"+branch)
+	}
+	return err
+}
+
+func cmpErr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+`},
+		"push from a new hub helper, commit by hand": {"internal/hub/zz_publish.go", `package hub
+
+import "context"
+
+func (g *Git) Publish(ctx context.Context, tree, tip, msg string) error {
+	c, err := g.git(ctx, "commit-tree", tree, "-p", tip, "-m", msg)
+	if err == nil {
+		_, err = g.git(ctx, "push", g.cfg.URL, c+":refs/heads/"+branch)
+	}
+	return err
 }
 `},
 		"add by linkname": {"internal/cli/zz_link.go", `package cli

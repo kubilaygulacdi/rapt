@@ -219,43 +219,28 @@ func TestFlow(t *testing.T) {
 	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
 }
 
-// shownBytes are the bytes approve showed: every line between its header
-// and the size line must start with the gutter, which is cut off.
-func shownBytes(t *testing.T, out string) string {
-	t.Helper()
-	_, rest, ok := strings.Cut(out, "each line after \""+gutter+"\":\n")
-	var b strings.Builder
-	for line := range strings.Lines(rest) {
-		if regexp.MustCompile(`^[0-9]+ bytes, sha256 [0-9a-f]{64}\n`).MatchString(line) {
-			sum := sha256.Sum256([]byte(b.String()))
-			if want := fmt.Sprintf("%d bytes, sha256 %x\n", b.Len(), sum); line != want {
-				t.Errorf("approve printed %q for the bytes it showed, want %q", line, want)
-			}
-			return b.String()
-		}
-		text, ok := strings.CutPrefix(line, gutter)
-		if !ok {
-			t.Fatalf("approve showed a line without the gutter, %q:\n%s", line, out)
-		}
-		b.WriteString(text)
-	}
-	t.Fatalf("approve showed no bytes (header found: %v):\n%s", ok, out)
-	return ""
-}
-
-// sent checks that what approve showed is the file on the hub's main, byte
-// for byte, and returns it.
+// sent checks that approve showed the bytes it sent: between its header
+// and the size line, the screen layout of the file now on the hub's main,
+// every line after a gutter, and that file's size and SHA-256. It returns
+// the file.
 func sent(t *testing.T, tm *team, out string) string {
 	t.Helper()
-	shown := shownBytes(t, out)
 	m := sentRe.FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("approve stdout:\n%s", out)
 	}
-	if blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1]); blob != shown || shown == "" {
-		t.Errorf("the hub has %s as %q, shown as %q", m[1], blob, shown)
+	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
+	_, rest, _ := strings.Cut(out, "and a tab shows as →:\n")
+	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\n", len(blob), sha256.Sum256([]byte(blob))))
+	if !ok || shown != screen(blob, 80) {
+		t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)
 	}
-	return shown
+	for line := range strings.Lines(shown) {
+		if !strings.HasPrefix(line, gutter) && !strings.HasPrefix(line, more) {
+			t.Errorf("approve showed a line without a gutter: %q", line)
+		}
+	}
+	return blob
 }
 
 // runWith runs poke as name on a terminal where typed is typed, with env

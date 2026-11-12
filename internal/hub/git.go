@@ -576,6 +576,25 @@ func (g *Git) List(dir string) ([]string, error) {
 	return names, nil
 }
 
+// FirstAdded returns those of paths the local tip has, in the order its
+// history added them, oldest first. The hub only adds files and every fetch
+// is checked, so no later push can put a file before one already there.
+func (g *Git) FirstAdded(paths ...string) ([]string, error) {
+	for _, p := range paths {
+		if err := CheckPath(p); err != nil {
+			return nil, err
+		}
+	}
+	out, err := g.git(context.Background(), append([]string{"log", "--reverse", "--diff-filter=A", "--no-renames", "--name-only", "-z", "--format=", tipRef, "--"}, paths...)...)
+	var order []string
+	for p := range strings.SplitSeq(out, "\x00") {
+		if p = strings.Trim(p, "\n"); slices.Contains(paths, p) && !slices.Contains(order, p) {
+			order = append(order, p)
+		}
+	}
+	return order, err
+}
+
 // Head is the local tip, abbreviated.
 func (g *Git) Head(ctx context.Context) (string, error) {
 	out, err := g.git(ctx, "rev-parse", "--short=12", tipRef)
