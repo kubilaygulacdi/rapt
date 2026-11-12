@@ -504,6 +504,18 @@ func (g *Git) fetch(ctx context.Context) error {
 			return historyError("hub history changed an existing file: " + pathList(changed))
 		}
 	}
+	// One chain: a merge could bring in a side branch whose files a walk of
+	// the history lists before older ones (FirstAdded). poke's own commits
+	// have one parent.
+	rng := tip
+	if old != "" {
+		rng = old + ".." + tip
+	}
+	if out, err := g.git(ctx, "rev-list", "--min-parents=2", "-n", "1", rng); err != nil {
+		return err
+	} else if merge := strings.TrimSpace(out); merge != "" {
+		return historyError(fmt.Sprintf("hub history has a merge commit %.12s; a poke hub is written only by poke", merge))
+	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
 		if err == nil {
@@ -577,15 +589,16 @@ func (g *Git) List(dir string) ([]string, error) {
 }
 
 // FirstAdded returns those of paths the local tip has, in the order its
-// history added them, oldest first. The hub only adds files and every fetch
-// is checked, so no later push can put a file before one already there.
+// history added them, oldest first. The order is safe because fetch adopts
+// only linear, append-only history: no later push can put a file before one
+// already there.
 func (g *Git) FirstAdded(paths ...string) ([]string, error) {
 	for _, p := range paths {
 		if err := CheckPath(p); err != nil {
 			return nil, err
 		}
 	}
-	out, err := g.git(context.Background(), append([]string{"log", "--reverse", "--diff-filter=A", "--no-renames", "--name-only", "-z", "--format=", tipRef, "--"}, paths...)...)
+	out, err := g.git(context.Background(), append([]string{"log", "--reverse", "--topo-order", "--diff-filter=A", "--no-renames", "--name-only", "-z", "--format=", tipRef, "--"}, paths...)...)
 	var order []string
 	for p := range strings.SplitSeq(out, "\x00") {
 		if p = strings.Trim(p, "\n"); slices.Contains(paths, p) && !slices.Contains(order, p) {

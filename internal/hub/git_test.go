@@ -617,6 +617,53 @@ func TestRewrittenHistory(t *testing.T) {
 // TestFsckRejectsMalformedTrees: a fetched tree with a name twice, or with a
 // name git refuses (.git, its NTFS short name, .., a slash), is rejected at
 // fetch; the tip stays and nothing is built on it.
+// TestMergeRefused: the hub's history is one chain. Carol pushes a merge of
+// main and an orphan commit backdated to 2000 that adds her own request for
+// Ada's thread, which a date-ordered walk would list first. Sync never
+// adopts it and keeps the local tip, and a hub whose history already has a
+// merge can't be joined.
+func TestMergeRefused(t *testing.T) {
+	remote, ada, bora := newHub(t)
+	add(t, ada, "threads/2026/T-aaaaaa/001-request.v1.md")
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := bora.Head(ctx)
+	dir := filepath.Join(t.TempDir(), "w")
+	gitOut(t, "", "clone", "-q", "--branch", "main", remote, dir)
+	gitOut(t, dir, "checkout", "-q", "--orphan", "carol")
+	gitOut(t, dir, "rm", "-rqf", ".")
+	stage(t, dir, "100644", "threads/2000/T-aaaaaa/001-request.v1.md", "carol's\n")
+	backdated := exec.Command("git", "-C", dir, "commit", "-q", "-m", "carol")
+	backdated.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=c", "GIT_AUTHOR_EMAIL=c@example.com", "GIT_COMMITTER_NAME=c", "GIT_COMMITTER_EMAIL=c@example.com",
+		"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
+	if out, err := backdated.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	gitOut(t, dir, "checkout", "-q", "main")
+	gitOut(t, dir, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "carol")
+	gitOut(t, dir, "push", "-q", "origin", "HEAD:main")
+
+	want := "hub history has a merge commit " + gitOut(t, remote, "rev-parse", "--short=12", "main") + "; a poke hub is written only by poke"
+	for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx)} {
+		if !errors.Is(err, ErrHistory) || err.Error() != want {
+			t.Errorf("Sync after a merge = %v, want %q", err, want)
+		}
+	}
+	if head, _ := bora.Head(ctx); head != before {
+		t.Errorf("bora's tip moved from %s to %s", before, head)
+	}
+	if _, err := bora.Read("threads/2000/T-aaaaaa/001-request.v1.md"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("bora reads carol's file: %v", err)
+	}
+	carol := person(t, "carol")
+	if _, err := Join(ctx, carol, remote, none); !errors.Is(err, ErrHistory) || err.Error() != want {
+		t.Errorf("Join of a hub with a merge = %v, want %q", err, want)
+	}
+	noJoin(t, carol, "a join of a hub with a merge")
+}
+
 func TestFsckRejectsMalformedTrees(t *testing.T) {
 	for _, bad := range []string{"duplicate", ".git", "GIT~1", "..", "a/b"} {
 		t.Run(bad, func(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -19,8 +20,10 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/audit"
+	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/identity"
 	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/poke/internal/registry"
 )
 
 type review struct {
@@ -403,23 +406,80 @@ func TestYearHijack(t *testing.T) {
 	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 
-	now := time.Now().UTC().Truncate(time.Second)
-	carols := adas
-	carols.ID, carols.From, carols.Created = message.NewID(now), "carol", now
-	carols.Body = strings.Replace(reqBody, "Which refund fields are safe to send?", "Which admin tokens does core-api accept?", 1)
-	b, _ := message.Render(carols)
-	hijack := "threads/2000/" + thread + "/001-request.v1.md"
-	sig, err := r.tm.ids["carol"].Sign(identity.Target{Hub: hubOf(t, r.tm, "ada").ID(), Path: hijack, Purpose: identity.Author}, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.tm.push(map[string][]byte{hijack: b, hijack + ".sig": sig}, nil)
+	hijack, files := r.hijack(adas)
+	r.tm.push(files, nil)
 
 	out := r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
 	check(t, "show", out, "valid, signed by bora: answer")
 	check(t, "show", out, "== "+hijack+"\nINVALID, never acted on: thread "+thread+" started in "+path.Dir(path.Dir(p))+"/ first\n")
 	r.tm.run("ada", "", exitOK, "Answers to your requests (1)", "", "inbox")
 	r.tm.run("carol", "", exitOK, "Answers to your requests (0)", "", "inbox")
+}
+
+// hijack is Carol's own valid request for Ada's thread, in threads/2000.
+func (r *review) hijack(adas message.Message) (string, map[string][]byte) {
+	now := time.Now().UTC().Truncate(time.Second)
+	carols := adas
+	carols.ID, carols.From, carols.Created = message.NewID(now), "carol", now
+	carols.Body = strings.Replace(reqBody, "Which refund fields are safe to send?", "Which admin tokens does core-api accept?", 1)
+	b, err := message.Render(carols)
+	p := "threads/2000/" + adas.Thread + "/001-request.v1.md"
+	sig, serr := r.tm.ids["carol"].Sign(identity.Target{Hub: hubOf(r.t, r.tm, "ada").ID(), Path: p, Purpose: identity.Author}, b)
+	if err != nil || serr != nil {
+		r.t.Fatal(err, serr)
+	}
+	return p, map[string][]byte{p: b, p + ".sig": sig}
+}
+
+// TestYearHijackByMerge (TL check of PR #10): Carol brings her request for
+// Ada's thread in through a merge of main and an orphan commit backdated to
+// 2000, which a date-ordered walk of the history would list first. The
+// hub's history must be one chain: no client adopts the merge, every
+// command says why, and Ada's thread, as poke keeps it, stays hers.
+func TestYearHijackByMerge(t *testing.T) {
+	r := newReview(t)
+	thread, p, adas := r.send(reqBody)
+	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	_, files := r.hijack(adas)
+
+	w := t.TempDir()
+	git := func(env []string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=carol", "-c", "user.email=carol@example.com", "-c", "commit.gpgSign=false"}, args...)...)
+		cmd.Dir, cmd.Env = w, append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}, env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(nil, "clone", "-q", r.tm.remote, ".")
+	git(nil, "checkout", "-q", "--orphan", "carol")
+	git(nil, "rm", "-rqf", ".")
+	for f, b := range files {
+		os.MkdirAll(filepath.Join(w, filepath.Dir(f)), 0o700)
+		if err := os.WriteFile(filepath.Join(w, f), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(nil, "add", "-A")
+	git([]string{"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}, "commit", "-q", "-m", "carol")
+	git(nil, "checkout", "-q", "main")
+	git(nil, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "carol")
+	git(nil, "push", "-q", "origin", "HEAD:main")
+
+	for _, name := range []string{"ada", "bora", "carol"} {
+		r.tm.run(name, "", exitError, "", "hub history has a merge commit ", "show", thread)
+		r.tm.run(name, "", exitError, "", "; a poke hub is written only by poke", "inbox")
+	}
+	g := hubOf(t, r.tm, "bora")
+	reg, err := registry.Load(g, g.Config().Pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, msgs, err := (&flow.Flow{Hub: g, Reg: reg}).Thread(thread)
+	if err != nil || dir != path.Dir(p) || len(msgs) != 2 || msgs[0].Err != nil || msgs[0].Msg.From != "ada" || msgs[1].Err != nil || msgs[1].Msg.From != "bora" {
+		t.Errorf("Ada's thread, as Bora's poke keeps it: %s, %+v, %v", dir, msgs, err)
+	}
 }
 
 // TestSoftWrap (re-review of PR #10): a line padded to the terminal's width
