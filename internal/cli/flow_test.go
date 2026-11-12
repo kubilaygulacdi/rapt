@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,7 +104,7 @@ func TestFlow(t *testing.T) {
 	// Ada drafts the request: nothing reaches the hub.
 	tm.run("ada", "", exitUsage, "", "want one argument, <project>, and --file", "ask", "core-api")
 	tm.run("carol", "", exitError, "", "carol is not on project core-api's allow list", "ask", "--file", req, "core-api")
-	tm.run("ada", "", exitError, "", "line 18 holds U+202E, which a terminal may not show", "ask", "--file", file("bidi.md", strings.Replace(reqBody, "polls", "polls‮", 1)), "core-api")
+	tm.run("ada", "", exitError, "", "line 18 holds U+202E, which a terminal does not show as written", "ask", "--file", file("bidi.md", strings.Replace(reqBody, "polls", "polls\u202e", 1)), "core-api")
 	out := tm.run("ada", "", exitOK, "Drafted the request in thread T-", "", "ask", "--file", req, "core-api")
 	t.Logf("ada: poke ask --file req.md core-api\n%s", out)
 	thread := threadRe.FindString(out)
@@ -117,13 +119,13 @@ func TestFlow(t *testing.T) {
 
 	// The gate: no terminal, no --yes, the front matter is poke's, and
 	// anything but the thread id stops it.
-	tm.run("ada", "", exitError, "", "approve works only on a terminal", "approve", thread)
+	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'poke approve "+thread+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", thread)
 	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", thread)
 	clobber, addQ3 := file("clobber", "#!/bin/sh\necho hi >\"$1\"\n"), file("add-q3", "#!/bin/sh\necho '**Q3.** Is the refund job retried?' >>\"$1\"\n")
 	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
 	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is poke's")
 	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--edit", thread)
-	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n**Q3.** Is the refund job retried?\n") {
+	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+gutter+"**Q3.** Is the refund job retried?\n") {
 		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
 	}
 	check(t, "approve stderr", stderr, "nothing was sent and the draft is kept")
@@ -146,7 +148,7 @@ func TestFlow(t *testing.T) {
 	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.run("ada", "", exitError, "", "core-api is not mapped to a repo on this machine", "reply", "--file", ans, thread)
-	tm.run("bora", "", exitError, "", "is not on the hub as a valid request alone", "reply", "--file", ans, "T-zzzzzz")
+	tm.run("bora", "", exitError, "", "has no valid request alone on the hub", "reply", "--file", ans, "T-zzzzzz")
 	out = tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
 	t.Logf("bora: poke reply --file ans.md %s\n%s", thread, out)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
@@ -217,12 +219,35 @@ func TestFlow(t *testing.T) {
 	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
 }
 
-// sent checks that what approve showed, between the cut lines, is the file
-// on the hub's main, byte for byte, and returns it.
+// shownBytes are the bytes approve showed: every line between its header
+// and the size line must start with the gutter, which is cut off.
+func shownBytes(t *testing.T, out string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(out, "each line after \""+gutter+"\":\n")
+	var b strings.Builder
+	for line := range strings.Lines(rest) {
+		if regexp.MustCompile(`^[0-9]+ bytes, sha256 [0-9a-f]{64}\n`).MatchString(line) {
+			sum := sha256.Sum256([]byte(b.String()))
+			if want := fmt.Sprintf("%d bytes, sha256 %x\n", b.Len(), sum); line != want {
+				t.Errorf("approve printed %q for the bytes it showed, want %q", line, want)
+			}
+			return b.String()
+		}
+		text, ok := strings.CutPrefix(line, gutter)
+		if !ok {
+			t.Fatalf("approve showed a line without the gutter, %q:\n%s", line, out)
+		}
+		b.WriteString(text)
+	}
+	t.Fatalf("approve showed no bytes (header found: %v):\n%s", ok, out)
+	return ""
+}
+
+// sent checks that what approve showed is the file on the hub's main, byte
+// for byte, and returns it.
 func sent(t *testing.T, tm *team, out string) string {
 	t.Helper()
-	_, shown, _ := strings.Cut(out, cut+"\n")
-	shown, _, _ = strings.Cut(shown, cut+"\n")
+	shown := shownBytes(t, out)
 	m := sentRe.FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("approve stdout:\n%s", out)
@@ -250,6 +275,7 @@ func runWith(tm *team, name, typed string, env map[string]string, args ...string
 		},
 		Stdin:      strings.NewReader(typed),
 		IsTerminal: func() bool { return true },
+		TTY:        func() (io.ReadWriteCloser, error) { return fakeTTY{strings.NewReader(typed), &out}, nil },
 	})
 	return code, out.String(), errOut.String()
 }

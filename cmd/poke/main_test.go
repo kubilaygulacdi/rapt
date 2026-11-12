@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// TestIsTerminal: /dev/null, a pipe and a file don't count as a terminal;
-// another character device does, since the check can't tell it apart.
+// TestIsTerminal: /dev/null, a pipe, a file and a character device that is
+// not this process's terminal (here /dev/zero) don't count as a terminal.
 func TestIsTerminal(t *testing.T) {
 	open := func(name string) *os.File {
 		f, err := os.Open(name)
@@ -32,7 +32,7 @@ func TestIsTerminal(t *testing.T) {
 			t.Errorf("isTerminal(%s) = true", name)
 		}
 	}
-	if !isTerminal(open("/dev/zero")) {
-		t.Error("isTerminal(/dev/zero) = false; the check no longer sees character devices")
+	if isTerminal(open("/dev/zero")) {
+		t.Error("isTerminal(/dev/zero) = true: a character device that is not this process's terminal counts")
 	}
 }

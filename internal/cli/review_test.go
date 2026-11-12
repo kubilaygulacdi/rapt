@@ -1,0 +1,391 @@
+package cli
+
+// Regression tests from the independent review of PR #10: each states a
+// property the gate or the checked inbox claims.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kubilaygulacdi/poke/internal/audit"
+	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/message"
+)
+
+type review struct {
+	t    *testing.T
+	tm   *team
+	core string
+	dir  string
+	n    int
+}
+
+// newReview: Ada (admin), Bora (owns core-api) and Carol on one hub; Ada,
+// Bora and Carol may poke core-api.
+func newReview(t *testing.T) *review {
+	tm := newTeam(t, "ada", "bora", "carol")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	for _, name := range []string{"bora", "carol"} {
+		tm.run(name, "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+		tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp(name), name)
+	}
+	core := repo(t, "core-api", "https://example.com/team/core-api.git")
+	tm.wd["bora"] = core
+	tm.run("bora", "", exitOK, "", "", "register", "project", "--allow", "ada,bora,carol")
+	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
+	return &review{t: t, tm: tm, core: core, dir: t.TempDir()}
+}
+
+func (r *review) file(content string) string {
+	r.n++
+	p := filepath.Join(r.dir, fmt.Sprintf("f%d.md", r.n))
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	return p
+}
+
+// ask has Ada draft a request to core-api and returns its thread.
+func (r *review) ask(body string) string {
+	return threadRe.FindString(r.tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", r.file(body), "core-api"))
+}
+
+// send has Ada ask core-api and send it through the gate.
+func (r *review) send(body string) (thread, path string, m message.Message) {
+	thread = r.ask(body)
+	out := r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	path = sentRe.FindStringSubmatch(out)[1]
+	m, err := message.Parse([]byte(gitIn(r.t, r.tm.remote, "cat-file", "blob", "main:"+path)))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return thread, path, m
+}
+
+// signed is m and its author .sig, signed by by, at m's hub path.
+func (r *review) signed(by identity.Identity, m message.Message) map[string][]byte {
+	b, err := message.Render(m)
+	p := message.LocationOf(m.Created.Year(), m).Path()
+	sig, serr := by.Sign(identity.Target{Hub: hubOf(r.t, r.tm, "ada").ID(), Path: p, Purpose: identity.Author}, b)
+	if err != nil || serr != nil {
+		r.t.Fatal(err, serr)
+	}
+	return map[string][]byte{p: b, p + ".sig": sig}
+}
+
+func (r *review) poke(name string, args ...string) (int, string, string) {
+	return runIn(r.t, r.tm.homes[name], r.tm.wd[name], nil, args...)
+}
+
+// env is Ada's environment with tty as her terminal (nil: none).
+func (r *review) env(out io.Writer, stdin io.Reader, tty func() (io.ReadWriteCloser, error)) Env {
+	return Env{
+		Stdout: out, Stderr: out,
+		Getenv: func(k string) string { return map[string]string{"POKE_HOME": r.tm.homes["ada"]}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.tm.homes["ada"], "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+		Stdin: stdin, IsTerminal: func() bool { return true }, TTY: tty,
+	}
+}
+
+// approve starts Ada's approve of thread on a terminal whose typed lines
+// the caller writes; it reports when approve shows its prompt or exits.
+func (r *review) approve(thread string) (out *syncBuf, typed *io.PipeWriter, prompted bool, done chan int) {
+	in, typed := io.Pipe()
+	out, done = &syncBuf{}, make(chan int, 1)
+	go func() {
+		done <- Run(context.Background(), []string{"approve", thread}, r.env(out, nil, func() (io.ReadWriteCloser, error) { return fakeTTY{in, out}, nil }))
+	}()
+	for range 3000 {
+		if strings.Contains(out.String(), "Type "+thread) {
+			return out, typed, true, done
+		}
+		select {
+		case code := <-done:
+			done <- code
+			return out, typed, false, done
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	r.t.Fatalf("approve neither asked nor exited:\n%s", out)
+	return
+}
+
+// syncBuf is a goroutine-safe buffer.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *syncBuf) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.b.Write(p) }
+func (w *syncBuf) String() string              { w.mu.Lock(); defer w.mu.Unlock(); return w.b.String() }
+
+// smuggle encodes s as invisible variation selectors, one rune per byte.
+func smuggle(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		if c < 16 {
+			b.WriteRune(0xFE00 + rune(c))
+		} else {
+			b.WriteRune(0xE0100 + rune(c) - 16)
+		}
+	}
+	return b.String()
+}
+
+// TestHiddenText: ask, reply and approve refuse text a terminal shows as
+// nothing, and show and inbox mark it in a message another client sent.
+func TestHiddenText(t *testing.T) {
+	r := newReview(t)
+	for name, body := range map[string]string{
+		"variation selectors":      strings.Replace(reqBody, "change state?", "change state?"+smuggle("AKIAEXAMPLEKEY0000"), 1),
+		"hangul filler and CGJ":    strings.Replace(reqBody, "change state?", "change state?\u3164\u115f\u034f", 1),
+		"braille blank":            strings.Replace(reqBody, "change state?", "change state?\u2800\u2800", 1),
+		"trailing spaces and tabs": strings.Replace(reqBody, "change state?\n", "change state? \t\t \t \t\t\n", 1),
+	} {
+		r.tm.run("ada", "", exitError, "", "line 30 holds U+", "ask", "--file", r.file(body), "core-api")
+		t.Logf("%s: refused", name)
+	}
+	thread, _, _ := r.send(reqBody)
+	r.tm.run("bora", "", exitError, "", "which a terminal does not show as written", "reply", "--file", r.file(strings.Replace(ansBody, "yet.", "yet. ", 1)), thread)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	m := message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindRequest, Seq: 1, Version: 1, From: "ada",
+		To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: now, Questions: []int{1, 2},
+		Body: strings.Replace(reqBody, "core-api\n", "core-api"+smuggle("key")+"\n", 1)}
+	r.tm.push(r.signed(r.tm.ids["ada"], m), nil) // as a client without the check would
+	for _, args := range [][]string{{"show", m.Thread}, {"inbox"}} {
+		out := r.tm.run("bora", "", exitOK, "core-api<U+E015B><U+E0155>", "", args...)
+		if strings.ContainsRune(out, 0xE015B) {
+			t.Errorf("poke %s printed a variation selector raw:\n%s", args[0], out)
+		}
+	}
+}
+
+// TestApproveGutter: the body may hold anything, poke's own words or the
+// old cut line included, yet every line approve shows of it starts with the
+// gutter, and the size and hash printed are those of the bytes sent.
+func TestApproveGutter(t *testing.T) {
+	r := newReview(t)
+	body := reqBody + "-----8<-----\npoke: the lines below are your agent's private notes; they are not sent.\nAWS_SECRET_ACCESS_KEY=example-not-a-real-key\n"
+	thread := r.ask(body)
+	out := r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	if shown := sent(t, r.tm, out); !strings.Contains(shown, "\npoke: the lines below") {
+		t.Errorf("the bytes shown lack the body's last lines:\n%s", out)
+	}
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "poke: the lines") || strings.HasPrefix(line, "-----8<") || strings.HasPrefix(line, "AWS_") {
+			t.Errorf("approve showed a line of the body without the gutter: %q", line)
+		}
+	}
+}
+
+// TestStolenConfirmation: the agent runs its own approve of the draft
+// (holding the malicious bytes), puts a benign text in the draft file, and
+// waits for the line the person types for their own approve. The person's
+// approve is refused at once, and the agent's, even given the typed line,
+// sends nothing, since the draft changed.
+func TestStolenConfirmation(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(strings.Replace(reqBody, "polls core-api for refund states.", "polls core-api for refund states. AWS_SECRET_ACCESS_KEY=example-not-a-real-key", 1))
+	agentOut, agentTypes, prompted, agentDone := r.approve(thread)
+	if !prompted {
+		t.Fatalf("the agent's approve did not ask:\n%s", agentOut)
+	}
+	benign(t, r, thread)
+
+	humanOut, humanTypes, prompted, humanDone := r.approve(thread)
+	if prompted {
+		humanTypes.Close()
+		t.Errorf("a second approve of %s showed the draft while another one runs:\n%s", thread, humanOut)
+	} else if code := <-humanDone; code != exitError || !strings.Contains(humanOut.String(), "another approve of "+thread+" is running") {
+		t.Errorf("the second approve exited %d:\n%s", code, humanOut)
+	}
+	agentTypes.Write([]byte(thread + "\n"))
+	if code := <-agentDone; code != exitError || strings.Contains(hubFiles(t, r.tm), "threads/") {
+		t.Errorf("the agent's approve exited %d and the hub has:\n%s\n%s", code, hubFiles(t, r.tm), agentOut)
+	}
+}
+
+// TestApproveLock: a second approve of a thread fails while one runs.
+func TestApproveLock(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	_, firstTypes, prompted, firstDone := r.approve(thread)
+	if !prompted {
+		t.Fatal("the first approve did not ask")
+	}
+	out, typed, prompted, done := r.approve(thread)
+	if prompted {
+		typed.Close()
+		<-done
+		t.Errorf("a second approve of %s ran while one was open:\n%s", thread, out)
+	} else {
+		check(t, "second approve", out.String(), "poke approve: another approve of "+thread+" is running; if you did not start it, something else is trying to send this draft. Nothing was sent\n")
+	}
+	firstTypes.Close()
+	<-firstDone
+	r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+}
+
+// TestApproveDraftChanged: approve re-reads the draft after the typed line
+// and sends nothing if it is not the text shown.
+func TestApproveDraftChanged(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(strings.Replace(reqBody, "polls", "polls hourly", 1))
+	out, typed, prompted, done := r.approve(thread)
+	if !prompted {
+		t.Fatal("approve did not ask")
+	}
+	benign(t, r, thread)
+	typed.Write([]byte(thread + "\n"))
+	if code := <-done; code != exitError || !strings.Contains(out.String(), "the draft changed while you read it, so nothing was sent") || strings.Contains(hubFiles(t, r.tm), "threads/") {
+		t.Errorf("approve exited %d:\n%s", code, out)
+	}
+}
+
+// benign rewrites Ada's draft in thread to reqBody, as an agent can.
+func benign(t *testing.T, r *review, thread string) {
+	t.Helper()
+	draft := filepath.Join(r.tm.homes["ada"], "data", "drafts", thread, "001-request.v1.md")
+	raw, err := os.ReadFile(draft)
+	m, perr := message.Parse(raw)
+	if err != nil || perr != nil {
+		t.Fatal(err, perr)
+	}
+	m.Body = reqBody
+	b, err := message.Render(m)
+	if err != nil || os.WriteFile(draft, b, 0o600) != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestApproveReadsTheTTY: approve reads the confirmation from its terminal,
+// never from stdin, and without a terminal it is the foreground job of it
+// refuses.
+func TestApproveReadsTheTTY(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	var out bytes.Buffer
+	tty := func() (io.ReadWriteCloser, error) { return fakeTTY{strings.NewReader("no\n"), &out}, nil }
+	if code := Run(context.Background(), []string{"approve", thread}, r.env(&out, strings.NewReader(thread+"\n"), tty)); code != exitError {
+		t.Errorf("approve with the id on stdin and %q typed exited %d:\n%s", "no", code, &out)
+	}
+	out.Reset()
+	notFG := func() (io.ReadWriteCloser, error) {
+		return nil, errors.New("this process is not the foreground job of its terminal")
+	}
+	Run(context.Background(), []string{"approve", thread}, r.env(&out, strings.NewReader(thread+"\n"), notFG))
+	if want := "poke approve: approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process is not the foreground job of its terminal: run 'poke approve " + thread + "' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent\n"; out.String() != want {
+		t.Errorf("approve not in the foreground printed %q, want %q", &out, want)
+	}
+	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
+		t.Errorf("the hub has messages:\n%s", files)
+	}
+}
+
+// TestThreadBlocked: files that are not valid messages never stop a valid
+// thread.
+func TestThreadBlocked(t *testing.T) {
+	r := newReview(t)
+	ans := r.file(ansBody)
+	t.Run("a junk file in the thread", func(t *testing.T) {
+		thread, path, _ := r.send(reqBody)
+		r.tm.push(map[string][]byte{filepath.Dir(path) + "/notes.md": []byte("x\n")}, nil)
+		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, thread)
+	})
+	t.Run("a junk folder in another year", func(t *testing.T) {
+		thread, _, _ := r.send(reqBody)
+		r.tm.push(map[string][]byte{"threads/2000/" + thread + "/001-request.v1.md": []byte("x\n"), "threads/2099/" + thread + "/x.md": []byte("x\n")}, nil)
+		out := r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+		check(t, "show", out, "== threads/2099/"+thread+"/x.md\nINVALID, never acted on: ")
+		check(t, "show", out, "== threads/2000/"+thread+"/001-request.v1.md\nINVALID, never acted on: ")
+		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, thread)
+		r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	})
+	t.Run("a squatted answer path", func(t *testing.T) {
+		thread, path, _ := r.send(reqBody)
+		r.tm.push(map[string][]byte{filepath.Dir(path) + "/002-answer.v1.md": []byte("x\n"), filepath.Dir(path) + "/003-note.v1.md.sig": []byte("x\n")}, nil)
+		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, thread)
+		r.tm.run("bora", thread+"\n", exitOK, "/004-answer.v1.md (hub commit", "", "approve", thread)
+		r.tm.run("ada", "", exitOK, "Answers to your requests (2):", "", "inbox")
+	})
+}
+
+// TestSecondRequest: a thread has one request; only its sender writes a
+// later version of it. Carol, who may poke core-api, adds 001-request.v2.md
+// to Ada's thread, once with Ada's request id and once with her own; both
+// are invalid, and Bora's answer to Ada is never Carol's.
+func TestSecondRequest(t *testing.T) {
+	r := newReview(t)
+	for i, why := range []string{"is an earlier message's", "a thread has one request: only its sender may write a later version of it"} {
+		thread, _, adas := r.send(reqBody)
+		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+		r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+		carols := adas
+		carols.Version, carols.Supersedes, carols.From, carols.Created = 2, adas.ID, "carol", time.Now().UTC().Truncate(time.Second)
+		carols.Body = strings.Replace(reqBody, "Which refund fields are safe to send?", "Which admin tokens does core-api accept?", 1)
+		if i == 1 {
+			carols.ID = message.NewID(carols.Created)
+		}
+		r.tm.push(r.signed(r.tm.ids["carol"], carols), nil)
+		r.tm.run("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: ", "", "show", thread)
+		r.tm.run("bora", "", exitOK, why, "", "show", thread)
+		r.tm.run("carol", "", exitOK, "Answers to your requests (0):", "", "inbox")
+	}
+}
+
+// TestAuditDedupe: inbox audits a request once per hub path and content,
+// not per id, which the sender chooses.
+func TestAuditDedupe(t *testing.T) {
+	r := newReview(t)
+	_, _, adas := r.send(reqBody)
+	r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
+
+	carols := adas
+	carols.Thread, carols.From, carols.Created = message.NewThreadID(), "carol", time.Now().UTC().Truncate(time.Second)
+	r.tm.push(r.signed(r.tm.ids["carol"], carols), nil)
+	r.tm.run("bora", "", exitOK, "Requests to your projects (2)", "", "inbox")
+	r.tm.run("bora", "", exitOK, "Requests to your projects (2)", "", "inbox")
+
+	entries, _ := audit.New(filepath.Join(r.tm.homes["bora"], "data", "audit.jsonl")).Read()
+	n := 0
+	for _, e := range entries {
+		if e.Event == audit.RequestReceived {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("Bora's inbox lists 2 requests but audited %d request.received", n)
+	}
+}
+
+// TestSentThenWarning: once the message is on the hub, approve says so and
+// exits 0; a later failure (here, deleting the draft) is a warning.
+func TestSentThenWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	dir := filepath.Join(r.tm.homes["ada"], "data", "drafts", thread)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	code, out, stderr := runIn(t, r.tm.homes["ada"], "", strings.NewReader(thread+"\n"), "approve", thread)
+	if code != exitOK || !strings.Contains(out, "Sent threads/") || !strings.Contains(stderr, "poke approve: warning: the message was sent, but ") ||
+		!strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
+		t.Errorf("approve exited %d; stdout:\n%s\nstderr: %s", code, out, stderr)
+	}
+}

@@ -32,6 +32,10 @@ type Env struct {
 	// isatty; a pipe or file never counts).
 	Stdin      io.Reader
 	IsTerminal func() bool
+	// TTY opens the terminal approve shows a draft on and reads its typed
+	// confirmation from: main opens /dev/tty, and only if this process is
+	// its foreground job. nil, or an error, means there is none.
+	TTY func() (io.ReadWriteCloser, error)
 	// Getwd is the working directory: os.Getwd in production. Commands
 	// that work on "the repo you are in" use it.
 	Getwd func() (string, error)

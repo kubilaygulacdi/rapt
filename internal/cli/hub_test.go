@@ -15,6 +15,15 @@ import (
 	"github.com/kubilaygulacdi/poke/internal/hub"
 )
 
+// fakeTTY is a terminal in tests: what is typed is read, and what poke
+// writes goes to w.
+type fakeTTY struct {
+	io.Reader
+	io.Writer
+}
+
+func (fakeTTY) Close() error { return nil }
+
 // runHome runs poke as the person whose POKE_HOME is home, with a plain git
 // config and no terminal.
 func runHome(t *testing.T, home string, args ...string) (code int, stdout, stderr string) {
@@ -41,6 +50,12 @@ func runIn(t *testing.T, home, wd string, typed io.Reader, args ...string) (code
 		},
 		Stdin:      typed,
 		IsTerminal: func() bool { return typed != nil },
+		TTY: func() (io.ReadWriteCloser, error) {
+			if typed == nil {
+				return nil, errors.New("this process has no controlling terminal")
+			}
+			return fakeTTY{typed, &out}, nil
+		},
 		Getwd: func() (string, error) {
 			if wd == "" {
 				return "", errors.New("no working directory in this test")

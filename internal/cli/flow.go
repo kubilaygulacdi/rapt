@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -86,60 +87,88 @@ func approveCmd() *command {
 		short: "Read your draft's exact bytes, then sign and send it (on a terminal)",
 		long: `Show the exact bytes of your draft in a thread, as poke will sign and push
 them to the hub, through $PAGER if it is set; --edit opens the draft in
-$EDITOR first. To send it, type the thread id. This works only on a terminal
-and no flag skips the typing: your coding agent can draft, only you can
-send. Anything else stops, and the draft is kept.`,
+$EDITOR first. To send it, type the thread id. approve uses only the terminal
+it runs in the foreground of, and no flag skips the typing: your coding agent
+can draft, only you can send. Anything else stops, and the draft is kept.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&edit, "edit", false, "edit the draft in $EDITOR first") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
 			}
-			if env.IsTerminal == nil || !env.IsTerminal() {
-				return errors.New("approve works only on a terminal, where you type the thread id; nothing was sent")
+			err := errors.New("there is none")
+			var term io.ReadWriteCloser
+			if env.TTY != nil {
+				term, err = env.TTY()
 			}
+			if err != nil {
+				return fmt.Errorf("approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'poke approve %s' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", err, args[0])
+			}
+			defer term.Close()
 			f, err := openFlow(ctx, env)
-			var m message.Message
+			unlock := func() {}
 			if err == nil {
-				m, err = f.Draft(args[0])
+				unlock, err = f.Lock(args[0])
 			}
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			m, err := f.Draft(args[0])
 			if err == nil && edit {
-				m, err = editDraft(ctx, env, f, m)
+				m, err = editDraft(ctx, env, term, f, m)
 			}
 			var o flow.Outgoing
 			if err == nil {
 				o, err = f.Prepare(m)
 			}
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(env.Stdout, "poke will sign and push exactly these bytes as %s:\n", o.Path)
-			if pager := env.Getenv("PAGER"); pager != "" {
-				err = shell(ctx, env, pager, bytes.NewReader(o.Bytes))
-			} else {
-				_, err = fmt.Fprintf(env.Stdout, "%s\n%s%s\n", cut, o.Bytes, cut)
+			if err == nil {
+				err = show(ctx, env, term, o)
 			}
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(env.Stdout, "Type %s to sign and send it, anything else to stop: ", o.Msg.Thread)
-			line, _ := bufio.NewReader(env.Stdin).ReadString('\n')
-			commit, err := f.Approve(ctx, o, strings.TrimSpace(line))
-			if err != nil {
-				fmt.Fprintln(env.Stdout)
+			line, _ := bufio.NewReader(term).ReadString('\n')
+			sent, commit, err := f.Approve(ctx, o, strings.TrimSpace(line))
+			if !sent {
+				fmt.Fprintln(term)
 				return err
 			}
-			fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, commit)
+			fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, cmp.Or(commit, "unknown"))
+			if err != nil {
+				fmt.Fprintf(env.Stderr, "poke approve: warning: the message was sent, but %v\n", err)
+			}
 			return nil
 		},
 	}
 }
 
-// cut frames the bytes approve shows.
-const cut = "-----8<-----"
+// gutter starts every line of the bytes approve shows, so a line of the
+// text can't pass for poke's own output.
+const gutter = "│ "
+
+// show writes o's exact bytes to the terminal, each line after the gutter,
+// through $PAGER if set; then their size and SHA-256, and the prompt.
+func show(ctx context.Context, env Env, term io.ReadWriter, o flow.Outgoing) error {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "poke will sign and push exactly these bytes as %s, each line after %q:\n", o.Path, gutter)
+	for line := range strings.Lines(string(o.Bytes)) {
+		b.WriteString(gutter + line)
+	}
+	var err error
+	if pager := env.Getenv("PAGER"); pager != "" {
+		err = shell(ctx, env, term, pager, &b)
+	} else {
+		_, err = term.Write(b.Bytes())
+	}
+	if err == nil {
+		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\nType %s to sign and send it, anything else to stop: ", len(o.Bytes), sha256.Sum256(o.Bytes), o.Msg.Thread)
+	}
+	return err
+}
 
 // editDraft has the user edit m's file in $EDITOR, on a 0600 copy in the
 // data directory, and makes the result the draft.
-func editDraft(ctx context.Context, env Env, f *flow.Flow, m message.Message) (message.Message, error) {
+func editDraft(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, m message.Message) (message.Message, error) {
 	p, err := config.Resolve(env.Getenv)
 	if err == nil && env.Getenv("EDITOR") == "" {
 		err = errors.New("--edit needs $EDITOR")
@@ -155,7 +184,7 @@ func editDraft(ctx context.Context, env Env, f *flow.Flow, m message.Message) (m
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(b)
 	if err = cmp.Or(err, tmp.Close()); err == nil {
-		err = shell(ctx, env, env.Getenv("EDITOR")+` "$1"`, nil, tmp.Name())
+		err = shell(ctx, env, term, env.Getenv("EDITOR")+` "$1"`, nil, tmp.Name())
 	}
 	if err == nil {
 		b, err = os.ReadFile(tmp.Name())
@@ -166,11 +195,11 @@ func editDraft(ctx context.Context, env Env, f *flow.Flow, m message.Message) (m
 	return f.Edit(m, b)
 }
 
-// shell runs script with sh, reading stdin, or else the terminal.
-func shell(ctx context.Context, env Env, script string, stdin io.Reader, args ...string) error {
+// shell runs script with sh on the terminal, reading stdin if set.
+func shell(ctx context.Context, env Env, term io.ReadWriter, script string, stdin io.Reader, args ...string) error {
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, env.Stdout, env.Stderr
-	if t, ok := env.Stdin.(*os.File); ok && stdin == nil {
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, term, env.Stderr
+	if t, ok := term.(*os.File); ok && stdin == nil {
 		cmd.Stdin = t
 	}
 	if env.Environ != nil {
@@ -208,7 +237,7 @@ check is listed as invalid, with the reason, and never acted on.`,
 					if m.Err != nil {
 						fmt.Fprintf(env.Stdout, "  %s: %s\n", m.Path, flow.Printable(m.Err.Error()))
 					} else {
-						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", m.Msg.Thread, about(m.Msg), title(m.Msg.Body))
+						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", m.Msg.Thread, about(m.Msg), flow.Printable(title(m.Msg.Body)))
 					}
 				}
 			}
@@ -227,16 +256,12 @@ func showCmd() *command {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
 			}
 			f, err := openFlow(ctx, env)
-			dir := ""
-			if err == nil {
-				dir, err = f.Find(args[0])
-			}
-			if err == nil && dir == "" {
-				err = fmt.Errorf("no thread %s on the hub ('poke approve' shows a draft)", args[0])
-			}
 			var msgs []flow.Msg
 			if err == nil {
-				msgs, err = f.Thread(dir)
+				_, msgs, err = f.Thread(args[0])
+			}
+			if err == nil && len(msgs) == 0 {
+				err = fmt.Errorf("no thread %s on the hub ('poke approve' shows a draft)", args[0])
 			}
 			for _, m := range msgs {
 				if m.Err != nil {
@@ -261,7 +286,7 @@ func openFlow(ctx context.Context, env Env) (*flow.Flow, error) {
 		return nil, err
 	}
 	log := audit.New(audit.Path(o.Paths))
-	return &flow.Flow{Hub: g, Reg: r, Me: id, Drafts: drafts.New(drafts.Dir(o.Paths), log), Log: log}, nil
+	return &flow.Flow{Hub: g, Reg: r, Me: id, Drafts: drafts.New(drafts.Dir(o.Paths), log), Log: log, Data: o.Paths.Data}, nil
 }
 
 // repoRef is the ref of slug's repo as mapped on this machine: the slug and
