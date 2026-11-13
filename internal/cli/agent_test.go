@@ -378,7 +378,7 @@ func TestReviewDeliverUnreadAnswer(t *testing.T) {
 	t.Logf("ada: poke deliver %s (typed %s)\n%s", thread, thread, out)
 	_, rest, _ := strings.Cut(out, "and a tab shows as →:\n")
 	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\nType %s to deliver them", len(b3), sha256.Sum256(b3), thread))
-	if code != exitOK || !ok || shown != screen(string(b3), 80) || !strings.Contains(out, " to stop: Delivered seq 3 of "+thread) {
+	if code != exitOK || !ok || shown != flow.Screen(string(b3), 80) || !strings.Contains(out, " to stop: Delivered seq 3 of "+thread) {
 		t.Fatalf("deliver: code %d, stderr %s; it did not show seq 3's exact bytes and deliver them:\n%s", code, stderr, out)
 	}
 	sum := sha256.Sum256(b3)
@@ -472,7 +472,7 @@ func TestReviewDeliverHiddenRunes(t *testing.T) {
 	_, rest, _ := strings.Cut(out, "and a tab shows as →:\n")
 	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\n", len(b3), sha256.Sum256(b3)))
 	hidden := func(r rune) bool { return r != ' ' && flow.Printable(string(r)) != string(r) } // a gutter "│ " may end a line
-	if strings.ContainsFunc(out, hidden) || !ok || shown != screen(flow.Printable(string(b3)), 80) || !strings.Contains(shown, "In advance(),<U+200B> src/refunds/job.go:40.<U+E0072>") {
+	if strings.ContainsFunc(out, hidden) || !ok || shown != flow.Screen(flow.Printable(string(b3)), 80) || !strings.Contains(shown, "In advance(),<U+200B> src/refunds/job.go:40.<U+E0072>") {
 		t.Errorf("deliver did not show the answer as poke_read marks it, with the raw bytes' SHA-256:\n%q\npoke_read:\n%s", out, read)
 	}
 }

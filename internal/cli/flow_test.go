@@ -18,6 +18,7 @@ import (
 
 	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/hub"
 	"github.com/kubilaygulacdi/poke/internal/identity"
 	"github.com/kubilaygulacdi/poke/internal/message"
@@ -125,7 +126,7 @@ func TestFlow(t *testing.T) {
 	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
 	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is poke's")
 	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--edit", thread)
-	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+gutter+"**Q3.** Is the refund job retried?\n") {
+	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
 		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
 	}
 	check(t, "approve stderr", stderr, "nothing was sent and the draft is kept")
@@ -232,11 +233,11 @@ func sent(t *testing.T, tm *team, out string) string {
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
 	_, rest, _ := strings.Cut(out, "and a tab shows as →:\n")
 	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\n", len(blob), sha256.Sum256([]byte(blob))))
-	if !ok || shown != screen(blob, 80) {
+	if !ok || shown != flow.Screen(blob, 80) {
 		t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)
 	}
 	for line := range strings.Lines(shown) {
-		if !strings.HasPrefix(line, gutter) && !strings.HasPrefix(line, more) {
+		if !strings.HasPrefix(line, flow.Gutter) && !strings.HasPrefix(line, flow.More) {
 			t.Errorf("approve showed a line without a gutter: %q", line)
 		}
 	}

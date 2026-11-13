@@ -506,8 +506,8 @@ func TestSoftWrap(t *testing.T) {
 			for _, c := range strings.TrimSuffix(l, "\n") {
 				cols += 1 + min(int(c)/0x80, 1)
 			}
-			wrapped = wrapped || strings.HasPrefix(l, more)
-			if !strings.HasPrefix(l, gutter) && !strings.HasPrefix(l, more) || cols > 80 {
+			wrapped = wrapped || strings.HasPrefix(l, flow.More)
+			if !strings.HasPrefix(l, flow.Gutter) && !strings.HasPrefix(l, flow.More) || cols > 80 {
 				t.Errorf("%s: approve shows a screen line without a gutter or wider than 80 columns (%d): %q", name, cols, l)
 			}
 		}
@@ -549,7 +549,7 @@ func TestTabs(t *testing.T) {
 	}
 	spaces, spacesDrawn := screenOf(strings.Replace(reqBody, "Cite file:line.", "      Cite file:line.", 1))
 	tab, tabDrawn := screenOf(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
-	if spaces == tab || spacesDrawn == tabDrawn || tab != gutter+"→       Cite file:line.\n" {
+	if spaces == tab || spacesDrawn == tabDrawn || tab != flow.Gutter+"→       Cite file:line.\n" {
 		t.Errorf("approve shows %q and %q, drawn %q and %q: a bit the person cannot see", spaces, tab, spacesDrawn, tabDrawn)
 	}
 	thread, _, _ := r.send(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))

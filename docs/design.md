@@ -85,8 +85,15 @@ There is deliberately no `poke_send`, `poke_approve` or responder-side tool expo
 
 ### 2.4 Where the inbox, questions and approvals show up
 
-- **Sidebar** (always visible): *Needs me* (approvals and human questions), *Inbox* (requests to my projects), *Outbox* (my threads and their state).
-- **Thread pane:** the thread's messages and versions, per-question status, actions.
+Built in slice 11a (`internal/tui/inbox`, run alone by `poke inbox --tui` until the workspace's sidebar slot takes it): the sidebar and the thread pane; the approve and deliver screens follow. Not yet: the diff against the agent's draft (11b), the transcript pane, and answering a request from the TUI.
+
+- **Sidebar** (always visible), each section with its count, built only from what the flow verified, every label through `Printable`:
+  - *Needs me*: my drafts waiting for approval, answers to my requests not yet delivered (no delivery record for that path and SHA-256), and requests and follow-ups to my projects I haven't answered;
+  - *Inbox*: the requests and follow-ups to my projects;
+  - *Outbox*: my threads and their state (`open`, `partly_answered`, `answered`, `closed`);
+  - *Invalid (N)*: collapsed (`i` opens it), each message with its reason; no key acts on one.
+- **Thread pane:** the thread's state and each question's status, then its messages in order, each valid (and its signer) or invalid (and why), bodies with the gutter and `Printable` marks, scrollable.
+- **Background sync:** every 60 s and on `g`; the status line shows the last sync time.
 - **Approval screen** (full-screen):
   - shows the exact outgoing markdown, with scanner flags inline and a diff against the agent's draft;
   - keys: `a` approve · `e` edit in `$EDITOR` · `r` reject · `q` back;
