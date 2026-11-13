@@ -517,6 +517,47 @@ These limits stay until the chain's head is anchored somewhere else. v1 has no a
   After a bad line it resumes from the next one, so one break doesn't hide later ones.
 - **Marked and unexplained breaks:** a break with a marker right after it is *marked*. The append found that line invalid, which a crash leaves behind, but tampering can too, and the marker can't tell which. Any other break is *unexplained*. Either kind fails `verify`.
 
+### 5.2 Scanner
+
+`internal/scan` reads an outgoing message and flags what looks like a secret or personal data (slice 9a; slice 9b wires it into approve). It points the person at places to look. **The person's review of the exact bytes stays the gate:** a message without flags is not a safe message.
+
+- **Flags:** line and column (1-based, the column in runes), kind (`secret` or `pii`), a stable rule id, and a masked excerpt. A flag never carries the value, because flags are shown next to the message and go to the audit log.
+- **Masking:** at most 4 leading characters, and no more than a quarter of the value (only printable ASCII ones), then `…` and the length: `ghp_…(40)`, `bora…(21)`, `8…(7)`.
+- **Secret rules**, most specific first. A later rule never flags a span an earlier one took, so a GitHub token is `github-token` and not also `high-entropy`. A private key gives one flag: every line is still scanned, but inside a key a line of pure base64 drops its `high-entropy` flags (armor headers such as `Comment:` keep theirs). The key ends at its `END` line or at the first line that is not base64, a header or blank.
+
+  | Rule | Finds |
+  |---|---|
+  | `gcp-service-account` | `"private_key"` in a JSON text with `"type": "service_account"` |
+  | `private-key` | a PEM `-----BEGIN … PRIVATE KEY-----` header of any type |
+  | `aws-access-key` | `AKIA`/`ASIA` plus 16 characters |
+  | `aws-secret-key` | 40 base64 characters assigned to an `aws…secret` or `secret_access` name |
+  | `azure-storage-key` | `AccountKey=` in a storage connection string |
+  | `azure-sas` | `sig=` in a URL that also has `sv=`, 40+ characters once URL-decoded |
+  | `gcp-api-key` | `AIza` plus 35 characters |
+  | `github-token`, `gitlab-token` | `ghp_ gho_ ghu_ ghs_ ghr_ github_pat_`, `glpat-` |
+  | `slack-webhook`, `slack-token` | `https://hooks.slack.com/services/…`, `xox[abprs]-` |
+  | `stripe-key`, `anthropic-key`, `openai-key` | `sk_live_`/`rk_live_`; `sk-ant-…`; `sk-…` (32+ characters with upper and lower case and a digit) |
+  | `digitalocean-token`, `shopify-token`, `age-secret-key` | `dop_v1_`/`doo_v1_`/`dor_v1_`; `shpat_ shpss_ shpca_ shppa_`; `AGE-SECRET-KEY-1` |
+  | `jwt` | three base64url parts whose header decodes to JSON with `alg` |
+  | `url-password` | the password in `scheme://user:password@host`, and in Go's MySQL DSN `user:password@tcp(host)` |
+  | `auth-header` | the token after `Bearer` or `Basic`, not mostly words, in an `Authorization:` header or shaped like a token (a digit, or both cases), so prose such as "basic end-to-end-encryption" or "HTTP/2-based-streaming" is not flagged |
+  | `secret-assignment` | the value given to a `password`, `passwd`, `pass` (not `bypass`), `passphrase`, `pwd`, `secret`, `token`, `credential` or `api_key`-like name, in these forms: `name = value` (also `:`, `:=`, `=>`, `is`), `name: Type = value`, `var name Type = value`, `--name value`, `<name>value</name>`, and with a quoted value `f('NAME', 'value')`, `env["NAME"] = "value"`; also `curl -u user:password` and `docker login -p password`. The value is quoted (with an optional `b`, `r` or `u` prefix) or bare. It must be a literal (not a call, a field path, a bare name or a flag), not ordinary lower-case words, not a URL, at least 8 characters, and high-entropy (≥ 2.5 bits per character) or long (≥ 20). It must not be a reference: `$UPPER_SNAKE`, `${…}`, `$(…)`, `process.env.x.y!`, `os.Getenv(…)`, an ALL_CAPS_SNAKE env var name of words, or, unquoted, `*p` or a `/path`. A JSON string never counts as a reference, and single quotes never expand `$`. Names that end in `url`, `path`, `file`, `name`, `type`, `key_id`, `ttl`, `stdin` and similar describe a secret without being one (`secret_id` is a secret). |
+  | `high-entropy` | a run of 22+ base64 or name characters with upper and lower case, ≥ 3.5 bits per character, not mostly camelCase words, not base64 of text, not an alphabet constant. This spares commit SHAs, UUIDs and ULIDs (single-case), thread ids and 21-character nanoids (short) and base64 test fixtures; a test checks ≥ 99% of random keys are still flagged. |
+
+- **PII rules:** `email` (except a URL's own `scheme://user@host`; an email after a URL is flagged); `phone` (E.164, trunk-prefixed national numbers such as `0532 123 45 67`, North American `(415) 555-0132`, with 10–15 digits, not a date or time of day; an unformatted `05321234567` only when shaped like a Turkish or British mobile number or given to a `tel`/`phone`/`mobile` key, never to a `*_id` or `order*` key); `iban` (mod-97); `card` (13–19 digits starting 2–6, in common groupings, Luhn); `us-ssn` (`ddd-dd-dddd` in valid ranges); `tr-tckn` (11 digits with the TCKN checksum); `ipv4` (public addresses only, not a four-part version after `version` or in `AssemblyVersion(…)`).
+- **Allowances**, an explicit list in `internal/scan` with the reason for each: `example.com`/`.org`/`.net` and the `.example`, `.test`, `.invalid`, `.localhost` names (RFC 2606, RFC 6761); `@users.noreply.github.com`; `git@host` SSH remotes and `ssh user@host` logins; private, loopback, link-local, multicast, carrier-grade NAT, benchmarking, reserved and RFC 5737 documentation IPv4 ranges (IPv6 is not scanned, so RFC 3849 does not come up); AWS's documented example keys; public test card numbers and textbook sample SSNs; secret values that are mostly one character (`xxxx…`, `****`; not personal data, since `+90 555 555 55 55` is a real number); placeholder words, templates and fmt verbs (`changeme`, `your_api_key`, `${VAR}`, `{{ x }}`, `<x>`, `%s`); checksums and public keys labelled `h1:`, `sha256-`, `sha512-`, `sha256:`, `ed25519:`, `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-*`, and `data:…;base64,` URIs; Stripe object ids in Stripe's own shape (`pi_ re_ ch_ evt_ in_ price_ sub_` then a digit, or `cus_ prod_`, then alphanumerics with no second `_`), so keys (`sk_`, `rk_`, `whsec_`), client secrets (`pi_…_secret_…`) and other vendors' `re_…_…` keys are never excused. An example host does not excuse a password: `postgres://app:<real password>@db.example.com` is flagged.
+- **Speed:** each rule is a Go RE2 expression run line by line (linear time, no backtracking blow-ups), behind cheap per-line hints. Per line, taken bytes are a bitmap, columns are counted once along the line, and the email look-back stops after 256 bytes, so a scan is linear in the message, however many flags one line holds. Measured on a laptop (`BenchmarkScan`): a 256 KiB message of code and markdown takes about 30 ms. The worst cases are a single 256 KiB line packed with candidates: minified JSON with an email and an IP per record about 40 ms, a line of emails about 70 ms, a line of 21,000 public IPs about 85 ms, and a page of digit groups about 50 ms. Tests check that 4× the input costs under 8× the time.
+- **Deliberately not caught:**
+  - secrets split across lines or string concatenations;
+  - encoded values (base64 of text other than `Basic` headers, hex, URL encoding), compressed or encrypted ones;
+  - screenshots and other images;
+  - single-case random strings (hex keys, base32 seeds), unless they are assigned to a secret-like name or follow `Bearer`;
+  - short or low-entropy passwords, and vendor formats not listed;
+  - personal data without a checkable shape: names, addresses, dates of birth, IPv6 addresses, national ids without a checksum;
+  - numbers in unusual groupings.
+
+  False positives (a public key, a long random id) are expected; the person acknowledges them.
+
 ## 6. Message format
 
 - One **immutable** markdown file per message version, with YAML front matter and a detached `.sig`.
