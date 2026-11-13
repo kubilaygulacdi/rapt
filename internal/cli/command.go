@@ -26,7 +26,8 @@ type Env struct {
 	// Environ is the environment child processes such as git get:
 	// os.Environ in production.
 	Environ func() []string
-	// Stdin is where a typed confirmation is read, and only if IsTerminal
+	// Stdin is the process's standard input: 'poke mcp' reads the protocol
+	// from it, and a typed confirmation is read from it only if IsTerminal
 	// (nil: never) reports that it is a terminal. main takes a character
 	// device other than /dev/null for one (the standard library has no
 	// isatty; a pipe or file never counts).

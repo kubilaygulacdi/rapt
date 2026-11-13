@@ -165,13 +165,9 @@ deletes it.`,
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
 			}
-			err := errors.New("there is none")
-			var term io.ReadWriteCloser
-			if env.TTY != nil {
-				term, err = env.TTY()
-			}
+			term, err := terminal(env, "approve", "the draft", args[0], "Nothing was sent")
 			if err != nil {
-				return fmt.Errorf("approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'poke approve %s' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", err, args[0])
+				return err
 			}
 			defer term.Close()
 			f, err := openFlow(ctx, env)
@@ -252,6 +248,22 @@ func renumber(term io.Writer, f *flow.Flow, m message.Message) (message.Message,
 		fmt.Fprintf(term, "Your draft moved from seq %d to seq %d, the thread's next on the hub. Read it again:\n", m.Seq, n.Seq)
 	}
 	return n, err
+}
+
+// terminal opens the terminal cmd runs in the foreground of, to show what
+// and read the typed thread id there, never from stdin: a background job, or
+// a process whose stdin is someone's terminal, can't read what is typed.
+// Without one, the error says to run cmd yourself and ends with nothing.
+func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, error) {
+	err := errors.New("there is none")
+	var term io.ReadWriteCloser
+	if env.TTY != nil {
+		term, err = env.TTY()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s shows %s and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'poke %s %s' yourself in a terminal, not through an agent or a '!' shell. %s", cmd, what, err, cmd, thread, nothing)
+	}
+	return term, nil
 }
 
 // gutter starts every line of the bytes approve shows, and more every

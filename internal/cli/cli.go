@@ -12,6 +12,10 @@ import (
 // Run runs the poke command line args (without the program name) and returns
 // the process exit code.
 func Run(ctx context.Context, args []string, env Env) int {
+	if len(args) == 1 && (args[0] == "--skill" || args[0] == "-skill") {
+		fmt.Fprint(env.Stdout, skill)
+		return exitOK
+	}
 	return newRoot().exec(ctx, env, args)
 }
 
@@ -19,16 +23,21 @@ func newRoot() *command {
 	root := &command{
 		name:  "poke",
 		short: "poke is an agent-to-agent channel for integrations between teammates.",
+		long: `poke is an agent-to-agent channel for integrations between teammates.
+
+'poke --skill' prints the guide for your coding agent, which uses 'poke mcp'.`,
 	}
 	root.add(
 		approveCmd(),
 		askCmd(),
 		auditCmd(),
 		closeCmd(),
+		deliverCmd(),
 		followupCmd(),
 		helpCmd(root),
 		hubCmd(),
 		inboxCmd(),
+		mcpCmd(),
 		noteCmd(),
 		paneCmd(),
 		pathsCmd(),
