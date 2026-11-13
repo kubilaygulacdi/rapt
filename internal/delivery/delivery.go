@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/safefs"
@@ -33,7 +32,7 @@ type Record struct {
 }
 
 // Dir is where the records live: <data>/delivered.
-func Dir(p config.Paths) string { return filepath.Join(p.Data, "delivered") }
+func Dir(data string) string { return filepath.Join(data, "delivered") }
 
 func name(dir, thread string, seq int) string {
 	return filepath.Join(dir, fmt.Sprintf("%s-%d.json", thread, seq))
@@ -55,14 +54,9 @@ func Mark(dir string, r Record) error {
 	if err != nil {
 		return fmt.Errorf("record a delivery: %w", err)
 	}
-	b, err := json.Marshal(r)
-	if err == nil {
-		_, err = f.Write(b)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = cmp.Or(err, f.Close()); err == nil {
+	b, _ := json.Marshal(r) // plain fields: it can't fail
+	_, err = f.Write(b)
+	if err = cmp.Or(err, f.Sync(), f.Close()); err == nil {
 		err = os.Rename(f.Name(), name(dir, r.Thread, r.Seq))
 	}
 	if err != nil {

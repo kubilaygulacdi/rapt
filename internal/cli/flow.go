@@ -199,7 +199,7 @@ deletes it.`,
 			for err == nil {
 				var o flow.Outgoing
 				if o, err = f.Prepare(m); err == nil {
-					err = show(ctx, env, term, o)
+					err = show(ctx, env, term, "poke will sign and push exactly these bytes as "+o.Path, o.Bytes, "Type "+o.Msg.Thread+" to sign and send it, anything else to stop: ")
 				}
 				if err != nil {
 					break
@@ -251,9 +251,8 @@ func renumber(term io.Writer, f *flow.Flow, m message.Message) (message.Message,
 }
 
 // terminal opens the terminal cmd runs in the foreground of, to show what
-// and read the typed thread id there, never from stdin: a background job, or
-// a process whose stdin is someone's terminal, can't read what is typed.
-// Without one, the error says to run cmd yourself and ends with nothing.
+// and read the typed thread id there, never from stdin. Without one, the
+// error says to run cmd yourself, and ends with nothing.
 func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, error) {
 	err := errors.New("there is none")
 	var term io.ReadWriteCloser
@@ -271,12 +270,12 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 // poke's own output.
 const gutter, more = "│ ", "│↪ "
 
-// show writes o's exact bytes to the terminal, laid out by screen, through
-// $PAGER if set; then their size and SHA-256, and the prompt.
-func show(ctx context.Context, env Env, term io.ReadWriter, o flow.Outgoing) error {
+// show writes header and data's exact bytes to the terminal, laid out by
+// screen, through $PAGER if set; then their size and SHA-256, and prompt.
+func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "poke will sign and push exactly these bytes as %s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", o.Path, gutter, more)
-	b.WriteString(screen(string(o.Bytes), width(term)))
+	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, gutter, more)
+	b.WriteString(screen(string(data), width(term)))
 	var err error
 	if pager := env.Getenv("PAGER"); pager != "" {
 		err = shell(ctx, env, term, pager, &b)
@@ -284,7 +283,7 @@ func show(ctx context.Context, env Env, term io.ReadWriter, o flow.Outgoing) err
 		_, err = term.Write(b.Bytes())
 	}
 	if err == nil {
-		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\nType %s to sign and send it, anything else to stop: ", len(o.Bytes), sha256.Sum256(o.Bytes), o.Msg.Thread)
+		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\n%s", len(data), sha256.Sum256(data), prompt)
 	}
 	return err
 }
