@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/safefs"
 )
 
@@ -411,7 +413,8 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 }
 
 // commit builds, in a temporary index, a commit adding the blobs to tip
-// ("" for the first commit). A path tip has with other content is taken.
+// ("" for the first commit). A path tip has with other content is taken,
+// and so is a message's seq and version in its thread folder.
 // One it has with the same content is done already, as when an earlier
 // push landed but its reply was lost; if all are, commit returns "".
 func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, msg string) (string, error) {
@@ -432,6 +435,23 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 				return "", &PathTakenError{Path: name}
 			} else if ok {
 				done[name] = true
+			}
+		}
+		// A message's place in its thread folder is its seq and version: a
+		// file there under another kind takes it too.
+		for _, p := range paths {
+			l, err := message.ParsePath(p)
+			if err != nil {
+				continue
+			}
+			names, err := g.git(ctx, "ls-tree", "-z", "--name-only", tip, "--", path.Dir(p)+"/")
+			if err != nil {
+				return "", err
+			}
+			for n := range strings.SplitSeq(names, "\x00") {
+				if o, err := message.ParsePath(n); err == nil && n != p && o.Seq == l.Seq && o.Version == l.Version {
+					return "", &PathTakenError{Path: n}
+				}
 			}
 		}
 		if _, err := g.gitIn(ctx, g.repo, nil, env, "read-tree", tip); err != nil {

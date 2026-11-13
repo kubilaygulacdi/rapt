@@ -23,6 +23,7 @@ import (
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/drafts"
 	"github.com/kubilaygulacdi/poke/internal/flow"
+	"github.com/kubilaygulacdi/poke/internal/hub"
 	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/responder"
 )
@@ -43,13 +44,66 @@ run in a project's repo, its HEAD commit.`,
 }
 
 func replyCmd() *command {
-	return draftCmd("reply", "<thread>", "Draft the answer to a request to your project", `Draft the answer to a thread's request, as an owner of its project. --file
-is its markdown, with the sections ## Sources used, ## Read first, ## Answers
-(an **A<n>.** [answered|not_found|by_human] line per answer) and ## Still
-open. Its ref is the HEAD commit of the project's repo as mapped here.`,
+	return draftCmd("reply", "<thread>", "Draft the answer to a request to your project", `Draft an answer, as an owner of the thread's project, to its latest request
+or follow-up that no answer replies to yet; answer only its questions.
+--file is its markdown, with the sections ## Sources used, ## Read first,
+## Answers (an **A<n>.** [answered|not_found|by_human] line per answer) and
+## Still open. Its ref is the HEAD commit of the project's repo as mapped
+here.`,
 		func(ctx context.Context, env Env, f *flow.Flow, thread, body string) (message.Message, error) {
 			return f.Reply(thread, body, now(), func(slug string) (message.Ref, error) { return repoRef(ctx, env, slug) })
 		})
+}
+
+func followupCmd() *command {
+	return draftCmd("followup", "<thread>", "Draft a follow-up to the answers in a thread you asked", `Draft a follow-up, as the thread's requester, to its latest answer. --file
+is its markdown, with the sections ## Why (naming the A<n> it follows up
+on), ## Questions (**Q<n>.** lines numbered on from the thread's last
+question: Q3 after Q1 and Q2) and ## Rules. Run in a project's repo, it
+carries its HEAD commit.`,
+		func(ctx context.Context, env Env, f *flow.Flow, thread, body string) (message.Message, error) {
+			ref, err := repoRef(ctx, env, "")
+			if err != nil {
+				return message.Message{}, err
+			}
+			return f.Followup(thread, body, ref, now())
+		})
+}
+
+func noteCmd() *command {
+	return draftCmd("note", "<thread>", "Draft a note in a thread you asked or own the project of", `Draft a note, free text from --file, as the thread's requester or an owner
+of its project.`,
+		func(_ context.Context, _ Env, f *flow.Flow, thread, body string) (message.Message, error) {
+			return f.Note(thread, body, now())
+		})
+}
+
+func closeCmd() *command {
+	var reason string
+	return &command{
+		name: "close", args: "<thread>",
+		short: "Draft the close of a thread; nothing is sent until you approve it",
+		long: `Draft the close of a thread, as its requester or an owner of its project,
+with --reason as its text. Once a close is on the hub, every later message
+of the thread is invalid.
+
+Nothing is sent: review the draft and send it with 'poke approve <thread>'.`,
+		flags: func(fs *flag.FlagSet) { fs.StringVar(&reason, "reason", "", "why the thread ends") },
+		run: func(ctx context.Context, env Env, args []string) error {
+			if len(args) != 1 {
+				return usageError{"want one argument, <thread>"}
+			}
+			f, err := openFlow(ctx, env)
+			var m message.Message
+			if err == nil {
+				m, err = f.Close(args[0], reason, now())
+			}
+			if err == nil {
+				drafted(env, m)
+			}
+			return err
+		},
+	}
 }
 
 // draftCmd is ask or reply: draft makes the draft from --file's text.
@@ -75,14 +129,19 @@ func draftCmd(name, arg, short, long string, draft func(context.Context, Env, *f
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(env.Stdout, "Drafted the %s in thread %s: %s.\nNothing was sent; review it with 'poke approve %s'.\n", m.Kind, m.Thread, about(m), m.Thread)
+			drafted(env, m)
 			return nil
 		},
 	}
 }
 
+func drafted(env Env, m message.Message) {
+	fmt.Fprintf(env.Stdout, "Drafted the %s in thread %s at seq %d: %s.\nNothing was sent; review it with 'poke approve %s'.\n", m.Kind, m.Thread, m.Seq, about(m), m.Thread)
+}
+
 func approveCmd() *command {
 	var edit bool
+	var seq int
 	return &command{
 		name:  "approve",
 		args:  "<thread>",
@@ -91,8 +150,17 @@ func approveCmd() *command {
 them to the hub, through $PAGER if it is set; --edit opens the draft in
 $EDITOR first. To send it, type the thread id. approve uses only the terminal
 it runs in the foreground of, and no flag skips the typing: your coding agent
-can draft, only you can send. Anything else stops, and the draft is kept.`,
-		flags: func(fs *flag.FlagSet) { fs.BoolVar(&edit, "edit", false, "edit the draft in $EDITOR first") },
+can draft, only you can send. Anything else stops, and the draft is kept.
+
+With several drafts in the thread, --seq picks one. A draft goes at the
+thread's next seq: if someone else wrote that seq first, poke moves the
+draft and shows it again, and you type the thread id again. If the draft is
+on the hub already, sent by an approve whose reply was lost, approve
+deletes it.`,
+		flags: func(fs *flag.FlagSet) {
+			fs.BoolVar(&edit, "edit", false, "edit the draft in $EDITOR first")
+			fs.IntVar(&seq, "seq", 0, "the seq of the draft to send, if the thread has several")
+		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
@@ -115,33 +183,59 @@ can draft, only you can send. Anything else stops, and the draft is kept.`,
 				return err
 			}
 			defer unlock()
-			m, err := f.Draft(args[0])
+			m, err := f.DraftAt(args[0], seq)
+			var p string
+			landed := false
+			if err == nil {
+				p, landed, err = f.Landed(ctx, m)
+			}
+			if err == nil && landed {
+				fmt.Fprintf(env.Stdout, "%s is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft.\n", p)
+				return nil
+			}
+			if err == nil {
+				m, err = renumber(term, f, m)
+			}
 			if err == nil && edit {
 				m, err = editDraft(ctx, env, term, f, m)
 			}
-			var o flow.Outgoing
-			if err == nil {
-				o, err = f.Prepare(m)
-			}
-			if err == nil {
-				err = show(ctx, env, term, o)
-			}
-			if err != nil {
-				return err
-			}
-			line, _ := bufio.NewReader(term).ReadString('\n')
-			sent, commit, err := f.Approve(ctx, o, strings.TrimSpace(line))
-			if !sent {
+			in := bufio.NewReader(term)
+			for err == nil {
+				var o flow.Outgoing
+				if o, err = f.Prepare(m); err == nil {
+					err = show(ctx, env, term, o)
+				}
+				if err != nil {
+					break
+				}
+				line, _ := in.ReadString('\n')
+				sent, commit, aerr := f.Approve(ctx, o, strings.TrimSpace(line))
+				if sent {
+					fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, cmp.Or(commit, "unknown"))
+					if aerr != nil {
+						fmt.Fprintf(env.Stderr, "poke approve: warning: the message was sent, but %v\n", aerr)
+					}
+					return nil
+				}
 				fmt.Fprintln(term)
-				return err
+				if err = aerr; errors.Is(aerr, hub.ErrPathTaken) {
+					fmt.Fprintf(term, "%v.\n", aerr)
+					m, err = renumber(term, f, m)
+				}
 			}
-			fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, cmp.Or(commit, "unknown"))
-			if err != nil {
-				fmt.Fprintf(env.Stderr, "poke approve: warning: the message was sent, but %v\n", err)
-			}
-			return nil
+			return err
 		},
 	}
+}
+
+// renumber moves m to its thread's next seq if it is elsewhere, and says
+// so on the terminal.
+func renumber(term io.Writer, f *flow.Flow, m message.Message) (message.Message, error) {
+	n, err := f.Renumber(m)
+	if err == nil && n.Seq != m.Seq {
+		fmt.Fprintf(term, "Your draft moved from seq %d to seq %d, the thread's next on the hub. Read it again:\n", m.Seq, n.Seq)
+	}
+	return n, err
 }
 
 // gutter starts every line of the bytes approve shows, and more every
@@ -265,11 +359,12 @@ func inboxCmd() *command {
 	return &command{
 		name:  "inbox",
 		short: "Sync, then list requests to your projects and answers to your requests",
-		long: `Sync the hub, then list the requests to projects you own that you have not
-answered, and the answers to your requests. Each message is checked: its
-format, its sender's signature with their current key, and that the sender
-may write it (may poke the project; owns it, to answer). A message failing a
-check is listed as invalid, with the reason, and never acted on.`,
+		long: `Sync the hub, then list the requests and follow-ups to projects you own that
+you have not answered, in threads not closed, and the answers to your
+requests. Each message is checked: its format, its sender's signature with
+their current key, and that the sender may write it (may poke the project;
+owns it, to answer; asked, to follow up). A message failing a check is
+listed as invalid, with the reason, and never acted on.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -322,6 +417,44 @@ func showCmd() *command {
 				} else {
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), tabs(flow.Printable(m.Msg.Body)))
 				}
+			}
+			return err
+		},
+	}
+}
+
+func statusCmd() *command {
+	return &command{
+		name:  "status",
+		args:  "[<thread>]",
+		short: "Show the state and open questions of your threads",
+		long: `Sync the hub, then show each thread you asked in or own the project of: its
+state (open, partly_answered, answered or closed) and its open questions.
+With a thread, show that thread, and each open question's latest status.
+The state is computed from the thread's valid messages only.`,
+		run: func(ctx context.Context, env Env, args []string) error {
+			if len(args) > 1 || len(args) == 1 && !message.ValidThreadID(args[0]) {
+				return usageError{"want at most one argument, a <thread> id like T-7f3k9q"}
+			}
+			f, err := openFlow(ctx, env)
+			var ts []message.Thread
+			if err == nil {
+				ts, err = f.Status(strings.Join(args, ""))
+			}
+			if err == nil && len(ts) == 0 {
+				fmt.Fprintln(env.Stdout, "You have no threads on the hub.")
+			}
+			for _, t := range ts {
+				var b strings.Builder
+				open := []string{"none"}
+				for i, q := range t.Open {
+					open = append(open[:i], fmt.Sprintf("Q%d", q))
+					if len(args) == 1 {
+						fmt.Fprintf(&b, "  Q%d  %s\n", q, cmp.Or(string(t.Status[q]), "not answered yet"))
+					}
+				}
+				first := t.Messages[0]
+				fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s asked %s  open: %s\n%s", t.ID, t.State, first.From, first.To.Project, strings.Join(open, " "), b.String())))
 			}
 			return err
 		},
