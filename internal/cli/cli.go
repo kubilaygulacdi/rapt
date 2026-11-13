@@ -48,6 +48,7 @@ func newRoot() *command {
 		showCmd(),
 		statusCmd(),
 		teamCmd(),
+		uiCmd(),
 		versionCmd(),
 	)
 	return root

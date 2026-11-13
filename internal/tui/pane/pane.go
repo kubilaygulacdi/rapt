@@ -8,6 +8,7 @@ package pane
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -33,6 +34,10 @@ type ExitMsg struct {
 	Session *term.Session
 	Err     error
 }
+
+// DroppedMsg reports that input to the pane's child was dropped because the
+// child has stopped reading it (term.ErrInputFull).
+type DroppedMsg struct{ Session *term.Session }
 
 type outputMsg struct{ s *term.Session }
 
@@ -72,6 +77,16 @@ func (m *Model) scrollBy(n int) {
 	m.scroll = min(max(m.scroll+n, 0), m.s.Emulator().ScrollbackLen())
 }
 
+// send queues input without blocking the UI; dropped input becomes a
+// DroppedMsg.
+func (m *Model) send(p []byte) tea.Cmd {
+	if len(p) == 0 || !errors.Is(m.s.TryWrite(p), term.ErrInputFull) {
+		return nil
+	}
+	s := m.s
+	return func() tea.Msg { return DroppedMsg{s} }
+}
+
 // Update handles the session's messages and, while focused, input.
 func (m *Model) Update(msg tea.Msg) tea.Cmd {
 	if o, ok := msg.(outputMsg); ok {
@@ -93,30 +108,30 @@ func (m *Model) Update(msg tea.Msg) tea.Cmd {
 			m.scrollBy(-m.h / 2)
 		default:
 			m.scroll = 0
-			_, _ = m.s.Write(term.EncodeKey(tea.Key(msg), modes))
+			return m.send(term.EncodeKey(tea.Key(msg), modes))
 		}
 	case tea.PasteMsg:
 		m.scroll = 0
-		_, _ = m.s.Write(term.EncodePaste(msg.Content, modes))
+		return m.send(term.EncodePaste(msg.Content, modes))
 	case tea.MouseWheelMsg:
 		up := msg.Button == tea.MouseWheelUp
 		switch {
 		case modes.Mouse != term.MouseOff && m.scroll == 0:
-			_, _ = m.s.Write(term.EncodeMouse(msg, modes))
+			return m.send(term.EncodeMouse(msg, modes))
 		case !up && msg.Button != tea.MouseWheelDown:
 		case modes.AltScreen: // xterm's alternate scroll: arrows, for less and man
 			key := tea.Key{Code: tea.KeyDown}
 			if up {
 				key.Code = tea.KeyUp
 			}
-			_, _ = m.s.Write(bytes.Repeat(term.EncodeKey(key, modes), wheelLines))
+			return m.send(bytes.Repeat(term.EncodeKey(key, modes), wheelLines))
 		case up:
 			m.scrollBy(wheelLines)
 		default:
 			m.scrollBy(-wheelLines)
 		}
 	case tea.MouseMsg:
-		_, _ = m.s.Write(term.EncodeMouse(msg, modes))
+		return m.send(term.EncodeMouse(msg, modes))
 	}
 	return nil
 }

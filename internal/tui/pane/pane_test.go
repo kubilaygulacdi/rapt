@@ -203,3 +203,32 @@ func BenchmarkRender(b *testing.B) {
 	}
 	b.ReportMetric(60*b.Elapsed().Seconds()/float64(b.N)*100, "%core-at-60fps")
 }
+
+func TestInputDropped(t *testing.T) {
+	// The child stops reading: keys fill its PTY, then the input queue.
+	s, err := term.Start(term.Config{Argv: []string{"sh", "-c", "stty raw -echo; exec sleep 60"}, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	m := New(s)
+	paste := tea.PasteMsg{Content: strings.Repeat("x", 4096)}
+	got := make(chan tea.Msg, 1)
+	go func() {
+		for range 10000 {
+			if cmd := m.Update(paste); cmd != nil {
+				got <- cmd()
+				return
+			}
+		}
+		got <- nil
+	}()
+	select {
+	case msg := <-got:
+		if d, ok := msg.(DroppedMsg); !ok || d.Session != s {
+			t.Fatalf("Update returned %#v, want a DroppedMsg", msg)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Update blocked on a child that does not read")
+	}
+}

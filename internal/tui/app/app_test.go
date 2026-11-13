@@ -1,0 +1,119 @@
+package app
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/poke/internal/term"
+	"github.com/kubilaygulacdi/poke/internal/tui/pane"
+)
+
+// With POKE_TEST_HEXECHO set, the test binary is the child: it prints the
+// variable's value (mode switches, then "ready"), then every byte it reads
+// as hex.
+func TestMain(m *testing.M) {
+	if setup, ok := os.LookupEnv("POKE_TEST_HEXECHO"); ok {
+		fmt.Print(setup)
+		buf := make([]byte, 1024)
+		for {
+			n, err := os.Stdin.Read(buf)
+			for _, b := range buf[:n] {
+				fmt.Printf("%02x ", b)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// newApp opens a 100×30 workspace whose panes run the hex-echo child.
+func newApp(t *testing.T, setup string) *App {
+	t.Helper()
+	a, err := New(Config{
+		Argv: []string{"sh", "-c", `stty raw -echo && exec "$0"`, os.Args[0]},
+		Env:  append(os.Environ(), "POKE_TEST_HEXECHO="+setup+"ready\r\n"),
+		Dir:  t.TempDir(), Cols: 100, Rows: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	received(t, a.tabs[0].focus, "")
+	return a
+}
+
+// received waits until the pane's child has read exactly want (hex bytes).
+func received(t *testing.T, n *node, want string) {
+	t.Helper()
+	got := ""
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		all := strings.ReplaceAll(ansi.Strip(n.p.m.View().Content), "\n", "")
+		if i := strings.Index(all, "ready"); i >= 0 {
+			if got = strings.Join(strings.Fields(all[i+len("ready"):]), " "); got == want {
+				return
+			}
+		}
+	}
+	t.Fatalf("pane read %q, want %q", got, want)
+}
+
+func press(a *App, keys ...tea.KeyPressMsg) {
+	for _, k := range keys {
+		a.Update(k)
+	}
+}
+
+var (
+	ctrlP = tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
+	dot   = tea.KeyPressMsg{Code: '.', Text: "."}
+)
+
+func char(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r, Text: string(r)} }
+
+func TestKeyRouting(t *testing.T) {
+	a := newApp(t, "")
+	n := a.tabs[0].focus
+	press(a, char('a'))                        // to the pane
+	press(a, ctrlP, char('s'))                 // the sidebar goes
+	press(a, ctrlP, ctrlP)                     // ctrl+p for the child
+	press(a, ctrlP, char('k'))                 // no command: dropped
+	press(a, ctrlP, char('q'), char('n'))      // quit, answered no
+	press(a, ctrlP, char('?'), char('q'), dot) // help, closed by any key
+	received(t, n, "61 10 2e")
+	if a.side || a.help || a.prefix || a.ask != "" {
+		t.Error("the prefix commands left the wrong state")
+	}
+}
+
+func TestMouseRelative(t *testing.T) {
+	a := newApp(t, "\x1b[?1000h\x1b[?1006h")
+	n := a.tabs[0].focus
+	// The pane's box starts at x 24, y 1 (layout test "one pane"), so its
+	// text at 25, 2: a click at 30, 5 is its cell 5, 3 (SGR 6;4).
+	a.Update(tea.MouseClickMsg{X: 30, Y: 5, Button: tea.MouseLeft})
+	a.Update(tea.MouseClickMsg{X: 3, Y: 5, Button: tea.MouseLeft}) // the sidebar
+	a.Update(tea.MouseReleaseMsg{X: 3, Y: 5, Button: tea.MouseLeft})
+	received(t, n, "1b 5b 3c 30 3b 36 3b 34 4d 1b 5b 3c 30 3b 31 3b 34 6d")
+}
+
+func TestStatus(t *testing.T) {
+	a := newApp(t, "")
+	n := a.tabs[0].focus
+	a.Update(pane.DroppedMsg{Session: n.p.s})
+	if !strings.Contains(ansi.Strip(a.View().Content), term.ErrInputFull.Error()) {
+		t.Error("dropped input shows no warning")
+	}
+	n.p.s.Close()
+	a.Update(pane.ExitMsg{Session: n.p.s, Err: n.p.s.Exit()})
+	if v := ansi.Strip(a.View().Content); !strings.Contains(v, "[exited: ") {
+		t.Errorf("an exited pane shows no status:\n%s", v)
+	}
+}

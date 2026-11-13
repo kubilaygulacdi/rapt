@@ -1,0 +1,413 @@
+// Package app is poke's workspace shell, 'poke ui': a title bar, a sidebar
+// slot, panes and a status bar, driven by the ctrl+p prefix.
+// Each pane is an internal/tui/pane component on its own term.Session.
+package app
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/poke/internal/term"
+	"github.com/kubilaygulacdi/poke/internal/tui/pane"
+)
+
+// Help is the workspace's keymap, for 'poke help ui' and ctrl+p ?.
+const Help = `ctrl+p s        show or hide the sidebar
+ctrl+p r        restart a crashed view
+ctrl+p ?        this help
+ctrl+p q        quit
+ctrl+p ctrl+p   send ctrl+p
+
+Every other key, and the mouse, goes to the pane.
+Claude in a pane can draft requests with poke's
+tools but never send them: you approve in poke's
+own screens or with 'poke approve'.`
+
+// Sidebar is what the sidebar slot holds: any Bubble Tea v2 model that also
+// takes its size. The shell calls Init once, then SetSize with the slot's
+// size inside its border after every layout change. It passes Update every
+// message that is not input or a window size (keys, mouse and paste go to
+// the focused pane) and keeps the model Update returns if that is still a
+// Sidebar. It draws View's content clipped to the slot. The inbox (slice 11)
+// drops in here.
+type Sidebar interface {
+	tea.Model
+	SetSize(w, h int)
+}
+
+// Config is what the workspace runs.
+type Config struct {
+	Argv    []string                // what a new pane runs
+	Dir     string                  // the first tab's directory
+	Env     []string                // the panes' environment
+	Name    func(dir string) string // a tab's title: the project slug or the dir's name
+	Sidebar Sidebar                 // nil: a placeholder
+	// Cols and Rows are the window size the first pane starts at.
+	Cols, Rows int
+}
+
+// tile is one pane and how its command ended.
+type tile struct {
+	m    *pane.Model
+	s    *term.Session
+	name string
+	exit string // "" while the command runs
+}
+
+// App is the workspace, a Bubble Tea model.
+type App struct {
+	cfg     Config
+	sidebar Sidebar
+	tabs    []*tab
+	cur     int
+	w, h    int
+	side    bool // the sidebar is shown
+	prefix  bool // ctrl+p was pressed: the next key is a command
+	help    bool
+	ask     string         // a y/n question in the status bar
+	yes     func() tea.Cmd // what y does
+	warn    string
+}
+
+// New starts the first tab's first pane.
+func New(c Config) (*App, error) {
+	a := &App{cfg: c, sidebar: c.Sidebar, w: c.Cols, h: c.Rows, side: true}
+	if a.sidebar == nil {
+		a.sidebar = placeholder{}
+	}
+	if a.cfg.Name == nil {
+		a.cfg.Name = filepath.Base
+	}
+	if _, err := a.newTab(c.Dir); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *App) newTab(dir string) (tea.Cmd, error) {
+	t := &tab{dir: dir, name: a.cfg.Name(dir), root: &node{}}
+	t.focus = t.root
+	a.tabs = append(a.tabs, t)
+	cmd, err := a.start(t, t.root)
+	if err != nil {
+		a.tabs = a.tabs[:len(a.tabs)-1]
+		return nil, err
+	}
+	a.cur = len(a.tabs) - 1
+	a.relayout()
+	return cmd, nil
+}
+
+// start runs a new pane's command in leaf at the size the layout gives it.
+func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
+	r := layout(t, a.w, a.h, a.side).panes[leaf].inner()
+	s, err := term.Start(term.Config{Argv: a.cfg.Argv, Dir: t.dir, Env: a.cfg.Env, Cols: r.w, Rows: r.h})
+	if err != nil {
+		return nil, err
+	}
+	leaf.p = &tile{m: pane.New(s), s: s, name: filepath.Base(a.cfg.Argv[0])}
+	return leaf.p.m.Init(), nil
+}
+
+// relayout sizes the sidebar and every tab's visible panes, and focuses the
+// current tab's focused pane.
+func (a *App) relayout() {
+	for i, t := range a.tabs {
+		f := layout(t, a.w, a.h, a.side)
+		for n, r := range f.panes {
+			n.p.m.SetSize(r.w-2, r.h-2)
+		}
+		for _, n := range t.root.leaves() {
+			if i == a.cur && n == t.focus {
+				n.p.m.Focus()
+			} else {
+				n.p.m.Blur()
+			}
+		}
+		if i == a.cur && f.sidebar.w > 0 {
+			a.sidebar.SetSize(f.sidebar.w-2, f.sidebar.h-2)
+		}
+	}
+}
+
+func (a *App) panes() []*node {
+	var out []*node
+	for _, t := range a.tabs {
+		out = append(out, t.root.leaves()...)
+	}
+	return out
+}
+
+// Init starts the panes and the sidebar.
+func (a *App) Init() tea.Cmd {
+	cmds := []tea.Cmd{a.sidebar.Init()}
+	for _, n := range a.panes() {
+		cmds = append(cmds, n.p.m.Init())
+	}
+	return tea.Batch(cmds...)
+}
+
+// Update routes input to the shell (after ctrl+p) or the focused pane, and
+// everything else to all panes and the sidebar.
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		a.w, a.h = msg.Width, msg.Height
+		a.relayout()
+		return a, nil
+	case tea.KeyPressMsg:
+		return a, a.key(msg)
+	case tea.PasteMsg:
+		return a, a.toFocus(msg)
+	case tea.MouseMsg:
+		return a, a.mouse(msg)
+	case pane.ExitMsg:
+		for _, n := range a.panes() {
+			if n.p.s == msg.Session {
+				n.p.exit = exitStatus(msg.Err)
+			}
+		}
+		return a, nil
+	case pane.DroppedMsg:
+		a.warn = term.ErrInputFull.Error()
+		return a, nil
+	}
+	var cmds []tea.Cmd
+	for _, n := range a.panes() {
+		cmds = append(cmds, n.p.m.Update(msg))
+	}
+	sb, cmd := a.sidebar.Update(msg)
+	if sb, ok := sb.(Sidebar); ok {
+		a.sidebar = sb
+	}
+	return a, tea.Batch(append(cmds, cmd)...)
+}
+
+// exitStatus is "0", the exit code or the signal.
+func exitStatus(err error) string {
+	if err == nil {
+		return "0"
+	}
+	return strings.TrimPrefix(err.Error(), "exit status ")
+}
+
+func (a *App) toFocus(msg tea.Msg) tea.Cmd { return a.tabs[a.cur].focus.p.m.Update(msg) }
+
+func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
+	k := msg.String()
+	a.warn = ""
+	switch {
+	case a.ask != "":
+		yes := a.yes
+		a.ask, a.yes = "", nil
+		if k == "y" {
+			return yes()
+		}
+		return nil
+	case a.help:
+		a.help = false
+		return nil
+	case a.prefix:
+		a.prefix = false
+		return a.command(k, msg)
+	case k == "ctrl+p":
+		a.prefix = true
+		return nil
+	}
+	return a.toFocus(msg)
+}
+
+// command runs the shell command for the key after ctrl+p.
+func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
+	t := a.tabs[a.cur]
+	switch k {
+	case "s":
+		a.side = !a.side
+	case "?":
+		a.help = true
+	case "q":
+		a.yes = func() tea.Cmd { return tea.Quit }
+		if n := a.running(); n > 0 {
+			a.ask = fmt.Sprintf("quit and stop %d running command(s)?", n)
+		} else {
+			return tea.Quit
+		}
+	case "r":
+		t.focus.p.s.Restart()
+	case "ctrl+p":
+		return a.toFocus(msg)
+	}
+	a.relayout()
+	return nil
+}
+
+func (a *App) running() int {
+	n := 0
+	for _, l := range a.panes() {
+		select {
+		case <-l.p.s.Done():
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+// mouse passes the event to the focused pane relative to it, if it is
+// inside the pane. A release is always passed, so a drag ends.
+func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
+	if a.help {
+		return nil
+	}
+	t := a.tabs[a.cur]
+	m := msg.Mouse()
+	r := layout(t, a.w, a.h, a.side).panes[t.focus].inner()
+	_, release := msg.(tea.MouseReleaseMsg)
+	if !r.has(m.X, m.Y) && !release {
+		return nil
+	}
+	m.X, m.Y = min(max(m.X-r.x, 0), r.w-1), min(max(m.Y-r.y, 0), r.h-1)
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		return a.toFocus(tea.MouseClickMsg(m))
+	case tea.MouseReleaseMsg:
+		return a.toFocus(tea.MouseReleaseMsg(m))
+	case tea.MouseWheelMsg:
+		return a.toFocus(tea.MouseWheelMsg(m))
+	}
+	return a.toFocus(tea.MouseMotionMsg(m))
+}
+
+// Close stops every pane's command.
+func (a *App) Close() {
+	var wg sync.WaitGroup
+	for _, n := range a.panes() {
+		wg.Go(n.p.s.Close)
+	}
+	wg.Wait()
+}
+
+var (
+	dimStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	focusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	barStyle   = lipgloss.NewStyle().Reverse(true)
+	alertStyle = lipgloss.NewStyle().Reverse(true).Foreground(lipgloss.Color("3"))
+)
+
+// View draws the frame. Boxes tile the window, so each row is its pieces
+// in x order.
+func (a *App) View() tea.View {
+	v := tea.NewView("")
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	t := a.tabs[a.cur]
+	f := layout(t, a.w, a.h, a.side)
+	if f.small {
+		v.Content = fmt.Sprintf("poke ui needs a window of at least %d×%d", minW, minH)
+		return v
+	}
+	rows := make([][]piece, a.h)
+	put := func(r rect, lines ...string) {
+		for i, l := range lines {
+			rows[r.y+i] = append(rows[r.y+i], piece{r.x, l})
+		}
+	}
+	put(rect{y: 0}, bar(barStyle, " poke ─ "+t.name+" ", "", a.w))
+	put(rect{y: a.h - 1}, a.statusBar())
+	if f.sidebar.w > 0 {
+		put(f.sidebar, box(f.sidebar, "inbox", dimStyle, a.sidebar.View().Content)...)
+	}
+	if a.help {
+		put(f.main, box(f.main, "help", focusStyle, Help)...)
+	}
+	for n, r := range f.panes {
+		if a.help {
+			break
+		}
+		pv, in, st := n.p.m.View(), r.inner(), dimStyle
+		if n == t.focus {
+			st, v.MouseMode = focusStyle, pv.MouseMode
+			if pv.Cursor != nil {
+				v.Cursor = tea.NewCursor(pv.Cursor.X+in.x, pv.Cursor.Y+in.y)
+			}
+		}
+		put(r, box(r, n.p.title(), st, pv.Content)...)
+	}
+	var b strings.Builder
+	for y, row := range rows {
+		if y > 0 {
+			b.WriteByte('\n')
+		}
+		slices.SortFunc(row, func(p, q piece) int { return p.x - q.x })
+		for _, p := range row {
+			b.WriteString(p.s)
+		}
+	}
+	v.Content = b.String()
+	return v
+}
+
+type piece struct {
+	x int
+	s string
+}
+
+func (p *tile) title() string {
+	switch {
+	case p.exit != "":
+		return p.name + " [exited: " + p.exit + "]"
+	case p.s.Emulator().Err() != nil:
+		return p.name + " [view crashed: ctrl+p r]"
+	}
+	return p.name
+}
+
+func (a *App) statusBar() string {
+	switch {
+	case a.ask != "":
+		return bar(alertStyle, " "+a.ask+" y/n", "", a.w)
+	case a.warn != "":
+		return bar(alertStyle, " "+a.warn, "", a.w)
+	case a.prefix:
+		return bar(alertStyle, " ctrl+p: s sidebar · r restart view · ? help · q quit · ctrl+p send ctrl+p", "", a.w)
+	}
+	return bar(barStyle, " ctrl+p prefix · s sidebar · ? help · q quit", "", a.w)
+}
+
+// bar is a one-row bar of width w: left, then right at the far end.
+func bar(st lipgloss.Style, left, right string, w int) string {
+	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
+	return st.Render(ansi.Truncate(left+strings.Repeat(" ", max(gap, 1))+right, w, "…"))
+}
+
+// box draws r's border, with title in the top edge, around body clipped
+// and padded to r.h-2 lines of r.w-2 columns.
+func box(r rect, title string, st lipgloss.Style, body string) []string {
+	title = ansi.Truncate(" "+title+" ", r.w-4, "…")
+	out := []string{st.Render("╭─" + title + strings.Repeat("─", r.w-3-ansi.StringWidth(title)) + "╮")}
+	side := st.Render("│")
+	lines := strings.Split(body, "\n")
+	for i := range r.h - 2 {
+		l := ""
+		if i < len(lines) {
+			l = ansi.Truncate(lines[i], r.w-2, "")
+		}
+		out = append(out, side+l+ansi.ResetStyle+strings.Repeat(" ", r.w-2-ansi.StringWidth(l))+side)
+	}
+	return append(out, st.Render("╰"+strings.Repeat("─", r.w-2)+"╯"))
+}
+
+// placeholder fills the sidebar slot until the inbox arrives.
+type placeholder struct{}
+
+func (placeholder) Init() tea.Cmd                         { return nil }
+func (p placeholder) Update(tea.Msg) (tea.Model, tea.Cmd) { return p, nil }
+func (placeholder) View() tea.View                        { return tea.NewView("Inbox arrives\nwith slice 11") }
+func (placeholder) SetSize(int, int)                      {}
