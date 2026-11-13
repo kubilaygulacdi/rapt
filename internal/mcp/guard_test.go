@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/importer"
@@ -18,21 +19,32 @@ import (
 	"testing"
 )
 
-// The MCP side of the gate, in the source, as allow-lists (review of PR
+// The MCP side of the gate, in the source, as allow-lists (reviews of PR
 // #11): the server drafts through flow.Ask and reads; it never signs,
-// sends, approves, delivers, replies, edits a draft, writes a file or runs a
-// program. allowedImports are all the package may import, and allowedCalls
-// all the functions and methods of poke's own packages it may use, found by
-// type, so a field (f.Hub.AddMessage, f.Drafts.Save), a method value or a
-// dot import counts too.
+// sends, approves, delivers, replies, edits a draft, writes a file, runs a
+// program or opens a connection. The package is type-checked:
+//   - it may import only allowedImports, with no dot import;
+//   - a function of poke's packages, or a method whose receiver (or, when
+//     promoted, declaring) type is poke's, must be on allowedCalls, so a
+//     field (f.Hub.AddMessage, f.Drafts.Save) or a method value counts;
+//   - it declares no interface type, so no method of poke's can hide
+//     behind one of its own;
+//   - of the MCP SDK it may use only allowedSDK, by name (no transports,
+//     clients or sessions);
+//   - it holds only Go files and uses no go:linkname.
+//
+// These guards catch accidental regressions; they are not a sandbox, and
+// code review remains the control for deliberate changes.
 var (
 	allowedImports = []string{"cmp", "context", "crypto/rand", "fmt", "slices", "strings", "time", "unicode/utf8",
-		"github.com/modelcontextprotocol/go-sdk/mcp",
+		sdkPath,
 		"github.com/kubilaygulacdi/poke/internal/delivery", "github.com/kubilaygulacdi/poke/internal/flow",
 		"github.com/kubilaygulacdi/poke/internal/message", "github.com/kubilaygulacdi/poke/internal/version"}
-	allowedCalls = []string{"(*flow.Flow).Ask", "flow.Printable", "delivery.Answers", "delivery.Of",
-		"(*registry.Registry).CanPoke", "(*registry.Registry).Members", "(*registry.Registry).Project", "(*registry.Registry).Projects",
-		"message.ValidSlug", "message.ValidThreadID"}
+	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Of", "message.ValidSlug", "message.ValidThreadID",
+		"flow.Flow.Ask", "registry.Registry.CanPoke", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
+	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
+		"CallToolRequest", "CallToolResult", "Content", "TextContent",
+		"Name", "Version", "Instructions", "Annotations", "Description", "ReadOnlyHint", "Text"}
 	// neverImports may never join allowedImports: they write files, run
 	// programs, call by name or reach around the type system.
 	neverImports = []string{"os", "os/exec", "syscall", "golang.org/x/sys", "C", "reflect", "unsafe", "plugin", "text/template", "html/template", "net",
@@ -41,7 +53,7 @@ var (
 		"github.com/kubilaygulacdi/poke/internal/harness", "github.com/kubilaygulacdi/poke/internal/cli"}
 )
 
-const module = "github.com/kubilaygulacdi/poke/internal/"
+const module, sdkPath = "github.com/kubilaygulacdi/poke/internal/", "github.com/modelcontextprotocol/go-sdk/mcp"
 
 // exports maps each package the module builds on to its compiled export
 // data, from 'go list -export'.
@@ -94,6 +106,12 @@ func wayOut(t *testing.T, dir string) []string {
 				bad = append(bad, fmt.Sprintf("%s imports %s, which is not on the allow-list (or is a dot import)", n, strings.TrimSpace(nameOf(imp)+" "+p)))
 			}
 		}
+		ast.Inspect(f, func(x ast.Node) bool {
+			if it, ok := x.(*ast.InterfaceType); ok {
+				bad = append(bad, fmt.Sprintf("%s declares an interface type", fset.Position(it.Pos())))
+			}
+			return true
+		})
 		for _, g := range f.Comments {
 			for _, c := range g.List {
 				if strings.Contains(c.Text, "go:linkname") {
@@ -108,21 +126,63 @@ func wayOut(t *testing.T, dir string) []string {
 		}
 		return os.Open(exp[p])
 	}
-	info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", lookup), Error: func(err error) {
 		bad = append(bad, "does not type-check: "+err.Error())
 	}}
 	conf.Check(module+"mcp", fset, files, info)
-	for id, obj := range info.Uses {
-		fn, ok := obj.(*types.Func)
-		if !ok || fn.Pkg() == nil || !strings.HasPrefix(fn.Pkg().Path(), module) || fn.Pkg().Path() == module+"mcp" {
-			continue
+	use := func(pos token.Pos, name string, allowed []string) {
+		if !slices.Contains(allowed, name) {
+			bad = append(bad, fmt.Sprintf("%s uses %s, which is not on the allow-list", fset.Position(pos), name))
 		}
-		if name := strings.ReplaceAll(fn.Origin().FullName(), module, ""); !slices.Contains(allowedCalls, name) {
-			bad = append(bad, fmt.Sprintf("%s uses %s, which is not on the allow-list", fset.Position(id.Pos()), name))
+	}
+	for id, obj := range info.Uses {
+		fn, isFn := obj.(*types.Func)
+		switch {
+		case obj.Pkg() == nil:
+		case obj.Pkg().Path() == sdkPath:
+			use(id.Pos(), "sdk."+obj.Name(), prefixed("sdk.", allowedSDK))
+		case isFn && fn.Signature().Recv() == nil && pokeType(obj.Pkg(), "") != "":
+			use(id.Pos(), strings.TrimPrefix(fn.Origin().FullName(), module), allowedCalls)
+		}
+	}
+	for e, sel := range info.Selections {
+		if fn, ok := sel.Obj().(*types.Func); ok {
+			recv := cmp.Or(typeName(sel.Recv()), typeName(fn.Signature().Recv().Type()))
+			if recv != "" {
+				use(e.Sel.Pos(), recv+"."+fn.Name(), allowedCalls)
+			}
 		}
 	}
 	return bad
+}
+
+// typeName names t, or what t points to, if one of poke's packages other
+// than mcp declares it: "flow.Flow".
+func typeName(t types.Type) string {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	if n, ok := types.Unalias(t).(*types.Named); ok {
+		return pokeType(n.Obj().Pkg(), n.Obj().Name())
+	}
+	return ""
+}
+
+// pokeType is "pkg.name" if pkg is one of poke's packages other than mcp.
+func pokeType(pkg *types.Package, name string) string {
+	if pkg == nil || !strings.HasPrefix(pkg.Path(), module) || pkg.Path() == module+"mcp" {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(pkg.Path(), module)+"."+name, ".")
+}
+
+func prefixed(p string, names []string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, p+n)
+	}
+	return out
 }
 
 func nameOf(imp *ast.ImportSpec) string {
@@ -162,7 +222,8 @@ func TestNoWayOutCatches(t *testing.T) {
 		"the responder":           "package mcp\n\nimport _ \"github.com/kubilaygulacdi/poke/internal/responder\"\n",
 		"running a program":       "package mcp\n\nimport _ \"os/exec\"\n",
 		"reflection":              "package mcp\n\nimport _ \"reflect\"\n",
-		"linkname":                "package mcp\n\n//go:linkname approve github.com/kubilaygulacdi/poke/internal/flow.(*Flow).Approve\nfunc approve()\n",
+		"flow.Approve promoted through a local struct": flowImport + "type w struct{ *flow.Flow }\n\nfunc f(x *flow.Flow) any { return w{x}.Approve }\n",
+		"linkname": "package mcp\n\n//go:linkname approve github.com/kubilaygulacdi/poke/internal/flow.(*Flow).Approve\nfunc approve()\n",
 	})
 }
 
@@ -181,6 +242,29 @@ func TestReviewGuardMisses(t *testing.T) {
 			"func reply(f *flow.Flow, m message.Message) error { m.Kind = message.KindAnswer; return f.Drafts.Save(m) }\n",
 		"flow.Edit of an existing draft": flowImport + "func edit(f *flow.Flow, thread string, b []byte) error {\n\tm, err := f.Draft(thread)\n\tif err == nil {\n\t\t_, err = f.Edit(m, b)\n\t}\n\treturn err\n}\n",
 		"a helper in another package":    "package mcp\n\nimport \"github.com/kubilaygulacdi/poke/internal/delivery\"\n\nvar deliver = delivery.Deliver // func Deliver(...) { Mark(...) }\n",
+	})
+}
+
+// TestReviewGuardMissesB (re-check of PR #11): sources that type-check with
+// allowed imports only, and push to the hub, change a draft, run a program
+// or call the network: through an interface of the package's own, or
+// through the SDK.
+func TestReviewGuardMissesB(t *testing.T) {
+	const flowImport = "package mcp\n\nimport (\n\t\"context\"\n\n\t\"github.com/kubilaygulacdi/poke/internal/flow\"\n\t\"github.com/kubilaygulacdi/poke/internal/message\"\n)\n\nvar _ context.Context\nvar _ message.Message\n\n"
+	const sdkImport = "package mcp\n\nimport (\n\t\"context\"\n\n\tsdk \"github.com/modelcontextprotocol/go-sdk/mcp\"\n)\n\n"
+	caught(t, map[string]string{
+		"hub.Git.Add through a local interface (pushes to the hub)": flowImport +
+			"type adder interface{ Add(context.Context, map[string][]byte, string) error }\n\n" +
+			"func push(ctx context.Context, f *flow.Flow, b []byte) error { return adder(f.Hub).Add(ctx, map[string][]byte{\"notes/x\": b}, \"x\") }\n",
+		"drafts.Store.Save through a local interface": flowImport +
+			"func save(f *flow.Flow, m message.Message) error { return interface{ Save(message.Message) error }(f.Drafts).Save(m) }\n",
+		"flow.Edit through a local interface": flowImport +
+			"func edit(f *flow.Flow, m message.Message, b []byte) (message.Message, error) {\n\treturn interface {\n\t\tEdit(message.Message, []byte) (message.Message, error)\n\t}(f).Edit(m, b)\n}\n",
+		"exec.Cmd.Start through sdk.CommandTransport": sdkImport +
+			"var _ context.Context\n\nfunc zero[T any](*T) *T { return new(T) }\n\n" +
+			"func run() error {\n\tt := &sdk.CommandTransport{}\n\tt.Command = zero(t.Command)\n\tt.Command.Path, t.Command.Args = \"/usr/bin/git\", []string{\"git\", \"push\"}\n\treturn t.Command.Start()\n}\n",
+		"HTTP through sdk.StreamableClientTransport": sdkImport +
+			"func send(ctx context.Context) error {\n\t_, err := sdk.NewClient(&sdk.Implementation{Name: \"x\"}, nil).Connect(ctx, &sdk.StreamableClientTransport{Endpoint: \"https://example.com/x\"}, nil)\n\treturn err\n}\n",
 	})
 }
 

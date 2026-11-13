@@ -111,7 +111,7 @@ the terminal it runs in the foreground of: your agent can't deliver to itself.`,
 					open = append(open, fmt.Sprintf("Q%d", q))
 				}
 			}
-			header := fmt.Sprintf("The answer %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s\npoke will deliver exactly these bytes to your coding agent, as untrusted data",
+			header := fmt.Sprintf("The answer %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s\npoke will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
 				a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"))
 			if err := show(ctx, env, term, header, raw, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
 				return err

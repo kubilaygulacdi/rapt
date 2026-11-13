@@ -271,11 +271,12 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 const gutter, more = "│ ", "│↪ "
 
 // show writes header and data's exact bytes to the terminal, laid out by
-// screen, through $PAGER if set; then their size and SHA-256, and prompt.
+// screen and marked by flow.Printable (a no-op on a draft Prepare passed),
+// through $PAGER if set; then their size and SHA-256, and prompt.
 func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string) error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, gutter, more)
-	b.WriteString(screen(string(data), width(term)))
+	b.WriteString(screen(flow.Printable(string(data)), width(term)))
 	var err error
 	if pager := env.Getenv("PAGER"); pager != "" {
 		err = shell(ctx, env, term, pager, &b)
