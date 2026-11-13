@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,6 +116,12 @@ func ruleCases() []ruleCase {
 			"post to https://hooks.slack.com/services/"},
 		{"slack-token", "bot: " + "xo" + "xb-" + "1234567890-" + rep("aB3", 8), "bot: xoxb-" + "1234"},
 		{"stripe-key", "live key " + "sk" + "_live_" + rep("4eC3", 6), "test key sk_test_" + rep("4eC3", 6)},
+		{"azure-sas", "https://acct.blob.core.windows.net/x.csv?sv=2022-11-02&sp=r&sig=" + url.QueryEscape(base64.StdEncoding.EncodeToString(digest[:])),
+			"https://acct.blob.core.windows.net/x.csv?sv=2022-11-02&sp=r&sig=" + rep("abcd", 6)},
+		{"gcp-api-key", "key=" + "AI" + "za" + "Sy" + rep("A1b2C3d4e5", 3) + "xyz", "the AIza" + "Sy prefix"},
+		{"digitalocean-token", "do" + "p_v1_" + rep("a1b2c3d4", 8), "do" + "p_v1_" + rep("a1b2c3d4", 7)},
+		{"shopify-token", "shp" + "at_" + rep("0a1b", 8), "shp" + "at_" + rep("0a1b", 7)},
+		{"age-secret-key", "AGE-SECRET-" + "KEY-1" + rep("QPZRY9X8", 7) + "GF", "AGE-SECRET-KEY-1" + "QPZRY9X8"},
 		{"anthropic-key", "sk-" + "ant-" + "api03-" + rep("Zx9Q", 10), "sk-ant-" + "short"},
 		{"openai-key", "sk-" + "proj-" + rep("Ab1Cd2", 8), "sk-" + "this-is-a-long-kebab-case-name-not-a-key"},
 		{"jwt", "Authorization: Bearer " + b64url(`{"alg":"HS256","typ":"JWT"}`) + "." + b64url(`{"sub":"demo"}`) + "." + rep("sig0", 6),
@@ -129,10 +136,13 @@ func ruleCases() []ruleCase {
 		{"secret-assignment", "password: hunter" + "22", "password_file: /run/secrets/db-password-2"},
 		{"secret-assignment", serviceAccount("authorized_user", `"private_key": "`+rep("MIIEv", 10)+`"`), `"private_key": "<redacted>"`},
 		{"high-entropy", "blob: " + base64.RawStdEncoding.EncodeToString(digest[:]), "blob: " + hex.EncodeToString(digest[:])},
+		{"high-entropy", "client secret " + "pi_" + "3QbJ4hLkdIwHu7ix28a3tqPa" + "_secret_" + "Xk9Rw2Lp7Vn4Qz8Ty6Mb", "payment " + "pi_" + "3QbJ4hLkdIwHu7ix28a3tqPa"},
 		{"email", "ping bora" + "@" + "checkout-web.dev", "ping bora@checkout-web.example"},
 		{"phone", "call +90 532 " + "123 45 67", "call +90 532 123"},
 		{"phone", "call (415) 555-" + "0132", "call 415-555"},
 		{"phone", "tel 0212 555 " + "01 32", "build 2026-11-13 0212"},
+		{"phone", `"phone": "0532` + `1234567"`, "order 01234567890 shipped"},
+		{"phone", "tel: 0212" + "5550132", "invoice 02125550132 paid"},
 		{"iban", "IBAN " + iban, "IBAN " + lastDigit(iban)},
 		{"card", "card " + group4(cardNo), "card " + group4(lastDigit(cardNo))},
 		{"card", "card " + cardNo, "id 1" + cardNo[1:]},
@@ -241,7 +251,7 @@ func TestHighEntropyTuning(t *testing.T) {
 		if i%2 == 1 {
 			alphabet += "+/"
 		}
-		if slices.Contains(ruleIDs(Scan("v "+random(alphabet, 20+i%45))), "high-entropy") {
+		if slices.Contains(ruleIDs(Scan("v "+random(alphabet, 22+i%43))), "high-entropy") {
 			hits++
 		}
 	}
@@ -310,9 +320,10 @@ func benchMessage(b *testing.B) string {
 
 func BenchmarkScan(b *testing.B) {
 	for name, msg := range map[string]string{
-		"message":  benchMessage(b),
-		"one-line": rep("aB3+/x-", 256<<10/7),
-		"digits":   rep("1234 5678 ", 256<<10/10),
+		"message":       benchMessage(b),
+		"one-line":      rep("aB3+/x-", 256<<10/7),
+		"digits":        rep("1234 5678 ", 256<<10/10),
+		"json-one-line": jsonUsers(256 << 10),
 	} {
 		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(msg)))

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,6 +75,16 @@ var rules = []rule{
 		re: regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9\-]{10,}`)},
 	{id: "stripe-key", kind: Secret, hints: []string{"_live_"},
 		re: regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{16,}`)},
+	{id: "azure-sas", kind: Secret, hints: []string{"sig="},
+		re: regexp.MustCompile(`(?i)[?&]sig=([\w%+/=\-]{20,})`), ok: azureSAS},
+	{id: "gcp-api-key", kind: Secret, hints: []string{"aiza"},
+		re: regexp.MustCompile(`\bAIza[\w\-]{35}`)},
+	{id: "digitalocean-token", kind: Secret, hints: []string{"_v1_"},
+		re: regexp.MustCompile(`\bdo[opr]_v1_[a-f0-9]{64}\b`)},
+	{id: "shopify-token", kind: Secret, hints: []string{"shp"},
+		re: regexp.MustCompile(`\bshp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}\b`)},
+	{id: "age-secret-key", kind: Secret, hints: []string{"age-secret-key-1"},
+		re: regexp.MustCompile(`\bAGE-SECRET-KEY-1[0-9A-Z]{58}\b`)},
 	{id: "anthropic-key", kind: Secret, hints: []string{"sk-ant-"},
 		re: regexp.MustCompile(`\bsk-ant-[\w\-]{32,}`), ok: value(mixed)},
 	{id: "openai-key", kind: Secret, hints: []string{"sk-"},
@@ -82,10 +93,17 @@ var rules = []rule{
 		re: regexp.MustCompile(`\bey[\w\-]{10,}\.[\w\-]{2,}\.[\w\-]*`), ok: value(isJWT)},
 	{id: "url-password", kind: Secret, hints: []string{"://"},
 		re: regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s:/?#@"'<>]*:([^\s/?#@"'<>]+)@[^\s/?#@"'<>]`)},
+	{id: "url-password", kind: Secret, hints: []string{"@tcp(", "@unix("}, // Go's MySQL DSN, user:password@tcp(host)
+		re: regexp.MustCompile(`\b[\w.\-]+:([^\s/?#@"'<>]+)@(?:tcp|unix)\(`)},
 	{id: "auth-header", kind: Secret, hints: []string{"bearer", "basic"},
-		re: regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([\w\-.~+/]{16,}=*)`), ok: value(opaque)},
+		re: regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([\w\-.~+/]{16,}=*)`), ok: authHeader},
+	// name = value, name: Type = value, var name Type = value
 	{id: "secret-assignment", kind: Secret, hints: []string{"pass", "pwd", "secret", "token", "credential", "key"},
-		re: regexp.MustCompile(`(?i)((?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|signing|encryption|master)[_\-]?key)[\w.\-]*)["']?\s*(?::=|=>|[:=])\s*(?:"([^"]*)"|'([^']*)'|` + "`([^`]*)`" + `|([^\s"'` + "`" + `,;&)\]}]+))`),
+		re: regexp.MustCompile(`(?i)(` + secretName + `[\w.\-]*)["']?(?:\s*:\s*[A-Za-z_][\w.\[\]<>|?]*\s*=|\s+[A-Za-z_][\w.\[\]*]*\s*=|\s*(?::=|=>|[:=]))\s*` + literal),
+		ok: assigned},
+	// --name value, f('NAME', 'value'), env["NAME"] = "value", <name>value</name>
+	{id: "secret-assignment", kind: Secret, hints: []string{"pass", "pwd", "secret", "token", "credential", "key"},
+		re: regexp.MustCompile(`(?i)(?:--|\(\s*["']|\[\s*["']|<)([\w.\-]*` + secretName + `[\w.\-]*)(?:\s+|["']\s*,\s*|["']\s*\]\s*=\s*|>)` + literal),
 		ok: assigned},
 	{id: "high-entropy", kind: Secret, re: tokens{}, ok: highEntropy},
 
@@ -99,12 +117,19 @@ var rules = []rule{
 		re: regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`), ok: value(ssn)},
 	{id: "tr-tckn", kind: PII, digits: 11,
 		re: regexp.MustCompile(`\b[1-9]\d{10}\b`), ok: value(tckn)},
-	{id: "phone", kind: PII, digits: 10, // E.164, trunk-prefixed national numbers, North American
-		re: regexp.MustCompile(`\+[1-9]\d{0,2}[ .\-]?(?:\(\d{1,4}\)|\d{1,4})(?:[ .\-]?\d{2,8}){1,4}|\(?0\d{1,4}\)?[ \-]\d{2,8}(?:[ \-]\d{2,8}){0,3}|\(?[2-9]\d{2}\)?[ \-.]?[2-9]\d{2}[ \-.]\d{4}`),
+	{id: "phone", kind: PII, digits: 10, // E.164, trunk-prefixed national numbers (grouped, or 0 and ten digits), North American
+		re: regexp.MustCompile(`\+[1-9]\d{0,2}[ .\-]?(?:\(\d{1,4}\)|\d{1,4})(?:[ .\-]?\d{2,8}){1,4}|\(?0\d{1,4}\)?[ \-]\d{2,8}(?:[ \-]\d{2,8}){0,3}|\b0\d{10}\b|\(?[2-9]\d{2}\)?[ \-.]?[2-9]\d{2}[ \-.]\d{4}`),
 		ok: phone},
 	{id: "ipv4", kind: PII, digits: 4, hints: []string{"."},
 		re: regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`), ok: publicIPv4},
 }
+
+// secretName is a name that holds a secret; literal is the value assigned to
+// it: a quoted string (with an optional b, r or u prefix) or a bare word.
+const (
+	secretName = `(?:pass(?:w(?:or)?d|phrase|\b)|[_.\-]pwd|secret|token|credential|(?:api|access|private|signing|encryption|master)[_\-]?key)`
+	literal    = `(?:[bru]{0,2}"([^"]*)"|[bru]{0,2}'([^']*)'|` + "`([^`]*)`" + `|([^\s"'` + "`" + `,;&<)\]}]+))`
+)
 
 // Allowances. Each is a value or range that documentation and tests use in
 // place of a real one, so flagging it would only teach people to wave flags
@@ -126,9 +151,10 @@ var unspace = strings.NewReplacer(" ", "", "-", "")
 // a value: config samples ("changeme", "your_api_key"), ${VAR}, {{ x }}, <x>.
 var placeholderText = regexp.MustCompile(`(?i)^(?:password|passwd|secret|changeme|redacted|example|placeholder|dummy|null|none|nil|undefined|true|false|your[_\-].*)$|^\$\{[\w.]+\}$|^\{\{[^}]*\}\}$|^<[^<>]*>$`)
 
-// exampleDomains are reserved for documentation and testing (RFC 2606, RFC
-// 6761), so an address there, or under them, names no one.
-var exampleDomains = []string{"example.com", "example.org", "example.net", "example", "test", "invalid", "localhost"}
+// impersonalDomains name no one: those reserved for documentation and
+// testing (RFC 2606, RFC 6761), and GitHub's no-reply addresses, which exist
+// to hide a person's real one.
+var impersonalDomains = []string{"example.com", "example.org", "example.net", "example", "test", "invalid", "localhost", "users.noreply.github.com"}
 
 // nonPublicIPv4 lists the ranges netip's own predicates (private, loopback,
 // link-local, multicast) miss and that point at no person.
@@ -142,19 +168,35 @@ var nonPublicIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, and the broadcast address
 }
 
-// hashLabels mark checksums and public keys (go.sum's h1:, lock-file
-// integrity, image digests, poke's own key and fingerprint forms): random
-// to look at, but not secret.
-var hashLabels = []string{"h1:", "sha1-", "sha256-", "sha384-", "sha512-", "sha256:", "sha512:", "ed25519:"}
+// publicLabels mark values that look random but are not secret.
+var publicLabels = []string{
+	"h1:", "sha1-", "sha256-", "sha384-", "sha512-", "sha256:", "sha512:", // checksums: go.sum, lock-file integrity, image digests
+	"ed25519:",                                                                                         // poke's own public keys
+	"ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-nistp256 ", "ecdsa-sha2-nistp384 ", "ecdsa-sha2-nistp521 ", // SSH public keys
+	"base64,", // data: URIs, such as an inline image
+}
+
+// publicIDs are Stripe object ids: they name a payment, refund or customer
+// and grant nothing. Keys (sk_, rk_, whsec_) and client secrets
+// (pi_…_secret_…) are never excused.
+var publicIDs = []string{"pi_", "re_", "ch_", "evt_", "cus_", "in_", "price_", "prod_", "sub_"}
 
 // notSecretName matches assignment names whose value describes a secret
 // without being one: where it lives, what it is called, how long it lasts.
-var notSecretName = regexp.MustCompile(`(?:url|uri|path|file|dir|name|type|id|len|length|count|size|ttl|expiry|expires|header|prefix|endpoint)s?$`)
+var notSecretName = regexp.MustCompile(`(?:url|uri|path|file|dir|name|type|key_?id|len|length|count|size|ttl|expiry|expires|header|prefix|endpoint)s?$`)
+
+// reference matches a value that points at a secret instead of holding it: a
+// shell variable or substitution, a TS non-null field read, an env read, or
+// an env var's ALL_CAPS name.
+var reference = regexp.MustCompile(`^\$(?:\{|\(|[A-Z_][A-Z0-9_]*$|[a-z_][a-z0-9_]*$)|^[\w$]+(?:\.[\w$]+)+!$|^process\.env\.|^os\.Getenv\(|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`)
 
 var (
-	words   = regexp.MustCompile(`^[a-z]+(?:[-_ .][a-z]+)*$`) // ordinary lower-case words
-	wordRun = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
-	ident   = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$|^[A-Za-z_]+$`) // a field path or a plain name
+	pemBody  = regexp.MustCompile(`^[ \t]*(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info|Version|Comment): .*)?[ \t]*$`)
+	dateTime = regexp.MustCompile(`\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[\-./]\d{1,2}[\-./]\d{4}`)
+	mobile   = regexp.MustCompile(`^0(?:5[0345]|7[1-9])`)      // Turkish and British mobile prefixes
+	words    = regexp.MustCompile(`^[a-z]+(?:[-_ .][a-z]+)*$`) // ordinary lower-case words
+	wordRun  = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
+	ident    = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$|^[A-Za-z_]+$`) // a field path or a plain name
 )
 
 // Scan returns the flags for text in reading order.
@@ -164,17 +206,26 @@ func Scan(text string) []Flag {
 		on[i] = r.needs == nil || r.needs.MatchString(text)
 	}
 	var flags []Flag
-	n := 0
+	n, inKey := 0, false
 	for raw := range strings.Lines(text) {
 		n++
-		flags = scanLine(flags, strings.TrimRight(raw, "\r\n"), n, on)
+		line := strings.TrimRight(raw, "\r\n")
+		// One flag per private key: its body lines (base64, PEM headers)
+		// raise no more, up to the END line or the first line of other text.
+		end := strings.Contains(line, "-----END ")
+		if inKey = inKey && !end && pemBody.MatchString(line); inKey {
+			continue
+		}
+		first := len(flags)
+		flags = scanLine(flags, line, n, on)
+		inKey = !end && slices.ContainsFunc(flags[first:], func(f Flag) bool { return f.Rule == "private-key" })
 	}
 	return flags
 }
 
 func scanLine(flags []Flag, line string, n int, on []bool) []Flag {
 	digits, lower := digitRun(line), strings.ToLower(line)
-	var taken [][2]int
+	var taken []bool // bytes an earlier flag took
 	first := len(flags)
 	for i, r := range rules {
 		if !on[i] || digits < r.digits || !hinted(lower, r.hints) {
@@ -182,15 +233,24 @@ func scanLine(flags []Flag, line string, n int, on []bool) []Flag {
 		}
 		for _, m := range r.re.FindAllStringSubmatchIndex(line, -1) {
 			s, e := span(m)
-			overlaps := slices.ContainsFunc(taken, func(t [2]int) bool { return s < t[1] && t[0] < e })
-			if s == e || overlaps || r.ok != nil && !r.ok(line, m) || placeholder(line[s:e]) {
+			if s == e || taken != nil && slices.Contains(taken[s:e], true) || r.ok != nil && !r.ok(line, m) || placeholder(line[s:e], r.kind) {
 				continue
 			}
-			taken = append(taken, [2]int{s, e})
-			flags = append(flags, Flag{Line: n, Col: utf8.RuneCountInString(line[:s]) + 1, Kind: r.kind, Rule: r.id, Excerpt: mask(line[s:e])})
+			if taken == nil {
+				taken = make([]bool, len(line))
+			}
+			for j := s; j < e; j++ {
+				taken[j] = true
+			}
+			flags = append(flags, Flag{Line: n, Col: s, Kind: r.kind, Rule: r.id, Excerpt: mask(line[s:e])}) // Col is the byte offset for now
 		}
 	}
 	slices.SortStableFunc(flags[first:], func(a, b Flag) int { return cmp.Compare(a.Col, b.Col) })
+	col, at := 1, 0 // count runes once along the line, not from its start for every flag
+	for i := first; i < len(flags); i++ {
+		col += utf8.RuneCountInString(line[at:flags[i].Col])
+		at, flags[i].Col = flags[i].Col, col
+	}
 	return flags
 }
 
@@ -204,12 +264,14 @@ func mask(v string) string {
 	return v[:keep] + "…(" + strconv.Itoa(n) + ")"
 }
 
-func placeholder(v string) bool {
+func placeholder(v string, kind Kind) bool {
 	if placeholders[unspace.Replace(v)] || placeholderText.MatchString(v) {
 		return true
 	}
-	n := counts(v) // one character making up over half the value: xxxx…, ****
-	return slices.Max(n[:])*2 > len(v)
+	// A secret where one character makes up over half: xxxx…, ****. Not
+	// personal data: +90 555 555 55 55 is a real number.
+	n := counts(v)
+	return kind == Secret && slices.Max(n[:])*2 > len(v)
 }
 
 type finder interface {
@@ -256,18 +318,37 @@ func isJWT(v string) bool {
 }
 
 // assigned confirms a secret-assignment value: a literal, not code, a
-// placeholder, a URL or ordinary words, that is high-entropy or long.
+// reference, a placeholder, a URL or ordinary words, that is high-entropy or
+// long.
 func assigned(line string, m []int) bool {
 	s, e := span(m)
 	v, name := line[s:e], strings.ToLower(line[m[2]:m[3]])
-	if len(v) < 8 || notSecretName.MatchString(name) || words.MatchString(v) || strings.Contains(v, "://") {
+	if len(v) < 8 || notSecretName.MatchString(name) || words.MatchString(v) || reference.MatchString(v) || strings.Contains(v, "://") {
 		return false
 	}
 	quoted := s > 0 && strings.IndexByte("\"'`", line[s-1]) >= 0
-	if !quoted && (strings.ContainsAny(v, "([{<") || ident.MatchString(v)) {
-		return false // code: a call, an index, a name or a field path
+	if !quoted && (strings.ContainsAny(v, "([{<") || ident.MatchString(v) || strings.IndexByte("*/-?+", v[0]) >= 0) {
+		return false // code: a call, an index, a name, a field path, a dereference, a path, a flag, ${X:-…}
 	}
 	return len(v) >= 20 || entropy(v) >= 2.5
+}
+
+// authHeader confirms a Bearer or Basic credential: one in an Authorization
+// header, or one shaped like a token (a digit, or both cases), not prose
+// such as "basic end-to-end-encryption".
+func authHeader(line string, m []int) bool {
+	s, e := span(m)
+	v := line[s:e]
+	return opaque(v) && (strings.Contains(strings.ToLower(line[max(0, m[0]-32):m[0]]), "authorization") ||
+		strings.ContainsFunc(v, unicode.IsDigit) || strings.ContainsFunc(v, unicode.IsUpper) && strings.ContainsFunc(v, unicode.IsLower))
+}
+
+// azureSAS confirms a shared access signature: sig= in a URL that also has
+// sv=, whose URL-decoded value is as long as a base64 HMAC-SHA256.
+func azureSAS(line string, m []int) bool {
+	s, e := span(m)
+	sig, err := url.QueryUnescape(line[s:e])
+	return err == nil && len(sig) >= 40 && strings.Contains(line[max(0, s-512):s], "sv=")
 }
 
 // highEntropy confirms a random-looking string: mixed case (so hex SHAs,
@@ -275,12 +356,27 @@ func assigned(line string, m []int) bool {
 // labelled checksum.
 func highEntropy(line string, m []int) bool {
 	v := strings.TrimRight(line[m[0]:m[1]], "=")
-	if len(v) < 20 || !strings.ContainsFunc(v, unicode.IsUpper) || !strings.ContainsFunc(v, unicode.IsLower) ||
-		entropy(v) < 3.5 || wordy(v) || textBase64(v) {
+	if len(v) < 22 || !strings.ContainsFunc(v, unicode.IsUpper) || !strings.ContainsFunc(v, unicode.IsLower) ||
+		entropy(v) < 3.5 || wordy(v) || textBase64(v) || alphabet(v) {
 		return false
 	}
-	before := strings.ToLower(line[max(0, m[0]-8):m[0]])
-	return !slices.ContainsFunc(hashLabels, func(l string) bool { return strings.HasSuffix(before, l) || strings.HasPrefix(v, l) })
+	if slices.ContainsFunc(publicIDs, func(p string) bool { return strings.HasPrefix(v, p) }) && !strings.Contains(v, "secret") {
+		return false
+	}
+	before := strings.ToLower(line[max(0, m[0]-24):m[0]])
+	return !slices.ContainsFunc(publicLabels, func(l string) bool { return strings.HasSuffix(before, l) || strings.HasPrefix(v, l) })
+}
+
+// alphabet reports whether v is mostly runs of consecutive characters, as in
+// an alphabet constant (ABC…Zabc…z0…9).
+func alphabet(v string) bool {
+	next := 0
+	for i := 1; i < len(v); i++ {
+		if v[i] == v[i-1]+1 {
+			next++
+		}
+	}
+	return next*5 >= len(v)*4
 }
 
 // entropy is the Shannon entropy of v in bits per byte.
@@ -329,15 +425,19 @@ func mixed(v string) bool {
 }
 
 func personalEmail(line string, m []int) bool {
-	v := line[m[0]:m[1]]
+	v, before := line[m[0]:m[1]], line[max(0, m[0]-256):m[0]]
 	at := strings.LastIndexByte(v, '@')
 	host := strings.ToLower(v[at+1:])
-	if strings.EqualFold(v[:at], "git") || // git@host:org/repo, an SSH remote
-		slices.ContainsFunc(exampleDomains, func(d string) bool { return host == d || strings.HasSuffix(host, "."+d) }) {
+	if strings.EqualFold(v[:at], "git") || strings.HasSuffix(before, "ssh ") || // SSH remotes and logins
+		slices.ContainsFunc(impersonalDomains, func(d string) bool { return host == d || strings.HasSuffix(host, "."+d) }) {
 		return false
 	}
-	start := strings.LastIndexAny(line[:m[0]], " \t") + 1
-	return !strings.Contains(line[start:m[0]], "://") // a URL's user:password@host is url-password's
+	// A URL's own scheme://user@host or scheme://user:password@host is no
+	// address (url-password flags the password); an email after a URL is.
+	if u, ok := strings.CutSuffix(before, ":"); ok {
+		before = u[:strings.LastIndexAny(u, "/@?#:\"',;<>()=& \t")+1]
+	}
+	return !strings.HasSuffix(before, "://")
 }
 
 func card(v string) bool {
@@ -398,14 +498,27 @@ func phone(line string, m []int) bool {
 	if s > 0 && (isAlnum(line[s-1]) || line[s-1] == '+' || line[s-1] == '.') || e < len(line) && isAlnum(line[e]) {
 		return false
 	}
-	d := digitRun(line[s:e]) // a match is digits and separators only
-	return d >= 10 && d <= 15
+	v, d := line[s:e], digitRun(line[s:e]) // a match is digits and separators only
+	if d < 10 || d > 15 || dateTime.MatchString(v) || e < len(line) && line[e] == ':' {
+		return false // a date or a time of day
+	}
+	if v[0] == '0' && len(v) == 11 && !strings.ContainsAny(v, " -") {
+		// 0 and ten digits, unformatted: an order number unless shaped like
+		// a mobile number or written where a phone number goes.
+		before := strings.ToLower(strings.TrimRight(line[max(0, s-16):s], " "))
+		return mobile.MatchString(v) || strings.HasSuffix(before, "\"") || strings.HasSuffix(before, "'") ||
+			strings.HasSuffix(before, ":") || strings.HasSuffix(before, "=") || strings.Contains(before, "tel") || strings.Contains(before, "phone")
+	}
+	return true
 }
 
 func publicIPv4(line string, m []int) bool {
 	s, e := m[0], m[1]
 	if s > 0 && line[s-1] == '.' || e+1 < len(line) && line[e] == '.' && isDigit(line[e+1]) {
 		return false // part of a longer dotted number, such as a version
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimRight(line[max(0, s-24):s], " \t\"'(=:")), "version") {
+		return false // version 2.1.0.3, AssemblyVersion("1.0.0.0")
 	}
 	a, err := netip.ParseAddr(line[s:e])
 	if err != nil || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsMulticast() {
