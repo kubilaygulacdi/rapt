@@ -73,6 +73,7 @@ func press(a *App, keys ...tea.KeyPressMsg) {
 
 var (
 	ctrlP = tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
+	left  = tea.KeyPressMsg{Code: tea.KeyLeft}
 	dot   = tea.KeyPressMsg{Code: '.', Text: "."}
 )
 
@@ -80,28 +81,44 @@ func char(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r, Text: string
 
 func TestKeyRouting(t *testing.T) {
 	a := newApp(t, "")
-	n := a.tabs[0].focus
-	press(a, char('a'))                        // to the pane
-	press(a, ctrlP, char('s'))                 // the sidebar goes
-	press(a, ctrlP, ctrlP)                     // ctrl+p for the child
-	press(a, ctrlP, char('k'))                 // no command: dropped
-	press(a, ctrlP, char('q'), char('n'))      // quit, answered no
-	press(a, ctrlP, char('?'), char('q'), dot) // help, closed by any key
-	received(t, n, "61 10 2e")
-	if a.side || a.help || a.prefix || a.ask != "" {
-		t.Error("the prefix commands left the wrong state")
+	l := a.tabs[0].focus
+	press(a, ctrlP, char('|'))
+	r := a.tabs[0].focus
+	if r == l || len(a.tabs[0].root.leaves()) != 2 {
+		t.Fatal("ctrl+p | did not split")
+	}
+	received(t, r, "")
+	press(a, char('a'))                          // to the focus only
+	press(a, ctrlP, left, char('b'))             // focus moves: the arrow is the shell's
+	press(a, ctrlP, ctrlP)                       // ctrl+p for the child
+	press(a, ctrlP, char('z'), ctrlP, char('z')) // zoom and back
+	press(a, ctrlP, char('x'), char('n'))        // close, answered no
+	press(a, ctrlP, char('?'), char('q'), dot)   // help, closed by any key
+	press(a, ctrlP, tea.KeyPressMsg{Code: tea.KeyRight}, dot)
+	received(t, l, "62 10 2e")
+	received(t, r, "61 2e")
+	if len(a.tabs[0].root.leaves()) != 2 || a.tabs[0].zoom || a.help {
+		t.Error("a prefix command left the workspace changed")
 	}
 }
 
 func TestMouseRelative(t *testing.T) {
 	a := newApp(t, "\x1b[?1000h\x1b[?1006h")
-	n := a.tabs[0].focus
-	// The pane's box starts at x 24, y 1 (layout test "one pane"), so its
-	// text at 25, 2: a click at 30, 5 is its cell 5, 3 (SGR 6;4).
-	a.Update(tea.MouseClickMsg{X: 30, Y: 5, Button: tea.MouseLeft})
+	l := a.tabs[0].focus
+	press(a, ctrlP, char('|'))
+	r := a.tabs[0].focus
+	received(t, r, "")
+	press(a, ctrlP, left)
+	// The right pane's box starts at x 62, y 1 (layout test "side by side"),
+	// so its text at 63, 2: a click at 70, 5 is its cell 7, 3 (SGR 8;4).
+	a.Update(tea.MouseClickMsg{X: 70, Y: 5, Button: tea.MouseLeft})
 	a.Update(tea.MouseClickMsg{X: 3, Y: 5, Button: tea.MouseLeft}) // the sidebar
 	a.Update(tea.MouseReleaseMsg{X: 3, Y: 5, Button: tea.MouseLeft})
-	received(t, n, "1b 5b 3c 30 3b 36 3b 34 4d 1b 5b 3c 30 3b 31 3b 34 6d")
+	if a.tabs[0].focus != r {
+		t.Fatal("a click did not focus the pane under it")
+	}
+	received(t, r, "1b 5b 3c 30 3b 38 3b 34 4d 1b 5b 3c 30 3b 31 3b 34 6d")
+	received(t, l, "")
 }
 
 func TestStatus(t *testing.T) {

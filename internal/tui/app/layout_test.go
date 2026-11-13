@@ -1,34 +1,130 @@
 package app
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func split(vertical bool, kids ...*node) *node {
+	n := &node{vertical: vertical, kids: kids}
+	for _, k := range kids {
+		k.parent = n
+	}
+	return n
+}
+
+func v(kids ...*node) *node { return split(true, kids...) }
+func h(kids ...*node) *node { return split(false, kids...) }
+func leaf() *node           { return &node{} }
 
 func TestLayout(t *testing.T) {
 	tests := []struct {
 		name        string
+		root        *node
+		focus       int // index into root.leaves()
+		zoom        bool
 		w, h        int
 		sidebar     bool
 		wantSidebar rect
-		want        rect // the pane; zero: not shown
+		want        []rect // per leaf; zero: not shown
 	}{
-		{"one pane", 100, 30, true, rect{0, 1, 24, 28}, rect{24, 1, 76, 28}},
-		{"no sidebar", 100, 30, false, rect{}, rect{0, 1, 100, 28}},
-		{"too narrow for the sidebar", 43, 10, true, rect{}, rect{0, 1, 43, 8}},
-		{"smallest window", 20, 5, true, rect{}, rect{0, 1, 20, 3}},
-		{"window too small", 19, 10, true, rect{}, rect{}},
+		{"one pane", leaf(), 0, false, 100, 30, true,
+			rect{0, 1, 24, 28}, []rect{{24, 1, 76, 28}}},
+		{"side by side", v(leaf(), leaf()), 0, false, 100, 30, true,
+			rect{0, 1, 24, 28}, []rect{{24, 1, 38, 28}, {62, 1, 38, 28}}},
+		{"nested", v(leaf(), h(leaf(), leaf())), 0, false, 100, 30, true,
+			rect{0, 1, 24, 28}, []rect{{24, 1, 38, 28}, {62, 1, 38, 14}, {62, 15, 38, 14}}},
+		{"three even, no sidebar", v(leaf(), leaf(), leaf()), 0, false, 100, 30, false,
+			rect{}, []rect{{0, 1, 33, 28}, {33, 1, 33, 28}, {66, 1, 34, 28}}},
+		{"zoom", v(leaf(), leaf()), 1, true, 100, 30, true,
+			rect{0, 1, 24, 28}, []rect{{}, {24, 1, 76, 28}}},
+		{"too narrow for the sidebar", v(leaf(), leaf()), 0, false, 43, 10, true,
+			rect{}, []rect{{0, 1, 21, 8}, {21, 1, 22, 8}}},
+		{"panes too small: the focus fills", h(leaf(), leaf(), leaf(), leaf()), 2, false, 60, 10, false,
+			rect{}, []rect{{}, {}, {0, 1, 60, 8}, {}}},
+		{"smallest window", leaf(), 0, false, 20, 5, true,
+			rect{}, []rect{{0, 1, 20, 3}}},
+		{"window too small", leaf(), 0, false, 19, 10, true,
+			rect{}, []rect{{}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := &node{}
-			f := layout(&tab{root: n, focus: n}, tt.w, tt.h, tt.sidebar)
+			leaves := tt.root.leaves()
+			f := layout(&tab{root: tt.root, focus: leaves[tt.focus], zoom: tt.zoom}, tt.w, tt.h, tt.sidebar)
 			if f.sidebar != tt.wantSidebar {
 				t.Errorf("sidebar %v, want %v", f.sidebar, tt.wantSidebar)
 			}
 			if f.small != (tt.w < minW || tt.h < minH) {
 				t.Errorf("small = %v", f.small)
 			}
-			if got := f.panes[n]; got != tt.want {
-				t.Errorf("pane at %v, want %v", got, tt.want)
+			for i, n := range leaves {
+				if got := f.panes[n]; got != tt.want[i] {
+					t.Errorf("pane %d at %v, want %v", i, got, tt.want[i])
+				}
 			}
 		})
+	}
+}
+
+// shape writes the tree with leaves named by names.
+func shape(n *node, names map[*node]string) string {
+	if len(n.kids) == 0 {
+		return names[n]
+	}
+	var kids []string
+	for _, k := range n.kids {
+		if k.parent != n {
+			return "broken parent"
+		}
+		kids = append(kids, shape(k, names))
+	}
+	return fmt.Sprintf("%s[%s]", map[bool]string{true: "v", false: "h"}[n.vertical], strings.Join(kids, " "))
+}
+
+func TestSplitRemove(t *testing.T) {
+	a, b, c, d := leaf(), leaf(), leaf(), leaf()
+	names := map[*node]string{a: "a", b: "b", c: "c", d: "d"}
+	tb := &tab{root: a, focus: a}
+	steps := []struct {
+		do        func() bool
+		want      string
+		wantFocus *node
+	}{
+		{func() bool { tb.split(b, true); return false }, "v[a b]", b},
+		{func() bool { tb.split(c, true); return false }, "v[a b c]", c},
+		{func() bool { tb.split(d, false); return false }, "v[a b h[c d]]", d},
+		{func() bool { return tb.remove(d) }, "v[a b c]", c},
+		{func() bool { return tb.remove(a) }, "v[b c]", b},
+		{func() bool { return tb.remove(b) }, "c", c},
+		{func() bool { return !tb.remove(c) }, "c", c},
+	}
+	for i, s := range steps {
+		if s.do() {
+			t.Fatalf("step %d: wrong emptiness", i)
+		}
+		if got := shape(tb.root, names); got != s.want || tb.focus != s.wantFocus || tb.root.parent != nil {
+			t.Fatalf("step %d: %s focused on %s, want %s focused on %s", i, got, names[tb.focus], s.want, names[s.wantFocus])
+		}
+	}
+}
+
+func TestNeighbour(t *testing.T) {
+	a, b, c := leaf(), leaf(), leaf()
+	tb := &tab{root: v(a, h(b, c)), focus: a}
+	panes := layout(tb, 100, 30, false).panes
+	tests := []struct {
+		from   *node
+		dx, dy int
+		want   *node
+	}{
+		{a, 1, 0, b}, {a, -1, 0, nil}, {a, 0, 1, nil},
+		{b, 0, 1, c}, {b, -1, 0, a}, {b, 1, 0, nil},
+		{c, 0, -1, b}, {c, -1, 0, a}, {c, 0, 1, nil},
+	}
+	for i, tt := range tests {
+		if got := neighbour(panes, tb.root.leaves(), tt.from, tt.dx, tt.dy); got != tt.want {
+			t.Errorf("%d: neighbour %v of %p = %p, want %p", i, [2]int{tt.dx, tt.dy}, tt.from, got, tt.want)
+		}
 	}
 }

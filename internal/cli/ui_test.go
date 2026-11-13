@@ -62,7 +62,7 @@ func TestUIArgs(t *testing.T) {
 		wantStderr string
 	}{
 		{[]string{"ui"}, exitError, "", "needs an interactive terminal"},
-		{[]string{"help", "ui"}, exitOK, "ctrl+p s", ""},
+		{[]string{"help", "ui"}, exitOK, "ctrl+p |", ""},
 		{[]string{"help", "ui"}, exitOK, "never send", ""},
 	}
 	for _, tt := range tests {
@@ -73,7 +73,8 @@ func TestUIArgs(t *testing.T) {
 	}
 }
 
-// TestUISmoke drives the real binary in tmux: type, resize, quit.
+// TestUISmoke drives the real binary in tmux: split, type in each pane,
+// resize, quit.
 func TestUISmoke(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not on PATH")
@@ -110,20 +111,36 @@ func TestUISmoke(t *testing.T) {
 		t.Fatalf("never saw %s:\n%s", what, strings.Join(lines, "\n"))
 		return nil
 	}
+	// row finds the row showing text and reports whether it is in the left
+	// one of two panes.
+	row := func(lines []string, text string) (found, isLeft bool) {
+		for _, l := range lines {
+			if i := strings.Index(l, "│"+text+" "); i >= 0 {
+				return true, i < strings.LastIndex(l, "││")
+			}
+		}
+		return false, false
+	}
+	shown := func(text string, left bool) func([]string) bool {
+		return func(lines []string) bool { f, l := row(lines, text); return f && l == left }
+	}
+
 	wait("a prompt", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│$ ") })
+	keys("C-p", "|")
+	wait("two panes", func(l []string) bool { return strings.Count(l[1], "╭─ bash") == 2 })
 	keys("echo one", "Enter")
-	wait("one in the pane", func(l []string) bool {
-		return slices.ContainsFunc(l, func(s string) bool { return strings.Contains(s, "│one ") })
-	})
+	wait("one on the right", shown("one", false))
+	keys("C-p", "Left", "echo two", "Enter")
+	wait("two on the left", shown("two", true))
 
 	tmux("resize-window", "-t", "ui", "-x", "70", "-y", "16")
 	wait("the frame at 70×16", func(l []string) bool {
-		return len(l) == 16 && utf8.RuneCountInString(l[1]) == 70 && strings.Contains(l[1], "╭─ bash") && strings.HasPrefix(l[14], "╰") &&
+		return len(l) == 16 && utf8.RuneCountInString(l[1]) == 70 && strings.Count(l[1], "╭─ bash") == 2 && strings.HasPrefix(l[14], "╰") &&
 			strings.Contains(l[15], "ctrl+p prefix")
 	})
 
 	keys("C-p", "q")
-	wait("the quit question", func(l []string) bool { return strings.Contains(l[len(l)-1], "quit and stop 1") })
+	wait("the quit question", func(l []string) bool { return strings.Contains(l[len(l)-1], "quit and stop 2") })
 	keys("y")
 	wait("poke exit 0", func(l []string) bool { return slices.Contains(l, "poke exited 0") })
 }

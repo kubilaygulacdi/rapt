@@ -1,5 +1,5 @@
 // Package app is poke's workspace shell, 'poke ui': a title bar, a sidebar
-// slot, panes and a status bar, driven by the ctrl+p prefix.
+// slot, tabs of split panes and a status bar, driven by the ctrl+p prefix.
 // Each pane is an internal/tui/pane component on its own term.Session.
 package app
 
@@ -19,16 +19,23 @@ import (
 )
 
 // Help is the workspace's keymap, for 'poke help ui' and ctrl+p ?.
-const Help = `ctrl+p s        show or hide the sidebar
+const Help = `ctrl+p |        split side by side
+ctrl+p -        split top and bottom
+ctrl+p arrows   move the focus
+ctrl+p z        zoom the pane
+ctrl+p x        close the pane
+ctrl+p c        new tab
+ctrl+p 1..9     go to tab
+ctrl+p s        show or hide the sidebar
 ctrl+p r        restart a crashed view
 ctrl+p ?        this help
 ctrl+p q        quit
 ctrl+p ctrl+p   send ctrl+p
 
-Every other key, and the mouse, goes to the pane.
-Claude in a pane can draft requests with poke's
-tools but never send them: you approve in poke's
-own screens or with 'poke approve'.`
+Every other key, and the mouse, goes to the focused
+pane; a click focuses a pane. Claude in a pane can
+draft requests with poke's tools but never send them:
+you approve in poke's own screens or 'poke approve'.`
 
 // Sidebar is what the sidebar slot holds: any Bubble Tea v2 model that also
 // takes its size. The shell calls Init once, then SetSize with the slot's
@@ -224,28 +231,54 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	return a.toFocus(msg)
 }
 
+var arrows = map[string][2]int{"up": {0, -1}, "down": {0, 1}, "left": {-1, 0}, "right": {1, 0}}
+
 // command runs the shell command for the key after ctrl+p.
 func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 	t := a.tabs[a.cur]
-	switch k {
-	case "s":
+	var cmd tea.Cmd
+	var err error
+	switch d, arrow := arrows[k]; {
+	case k == "|" || k == "-":
+		leaf, old := &node{}, t.focus
+		t.split(leaf, k == "|")
+		if cmd, err = a.start(t, leaf); err != nil {
+			t.remove(leaf)
+			t.focus = old
+		}
+	case arrow:
+		if n := neighbour(layout(t, a.w, a.h, a.side).panes, t.root.leaves(), t.focus, d[0], d[1]); n != nil {
+			t.focus = n
+		}
+	case k == "z":
+		t.zoom = !t.zoom
+	case k == "x":
+		a.ask, a.yes = fmt.Sprintf("close %s?", t.focus.p.name), a.closePane
+	case k == "c":
+		cmd, err = a.newTab(t.dir)
+	case k == "s":
 		a.side = !a.side
-	case "?":
+	case k == "?":
 		a.help = true
-	case "q":
+	case k == "q":
 		a.yes = func() tea.Cmd { return tea.Quit }
 		if n := a.running(); n > 0 {
 			a.ask = fmt.Sprintf("quit and stop %d running command(s)?", n)
 		} else {
 			return tea.Quit
 		}
-	case "r":
+	case k == "r":
 		t.focus.p.s.Restart()
-	case "ctrl+p":
+	case k == "ctrl+p":
 		return a.toFocus(msg)
+	case len(k) == 1 && k >= "1" && k <= "9" && int(k[0]-'0') <= len(a.tabs):
+		a.cur = int(k[0] - '1')
+	}
+	if err != nil {
+		a.warn = err.Error()
 	}
 	a.relayout()
-	return nil
+	return cmd
 }
 
 func (a *App) running() int {
@@ -260,15 +293,48 @@ func (a *App) running() int {
 	return n
 }
 
-// mouse passes the event to the focused pane relative to it, if it is
-// inside the pane. A release is always passed, so a drag ends.
+// closePane removes the focused pane, then its tab if that is empty, and
+// quits after the last one. The command is stopped off the UI goroutine.
+func (a *App) closePane() tea.Cmd {
+	t := a.tabs[a.cur]
+	s := t.focus.p.s
+	if t.remove(t.focus) {
+		a.tabs = slices.Delete(a.tabs, a.cur, a.cur+1)
+		a.cur = max(min(a.cur, len(a.tabs)-1), 0)
+	}
+	last := len(a.tabs) == 0
+	if !last {
+		a.relayout()
+	}
+	return func() tea.Msg {
+		s.Close()
+		if last {
+			return tea.QuitMsg{}
+		}
+		return nil
+	}
+}
+
+// mouse focuses the pane under a click or the wheel, then passes the event
+// to the focused pane relative to it if it is inside the pane. A release is
+// always passed, so a drag ends.
 func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 	if a.help {
 		return nil
 	}
 	t := a.tabs[a.cur]
+	f := layout(t, a.w, a.h, a.side)
 	m := msg.Mouse()
-	r := layout(t, a.w, a.h, a.side).panes[t.focus].inner()
+	switch msg.(type) {
+	case tea.MouseClickMsg, tea.MouseWheelMsg:
+		for n, r := range f.panes {
+			if r.has(m.X, m.Y) && n != t.focus {
+				t.focus = n
+				a.relayout()
+			}
+		}
+	}
+	r := f.panes[t.focus].inner()
 	_, release := msg.(tea.MouseReleaseMsg)
 	if !r.has(m.X, m.Y) && !release {
 		return nil
@@ -319,7 +385,15 @@ func (a *App) View() tea.View {
 			rows[r.y+i] = append(rows[r.y+i], piece{r.x, l})
 		}
 	}
-	put(rect{y: 0}, bar(barStyle, " poke ─ "+t.name+" ", "", a.w))
+	tabs := ""
+	for i, t := range a.tabs {
+		if len(a.tabs) > 1 && i == a.cur {
+			tabs += fmt.Sprintf(" [%d %s]", i+1, t.name)
+		} else if len(a.tabs) > 1 {
+			tabs += fmt.Sprintf("  %d %s ", i+1, t.name)
+		}
+	}
+	put(rect{y: 0}, bar(barStyle, " poke ─ "+t.name+" ", tabs+" ", a.w))
 	put(rect{y: a.h - 1}, a.statusBar())
 	if f.sidebar.w > 0 {
 		put(f.sidebar, box(f.sidebar, "inbox", dimStyle, a.sidebar.View().Content)...)
@@ -338,7 +412,7 @@ func (a *App) View() tea.View {
 				v.Cursor = tea.NewCursor(pv.Cursor.X+in.x, pv.Cursor.Y+in.y)
 			}
 		}
-		put(r, box(r, n.p.title(), st, pv.Content)...)
+		put(r, box(r, n.p.title(t.zoom && n == t.focus), st, pv.Content)...)
 	}
 	var b strings.Builder
 	for y, row := range rows {
@@ -359,14 +433,18 @@ type piece struct {
 	s string
 }
 
-func (p *tile) title() string {
+func (p *tile) title(zoomed bool) string {
+	s := p.name
 	switch {
 	case p.exit != "":
-		return p.name + " [exited: " + p.exit + "]"
+		s += " [exited: " + p.exit + "]"
 	case p.s.Emulator().Err() != nil:
-		return p.name + " [view crashed: ctrl+p r]"
+		s += " [view crashed: ctrl+p r]"
 	}
-	return p.name
+	if zoomed {
+		s += " [zoom]"
+	}
+	return s
 }
 
 func (a *App) statusBar() string {
@@ -376,9 +454,9 @@ func (a *App) statusBar() string {
 	case a.warn != "":
 		return bar(alertStyle, " "+a.warn, "", a.w)
 	case a.prefix:
-		return bar(alertStyle, " ctrl+p: s sidebar · r restart view · ? help · q quit · ctrl+p send ctrl+p", "", a.w)
+		return bar(alertStyle, " ctrl+p: | - split · arrows focus · z zoom · x close · c tab · 1-9 · s sidebar · ? help · q quit", "", a.w)
 	}
-	return bar(barStyle, " ctrl+p prefix · s sidebar · ? help · q quit", "", a.w)
+	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · ? help · q quit", "", a.w)
 }
 
 // bar is a one-row bar of width w: left, then right at the far end.

@@ -26,15 +26,15 @@ func uiCmd() *command {
 	return &command{
 		name:  "ui",
 		args:  "[-- <cmd> [args...]]",
-		short: "Open the workspace: a sidebar and a pane running Claude",
-		long: `Open poke's full-screen workspace on the current directory (or --cwd): a
-sidebar and a pane. The pane runs claude, or $SHELL when claude is not on
+		short: "Open the workspace: tabs of split panes running Claude",
+		long: `Open poke's full-screen workspace: a sidebar, then tabs of split panes, one
+tab per project. A new pane runs claude, or $SHELL when claude is not on
 PATH; poke ui -- <cmd> runs <cmd> instead. Claude gets poke's MCP tools for
 that process only (--mcp-config); your Claude settings are not touched.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&cwd, "cwd", "", "open the workspace on `dir` (default: the current directory)")
+			fs.StringVar(&cwd, "cwd", "", "open the first tab in `dir` (default: the current directory)")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			in, ok := env.Stdin.(*os.File)
