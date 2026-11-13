@@ -418,25 +418,63 @@ func (f *Flow) Approve(ctx context.Context, o Outgoing, typed string) (sent bool
 // msgs are that folder's messages in (seq, version) order, then the files
 // of every other folder with the thread's id, listed invalid.
 func (f *Flow) Thread(thread string) (dir string, msgs []Msg, err error) {
-	byID, err := f.folders()
+	dirs, err := f.holding(thread)
 	if err != nil {
 		return "", nil, err
 	}
-	return f.thread(thread, byID[thread])
+	return f.thread(thread, dirs)
 }
 
-// folders maps each thread id to the year folders holding it, from
-// hub.Git.Folders: two git calls however many junk folders the hub holds,
-// none below threads/<year>/<thread>, and only paths CheckPath accepts.
-func (f *Flow) folders() (map[string][]string, error) {
-	dirs, err := f.Hub.Folders("threads")
-	byID := map[string][]string{}
+// years returns the year folders a thread can be in, threads/<yyyy>: a
+// message path's year has four digits. One git call, read as it comes
+// (hub.Git.ListDirs), so no other names a pusher adds under threads/ can
+// make it fail.
+func (f *Flow) years() ([]string, error) {
+	return f.Hub.ListDirs("threads", func(y string) bool { return len(y) == 4 && strings.Trim(y, "0123456789") == "" })
+}
+
+// holding returns thread's year folders: one cat-file --batch-check of its
+// path in each year (hub.Git.Trees), never reading a year folder, so no
+// year's size affects another thread.
+func (f *Flow) holding(thread string) ([]string, error) {
+	years, err := f.years()
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, len(years))
+	for i, y := range years {
+		paths[i] = y + "/" + thread
+	}
+	sizes, err := f.Hub.Trees(paths)
+	var dirs []string
+	for i, p := range paths {
+		if err == nil && sizes[i] >= 0 {
+			dirs = append(dirs, p)
+		}
+	}
+	return dirs, err
+}
+
+// folders maps each thread id to the year folders holding it, reading each
+// year folder on its own budget (hub.Git.Subdirs) and never below
+// threads/<year>/<thread>. A year folder too large to read is in invalid,
+// and the rest goes on.
+func (f *Flow) folders() (byID map[string][]string, invalid []Msg, err error) {
+	years, err := f.years()
+	if err != nil {
+		return nil, nil, err
+	}
+	dirs, tooLarge, err := f.Hub.Subdirs(years)
+	byID = map[string][]string{}
 	for _, d := range dirs {
 		if parts := strings.Split(d, "/"); len(parts) == 3 {
 			byID[parts[2]] = append(byID[parts[2]], d)
 		}
 	}
-	return byID, err
+	for _, y := range tooLarge {
+		invalid = append(invalid, Msg{Path: y, Err: fmt.Errorf("year folder %s is too large to read", y)})
+	}
+	return byID, invalid, err
 }
 
 // thread reads the folders dirs of thread. Only its home folder must be
@@ -686,11 +724,14 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 // can't be read or whose state can't be computed is listed invalid, so it
 // never stops the rest.
 func (f *Flow) Status(thread string) (threads []message.Thread, invalid []Msg, err error) {
-	byID, err := f.folders()
-	ids := slices.Sorted(maps.Keys(byID))
+	var byID map[string][]string
 	if thread != "" {
-		ids = []string{thread}
+		byID = map[string][]string{thread: nil}
+		byID[thread], err = f.holding(thread)
+	} else {
+		byID, invalid, err = f.folders()
 	}
+	ids := slices.Sorted(maps.Keys(byID))
 	for _, id := range ids {
 		if err != nil {
 			return nil, nil, err
@@ -750,7 +791,7 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	if errors.As(err, new(audit.Breaks)) {
 		err = nil // a broken chain still names the messages it logged
 	}
-	byID, lerr := f.folders()
+	byID, invalid, lerr := f.folders()
 	if err = cmp.Or(err, lerr); err != nil {
 		return nil, nil, nil, err
 	}

@@ -8,10 +8,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -594,4 +596,100 @@ func TestJunkYearsFastThread(t *testing.T) {
 	if err != nil || dir == "" || took > time.Second {
 		t.Errorf("flow.Thread with 2,000 junk year folders took %v: %q, %v", took, dir, err)
 	}
+}
+
+// fatPush has a hub pusher outside poke add, on main, 4,200 folders with
+// 4,000-character names (16 MiB of names, almost nothing to push) to each
+// of the year folders years, keeping what they hold; with flood, also
+// 4,200 such year folders right under threads/.
+func fatPush(t *testing.T, remote string, years []string, flood bool) {
+	t.Helper()
+	w := t.TempDir()
+	git := func(stdin string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=x", "-c", "user.email=x@example.com"}, args...)...)
+		cmd.Dir, cmd.Env = w, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%.300s", args[0], err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "clone", "-q", "--bare", remote, ".")
+	sub := git("100644 blob "+git("x", "hash-object", "-w", "--stdin")+"\tx\n", "mktree")
+	var junk strings.Builder
+	for i := range 4200 {
+		fmt.Fprintf(&junk, "040000 tree %s\t%s%04d\n", sub, strings.Repeat("d", 3996), i)
+	}
+	entries := map[string]string{} // name in threads/ -> its ls-tree line
+	for _, l := range strings.Split(git("", "ls-tree", "main:threads"), "\n") {
+		_, name, _ := strings.Cut(l, "\t")
+		entries[name] = l
+	}
+	for _, y := range years {
+		have := ""
+		if _, ok := entries[y]; ok {
+			have = git("", "ls-tree", "main:threads/"+y) + "\n"
+		}
+		entries[y] = "040000 tree " + git(have+junk.String(), "mktree") + "\t" + y
+	}
+	lines := slices.Collect(maps.Values(entries))
+	if flood {
+		lines = append(lines, strings.TrimSpace(junk.String()))
+	}
+	threads := git(strings.Join(lines, "\n")+"\n", "mktree")
+	var top []string
+	for _, l := range strings.Split(git("", "ls-tree", "main"), "\n") {
+		if strings.HasSuffix(l, "\tthreads") {
+			l = "040000 tree " + threads + "\tthreads"
+		}
+		top = append(top, l)
+	}
+	commit := git("", "commit-tree", git(strings.Join(top, "\n")+"\n", "mktree"), "-p", "main", "-m", "junk")
+	git("", "push", "-q", remote, commit+":refs/heads/main")
+}
+
+// TestFatYear (final check of PR #12): a junk year folder threads/2099 of
+// 16 MiB of names is read on its own budget: inbox and status list it
+// invalid and show the real thread, and show, reply and approve work. Then
+// 4,200 such year folders right under threads/ make threads/ itself too
+// large to read: poke then checks all 10,000 four-digit years, and nothing
+// changes.
+func TestFatYear(t *testing.T) {
+	r := newReview(t)
+	thread, _, _ := r.send(reqBody)
+	check := func(phase string) {
+		t.Helper()
+		r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+		out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
+		want := "  threads/2099: year folder threads/2099 is too large to read\n"
+		if !strings.Contains(out, "Invalid, never acted on (1):\n"+want) {
+			t.Errorf("%s: bora's inbox:\n%.600s", phase, out)
+		}
+		out = r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api", thread, "open"), "", "status")
+		check(t, phase+": ada's status", out, "Invalid, never acted on (1):\n"+want)
+	}
+	fatPush(t, r.tm.remote, []string{"2099"}, false)
+	check("a fat year")
+	r.tm.run("bora", "", exitOK, "at seq 2", "", "reply", "--file", r.file(ansBody), thread)
+	fatPush(t, r.tm.remote, nil, true)
+	check("a fat threads/")
+	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status")
+}
+
+// TestFatHomeYear (final check of PR #12): 16 MiB of junk names in the
+// real thread's own year folder: a thread lookup checks only its own path
+// in each year, so show, reply and approve work; inbox lists the year as
+// too large to read.
+func TestFatHomeYear(t *testing.T) {
+	r := newReview(t)
+	thread, p, _ := r.send(reqBody)
+	year := path.Dir(path.Dir(p))
+	fatPush(t, r.tm.remote, []string{path.Base(year)}, false)
+	r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+	r.tm.run("bora", "", exitOK, "at seq 2", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	r.tm.run("bora", "", exitOK, "Invalid, never acted on (1):\n  "+year+": year folder "+year+" is too large to read\n", "", "inbox")
+	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status", thread)
 }

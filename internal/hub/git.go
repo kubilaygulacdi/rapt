@@ -636,38 +636,116 @@ func (g *Git) names(ctx context.Context, rev, dir string) ([]string, error) {
 	return names, nil
 }
 
-// Folders returns the directories two levels under dir at the local tip,
-// as full paths: for threads/, each threads/<year>/<thread>. It makes two
-// git calls whatever the hub holds, an ls-tree -d of dir and one cat-file
-// --batch reading the trees in it, and never reads below them. Paths
-// CheckPath refuses are left out, and each tree read may have at most
-// maxEntries entries.
-func (g *Git) Folders(dir string) ([]string, error) {
-	ctx := context.Background()
+// ListDirs returns the directories in dir at the local tip whose names keep
+// accepts, as full paths CheckPath accepts. Unlike List, dir may hold any
+// amount of other names: git's listing is read as it comes, and only what
+// keep accepts is held, at most maxOutput bytes and maxEntries names.
+func (g *Git) ListDirs(dir string, keep func(name string) bool) ([]string, error) {
 	if err := CheckPath(dir); err != nil {
 		return nil, err
 	}
-	out, err := g.git(ctx, "ls-tree", "-d", "-z", "--name-only", tipRef, "--", dir+"/")
-	var firsts []string
-	var batch bytes.Buffer
-	for p := range strings.SplitSeq(out, "\x00") {
-		if strings.HasPrefix(p, dir+"/") && CheckPath(p) == nil {
-			firsts = append(firsts, p)
-			batch.WriteString(tipRef + ":" + p + "\n")
-		}
+	stdout := &capped{max: maxOutput, keep: func(p string) bool {
+		name, ok := strings.CutPrefix(p, dir+"/")
+		return ok && keep(name) && CheckPath(p) == nil
+	}}
+	out, err := g.gitTo(context.Background(), g.repo, nil, nil, stdout, "ls-tree", "-d", "-z", "--name-only", tipRef, "--", dir+"/")
+	dirs := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	if out == "" {
+		dirs = nil
 	}
-	if err == nil && len(firsts) > maxEntries {
+	if err == nil && len(dirs) > maxEntries {
 		err = fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
 	}
-	if err != nil || len(firsts) == 0 {
-		return nil, err
-	}
-	raw, err := g.gitIn(ctx, g.repo, batch.Bytes(), nil, "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
-	var dirs []string
-	for _, p := range firsts {
+	return dirs, nil
+}
+
+// Trees returns, for each of paths at the local tip, the size of its tree
+// object, or -1 if it is no directory. It makes one cat-file --batch-check
+// call, whose output is a few bytes per path, whatever the trees hold.
+// Paths CheckPath refuses are -1.
+func (g *Git) Trees(paths []string) ([]int, error) {
+	sizes, valid := make([]int, len(paths)), []int{}
+	var in bytes.Buffer
+	for i, p := range paths {
+		if sizes[i] = -1; CheckPath(p) == nil {
+			valid = append(valid, i)
+			in.WriteString(tipRef + ":" + p + "\n")
+		}
+	}
+	if len(valid) == 0 {
+		return sizes, nil
+	}
+	out, err := g.gitIn(context.Background(), g.repo, in.Bytes(), nil, "cat-file", "--batch-check=%(objecttype) %(objectsize)")
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if err == nil && len(lines) != len(valid) {
+		err = errors.New("check hub directories: unexpected cat-file output")
+	}
+	if err != nil {
+		return nil, err
+	}
+	for j, i := range valid {
+		if kind, size, _ := strings.Cut(lines[j], " "); kind == "tree" {
+			sizes[i], _ = strconv.Atoi(size)
+		}
+	}
+	return sizes, nil
+}
+
+// Subdirs returns the directories in each of dirs at the local tip, as full
+// paths CheckPath accepts, never reading below them. Each of dirs is read
+// on its own budget: one whose tree is over maxOutput bytes or has more
+// than maxEntries entries is in tooLarge instead, and the rest goes on. Its
+// git calls: Trees, then cat-file --batch reads of at most maxOutput bytes
+// each, one for a hub of ordinary size.
+func (g *Git) Subdirs(dirs []string) (subs, tooLarge []string, err error) {
+	sizes, err := g.Trees(dirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	const header = 128 // a cat-file --batch header line, with room to spare
+	var chunk []string
+	used := 0
+	read := func() error {
+		got, large, err := g.readTrees(chunk)
+		subs, tooLarge, chunk, used = append(subs, got...), append(tooLarge, large...), nil, 0
+		return err
+	}
+	for i, d := range dirs {
+		switch {
+		case sizes[i] < 0:
+		case sizes[i]+header > maxOutput:
+			tooLarge = append(tooLarge, d)
+		default:
+			if used+sizes[i]+header > maxOutput {
+				if err := read(); err != nil {
+					return nil, nil, err
+				}
+			}
+			chunk, used = append(chunk, d), used+sizes[i]+header
+		}
+	}
+	return subs, tooLarge, read()
+}
+
+// readTrees reads the trees at dirs with one cat-file --batch and returns
+// the directories in them; a tree with more than maxEntries entries is in
+// tooLarge instead.
+func (g *Git) readTrees(dirs []string) (subs, tooLarge []string, err error) {
+	if len(dirs) == 0 {
+		return nil, nil, nil
+	}
+	var batch bytes.Buffer
+	for _, d := range dirs {
+		batch.WriteString(tipRef + ":" + d + "\n")
+	}
+	raw, err := g.gitIn(context.Background(), g.repo, batch.Bytes(), nil, "cat-file", "--batch")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range dirs {
 		header, rest, _ := strings.Cut(raw, "\n")
 		f := strings.Fields(header) // <oid> tree <size>
 		size, serr := -1, error(nil)
@@ -675,25 +753,27 @@ func (g *Git) Folders(dir string) ([]string, error) {
 			size, serr = strconv.Atoi(f[2])
 		}
 		if len(f) != 3 || f[1] != "tree" || serr != nil || size < 0 || size >= len(rest) {
-			return nil, fmt.Errorf("list hub directory %s: unexpected cat-file output", p)
+			return nil, nil, fmt.Errorf("list hub directory %s: unexpected cat-file output", p)
 		}
-		tree, n := rest[:size], 0
+		tree, n, found := rest[:size], 0, []string{}
 		for ; tree != ""; n++ {
 			meta, after, ok := strings.Cut(tree, "\x00") // <mode> <name>\0<binary oid>
 			mode, name, _ := strings.Cut(meta, " ")
 			if !ok || len(after) < len(f[0])/2 {
-				return nil, fmt.Errorf("list hub directory %s: malformed tree", p)
+				return nil, nil, fmt.Errorf("list hub directory %s: malformed tree", p)
 			}
 			if tree = after[len(f[0])/2:]; mode == "40000" && CheckPath(p+"/"+name) == nil {
-				dirs = append(dirs, p+"/"+name)
+				found = append(found, p+"/"+name)
 			}
 		}
 		if n > maxEntries {
-			return nil, fmt.Errorf("list hub directory %s: more than %d entries: %w", p, maxEntries, ErrTooLarge)
+			tooLarge = append(tooLarge, p)
+		} else {
+			subs = append(subs, found...)
 		}
 		raw = rest[size+1:]
 	}
-	return dirs, nil
+	return subs, tooLarge, nil
 }
 
 // FirstAdded returns those of paths the local tip has, in the order its
@@ -787,6 +867,11 @@ func (g *Git) git(ctx context.Context, args ...string) (string, error) {
 // returns stdout. Errors carry git's messages, redacted and without control
 // characters, but never the arguments, which may hold the URL.
 func (g *Git) gitIn(ctx context.Context, dir string, stdin []byte, extra []string, args ...string) (string, error) {
+	return g.gitTo(ctx, dir, stdin, extra, &capped{max: maxOutput}, args...)
+}
+
+// gitTo is gitIn with stdout written to stdout.
+func (g *Git) gitTo(ctx context.Context, dir string, stdin []byte, extra []string, stdout *capped, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitConfig), args...)...)
@@ -801,7 +886,7 @@ func (g *Git) gitIn(ctx context.Context, dir string, stdin []byte, extra []strin
 	}), append([]string{"GIT_DIR=" + dir, "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=" + h, "GIT_AUTHOR_EMAIL=" + h + "@users.poke.invalid",
 		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.poke.invalid"}, extra...)...)
-	stdout, stderr := &capped{max: maxOutput}, &capped{max: 64 << 10, drop: true}
+	stderr := &capped{max: 64 << 10, drop: true}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	if stdout.over {
@@ -831,10 +916,33 @@ type capped struct {
 	buf        bytes.Buffer
 	max        int
 	drop, over bool
+	keep       func(string) bool // if set, only the NUL-ended records it keeps are held
+	part       []byte            // keep's record being read
+	skip       bool              // the record being read is over max: dropped
 }
 
 func (c *capped) Write(p []byte) (int, error) {
 	n := len(p)
+	for c.keep != nil {
+		rec, rest, done := bytes.Cut(p, []byte{0})
+		if !c.skip && len(c.part)+len(rec) > c.max {
+			c.skip, c.part = true, c.part[:0]
+		}
+		if !c.skip {
+			c.part = append(c.part, rec...)
+		}
+		if !done {
+			return n, nil
+		}
+		if !c.skip && c.keep(string(c.part)) {
+			if c.buf.Len()+len(c.part)+1 > c.max {
+				c.over = true
+				return 0, errors.New("output too large")
+			}
+			c.buf.Write(append(c.part, 0))
+		}
+		c.part, c.skip, p = c.part[:0], false, rest
+	}
 	if room := c.max - c.buf.Len(); n > room {
 		c.over = true
 		if !c.drop {
