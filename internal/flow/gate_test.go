@@ -21,8 +21,10 @@ import (
 // internal/hub, the unexported add, which writes any path, is used only by
 // Add (which refuses threads/) and AddMessage, and what add builds on, commit
 // and a "push" git call, only by add. No package imports reflect
-// (MethodByName("AddMessage")) or uses go:linkname. Any new use fails, even
-// a method value.
+// (MethodByName("AddMessage")) or uses go:linkname. In internal/tui/inbox,
+// confirm, which sends what the gate's typed holds, is used only in the
+// "enter" case of gateKey, and typed is set only by the key and paste
+// handlers, gateKey and gateMsg. Any new use fails, even a method value.
 func TestOneWayOut(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string][]string{
@@ -31,8 +33,11 @@ func TestOneWayOut(t *testing.T) {
 		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
 		"commit":     {"internal/hub.add"},
 		`"push"`:     {"internal/hub.add"},
+		"confirm":    {"internal/tui/inbox.gateKey (enter)"},
+		"typed=":     {"internal/tui/inbox.gateMsg", "internal/tui/inbox.gateKey"},
 	}
 	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
+	inboxOnly := map[string]bool{"confirm": true, "typed=": true}
 	got := map[string][]string{}
 	var banned []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -65,15 +70,30 @@ func TestOneWayOut(t *testing.T) {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
 				where = dir + "." + fn.Name.Name
 			}
+			var enter []ast.Node // the "enter" cases
 			ast.Inspect(decl, func(n ast.Node) bool {
-				name := ""
+				if c, ok := n.(*ast.CaseClause); ok && slices.ContainsFunc(c.List, func(e ast.Expr) bool { l, ok := e.(*ast.BasicLit); return ok && l.Value == `"enter"` }) {
+					enter = append(enter, c)
+				}
+				return true
+			})
+			ast.Inspect(decl, func(n ast.Node) bool {
+				name, at := "", where
 				if sel, ok := n.(*ast.SelectorExpr); ok {
 					name = sel.Sel.Name
+					if name == "confirm" && slices.ContainsFunc(enter, func(c ast.Node) bool { return c.Pos() <= sel.Pos() && sel.End() <= c.End() }) {
+						at += " (enter)"
+					}
 				} else if lit, ok := n.(*ast.BasicLit); ok && lit.Value == `"push"` {
 					name = lit.Value
+				} else if as, ok := n.(*ast.AssignStmt); ok && slices.ContainsFunc(as.Lhs, func(e ast.Expr) bool { s, ok := e.(*ast.SelectorExpr); return ok && s.Sel.Name == "typed" }) {
+					name = "typed="
 				}
-				if want[name] != nil && (!hubOnly[name] || dir == "internal/hub") {
-					got[name] = append(got[name], where)
+				switch {
+				case want[name] == nil, hubOnly[name] && dir != "internal/hub", inboxOnly[name] && dir != "internal/tui/inbox":
+				case name == "typed=" && slices.Contains(got[name], at): // each function once
+				default:
+					got[name] = append(got[name], at)
 				}
 				return true
 			})
@@ -230,5 +250,68 @@ func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) e
 				t.Fatalf("the copy did not build or test:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestReview17GuardsCatchNewConfirmCaller (review of PR #17): the guards
+// allow Approve and Deliver in inbox.confirm, which sends whatever the
+// gate's typed holds. A new caller that fills typed itself, with no key
+// pressed, must fail TestOneWayOut and TestMarkOnlyInDeliver.
+func TestReview17GuardsCatchNewConfirmCaller(t *testing.T) {
+	gobin, err := exec.LookPath("go")
+	if err != nil || testing.Short() {
+		t.Skip("needs go on PATH, and not -short")
+	}
+	bypass := `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// autoSend confirms the open gate as if its thread id had been typed.
+func (m *Model) autoSend() tea.Cmd {
+	g := m.gate
+	g.typed = g.out.Msg.Thread
+	if g.deliver {
+		g.typed = g.ans.Msg.Thread
+	}
+	return m.confirm(g)
+}
+`
+	root := t.TempDir()
+	src := filepath.Join("..", "..")
+	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(root, rel), 0o700)
+		}
+		if !strings.HasSuffix(p, ".go") && d.Name() != "go.mod" && d.Name() != "go.sum" {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(root, rel), data, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal/tui/inbox/zz_autosend.go"), []byte(bypass), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(gobin, "-C", root, "vet", "./internal/tui/inbox/").CombinedOutput(); err != nil {
+		t.Fatalf("the bypass does not build:\n%s", out)
+	}
+	for pkg, test := range map[string]string{"./internal/flow/": "^TestOneWayOut$", "./internal/delivery/": "^TestMarkOnlyInDeliver$"} {
+		cmd := exec.Command(gobin, "test", "-count=1", "-run", test, pkg)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Errorf("%s passes with a new caller of inbox.confirm that sends with no typed id:\n%s", test, out)
+		}
 	}
 }

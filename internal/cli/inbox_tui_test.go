@@ -171,10 +171,11 @@ func TestTUISidebar(t *testing.T) {
 }
 
 // flagged is a request whose body holds an email address the scanner
-// flags: a made-up one, built from parts.
-var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "+"bora"+"@"+"mail-q7x"+".dev"+" if stuck.", 1)
+// flags: a made-up one at a reserved name, built from parts.
+var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "+"bora"+"@"+"refunds"+".internal"+" if stuck.", 1)
 
-var sizeRe = regexp.MustCompile(`([0-9]+) bytes, sha256 ([0-9a-f]{64})`)
+// sizeRe finds the gate's size and SHA-256 lines.
+var sizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\nsha256 ([0-9a-f]{64})\n`)
 
 // TestTUIApprove: Ada drafts a request with a scanner flag. Her inbox lists
 // it under Needs me; the approve screen shows its exact bytes and the flag
@@ -191,7 +192,7 @@ func TestTUIApprove(t *testing.T) {
 	u.pick("approve " + thread)
 	u.keys("enter")
 	u.want("poke will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
-		"⚑ [ ] pii email at line", ": bora…(17)", "0 of 1 scanner flags acknowledged")
+		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
 	u.keys("a")
 	u.want("Acknowledge every flag first")
 	u.not("Type " + thread)
@@ -250,7 +251,8 @@ func TestTUIApprove(t *testing.T) {
 		t.Errorf("the screen showed:\n%s\nthe hub has:\n%s", shown, blob)
 	}
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
-	if err != nil || !strings.Contains(fmt.Sprint(es), "message.approved") || !strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: email line 35") {
+	if err != nil || !strings.Contains(fmt.Sprint(es), "flag.acknowledged") || !strings.Contains(fmt.Sprint(es), "email line 35") ||
+		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
 	u.want("NEEDS ME (0)", "OUTBOX (1)", thread+" open → core-api")
@@ -377,10 +379,12 @@ func TestTUISmoke(t *testing.T) {
 	}
 	t.Logf("sidebar:\n%s", wait("NEEDS ME (1)"))
 	run("send-keys", "-t", "poke", "Enter")
+	t.Logf("approve screen:\n%s", wait("more below: pgdn, end"))
+	run("send-keys", "-t", "poke", "Space") // to the flag, off screen
 	wait("⚑ [ ] pii email")
-	run("send-keys", "-t", "poke", "Space", "Space") // the first scrolls to the flag if it is off screen
-	t.Logf("approve screen:\n%s", wait("⚑ [x] pii email"))
-	run("send-keys", "-t", "poke", "a")
+	run("send-keys", "-t", "poke", "Space")
+	wait("⚑ [x] pii email")
+	run("send-keys", "-t", "poke", "End", "a")
 	wait("Type " + thread)
 	run("send-keys", "-t", "poke", thread, "Enter")
 	wait("Sent threads/")

@@ -15,7 +15,9 @@ import (
 // inbox TUI's deliver screen record a delivery, after their human typed the
 // thread id on their terminal: Mark is used only in Deliver, and Deliver
 // only in those two, tests aside, even as a value, and no file dot-imports
-// this package.
+// this package. In internal/tui/inbox, confirm, which delivers to whatever
+// the gate's typed holds, is used only in gateKey, and typed is set only in
+// gateKey and gateMsg, the key and paste handlers.
 func TestMarkOnlyInDeliver(t *testing.T) {
 	root := filepath.Join("..", "..")
 	got := map[string][]string{}
@@ -45,6 +47,13 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 				where = filepath.ToSlash(dir) + "." + fn.Name.Name
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
+				inbox := filepath.ToSlash(dir) == "internal/tui/inbox"
+				if sel, ok := n.(*ast.SelectorExpr); ok && inbox && sel.Sel.Name == "confirm" {
+					got["confirm"] = append(got["confirm"], where)
+				} else if as, ok := n.(*ast.AssignStmt); ok && inbox && !slices.Contains(got["typed="], where) &&
+					slices.ContainsFunc(as.Lhs, func(e ast.Expr) bool { s, ok := e.(*ast.SelectorExpr); return ok && s.Sel.Name == "typed" }) {
+					got["typed="] = append(got["typed="], where)
+				}
 				for _, name := range []string{"Mark", "Deliver"} {
 					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
 						got[name] = append(got[name], where)
@@ -60,7 +69,8 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]string{"Mark": {"internal/delivery.Deliver"}, "Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, ".": nil}
+	want := map[string][]string{"Mark": {"internal/delivery.Deliver"}, "Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, ".": nil,
+		"confirm": {"internal/tui/inbox.gateKey"}, "typed=": {"internal/tui/inbox.gateMsg", "internal/tui/inbox.gateKey"}}
 	for name, w := range want {
 		if !slices.Equal(got[name], w) {
 			t.Errorf("%s is used in %v; only %v may record a delivery", name, got[name], w)

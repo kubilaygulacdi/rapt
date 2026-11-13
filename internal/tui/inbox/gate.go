@@ -3,6 +3,7 @@ package inbox
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/delivery"
 	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/hub"
@@ -20,9 +22,11 @@ import (
 
 // gate is the approve or the deliver screen. It shows data, the exact bytes
 // of one flow.Prepare (approve) or one delivery.Pick (deliver), held here
-// until the screen closes: nothing else changes them. Only the typed thread
-// id, then Enter, sends or delivers them, and only after every scanner flag
-// is acknowledged. A Cmd never changes a gate: what it returns replaces it.
+// until the screen closes: nothing else changes them. Their size and
+// SHA-256 stay on screen. Only the typed thread id, then Enter, sends or
+// delivers them, and only once their last line has been on screen and every
+// scanner flag is acknowledged. A Cmd never changes a gate: what it returns
+// replaces it.
 type gate struct {
 	deliver bool
 	f       *flow.Flow
@@ -35,10 +39,11 @@ type gate struct {
 	acked   []bool
 	sel     int    // the selected flag
 	top     int    // the first line shown
-	mode    byte   // 0 reading, 'y' asking y/n, 'w' draining, 't' typing the id, 'b' busy
-	ask     byte   // 'A' acknowledge all or 'r' discard, while mode is 'y'
+	seen    bool   // the last line has been on screen
+	mode    byte   // 0 reading, 'y' asking y/n, 'w' draining, 't' typing, 'b' busy
+	ask     byte   // 'A' (y/n: acknowledge all) or 'r' (typing: discard)
 	gen     int    // the drain in progress
-	typed   string // the id typed so far
+	typed   string // the id, or the word discard, typed so far
 	note    string
 }
 
@@ -143,7 +148,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		case msg.err != nil:
 			m.closeGate("", msg.err)
 		default:
-			g.mode, g.typed = 't', ""
+			g.mode, g.typed, g.ask = 't', "", 0
 		}
 	case result:
 		switch {
@@ -167,16 +172,8 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	case 'w', 'b':
 		return nil
 	case 'y':
-		g.mode = 0
-		if key == "y" && g.ask == 'A' {
+		if g.mode = 0; key == "y" {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
-		} else if key == "y" {
-			g.mode = 'b'
-			f, o := g.f, g.out
-			return func() tea.Msg {
-				err := f.Drafts.Delete(o.Msg.Thread, o.Msg.Seq, o.Msg.Version)
-				return result{g: g, note: "Discarded your draft at seq " + fmt.Sprint(o.Msg.Seq) + " of " + o.Msg.Thread + "; nothing was sent.", err: err}
-			}
 		}
 		return nil
 	case 't':
@@ -184,7 +181,12 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		case "esc":
 			g.mode, g.typed = 0, ""
 		case "enter":
-			g.mode = 'b'
+			if g.ask == 'r' && strings.TrimSpace(g.typed) != "discard" {
+				g.mode, g.typed, g.note = 0, "", "Nothing was discarded: type the word discard to discard the draft."
+				return nil
+			} else if g.mode = 'b'; g.ask == 'r' {
+				return m.discard(g)
+			}
 			return m.confirm(g)
 		case "backspace":
 			if r := []rune(g.typed); len(r) > 0 {
@@ -198,28 +200,29 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	lines, at := g.lines(m.w)
+	g.window(len(lines), m.h-footer)
 	switch key {
 	case "q", "esc":
 		m.closeGate("", nil)
 		return m.sync()
 	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
-		g.top += map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": 2 - m.h, "pgdown": m.h - 2, "home": -len(lines), "end": len(lines)}[key]
+		g.top += map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": footer - m.h, "pgdown": m.h - footer, "home": -len(lines), "end": len(lines)}[key]
 	case "tab", "space":
 		// space acknowledges the selected flag only once it is on screen.
 		if len(g.flags) == 0 {
 			break
-		} else if seen := at[g.sel] >= g.top && at[g.sel] < g.top+m.h-2; key == "tab" || seen {
+		} else if seen := at[g.sel] >= g.top && at[g.sel] < g.top+m.h-footer; key == "tab" || seen {
 			g.acked[g.sel] = g.acked[g.sel] || key == "space"
 			g.sel = (g.sel + 1) % len(g.flags)
 		}
-		g.top = at[g.sel] - (m.h-2)/2
+		g.top = at[g.sel] - (m.h-footer)/2
 	case "A":
 		if unacked >= 0 {
 			g.mode, g.ask = 'y', 'A'
 		}
 	case "r":
 		if !g.deliver {
-			g.mode, g.ask = 'y', 'r'
+			g.mode, g.ask, g.typed = 't', 'r', ""
 		}
 	case "e":
 		if !g.deliver {
@@ -232,14 +235,34 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		if unacked >= 0 {
 			g.note = "Acknowledge every flag first: tab to it and press space, or A for all."
 			return nil
+		} else if !g.seen {
+			g.top, g.note = len(lines), "Read to the end first: this is the last screen. Press "+key+" again."
+			g.window(len(lines), m.h-footer)
+			return nil
 		}
 		// Discard what was typed ahead before the prompt shows.
 		g.mode, g.gen = 'w', g.gen+1
 		gen, drain := g.gen, m.deps.Drain
 		return func() tea.Msg { return drained{g, gen, drain()} }
 	}
-	g.top = max(min(g.top, len(lines)-(m.h-2)), 0)
+	g.top = max(min(g.top, len(lines)-(m.h-footer)), 0)
 	return nil
+}
+
+// window fits g.top to n lines shown body rows at a time, and notes when
+// the window reaches the last line.
+func (g *gate) window(n, body int) {
+	g.top = max(min(g.top, n-body), 0)
+	g.seen = g.seen || g.top+body >= n
+}
+
+// discard deletes g's draft, after the word discard was typed.
+func (m *Model) discard(g *gate) tea.Cmd {
+	f, o := g.f, g.out
+	return func() tea.Msg {
+		err := f.Drafts.Delete(o.Msg.Thread, o.Msg.Seq, o.Msg.Version)
+		return result{g: g, note: "Discarded your draft at seq " + fmt.Sprint(o.Msg.Seq) + " of " + o.Msg.Thread + "; nothing was sent.", err: err}
+	}
 }
 
 // confirm sends or delivers g's bytes with the id the user typed, after
@@ -258,16 +281,25 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 			return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: poke: answer for %s from %s is ready — call poke_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
 		}
 	}
-	o, acks := g.out, []string{}
-	for _, fl := range g.flags {
-		acks = append(acks, fmt.Sprintf("%s line %d", fl.Rule, fl.Line))
+	// Each flag acknowledged is audited on its own, before the approval,
+	// which names how many and the SHA-256 of their list.
+	o, acks := g.out, make([]string, len(g.flags))
+	for i, fl := range g.flags {
+		acks[i] = fmt.Sprintf("%s line %d", fl.Rule, fl.Line)
 	}
 	if len(acks) > 0 {
-		o.Acked = "scanner flags acknowledged: " + strings.Join(acks, ", ")
+		o.Acked = fmt.Sprintf("scanner flags acknowledged: %d, list sha256 %x", len(acks), sha256.Sum256([]byte(strings.Join(acks, "\n"))))
 	}
 	return func() tea.Msg {
 		if err := d.Check(); err != nil {
 			return result{g: g, err: err}
+		}
+		sum := sha256.Sum256(o.Bytes)
+		for _, a := range acks {
+			e := audit.Entry{Event: audit.FlagAcknowledged, Thread: o.Msg.Thread, MsgID: o.Msg.ID, Path: o.Path, ContentSHA256: hex.EncodeToString(sum[:]), Detail: a}
+			if _, err := g.f.Log.Append(e); err != nil {
+				return result{g: g, err: err}
+			}
 		}
 		sent, commit, err := g.f.Approve(ctx, o, typed)
 		if sent {
@@ -303,6 +335,10 @@ func (m *Model) edit(g *gate) tea.Cmd {
 	return tea.Exec(execFn(run), func(err error) tea.Msg { return result{g: g, next: next, err: err} })
 }
 
+// footer is how many rows the gate keeps below the lines: their size and
+// place, their SHA-256, the flags and a note, the prompt or the keys.
+const footer = 4
+
 type execFn func() error
 
 func (e execFn) Run() error        { return e() }
@@ -310,10 +346,9 @@ func (execFn) SetStdin(io.Reader)  {}
 func (execFn) SetStdout(io.Writer) {}
 func (execFn) SetStderr(io.Writer) {}
 
-// lines lays out what the gate shows, w columns wide: its header, the
-// bytes as 'poke approve' shows them, each scanner flag on its own line
-// after the line it is on, then their size and SHA-256. at is each flag's
-// line.
+// lines lays out what the gate shows, w columns wide: its header, then
+// the bytes as 'poke approve' shows them, each scanner flag on its own line
+// after the line it is on. at is each flag's line.
 func (g *gate) lines(w int) (lines []string, at []int) {
 	lines = strings.Split(flow.Printable(g.header), "\n")
 	lines = append(lines, fmt.Sprintf("Each line follows %q, a wrapped one goes on after %q, and a tab shows as →:", flow.Gutter, flow.More))
@@ -332,15 +367,21 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 			}
 		}
 	}
-	return append(lines, fmt.Sprintf("%d bytes, sha256 %x", len(g.data), sha256.Sum256(g.data))), at
+	return lines, at
 }
 
-// view is the gate screen, w by h: the lines from top, the flags and a
-// note, then the prompt or the keys.
+// view is the gate screen, w by h: the lines from top, then, pinned, the
+// size of the bytes, which lines are shown and whether more follow, their
+// SHA-256, the flags and a note, and the prompt or the keys.
 func (g *gate) view(w, h int) string {
 	lines, _ := g.lines(w)
-	g.top = max(min(g.top, len(lines)-(h-2)), 0)
-	lines = append(lines[g.top:min(len(lines), g.top+h-2)], make([]string, h)...)[:h-2]
+	n, body := len(lines), h-footer
+	g.window(n, body)
+	lines = append(lines[g.top:min(n, g.top+body)], make([]string, h)...)[:body]
+	size := fmt.Sprintf("%d bytes · lines %d-%d of %d", len(g.data), g.top+1, min(n, g.top+body), n)
+	if g.top+body < n {
+		size += red.Styled(" · more below: pgdn, end")
+	}
 	thread, verb, key := g.out.Msg.Thread, "sign and send it", "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
 	if g.deliver {
 		thread, verb, key = g.ans.Msg.Thread, "deliver them", "d deliver"
@@ -351,12 +392,15 @@ func (g *gate) view(w, h int) string {
 	}
 	prompt := map[byte]string{0: key + " · ↑↓ pgup pgdn scroll · q back", 'w': "…", 'b': "…",
 		't': "Type " + thread + " to " + verb + ", esc to stop: " + one(g.typed) + "█",
-		'y': map[byte]string{'A': "Acknowledge every flag without reading each? y/n", 'r': "Discard this draft? Nothing is sent. y/n"}[g.ask]}[g.mode]
+		'y': "Acknowledge every flag without reading each? y/n"}[g.mode]
+	if g.mode == 't' && g.ask == 'r' {
+		prompt = "Type discard to delete this draft, esc to stop: " + one(g.typed) + "█"
+	}
 	if g.note != "" {
 		status += " · " + one(g.note)
 	}
 	out := make([]string, 0, h)
-	for _, l := range append(lines, status, bold.Styled(prompt)) {
+	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, bold.Styled(prompt)) {
 		out = append(out, fit(l, w))
 	}
 	return strings.Join(out, "\n")
