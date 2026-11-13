@@ -165,13 +165,9 @@ deletes it.`,
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
 			}
-			err := errors.New("there is none")
-			var term io.ReadWriteCloser
-			if env.TTY != nil {
-				term, err = env.TTY()
-			}
+			term, err := terminal(env, "approve", "the draft", args[0], "Nothing was sent")
 			if err != nil {
-				return fmt.Errorf("approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'poke approve %s' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", err, args[0])
+				return err
 			}
 			defer term.Close()
 			f, err := openFlow(ctx, env)
@@ -203,7 +199,7 @@ deletes it.`,
 			for err == nil {
 				var o flow.Outgoing
 				if o, err = f.Prepare(m); err == nil {
-					err = show(ctx, env, term, o)
+					err = show(ctx, env, term, "poke will sign and push exactly these bytes as "+o.Path, o.Bytes, "Type "+o.Msg.Thread+" to sign and send it, anything else to stop: ")
 				}
 				if err != nil {
 					break
@@ -254,17 +250,33 @@ func renumber(term io.Writer, f *flow.Flow, m message.Message) (message.Message,
 	return n, err
 }
 
+// terminal opens the terminal cmd runs in the foreground of, to show what
+// and read the typed thread id there, never from stdin. Without one, the
+// error says to run cmd yourself, and ends with nothing.
+func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, error) {
+	err := errors.New("there is none")
+	var term io.ReadWriteCloser
+	if env.TTY != nil {
+		term, err = env.TTY()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s shows %s and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'poke %s %s' yourself in a terminal, not through an agent or a '!' shell. %s", cmd, what, err, cmd, thread, nothing)
+	}
+	return term, nil
+}
+
 // gutter starts every line of the bytes approve shows, and more every
 // screen line a long line wraps onto, so no line of the text can pass for
 // poke's own output.
 const gutter, more = "│ ", "│↪ "
 
-// show writes o's exact bytes to the terminal, laid out by screen, through
-// $PAGER if set; then their size and SHA-256, and the prompt.
-func show(ctx context.Context, env Env, term io.ReadWriter, o flow.Outgoing) error {
+// show writes header and data's exact bytes to the terminal, laid out by
+// screen and marked by flow.Printable (a no-op on a draft Prepare passed),
+// through $PAGER if set; then their size and SHA-256, and prompt.
+func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "poke will sign and push exactly these bytes as %s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", o.Path, gutter, more)
-	b.WriteString(screen(string(o.Bytes), width(term)))
+	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, gutter, more)
+	b.WriteString(screen(flow.Printable(string(data)), width(term)))
 	var err error
 	if pager := env.Getenv("PAGER"); pager != "" {
 		err = shell(ctx, env, term, pager, &b)
@@ -272,7 +284,7 @@ func show(ctx context.Context, env Env, term io.ReadWriter, o flow.Outgoing) err
 		_, err = term.Write(b.Bytes())
 	}
 	if err == nil {
-		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\nType %s to sign and send it, anything else to stop: ", len(o.Bytes), sha256.Sum256(o.Bytes), o.Msg.Thread)
+		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\n%s", len(data), sha256.Sum256(data), prompt)
 	}
 	return err
 }
