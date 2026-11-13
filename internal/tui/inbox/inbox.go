@@ -51,13 +51,56 @@ type row struct {
 }
 
 // snapshot is what one sync read: the sections Needs me, Inbox, Outbox and
-// Invalid, and each listed thread's checked messages and state.
+// Invalid, each listed thread's checked messages and state, and the thread
+// panes laid out so far.
 type snapshot struct {
 	at     time.Time
 	secs   [4][]row
 	views  map[string][]flow.Msg
 	states map[string]message.Thread
+	panes  map[string]*pane
 	err    error
+}
+
+// pane is a thread's view at one width: its state, each question's status,
+// and its messages in order, each checked as 'poke show' checks it, bodies
+// laid out by flow.Screen through flow.Printable. It is laid out a line at
+// a time, only as far as it is shown.
+type pane struct {
+	w     int
+	lines []string
+	msgs  []flow.Msg // not laid out yet
+	rest  string     // the part of a body not laid out yet
+}
+
+func newPane(t message.Thread, msgs []flow.Msg, w int) *pane {
+	p := &pane{w: w, msgs: msgs}
+	if len(t.Messages) > 0 {
+		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s asked %s", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project))
+		for q := 1; q <= t.Asked; q++ {
+			p.lines = append(p.lines, fmt.Sprintf("  Q%d  %s", q, cmp.Or(string(t.Status[q]), "not answered yet")))
+		}
+	}
+	return p
+}
+
+// fill lays out the pane until it has n lines or ends.
+func (p *pane) fill(n int) {
+	for len(p.lines) < n && (p.rest != "" || len(p.msgs) > 0) {
+		if p.rest == "" {
+			x := p.msgs[0]
+			if p.msgs = p.msgs[1:]; x.Err != nil {
+				p.lines = append(p.lines, "== "+one(x.Path), "INVALID, never acted on: "+one(x.Err.Error()))
+			} else {
+				p.lines = append(p.lines, "== "+one(x.Path), fmt.Sprintf("valid, signed by %s: %s %d", x.Msg.From, x.Msg.Kind, x.Msg.Seq))
+				p.rest = x.Msg.Body
+			}
+			continue
+		}
+		line, rest, _ := strings.Cut(p.rest, "\n")
+		p.rest = rest
+		p.lines = append(p.lines, strings.Split(strings.TrimSuffix(flow.Screen(flow.Printable(line+"\n"), p.w), "\n"), "\n")...)
+	}
 }
 
 var names = [3]string{"NEEDS ME", "INBOX", "OUTBOX"}
@@ -88,7 +131,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	return &Model{ctx: ctx, deps: d, w: 80, h: 24}
+	return &Model{ctx: ctx, deps: d, w: 80, h: 24, snap: snapshot{panes: map[string]*pane{}}}
 }
 
 // SetSize sets the size of the model's box.
@@ -120,7 +163,7 @@ func (m *Model) sync() tea.Cmd {
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -159,10 +202,11 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			s.secs[2] = append(s.secs[2], row{'t', fmt.Sprintf("%s %s → %s", t.ID, t.State, req.To.Project), t.ID, 0})
 		}
 	}
+	seen := map[string]bool{}
 	for _, x := range append(invalid, invalid2...) {
-		label := x.Path + ": " + x.Err.Error()
-		if !slices.ContainsFunc(s.secs[3], func(r row) bool { return r.label == one(label) }) {
-			s.secs[3] = append(s.secs[3], row{kind: 'x', label: one(label)})
+		if l := one(x.Path + ": " + x.Err.Error()); !seen[l] {
+			seen[l] = true
+			s.secs[3] = append(s.secs[3], row{kind: 'x', label: l})
 		}
 	}
 	for _, sec := range s.secs[:3] {
@@ -254,37 +298,28 @@ func (m *Model) key(k string) tea.Cmd {
 	return nil
 }
 
-// threadView is the selected row's thread: its state, each question's
-// status, and its messages in order, each checked as 'poke show' checks it;
-// for an invalid message, its path and why it is invalid.
-func (m *Model) threadView(r row, w int) []string {
+// threadView is the lines of the selected row's thread from line top, at
+// most n of them, w columns wide; for an invalid message, its path and why
+// it is invalid.
+func (m *Model) threadView(r row, top, n, w int) []string {
 	if r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
-	var b strings.Builder
-	if t, ok := m.snap.states[r.thread]; ok {
-		fmt.Fprintf(&b, "%s  %s  %s asked %s\n", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project)
-		for q := 1; q <= t.Asked; q++ {
-			fmt.Fprintf(&b, "  Q%d  %s\n", q, cmp.Or(string(t.Status[q]), "not answered yet"))
-		}
+	p := m.snap.panes[r.thread]
+	if p == nil || p.w != w {
+		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w)
+		m.snap.panes[r.thread] = p
 	}
-	for _, x := range m.snap.views[r.thread] {
-		if x.Err != nil {
-			fmt.Fprintf(&b, "== %s\nINVALID, never acted on: %s\n", one(x.Path), one(x.Err.Error()))
-		} else {
-			fmt.Fprintf(&b, "== %s\nvalid, signed by %s: %s %d\n%s", one(x.Path), x.Msg.From, x.Msg.Kind, x.Msg.Seq, flow.Screen(flow.Printable(x.Msg.Body), w))
-		}
-	}
-	return strings.Split(b.String(), "\n")
+	p.fill(top + n)
+	m.scroll = min(top, max(len(p.lines)-n, 0))
+	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
 }
 
 func (m *Model) View() tea.View {
 	rows, side := m.rows(), min(max(m.w*2/5, 20), 48)
 	var right []string
 	if m.w-side > 20 && m.cur < len(rows) {
-		right = m.threadView(rows[m.cur], m.w-side-1)
-		m.scroll = min(m.scroll, max(len(right)-m.h+1, 0))
-		right = right[m.scroll:]
+		right = m.threadView(rows[m.cur], m.scroll, m.h-1, m.w-side-1)
 	}
 	top := max(m.cur-m.h+3, 0)
 	var b strings.Builder
