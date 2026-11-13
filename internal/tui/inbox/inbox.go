@@ -1,0 +1,362 @@
+// Package inbox is poke's inbox in the terminal (docs/design.md §2.4): a
+// sidebar of what needs me, my inbox and my outbox, and the selected
+// thread's messages. The approve and deliver screens come next.
+//
+// Model is a Bubble Tea v2 model with SetSize, for the workspace's sidebar
+// slot; 'poke inbox --tui' runs it alone, full screen. Everything it shows
+// that someone else wrote goes through flow.Printable.
+package inbox
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/poke/internal/delivery"
+	"github.com/kubilaygulacdi/poke/internal/flow"
+	"github.com/kubilaygulacdi/poke/internal/message"
+)
+
+// Deps is what the model uses of the outside world. Open syncs the hub and
+// returns my flow. Tick schedules the next background sync (tea.Tick if
+// nil), and Now is the clock.
+type Deps struct {
+	Open func(context.Context) (*flow.Flow, error)
+	Tick func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	Now  func() time.Time
+}
+
+// Every is how often the background loop syncs the hub.
+const Every = 60 * time.Second
+
+// TickMsg is the background loop's tick. It syncs the hub unless a sync is
+// running.
+type TickMsg time.Time
+
+// row is one line of the sidebar. Its kind: 'h' a section heading, 'D' my
+// draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
+// a request or follow-up to answer, 't' a thread, 'i' the Invalid heading,
+// 'x' an invalid message, never actionable. label is printable already.
+type row struct {
+	kind   byte
+	label  string
+	thread string
+	seq    int
+}
+
+// snapshot is what one sync read: the sections Needs me, Inbox, Outbox and
+// Invalid, each listed thread's checked messages and state, and the thread
+// panes laid out so far.
+type snapshot struct {
+	at     time.Time
+	secs   [4][]row
+	views  map[string][]flow.Msg
+	states map[string]message.Thread
+	panes  map[string]*pane
+	err    error
+}
+
+// pane is a thread's view at one width: its state, each question's status,
+// and its messages in order, each checked as 'poke show' checks it, bodies
+// laid out by flow.Screen through flow.Printable. It is laid out a line at
+// a time, only as far as it is shown.
+type pane struct {
+	w     int
+	lines []string
+	msgs  []flow.Msg // not laid out yet
+	rest  string     // the part of a body not laid out yet
+}
+
+func newPane(t message.Thread, msgs []flow.Msg, w int) *pane {
+	p := &pane{w: w, msgs: msgs}
+	if len(t.Messages) > 0 {
+		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s asked %s", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project))
+		for q := 1; q <= t.Asked; q++ {
+			p.lines = append(p.lines, fmt.Sprintf("  Q%d  %s", q, cmp.Or(string(t.Status[q]), "not answered yet")))
+		}
+	}
+	return p
+}
+
+// fill lays out the pane until it has n lines or ends.
+func (p *pane) fill(n int) {
+	for len(p.lines) < n && (p.rest != "" || len(p.msgs) > 0) {
+		if p.rest == "" {
+			x := p.msgs[0]
+			if p.msgs = p.msgs[1:]; x.Err != nil {
+				p.lines = append(p.lines, "== "+one(x.Path), "INVALID, never acted on: "+one(x.Err.Error()))
+			} else {
+				p.lines = append(p.lines, "== "+one(x.Path), fmt.Sprintf("valid, signed by %s: %s %d", x.Msg.From, x.Msg.Kind, x.Msg.Seq))
+				p.rest = x.Msg.Body
+			}
+			continue
+		}
+		line, rest, _ := strings.Cut(p.rest, "\n")
+		p.rest = rest
+		p.lines = append(p.lines, strings.Split(strings.TrimSuffix(flow.Screen(flow.Printable(line+"\n"), p.w), "\n"), "\n")...)
+	}
+}
+
+var names = [3]string{"NEEDS ME", "INBOX", "OUTBOX"}
+
+var (
+	bold = ansi.Style{}.Bold()
+	rev  = ansi.Style{}.Reverse(true)
+	red  = ansi.Style{}.ForegroundColor(ansi.Red)
+)
+
+// Model is the inbox.
+type Model struct {
+	ctx     context.Context
+	deps    Deps
+	w, h    int
+	snap    snapshot
+	synced  bool
+	syncing bool
+	syncErr string // why the last sync failed
+	cur     int    // the selected row
+	scroll  int    // of the thread view
+	invalid bool   // the Invalid group is expanded
+	note    string
+}
+
+// New returns the inbox; Init starts its first sync.
+func New(ctx context.Context, d Deps) *Model {
+	if d.Tick == nil {
+		d.Tick = tea.Tick
+	}
+	return &Model{ctx: ctx, deps: d, w: 80, h: 24, snap: snapshot{panes: map[string]*pane{}}}
+}
+
+// SetSize sets the size of the model's box.
+func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 20), max(h, 6) }
+
+func (m *Model) Init() tea.Cmd { return tea.Batch(m.sync(), m.tick()) }
+
+func (m *Model) tick() tea.Cmd {
+	return m.deps.Tick(Every, func(t time.Time) tea.Msg { return TickMsg(t) })
+}
+
+type snapMsg snapshot
+
+// sync reads the hub in the background.
+func (m *Model) sync() tea.Cmd {
+	if m.syncing {
+		return nil
+	}
+	m.syncing = true
+	ctx, d := m.ctx, m.deps
+	return func() tea.Msg {
+		f, err := d.Open(ctx)
+		if err != nil {
+			return snapMsg{err: err}
+		}
+		return snapMsg(read(f, d.Now()))
+	}
+}
+
+// read builds the sidebar from what the flow verified.
+func read(f *flow.Flow, now time.Time) snapshot {
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}}
+	ds, err := f.Drafts.List()
+	var reqs, answers, invalid, invalid2 []flow.Msg
+	var threads []message.Thread
+	if err == nil {
+		reqs, answers, invalid, err = f.Inbox()
+	}
+	if err == nil {
+		threads, invalid2, err = f.Status("")
+	}
+	if s.err = err; err != nil {
+		return s
+	}
+	me := f.Me.Handle
+	for _, d := range ds {
+		s.secs[0] = append(s.secs[0], row{'D', fmt.Sprintf("approve %s %s %d → %s", d.Thread, d.Kind, d.Seq, d.To.Project), d.Thread, d.Seq})
+	}
+	for _, a := range answers {
+		recs, _ := delivery.Of(delivery.Dir(f.Data), a.Msg.Thread)
+		if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }) {
+			s.secs[0] = append(s.secs[0], row{'A', fmt.Sprintf("deliver %s answer %d from %s", a.Msg.Thread, a.Msg.Seq, a.Msg.From), a.Msg.Thread, a.Msg.Seq})
+		}
+	}
+	for _, r := range reqs {
+		s.secs[0] = append(s.secs[0], row{'R', fmt.Sprintf("answer %s %s %d from %s", r.Msg.Thread, r.Msg.Kind, r.Msg.Seq, r.Msg.From), r.Msg.Thread, r.Msg.Seq})
+	}
+	for _, t := range threads {
+		req := t.Messages[0]
+		s.states[t.ID] = t
+		p, err := f.Reg.Project(req.To.Project)
+		for _, x := range t.Messages {
+			if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && err == nil && p.Current != nil && slices.Contains(p.Current.Card.Owners, me) {
+				s.secs[1] = append(s.secs[1], row{'t', fmt.Sprintf("%s %s from %s → %s", t.ID, x.Kind, x.From, x.To.Project), t.ID, x.Seq})
+			}
+		}
+		if req.From == me {
+			s.secs[2] = append(s.secs[2], row{'t', fmt.Sprintf("%s %s → %s", t.ID, t.State, req.To.Project), t.ID, 0})
+		}
+	}
+	seen := map[string]bool{}
+	for _, x := range append(invalid, invalid2...) {
+		if l := one(x.Path + ": " + x.Err.Error()); !seen[l] {
+			seen[l] = true
+			s.secs[3] = append(s.secs[3], row{kind: 'x', label: l})
+		}
+	}
+	for _, sec := range s.secs[:3] {
+		for i, r := range sec {
+			sec[i].label = one(r.label)
+			if _, ok := s.views[r.thread]; !ok {
+				_, s.views[r.thread], _ = f.Thread(r.thread)
+			}
+		}
+	}
+	return s
+}
+
+// one is s as one printable line.
+func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
+
+func (m *Model) rows() []row {
+	var out []row
+	for i, sec := range m.snap.secs[:3] {
+		out = append(append(out, row{kind: 'h', label: fmt.Sprintf("%s (%d)", names[i], len(sec))}), sec...)
+	}
+	if n := len(m.snap.secs[3]); n > 0 {
+		out = append(out, row{kind: 'i', label: fmt.Sprintf("Invalid (%d), never acted on %s", n, map[bool]string{false: "▸ i", true: "▾"}[m.invalid])})
+		if m.invalid {
+			out = append(out, m.snap.secs[3]...)
+		}
+	}
+	return out
+}
+
+// move moves the selection by d rows, past headings.
+func (m *Model) move(d int) {
+	rows := m.rows()
+	for i := m.cur + d; i >= 0 && i < len(rows); i += d {
+		if rows[i].kind != 'h' {
+			m.cur, m.scroll = i, 0
+			return
+		}
+	}
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.SetSize(msg.Width, msg.Height)
+	case TickMsg:
+		return m, tea.Batch(m.tick(), m.sync())
+	case snapMsg:
+		m.syncing = false
+		if m.syncErr = ""; msg.err != nil {
+			m.syncErr = msg.err.Error()
+			return m, nil
+		}
+		sel := m.rows()[min(m.cur, len(m.rows())-1)]
+		m.snap, m.synced = snapshot(msg), true
+		m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return r == sel }), 0)
+		if m.rows()[m.cur].kind == 'h' {
+			m.move(1)
+		}
+	case tea.KeyPressMsg:
+		return m, m.key(msg.String())
+	}
+	return m, nil
+}
+
+func (m *Model) key(k string) tea.Cmd {
+	r := m.rows()[min(m.cur, len(m.rows())-1)]
+	switch k {
+	case "up", "k":
+		m.move(-1)
+	case "down", "j":
+		m.move(1)
+	case "pgup", "pgdown":
+		m.scroll = max(m.scroll+map[string]int{"pgup": -1, "pgdown": 1}[k]*(m.h-2), 0)
+	case "g":
+		return m.sync()
+	case "i":
+		m.invalid = !m.invalid
+	case "enter", "a", "d":
+		switch {
+		case r.kind == 'i':
+			m.invalid = !m.invalid
+		case r.kind == 'D' && k != "d":
+			m.note = "approve it with 'poke approve " + r.thread + "' in a terminal"
+		case r.kind == 'A' && k != "a":
+			m.note = "deliver it with 'poke deliver " + r.thread + "' in a terminal"
+		}
+	}
+	return nil
+}
+
+// threadView is the lines of the selected row's thread from line top, at
+// most n of them, w columns wide; for an invalid message, its path and why
+// it is invalid.
+func (m *Model) threadView(r row, top, n, w int) []string {
+	if r.kind == 'x' {
+		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
+	}
+	p := m.snap.panes[r.thread]
+	if p == nil || p.w != w {
+		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w)
+		m.snap.panes[r.thread] = p
+	}
+	p.fill(top + n)
+	m.scroll = min(top, max(len(p.lines)-n, 0))
+	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
+}
+
+func (m *Model) View() tea.View {
+	rows, side := m.rows(), min(max(m.w*2/5, 20), 48)
+	var right []string
+	if m.w-side > 20 && m.cur < len(rows) {
+		right = m.threadView(rows[m.cur], m.scroll, m.h-1, m.w-side-1)
+	}
+	top := max(m.cur-m.h+3, 0)
+	var b strings.Builder
+	for i := range m.h - 1 {
+		l := ""
+		if r := top + i; r < len(rows) {
+			l = fit(rows[r].label, side-1)
+			switch {
+			case r == m.cur:
+				l = rev.Styled(l)
+			case rows[r].kind == 'h' || rows[r].kind == 'i':
+				l = bold.Styled(l)
+			}
+		}
+		b.WriteString(pad(l, side))
+		if i < len(right) {
+			b.WriteString("│" + fit(right[i], m.w-side-1))
+		}
+		b.WriteString("\n")
+	}
+	status := "not synced yet"
+	if m.synced {
+		status = "synced " + m.snap.at.Format("15:04:05")
+	}
+	if m.syncErr != "" {
+		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
+	}
+	status += " · " + one(cmp.Or(m.note, "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid"))
+	b.WriteString(fit(status, m.w))
+	return tea.NewView(b.String())
+}
+
+// fit cuts s, which may be styled, to w columns.
+func fit(s string, w int) string { return ansi.Truncate(s, w, "…") }
+
+// pad fits s to exactly w columns.
+func pad(s string, w int) string {
+	s = fit(s, w)
+	return s + strings.Repeat(" ", max(w-ansi.StringWidth(s), 0))
+}

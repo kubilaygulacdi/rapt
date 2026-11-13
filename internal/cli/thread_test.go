@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/poke/internal/audit"
+	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/message"
 )
 
@@ -264,7 +265,7 @@ func TestRenumber(t *testing.T) {
 	t.Logf("ada: poke approve %s (pasted %s twice)\n%s", thread, thread, out)
 	first, second, _ := strings.Cut(out, "Your draft moved from seq 3 to seq 4")
 	if code != exitError || !strings.Contains(first, "seq: 3\n") || !strings.Contains(first, "/003-note.v1.md is taken: someone else wrote seq 3 of the thread first") ||
-		!strings.Contains(second, "\n"+gutter+"seq: 4\n") || !strings.Contains(second, "Type "+thread+" to sign and send it") || !strings.Contains(stderr, `you typed ""`) {
+		!strings.Contains(second, "\n"+flow.Gutter+"seq: 4\n") || !strings.Contains(second, "Type "+thread+" to sign and send it") || !strings.Contains(stderr, `you typed ""`) {
 		t.Fatalf("approve exited %d; stderr %s", code, stderr)
 	}
 	if files := hubFiles(t, r.tm); strings.Contains(files, "004-") || strings.Contains(files, "003-followup") {

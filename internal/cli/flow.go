@@ -265,18 +265,13 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 	return term, nil
 }
 
-// gutter starts every line of the bytes approve shows, and more every
-// screen line a long line wraps onto, so no line of the text can pass for
-// poke's own output.
-const gutter, more = "│ ", "│↪ "
-
 // show writes header and data's exact bytes to the terminal, laid out by
-// screen and marked by flow.Printable (a no-op on a draft Prepare passed),
-// through $PAGER if set; then their size and SHA-256, and prompt.
+// flow.Screen and marked by flow.Printable (a no-op on a draft Prepare
+// passed), through $PAGER if set; then their size and SHA-256, and prompt.
 func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, gutter, more)
-	b.WriteString(screen(flow.Printable(string(data)), width(term)))
+	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, flow.Gutter, flow.More)
+	b.WriteString(flow.Screen(flow.Printable(string(data)), width(term)))
 	var err error
 	if pager := env.Getenv("PAGER"); pager != "" {
 		err = shell(ctx, env, term, pager, &b)
@@ -287,47 +282,6 @@ func show(ctx context.Context, env Env, term io.ReadWriter, header string, data 
 		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\n%s", len(data), sha256.Sum256(data), prompt)
 	}
 	return err
-}
-
-// screen lays text out for a terminal width columns wide: each line after
-// the gutter, each tab as tabs draws it, and a line too long for the
-// terminal hard-wrapped onto screen lines after the continuation gutter,
-// so the terminal never wraps one itself. A non-ASCII rune counts as two
-// columns: wrapping early, never late.
-func screen(text string, width int) string {
-	cols := func(r rune) int { return 1 + min(int(r)/0x80, 1) }
-	var b strings.Builder
-	for line := range strings.Lines(text) {
-		b.WriteString(gutter)
-		used := 3 // the gutter, its │ counted as two
-		for _, r := range tabs(strings.TrimSuffix(line, "\n")) {
-			if used+cols(r) > max(width, 20) {
-				b.WriteString("\n" + more)
-				used = 5
-			}
-			b.WriteRune(r)
-			used += cols(r)
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
-}
-
-// tabs shows each tab in s as → and the spaces to the next 8-column stop.
-func tabs(s string) string {
-	var b strings.Builder
-	col := 0
-	for _, r := range s {
-		if r == '\t' {
-			n := 8 - col%8
-			b.WriteString("→" + strings.Repeat(" ", n-1))
-			col += n
-		} else {
-			b.WriteRune(r)
-			col++
-		}
-	}
-	return b.String()
 }
 
 // width is the terminal's width in columns (TIOCGWINSZ), 80 if unknown.
@@ -384,6 +338,7 @@ func shell(ctx context.Context, env Env, term io.ReadWriter, script string, stdi
 }
 
 func inboxCmd() *command {
+	var tui bool
 	return &command{
 		name:  "inbox",
 		short: "Sync, then list requests to your projects and answers to your requests",
@@ -392,10 +347,17 @@ you have not answered, in threads not closed, and the answers to your
 requests. Each message is checked: its format, its sender's signature with
 their current key, and that the sender may write it (may poke the project;
 owns it, to answer; asked, to follow up). A message failing a check is
-listed as invalid, with the reason, and never acted on.`,
+listed as invalid, with the reason, and never acted on.
+
+--tui opens the inbox full screen: what needs you, your inbox and outbox,
+each thread, and approve and deliver screens with the rules of 'poke
+approve' and 'poke deliver'. It syncs every minute, and on g.`,
+		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
+			} else if tui {
+				return runTUI(ctx, env)
 			}
 			f, err := openFlow(ctx, env)
 			var reqs, answers, invalid []flow.Msg
@@ -443,7 +405,7 @@ func showCmd() *command {
 				if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", m.Path, flow.Printable(m.Err.Error()))
 				} else {
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), tabs(flow.Printable(m.Msg.Body)))
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Tabs(flow.Printable(m.Msg.Body)))
 				}
 			}
 			return err

@@ -950,3 +950,49 @@ func Printable(s string) string {
 	}
 	return b.String()
 }
+
+// Gutter starts every line of the bytes a gate shows, and More every screen
+// line a long line wraps onto, so no line of the text can pass for poke's
+// own output.
+const Gutter, More = "│ ", "│↪ "
+
+// Screen lays text out for a terminal width columns wide: each line after
+// the gutter, each tab as tabs draws it, and a line too long for the
+// terminal hard-wrapped onto screen lines after the continuation gutter,
+// so the terminal never wraps one itself. A non-ASCII rune counts as two
+// columns: wrapping early, never late.
+func Screen(text string, width int) string {
+	cols := func(r rune) int { return 1 + min(int(r)/0x80, 1) }
+	var b strings.Builder
+	for line := range strings.Lines(text) {
+		b.WriteString(Gutter)
+		used := 3 // the gutter, its │ counted as two
+		for _, r := range Tabs(strings.TrimSuffix(line, "\n")) {
+			if used+cols(r) > max(width, 20) {
+				b.WriteString("\n" + More)
+				used = 5
+			}
+			b.WriteRune(r)
+			used += cols(r)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// Tabs shows each tab in s as → and the spaces to the next 8-column stop.
+func Tabs(s string) string {
+	var b strings.Builder
+	col := 0
+	for _, r := range s {
+		if r == '\t' {
+			n := 8 - col%8
+			b.WriteString("→" + strings.Repeat(" ", n-1))
+			col += n
+		} else {
+			b.WriteRune(r)
+			col++
+		}
+	}
+	return b.String()
+}
