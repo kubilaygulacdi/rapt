@@ -97,13 +97,18 @@ var rules = []rule{
 		re: regexp.MustCompile(`\b[\w.\-]+:([^\s/?#@"'<>]+)@(?:tcp|unix)\(`)},
 	{id: "auth-header", kind: Secret, hints: []string{"bearer", "basic"},
 		re: regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([\w\-.~+/]{16,}=*)`), ok: authHeader},
-	// name = value, name: Type = value, var name Type = value
+	// name = value, name: Type = value, var name Type = value, name is value
 	{id: "secret-assignment", kind: Secret, hints: []string{"pass", "pwd", "secret", "token", "credential", "key"},
-		re: regexp.MustCompile(`(?i)(` + secretName + `[\w.\-]*)["']?(?:\s*:\s*[A-Za-z_][\w.\[\]<>|?]*\s*=|\s+[A-Za-z_][\w.\[\]*]*\s*=|\s*(?::=|=>|[:=]))\s*` + literal),
+		re: regexp.MustCompile(`(?i)(` + secretName + `[\w.\-]*)["']?(?:\s*:\s*[A-Za-z_][\w.\[\]<>|?]*\s*=|\s+[A-Za-z_][\w.\[\]*]*\s*=|\s*(?::=|=>|[:=])|\s+is\s)\s*` + literal),
 		ok: assigned},
-	// --name value, f('NAME', 'value'), env["NAME"] = "value", <name>value</name>
+	// --name value, <name>value</name>; f('NAME', 'value'), env["NAME"] = "value" with a quoted value
 	{id: "secret-assignment", kind: Secret, hints: []string{"pass", "pwd", "secret", "token", "credential", "key"},
-		re: regexp.MustCompile(`(?i)(?:--|\(\s*["']|\[\s*["']|<)([\w.\-]*` + secretName + `[\w.\-]*)(?:\s+|["']\s*,\s*|["']\s*\]\s*=\s*|>)` + literal),
+		re: regexp.MustCompile(`(?i)(?:--|<)([\w.\-]*` + secretName + `[\w.\-]*)(?:\s+|>)` + literal +
+			`|[(\[]\s*["']([\w.\-]*` + secretName + `[\w.\-]*)["'](?:\s*,\s*|\s*\]\s*=\s*)(?:` + quoted + `)`),
+		ok: assigned},
+	// curl -u user:password, docker login -p password
+	{id: "secret-assignment", kind: Secret, hints: []string{"curl", "docker"},
+		re: regexp.MustCompile(`\bcurl\b[^|;&]*?\s(-u|--user)[ =]["']?[^\s:"']*:([^\s"']+)|\bdocker\s+login\b[^|;&]*?\s(-p|--password)[ =]` + literal),
 		ok: assigned},
 	{id: "high-entropy", kind: Secret, re: tokens{}, ok: highEntropy},
 
@@ -124,11 +129,13 @@ var rules = []rule{
 		re: regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`), ok: publicIPv4},
 }
 
-// secretName is a name that holds a secret; literal is the value assigned to
-// it: a quoted string (with an optional b, r or u prefix) or a bare word.
+// secretName is a name that holds a secret (pass on its own, not bypass);
+// literal is the value assigned to it: a quoted string (with an optional b,
+// r or u prefix) or a bare word.
 const (
-	secretName = `(?:pass(?:w(?:or)?d|phrase|\b)|[_.\-]pwd|secret|token|credential|(?:api|access|private|signing|encryption|master)[_\-]?key)`
-	literal    = `(?:[bru]{0,2}"([^"]*)"|[bru]{0,2}'([^']*)'|` + "`([^`]*)`" + `|([^\s"'` + "`" + `,;&<)\]}]+))`
+	secretName = `(?:pass(?:w(?:or)?d|phrase)|(?:[_.\-]|\b)pass\b|pwd|secret|token|credential|(?:api|access|private|signing|encryption|master)[_\-]?key)`
+	quoted     = `[bru]{0,2}"([^"]*)"|[bru]{0,2}'([^']*)'|` + "`([^`]*)`"
+	literal    = `(?:` + quoted + `|([^\s"'` + "`" + `,;&<)\]}]+))`
 )
 
 // Allowances. Each is a value or range that documentation and tests use in
@@ -148,8 +155,9 @@ var placeholders = map[string]bool{
 var unspace = strings.NewReplacer(" ", "", "-", "")
 
 // placeholderText matches words and template references that stand in for
-// a value: config samples ("changeme", "your_api_key"), ${VAR}, {{ x }}, <x>.
-var placeholderText = regexp.MustCompile(`(?i)^(?:password|passwd|secret|changeme|redacted|example|placeholder|dummy|null|none|nil|undefined|true|false|your[_\-].*)$|^\$\{[\w.]+\}$|^\{\{[^}]*\}\}$|^<[^<>]*>$`)
+// a value: config samples ("changeme", "your_api_key"), ${VAR}, {{ x }}, <x>,
+// and fmt verbs (%s in fmt.Sprintf("%s:%s@tcp(%s)/", …)).
+var placeholderText = regexp.MustCompile(`(?i)^(?:password|passwd|secret|changeme|redacted|example|placeholder|dummy|null|none|nil|undefined|true|false|your[_\-].*)$|^\$\{[\w.]+\}$|^\{\{[^}]*\}\}$|^<[^<>]*>$|^%[-+# 0-9.]*[a-zA-Z]$`)
 
 // impersonalDomains name no one: those reserved for documentation and
 // testing (RFC 2606, RFC 6761), and GitHub's no-reply addresses, which exist
@@ -176,22 +184,27 @@ var publicLabels = []string{
 	"base64,", // data: URIs, such as an inline image
 }
 
-// publicIDs are Stripe object ids: they name a payment, refund or customer
-// and grant nothing. Keys (sk_, rk_, whsec_) and client secrets
-// (pi_…_secret_…) are never excused.
-var publicIDs = []string{"pi_", "re_", "ch_", "evt_", "cus_", "in_", "price_", "prod_", "sub_"}
+// publicID is a Stripe object id in Stripe's own shape (pi_3Mtw…, cus_Nffr…:
+// a dated object's id starts with a digit, and there is no second "_"): it
+// names a payment, refund or customer and grants nothing. Keys (sk_, rk_,
+// whsec_), client secrets (pi_…_secret_…) and other vendors' re_…_… keys do
+// not have this shape.
+var publicID = regexp.MustCompile(`^(?:(?:pi|re|ch|evt|in|price|sub)_[0-9]|(?:cus|prod)_)[A-Za-z0-9]{13,}$`)
 
 // notSecretName matches assignment names whose value describes a secret
 // without being one: where it lives, what it is called, how long it lasts.
-var notSecretName = regexp.MustCompile(`(?:url|uri|path|file|dir|name|type|key_?id|len|length|count|size|ttl|expiry|expires|header|prefix|endpoint)s?$`)
+var notSecretName = regexp.MustCompile(`(?:url|uri|path|file|dir|name|type|key_?id|len|length|count|size|ttl|expiry|expires|header|prefix|endpoint|stdin)s?$`)
 
 // reference matches a value that points at a secret instead of holding it: a
-// shell variable or substitution, a TS non-null field read, an env read, or
-// an env var's ALL_CAPS name.
-var reference = regexp.MustCompile(`^\$(?:\{|\(|[A-Z_][A-Z0-9_]*$|[a-z_][a-z0-9_]*$)|^[\w$]+(?:\.[\w$]+)+!$|^process\.env\.|^os\.Getenv\(|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`)
+// shell variable ($UPPER_SNAKE) or substitution, a TS non-null field read,
+// an env read, or an env var's ALL_CAPS_SNAKE name (words, not K7XQ_9ZPM).
+var reference = regexp.MustCompile(`^\$(?:\{|\(|[A-Z_][A-Z0-9_]*$)|^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+!$|^process\.env\.|^os\.Getenv\(|^[A-Z][A-Z0-9]*(?:_[A-Z][A-Z0-9]*)+$`)
 
 var (
-	pemBody  = regexp.MustCompile(`^[ \t]*(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info|Version|Comment): .*)?[ \t]*$`)
+	pemBody  = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/=]+[ \t]*$`)         // a line of a key's base64
+	pemExtra = regexp.MustCompile(`^[ \t]*(?:[A-Za-z][\w-]*: .*)?[ \t]*$`) // armor headers and blank lines
+	phoneKey = regexp.MustCompile(`(?:tel|phone|mobile|gsm)[a-z_\-]*["']?\s*[:=]?\s*["']?$`)
+	notPhone = regexp.MustCompile(`(?:_id|order[a-z_]*)["']?\s*[:=]?\s*["']?$`)
 	dateTime = regexp.MustCompile(`\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[\-./]\d{1,2}[\-./]\d{4}`)
 	mobile   = regexp.MustCompile(`^0(?:5[0345]|7[1-9])`)      // Turkish and British mobile prefixes
 	words    = regexp.MustCompile(`^[a-z]+(?:[-_ .][a-z]+)*$`) // ordinary lower-case words
@@ -210,15 +223,18 @@ func Scan(text string) []Flag {
 	for raw := range strings.Lines(text) {
 		n++
 		line := strings.TrimRight(raw, "\r\n")
-		// One flag per private key: its body lines (base64, PEM headers)
-		// raise no more, up to the END line or the first line of other text.
-		end := strings.Contains(line, "-----END ")
-		if inKey = inKey && !end && pemBody.MatchString(line); inKey {
-			continue
-		}
 		first := len(flags)
 		flags = scanLine(flags, line, n, on)
-		inKey = !end && slices.ContainsFunc(flags[first:], func(f Flag) bool { return f.Rule == "private-key" })
+		// One flag per private key: every line is scanned, but a base64 line
+		// of a key drops its high-entropy flags. The key ends at its END
+		// line or the first line that is not base64, a header or blank.
+		body := inKey && pemBody.MatchString(line)
+		if body {
+			kept := slices.DeleteFunc(flags[first:], func(f Flag) bool { return f.Rule == "high-entropy" })
+			flags = flags[:first+len(kept)]
+		}
+		inKey = !strings.Contains(line, "-----END ") && (body || inKey && pemExtra.MatchString(line) ||
+			slices.ContainsFunc(flags[first:], func(f Flag) bool { return f.Rule == "private-key" }))
 	}
 	return flags
 }
@@ -322,12 +338,23 @@ func isJWT(v string) bool {
 // long.
 func assigned(line string, m []int) bool {
 	s, e := span(m)
-	v, name := line[s:e], strings.ToLower(line[m[2]:m[3]])
-	if len(v) < 8 || notSecretName.MatchString(name) || words.MatchString(v) || reference.MatchString(v) || strings.Contains(v, "://") {
+	g := 2 // the name is the first submatch that took part
+	for m[g] < 0 {
+		g += 2
+	}
+	v, name := line[s:e], strings.ToLower(line[m[g]:m[g+1]])
+	var quote byte
+	if s > 0 {
+		quote = line[s-1]
+	}
+	// A JSON string ("name": "value") never expands a variable or names
+	// one, and single quotes never expand $X.
+	json := quote == '"' && strings.HasPrefix(line[m[g+1]:], `"`)
+	ref := !json && !(quote == '\'' && v[0] == '$') && reference.MatchString(v)
+	if len(v) < 8 || notSecretName.MatchString(name) || words.MatchString(v) || ref || strings.Contains(v, "://") {
 		return false
 	}
-	quoted := s > 0 && strings.IndexByte("\"'`", line[s-1]) >= 0
-	if !quoted && (strings.ContainsAny(v, "([{<") || ident.MatchString(v) || strings.IndexByte("*/-?+", v[0]) >= 0) {
+	if strings.IndexByte("\"'`", quote) < 0 && (strings.ContainsAny(v, "([{<") || ident.MatchString(v) || strings.IndexByte("*/-?", v[0]) >= 0) {
 		return false // code: a call, an index, a name, a field path, a dereference, a path, a flag, ${X:-…}
 	}
 	return len(v) >= 20 || entropy(v) >= 2.5
@@ -335,11 +362,11 @@ func assigned(line string, m []int) bool {
 
 // authHeader confirms a Bearer or Basic credential: one in an Authorization
 // header, or one shaped like a token (a digit, or both cases), not prose
-// such as "basic end-to-end-encryption".
+// such as "basic end-to-end-encryption" or "HTTP/2-based-streaming".
 func authHeader(line string, m []int) bool {
 	s, e := span(m)
 	v := line[s:e]
-	return opaque(v) && (strings.Contains(strings.ToLower(line[max(0, m[0]-32):m[0]]), "authorization") ||
+	return opaque(v) && !wordy(v) && (strings.Contains(strings.ToLower(line[max(0, m[0]-32):m[0]]), "authorization") ||
 		strings.ContainsFunc(v, unicode.IsDigit) || strings.ContainsFunc(v, unicode.IsUpper) && strings.ContainsFunc(v, unicode.IsLower))
 }
 
@@ -360,7 +387,7 @@ func highEntropy(line string, m []int) bool {
 		entropy(v) < 3.5 || wordy(v) || textBase64(v) || alphabet(v) {
 		return false
 	}
-	if slices.ContainsFunc(publicIDs, func(p string) bool { return strings.HasPrefix(v, p) }) && !strings.Contains(v, "secret") {
+	if publicID.MatchString(v) {
 		return false
 	}
 	before := strings.ToLower(line[max(0, m[0]-24):m[0]])
@@ -503,11 +530,10 @@ func phone(line string, m []int) bool {
 		return false // a date or a time of day
 	}
 	if v[0] == '0' && len(v) == 11 && !strings.ContainsAny(v, " -") {
-		// 0 and ten digits, unformatted: an order number unless shaped like
-		// a mobile number or written where a phone number goes.
-		before := strings.ToLower(strings.TrimRight(line[max(0, s-16):s], " "))
-		return mobile.MatchString(v) || strings.HasSuffix(before, "\"") || strings.HasSuffix(before, "'") ||
-			strings.HasSuffix(before, ":") || strings.HasSuffix(before, "=") || strings.Contains(before, "tel") || strings.Contains(before, "phone")
+		// 0 and ten digits, unformatted: an order or invoice number unless
+		// shaped like a mobile number or given to a phone key (not *_id).
+		before := strings.ToLower(line[max(0, s-24):s])
+		return mobile.MatchString(v) || phoneKey.MatchString(before) && !notPhone.MatchString(before)
 	}
 	return true
 }
