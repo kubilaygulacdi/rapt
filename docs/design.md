@@ -63,7 +63,7 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 └─ ctrl+p prefix · a approve · e edit · r reject · d deliver · ? help ──────┘
 ```
 
-**Workspace** (`poke ui [--cwd DIR] [-- <cmd>]`, slice 13): the title bar `poke ─ <project slug or dir name>`, the sidebar slot (24 columns), the panes, and a status bar with the key hints. One tab per project, in the dir it was opened in; its panes split evenly, also when the window resizes. A new pane runs `claude` with poke's MCP server configured for that process only (an inline `--mcp-config`; the user's Claude settings are untouched), or `$SHELL` when `claude` is not on PATH. The agent can draft but never send: approvals happen in poke's own screens and in `poke approve`.
+**Workspace** (`poke ui [--cwd DIR] [-- <cmd>]`, slice 13): the title bar `poke ─ <project slug or dir name>`, the sidebar slot with the inbox (32 columns; below 52 the sidebar hides, and the status bar says so), the panes, and a status bar with the key hints. One tab per project, in the dir it was opened in; its panes split evenly, also when the window resizes. A new pane runs `claude` with poke's MCP server configured for that process only (an inline `--mcp-config`; the user's Claude settings are untouched), or `$SHELL` when `claude` is not on PATH. The agent can draft but never send: approvals happen in poke's own screens and in `poke approve`.
 
 | Keys | Action |
 |---|---|
@@ -72,11 +72,12 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 | `ctrl+p z` · `ctrl+p x` | zoom · close the focused pane (y/n) |
 | `ctrl+p c` · `ctrl+p 1..9` | new tab · go to tab |
 | `ctrl+p s` · `ctrl+p ?` | show or hide the sidebar · help |
+| `ctrl+p i` · `Esc` | focus the inbox in the sidebar · back to the last pane |
 | `ctrl+p r` | restart a crashed view; the command keeps running |
 | `ctrl+p q` | quit (y/n while commands still run) |
 | `ctrl+p ctrl+p` | send ctrl+p to the pane |
 
-Every other key, paste and mouse event goes to the focused pane only, with mouse coordinates relative to the pane. Input to a command that has stopped reading is dropped, with a warning in the status bar, instead of freezing the UI. A command that exits leaves its pane showing `[exited: status]` until it is closed. A window below 20×5 shows only a message; when the splits would make a pane smaller than 8×3, the focused pane fills the area. The sidebar slot holds any Bubble Tea model with `SetSize` (`app.Sidebar`); the inbox goes there.
+Every other key, paste and mouse event goes to the focused pane only, with mouse coordinates relative to the pane, or, after `ctrl+p i`, keys, paste and the wheel go to the inbox only: its border lights up and the pane's dims, until `Esc` or a click on a pane. When the inbox opens an approve or deliver screen, or a thread, that screen takes the whole area between the bars and all input until it closes: panes keep running unseen, nothing they print, nor their exit, changes it, and `ctrl+p` offers only `q`, after a y/n (quitting releases the approve lock). Input to a command that has stopped reading is dropped, with a warning in the status bar, instead of freezing the UI. A command that exits leaves its pane showing `[exited: status]` until it is closed. A window below 20×5 shows only a message; when the splits would make a pane smaller than 8×3, the focused pane fills the area. The sidebar slot holds an `app.Sidebar`: a Bubble Tea model with `SetSize`, `Focus` and `Takeover`, the inbox; the shell gives it input only while it has the focus or takes over.
 
 ### 2.3 How the requester's agent calls poke: MCP + skill + CLI
 
@@ -100,7 +101,7 @@ There is deliberately no `poke_send`, `poke_approve` or responder-side tool expo
 
 ### 2.4 Where the inbox, questions and approvals show up
 
-Built in slice 11a (`internal/tui/inbox`, run alone by `poke inbox --tui` until the workspace's sidebar slot takes it): the sidebar, the thread pane, and the approve and deliver screens. Not yet: the diff against the agent's draft (11b), the transcript pane, and answering a request from the TUI.
+Built in slice 11a (`internal/tui/inbox`): the sidebar, the thread pane, and the approve and deliver screens. The same model runs in `poke ui`'s sidebar (§2.2) and alone, full screen, as `poke inbox --tui`, with the same terminal check, drain and `$EDITOR`. In the 30-column sidebar the rows take the width and the status wraps; `enter` opens the thread over the window and `Esc` closes it. Without a hub, the sidebar says how to join one. Not yet: the diff against the agent's draft (11b), the transcript pane, and answering a request from the TUI.
 
 - **Sidebar** (always visible), each section with its count, built only from what the flow verified, every label through `Printable`:
   - *Needs me*: my drafts waiting for approval, answers to my requests not yet delivered (no delivery record for that path and SHA-256), and requests and follow-ups to my projects I haven't answered;
@@ -531,6 +532,7 @@ Principle: **every inbound message is hostile, and every outbound message is a l
 - Approve takes the thread's lock, loads the draft, checks for a lost push reply (`Landed`), renumbers, and shows the bytes of one `Prepare`, held in memory until the screen closes. `Approve` gets those bytes and the typed id, re-reads the draft, signs and pushes. `ErrPathTaken` renumbers and shows the new bytes, which need the id typed again; any other failure, a wrong id included, closes the screen and sends nothing.
 - Deliver shows the bytes of `delivery.Pick`, the answer `poke deliver` would show, and records through `delivery.Deliver`, which syncs, checks that they are still a valid answer to my request byte for byte, audits and marks.
 - `poke inbox --tui` reads keys only from the terminal it is the foreground job of, opened by the CLI's own `terminal` check, which runs again before each send or delivery. The CLI's `drain` runs before each prompt, and keys that arrive while it runs, or while a send or delivery works, are dropped. No key alone approves or delivers: only Enter after the typed id, and only once every flag is acknowledged and the last line has been on screen, with the size and SHA-256 pinned below the text as `poke approve` prints them before its prompt. The source guards hold `inbox.confirm`, which sends, to the Enter case of the key handler, the typed text to the key and paste handlers, which only `Update` calls, and forbid taking the address of the typed text. Mouse events and timers do nothing on a gate screen, and no sync runs while one is open, so a refresh never changes what it shows.
+- `poke ui` runs the same model in its sidebar, so the same gate. Its keys come from its standard input, which must be the terminal it is the foreground job of, and it runs the same `terminal` check at start and before each send or delivery. Input reaches the inbox only while the sidebar has the focus or a gate screen is open; a gate screen then gets every key, paste and mouse event, `ctrl+p` offers only `q`, and pane output never changes what it shows.
 
 **Known limits of the gate:**
 - A pusher can flood one thread's own home folder (more than 100,000 names, or more than 16 MiB of them). That one thread becomes unreadable, as it was before slice 7b; every other thread, and the listing of the rest, goes on. This is accepted for v1; recovering such a thread belongs with the admin tooling planned before the public release.

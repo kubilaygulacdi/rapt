@@ -133,6 +133,8 @@ type Model struct {
 	cur     int    // the selected row
 	scroll  int    // of the thread view
 	invalid bool   // the Invalid group is expanded
+	focused bool   // the model has the input: its selection shows
+	thread  bool   // the selected thread is open, in a narrow box
 	note    string
 	bad     bool // note is an error
 }
@@ -142,7 +144,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	return &Model{ctx: ctx, deps: d, w: 80, h: 24, snap: snapshot{panes: map[string]*pane{}}}
+	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, snap: snapshot{panes: map[string]*pane{}}}
 }
 
 // SetSize sets the size of the model's box.
@@ -150,6 +152,14 @@ func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 20), max(h, 6) }
 
 // Gated reports whether a gate screen is open: it takes every key.
 func (m *Model) Gated() bool { return m.gate != nil }
+
+// Focus says whether the model has the input, as in the workspace's
+// sidebar slot (app.Sidebar).
+func (m *Model) Focus(on bool) { m.focused = on }
+
+// Takeover reports whether a gate screen or an open thread wants the
+// whole window and all input.
+func (m *Model) Takeover() bool { return m.gate != nil || m.thread }
 
 // Close releases the approve lock an open gate screen holds.
 func (m *Model) Close() { m.closeGate("", nil) }
@@ -314,6 +324,8 @@ func (m *Model) key(k string) tea.Cmd {
 		return m.sync()
 	case "i":
 		m.invalid = !m.invalid
+	case "esc", "q":
+		m.thread = false
 	case "enter", "a", "d":
 		switch {
 		case r.kind == 'i':
@@ -321,6 +333,8 @@ func (m *Model) key(k string) tea.Cmd {
 		case !m.opening && (r.kind == 'D' && k != "d" || r.kind == 'A' && k != "a"):
 			m.opening, m.note = true, "opening "+r.thread+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
+		case k == "enter" && r.thread != "":
+			m.thread = true
 		}
 	}
 	return nil
@@ -348,28 +362,8 @@ func (m *Model) View() tea.View {
 		return tea.NewView(m.gate.view(m.w, m.h))
 	}
 	rows, side := m.rows(), min(max(m.w*2/5, 20), 48)
-	var right []string
-	if m.w-side > 20 && m.cur < len(rows) {
-		right = m.threadView(rows[m.cur], m.scroll, m.h-1, m.w-side-1)
-	}
-	top := max(m.cur-m.h+3, 0)
-	var b strings.Builder
-	for i := range m.h - 1 {
-		l := ""
-		if r := top + i; r < len(rows) {
-			l = fit(rows[r].label, side-1)
-			switch {
-			case r == m.cur:
-				l = rev.Styled(l)
-			case rows[r].kind == 'h' || rows[r].kind == 'i':
-				l = bold.Styled(l)
-			}
-		}
-		b.WriteString(pad(l, side))
-		if i < len(right) {
-			b.WriteString("│" + fit(right[i], m.w-side-1))
-		}
-		b.WriteString("\n")
+	if m.w-side <= 20 {
+		side = m.w // no room for the thread: the rows take the width
 	}
 	status := "not synced yet"
 	if m.synced {
@@ -383,7 +377,41 @@ func (m *Model) View() tea.View {
 	} else {
 		status += " · " + note
 	}
-	b.WriteString(fit(status, m.w))
+	foot := []string{fit(status, m.w)}
+	if side == m.w { // a narrow box: the status wraps onto up to 4 lines
+		foot = strings.Split(ansi.Wrap(status, m.w, ""), "\n")
+		foot = foot[:min(len(foot), 4)]
+	}
+	body := m.h - len(foot)
+	var right []string
+	if !m.synced && m.syncErr != "" {
+		rows = nil
+		for _, l := range strings.Split(ansi.Wrap(one(m.syncErr), side-1, ""), "\n") {
+			rows = append(rows, row{kind: 'x', label: l})
+		}
+	} else if side < m.w && m.cur < len(rows) {
+		right = m.threadView(rows[m.cur], m.scroll, body, m.w-side-1)
+	}
+	top := max(m.cur-body+2, 0)
+	var b strings.Builder
+	for i := range body {
+		l := ""
+		if r := top + i; r < len(rows) {
+			l = fit(rows[r].label, side-1)
+			switch {
+			case r == m.cur && m.focused && m.synced:
+				l = rev.Styled(l)
+			case rows[r].kind == 'h' || rows[r].kind == 'i':
+				l = bold.Styled(l)
+			}
+		}
+		b.WriteString(pad(l, side))
+		if i < len(right) {
+			b.WriteString("│" + fit(right[i], m.w-side-1))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(strings.Join(foot, "\n"))
 	return tea.NewView(b.String())
 }
 

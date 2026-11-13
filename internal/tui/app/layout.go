@@ -4,7 +4,7 @@ import "slices"
 
 // Sizes, in cells.
 const (
-	sidebarW = 24 // the sidebar slot, border included
+	sidebarW = 32 // the sidebar slot, border included
 	// A window smaller than minW × minH shows only a message.
 	minW, minH = 20, 5
 	// When the splits would make a pane smaller than minPaneW × minPaneH

@@ -19,6 +19,7 @@ import (
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/responder"
 	"github.com/kubilaygulacdi/poke/internal/tui/app"
+	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
 )
 
 func uiCmd() *command {
@@ -27,10 +28,11 @@ func uiCmd() *command {
 		name:  "ui",
 		args:  "[-- <cmd> [args...]]",
 		short: "Open the workspace: tabs of split panes running Claude",
-		long: `Open poke's full-screen workspace: a sidebar, then tabs of split panes, one
-tab per project. A new pane runs claude, or $SHELL when claude is not on
-PATH; poke ui -- <cmd> runs <cmd> instead. Claude gets poke's MCP tools for
-that process only (--mcp-config); your Claude settings are not touched.
+		long: `Open poke's full-screen workspace: a sidebar with your inbox, then tabs of
+split panes, one tab per project. A new pane runs claude, or $SHELL when
+claude is not on PATH; poke ui -- <cmd> runs <cmd> instead. Claude gets
+poke's MCP tools for that process only (--mcp-config); your Claude settings
+are not touched.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -55,10 +57,21 @@ that process only (--mcp-config); your Claude settings are not touched.
 			if err != nil {
 				cols, rows = 80, 24
 			}
+			// The inbox in the sidebar is the one 'poke inbox --tui' runs,
+			// with its gate on the terminal this process is the foreground
+			// job of.
+			term, err := terminal(env, "ui", "the inbox", "", "Nothing was sent")
+			if err != nil {
+				return err
+			}
+			defer term.Close()
+			box := inbox.New(ctx, tuiDeps(env, term))
+			defer box.Close()
 			a, err := app.New(app.Config{
 				Argv: paneArgv(args, env.Getenv, exec.LookPath, exe),
 				Dir:  cwd, Env: env.Environ(), Cols: cols, Rows: rows,
-				Name: func(dir string) string { return projectName(ctx, env, dir) },
+				Name:    func(dir string) string { return projectName(ctx, env, dir) },
+				Sidebar: box,
 			})
 			if err != nil {
 				return err
