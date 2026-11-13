@@ -2,21 +2,15 @@ package cli
 
 import (
 	"bufio"
-	"cmp"
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/delivery"
 	"github.com/kubilaygulacdi/poke/internal/flow"
@@ -84,35 +78,15 @@ the terminal it runs in the foreground of: your agent can't deliver to itself.`,
 			}
 			defer term.Close()
 			f, err := openFlow(ctx, env)
-			var req message.Message
-			var answers []flow.Msg
+			var a flow.Msg
+			var raw []byte
+			var header string
 			if err == nil {
-				req, answers, err = delivery.Answers(f, thread)
-			}
-			answers = slices.DeleteFunc(answers, func(m flow.Msg) bool { return seq != 0 && m.Msg.Seq != seq })
-			if at := strings.TrimSuffix(fmt.Sprintf(" at seq %d", seq), " at seq 0"); err == nil && len(answers) == 0 {
-				err = fmt.Errorf("thread %s has no valid answer to your request%s; 'poke show %s' lists its messages. Nothing was delivered", thread, at, thread)
+				a, raw, header, err = delivery.Pick(f, thread, seq)
 			}
 			if err != nil {
 				return err
 			}
-			a := slices.MaxFunc(answers, func(x, y flow.Msg) int { return cmp.Or(x.Msg.Seq-y.Msg.Seq, x.Msg.Version-y.Msg.Version) })
-			raw, err := f.Hub.Read(a.Path)
-			if err != nil {
-				return err
-			}
-			sum := sha256.Sum256(raw) // what is shown, and bound by the record
-			a.Sum = hex.EncodeToString(sum[:])
-			var done, open []string
-			for _, q := range req.Questions {
-				if st := a.Msg.Answers[q]; st == message.Answered || st == message.ByHuman {
-					done = append(done, fmt.Sprintf("Q%d", q))
-				} else {
-					open = append(open, fmt.Sprintf("Q%d", q))
-				}
-			}
-			header := fmt.Sprintf("The answer %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s\npoke will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
-				a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"))
 			if err := show(ctx, env, term, header, raw, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
 				return err
 			}
@@ -121,26 +95,10 @@ the terminal it runs in the foreground of: your agent can't deliver to itself.`,
 				return err
 			}
 			line, _ := in.ReadString('\n')
-			if typed := strings.TrimSpace(line); typed != thread {
+			if strings.TrimSpace(line) != thread {
 				fmt.Fprintln(term)
-				return fmt.Errorf("you typed %.20q, not %s: nothing was delivered", typed, thread)
 			}
-			// What was shown must still be a valid answer to my request on
-			// the hub as it is now, byte for byte.
-			if f, err = openFlow(ctx, env); err == nil {
-				_, answers, err = delivery.Answers(f, thread)
-			}
-			if err == nil && !slices.ContainsFunc(answers, func(m flow.Msg) bool { return m.Path == a.Path && m.Sum == a.Sum }) {
-				err = errors.New("it is no longer a valid answer to your request")
-			}
-			if err != nil {
-				return fmt.Errorf("the answer changed while you read it (%w), so nothing was delivered; run deliver again to read it as it is now", err)
-			}
-			e := audit.Entry{Event: audit.AnswerDeliveredToAgent, Thread: thread, MsgID: a.Msg.ID, Path: a.Path, ContentSHA256: a.Sum, Detail: fmt.Sprintf("seq %d", a.Msg.Seq)}
-			if _, err := f.Log.Append(e); err != nil {
-				return err
-			}
-			err = delivery.Mark(delivery.Dir(f.Data), delivery.Record{Thread: thread, Seq: a.Msg.Seq, Path: a.Path, SHA256: a.Sum, Delivered: now()})
+			err = delivery.Deliver(func() (*flow.Flow, error) { return openFlow(ctx, env) }, a, strings.TrimSpace(line), now())
 			if err != nil {
 				return err
 			}

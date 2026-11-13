@@ -15,8 +15,9 @@ import (
 
 // TestOneWayOut guards the gate in the source: the one write that takes a
 // message to the hub, hub.Git.AddMessage, is used only in (*Flow).Approve,
-// and Approve only in the CLI's approve command, which shows the draft and
-// reads the typed thread id on the terminal it is the foreground job of. In
+// and Approve only in the CLI's approve command and the inbox TUI's approve
+// screen (inbox.confirm), which show the draft and read the typed thread id
+// on the terminal they are the foreground job of. In
 // internal/hub, the unexported add, which writes any path, is used only by
 // Add (which refuses threads/) and AddMessage, and what add builds on, commit
 // and a "push" git call, only by add. No package imports reflect
@@ -26,7 +27,7 @@ func TestOneWayOut(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string][]string{
 		"AddMessage": {"internal/flow.Approve"},
-		"Approve":    {"internal/cli.approveCmd"},
+		"Approve":    {"internal/cli.approveCmd", "internal/tui/inbox.confirm"},
 		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
 		"commit":     {"internal/hub.add"},
 		`"push"`:     {"internal/hub.add"},

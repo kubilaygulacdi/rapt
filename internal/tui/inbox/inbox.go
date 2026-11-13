@@ -1,6 +1,8 @@
 // Package inbox is poke's inbox in the terminal (docs/design.md §2.4): a
-// sidebar of what needs me, my inbox and my outbox, and the selected
-// thread's messages. The approve and deliver screens come next.
+// sidebar of what needs me, my inbox and my outbox, the selected thread's
+// messages, and the gate screens, approve and deliver (gate.go), which keep
+// the rules of 'poke approve' and 'poke deliver' (§5) by calling the same
+// flow and delivery functions.
 //
 // Model is a Bubble Tea v2 model with SetSize, for the workspace's sidebar
 // slot; 'poke inbox --tui' runs it alone, full screen. Everything it shows
@@ -24,19 +26,25 @@ import (
 )
 
 // Deps is what the model uses of the outside world. Open syncs the hub and
-// returns my flow. Tick schedules the next background sync (tea.Tick if
-// nil), and Now is the clock.
+// returns my flow. Check is the terminal check of 'poke approve': it fails
+// unless this process is the foreground job of its terminal. Drain discards
+// what was typed ahead there. Edit has me edit a draft in $EDITOR as
+// 'poke approve --edit' does, while the TUI is suspended. Tick schedules the
+// next background sync (tea.Tick if nil), and Now is the clock.
 type Deps struct {
-	Open func(context.Context) (*flow.Flow, error)
-	Tick func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
-	Now  func() time.Time
+	Open  func(context.Context) (*flow.Flow, error)
+	Check func() error
+	Drain func() error
+	Edit  func(context.Context, *flow.Flow, message.Message) (message.Message, error)
+	Tick  func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	Now   func() time.Time
 }
 
 // Every is how often the background loop syncs the hub.
 const Every = 60 * time.Second
 
 // TickMsg is the background loop's tick. It syncs the hub unless a sync is
-// running.
+// running or a gate screen is open or opening.
 type TickMsg time.Time
 
 // row is one line of the sidebar. Its kind: 'h' a section heading, 'D' my
@@ -120,10 +128,13 @@ type Model struct {
 	synced  bool
 	syncing bool
 	syncErr string // why the last sync failed
+	opening bool   // a gate screen is being opened
+	gate    *gate  // the open gate screen, or nil
 	cur     int    // the selected row
 	scroll  int    // of the thread view
 	invalid bool   // the Invalid group is expanded
 	note    string
+	bad     bool // note is an error
 }
 
 // New returns the inbox; Init starts its first sync.
@@ -137,6 +148,12 @@ func New(ctx context.Context, d Deps) *Model {
 // SetSize sets the size of the model's box.
 func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 20), max(h, 6) }
 
+// Gated reports whether a gate screen is open: it takes every key.
+func (m *Model) Gated() bool { return m.gate != nil }
+
+// Close releases the approve lock an open gate screen holds.
+func (m *Model) Close() { m.closeGate("", nil) }
+
 func (m *Model) Init() tea.Cmd { return tea.Batch(m.sync(), m.tick()) }
 
 func (m *Model) tick() tea.Cmd {
@@ -145,9 +162,10 @@ func (m *Model) tick() tea.Cmd {
 
 type snapMsg snapshot
 
-// sync reads the hub in the background.
+// sync reads the hub in the background, never while a gate screen is open
+// or opening, so no refresh changes what a gate shows.
 func (m *Model) sync() tea.Cmd {
-	if m.syncing {
+	if m.syncing || m.opening || m.gate != nil {
 		return nil
 	}
 	m.syncing = true
@@ -266,8 +284,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.rows()[m.cur].kind == 'h' {
 			m.move(1)
 		}
+	case opened:
+		m.opening, m.gate = false, msg.g
+		if msg.g == nil {
+			m.closeGate(msg.note, msg.err)
+			return m, m.sync()
+		}
 	case tea.KeyPressMsg:
+		if m.gate != nil {
+			return m, m.gateKey(msg)
+		}
 		return m, m.key(msg.String())
+	default:
+		return m, m.gateMsg(msg)
 	}
 	return m, nil
 }
@@ -289,10 +318,9 @@ func (m *Model) key(k string) tea.Cmd {
 		switch {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
-		case r.kind == 'D' && k != "d":
-			m.note = "approve it with 'poke approve " + r.thread + "' in a terminal"
-		case r.kind == 'A' && k != "a":
-			m.note = "deliver it with 'poke deliver " + r.thread + "' in a terminal"
+		case !m.opening && (r.kind == 'D' && k != "d" || r.kind == 'A' && k != "a"):
+			m.opening, m.note = true, "opening "+r.thread+"…"
+			return m.open(r.kind == 'A', r.thread, r.seq)
 		}
 	}
 	return nil
@@ -316,6 +344,9 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 }
 
 func (m *Model) View() tea.View {
+	if m.gate != nil {
+		return tea.NewView(m.gate.view(m.w, m.h))
+	}
 	rows, side := m.rows(), min(max(m.w*2/5, 20), 48)
 	var right []string
 	if m.w-side > 20 && m.cur < len(rows) {
@@ -347,7 +378,11 @@ func (m *Model) View() tea.View {
 	if m.syncErr != "" {
 		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
 	}
-	status += " · " + one(cmp.Or(m.note, "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid"))
+	if note := one(cmp.Or(m.note, "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid")); m.bad {
+		status += " · " + red.Styled(note)
+	} else {
+		status += " · " + note
+	}
 	b.WriteString(fit(status, m.w))
 	return tea.NewView(b.String())
 }

@@ -56,11 +56,14 @@ type Msg struct {
 }
 
 // Outgoing is a draft at the gate: Bytes are what the user is shown and
-// what Approve signs and pushes to Path.
+// what Approve signs and pushes to Path. Acked, set by the caller, names
+// the scanner flags the user acknowledged (rule ids and lines, never
+// values) for the message.approved audit entry.
 type Outgoing struct {
 	Msg   message.Message
 	Path  string
 	Bytes []byte
+	Acked string
 }
 
 var (
@@ -389,7 +392,7 @@ func (f *Flow) Approve(ctx context.Context, o Outgoing, typed string) (sent bool
 		return false, "", err
 	}
 	sum := sha256.Sum256(o.Bytes)
-	e := audit.Entry{Event: audit.MessageApproved, Thread: o.Msg.Thread, MsgID: o.Msg.ID, Path: o.Path, ContentSHA256: hex.EncodeToString(sum[:])}
+	e := audit.Entry{Event: audit.MessageApproved, Thread: o.Msg.Thread, MsgID: o.Msg.ID, Path: o.Path, ContentSHA256: hex.EncodeToString(sum[:]), Detail: o.Acked}
 	if _, err := f.Log.Append(e); err != nil {
 		return false, "", err
 	}

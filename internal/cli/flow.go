@@ -236,7 +236,9 @@ func drain(term io.Reader, in *bufio.Reader) error {
 			return fmt.Errorf("discard what was typed ahead on the terminal: %w; nothing was sent", err)
 		}
 	}
-	in.Reset(term)
+	if in != nil {
+		in.Reset(term)
+	}
 	return nil
 }
 

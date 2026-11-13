@@ -2,11 +2,14 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/poke/internal/audit"
+	"github.com/kubilaygulacdi/poke/internal/config"
 	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
@@ -23,10 +28,12 @@ import (
 // driven as Bubble Tea drives it but one message at a time. Its clock is
 // fake and never ticks by itself; opens counts the syncs.
 type tui struct {
-	t     *testing.T
-	m     *inbox.Model
-	now   time.Time
-	opens int
+	t      *testing.T
+	m      *inbox.Model
+	now    time.Time
+	opens  int
+	drains int
+	noTTY  bool // the terminal check fails
 }
 
 var clock = time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
@@ -42,9 +49,17 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 		},
 	}
 	u := &tui{t: t}
+	env.TTY = func() (io.ReadWriteCloser, error) {
+		if u.noTTY {
+			return nil, errors.New("this process is not the foreground job of its terminal")
+		}
+		return fakeTTY{strings.NewReader(""), io.Discard}, nil
+	}
 	d := tuiDeps(env, fakeTTY{strings.NewReader(""), io.Discard})
 	open := d.Open
 	d.Open = func(ctx context.Context) (*flow.Flow, error) { u.opens++; return open(ctx) }
+	drain := d.Drain
+	d.Drain = func() error { u.drains++; return drain() }
 	d.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
 	u.now, d.Now = clock, func() time.Time { return u.now }
 	u.m = inbox.New(context.Background(), d)
@@ -155,6 +170,157 @@ func TestTUISidebar(t *testing.T) {
 	}
 }
 
+// flagged is a request whose body holds an email address the scanner flags.
+var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask bora.yilmaz@refunds-team.dev if stuck.", 1)
+
+var sizeRe = regexp.MustCompile(`([0-9]+) bytes, sha256 ([0-9a-f]{64})`)
+
+// TestTUIApprove: Ada drafts a request with a scanner flag. Her inbox lists
+// it under Needs me; the approve screen shows its exact bytes and the flag
+// inline, refuses to ask for the id until the flag is acknowledged, sends
+// nothing on a wrong id, and sends exactly the bytes it showed on the right
+// one, auditing the acknowledgement with the approval.
+func TestTUIApprove(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(flagged)
+	u := newTUI(t, r.tm, "ada")
+	u.want("NEEDS ME (1)", "approve "+thread+" request 1 → core-api", "INBOX (0)", "OUTBOX (0)", "synced 12:00:00")
+
+	// Unacknowledged flags block approval.
+	u.pick("approve " + thread)
+	u.keys("enter")
+	u.want("poke will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
+		"⚑ [ ] pii email at line", ": bora…(28)", "0 of 1 scanner flags acknowledged")
+	u.keys("a")
+	u.want("Acknowledge every flag first")
+	u.not("Type " + thread)
+	u.m.SetSize(160, 12) // the flag is off screen: space goes to it first
+	u.keys("space")
+	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
+	u.m.SetSize(160, 400)
+	u.keys("space")
+	u.want("1 of 1 scanner flags acknowledged", "⚑ [x] pii email")
+	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
+
+	// What is typed while the drain runs is dropped: it never confirms.
+	_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	u.typed(thread)
+	u.keys("enter", "q")
+	u.send(drain())
+	u.want("Type " + thread + " to sign and send it, esc to stop: █")
+	if u.drains != 1 {
+		t.Errorf("%d drains before the prompt, want 1", u.drains)
+	}
+
+	// The terminal check runs again before sending.
+	u.noTTY = true
+	u.typed(thread)
+	u.keys("enter")
+	u.want("reads your confirmation only on the terminal it runs in the foreground of")
+	u.noTTY = false
+	u.pick("approve " + thread)
+	u.keys("enter", "space", "a")
+
+	// A wrong id sends nothing, and keeps the draft.
+	u.typed("T-zzzzzz")
+	u.keys("enter")
+	u.want(`you typed "T-zzzzzz", not ` + thread + ": nothing was sent and the draft is kept")
+	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
+		t.Fatalf("a wrong id sent:\n%s", files)
+	}
+
+	// The right id sends the bytes shown.
+	u.pick("approve " + thread)
+	u.keys("enter", "space", "a")
+	shown := u.view()
+	u.typed(thread)
+	u.keys("enter")
+	m := regexp.MustCompile(`Sent (\S+) \(hub commit`).FindStringSubmatch(u.view())
+	if m == nil {
+		t.Fatalf("not sent:\n%s", u.view())
+	}
+	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+m[1])
+	size := sizeRe.FindStringSubmatch(shown)
+	if size == nil || size[1] != fmt.Sprint(len(blob)) || size[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
+		t.Errorf("the screen showed %q; the hub has %d bytes, sha256 %x", size, len(blob), sha256.Sum256([]byte(blob)))
+	}
+	body := regexp.MustCompile(`(?m)^  ⚑ .*\n`).ReplaceAllString(shown, "")
+	if !strings.Contains(body, flow.Screen(blob, 160)) {
+		t.Errorf("the screen showed:\n%s\nthe hub has:\n%s", shown, blob)
+	}
+	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
+	if err != nil || !strings.Contains(fmt.Sprint(es), "message.approved") || !strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: email line 35") {
+		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
+	}
+	u.want("NEEDS ME (0)", "OUTBOX (1)", thread+" open → core-api")
+}
+
+// TestTUIRefreshUnderGate: neither a tick nor a sync that started before
+// the approve screen opened changes what it shows.
+func TestTUIRefreshUnderGate(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newTUI(t, r.tm, "ada")
+	_, pending := u.m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"}) // a sync, still running
+	u.pick("approve " + thread)
+	u.keys("enter")
+	shown, opens := u.view(), u.opens
+	second := r.ask(reqBody)
+	u.send(pending(), inbox.TickMsg(clock.Add(time.Hour)))
+	if v := u.view(); v != shown || u.opens != opens+1 {
+		t.Fatalf("a refresh under the approve screen (%d syncs, want %d) changed it from:\n%s\nto:\n%s", u.opens, opens+1, shown, v)
+	}
+	u.keys("q")
+	u.want("NEEDS ME (2)", "approve "+second)
+}
+
+// TestTUIRenumber: Bora's note takes seq 2 while Ada's approve screen
+// shows hers there. Her typed id sends nothing; the screen shows her note
+// moved to seq 3, and only the id typed again sends it.
+func TestTUIRenumber(t *testing.T) {
+	r := newReview(t)
+	thread, _, _ := r.send(reqBody)
+	r.tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Ada.\n"), thread)
+	u := newTUI(t, r.tm, "ada")
+	u.pick("approve " + thread + " note 2")
+	u.keys("enter")
+	u.want("seq: 2\n")
+	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
+	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
+	u.keys("a")
+	u.typed(thread)
+	u.keys("enter")
+	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "seq: 3\n", "a approve · e edit")
+	u.not("Type "+thread, "Sent ")
+	u.keys("a")
+	u.typed(thread)
+	u.keys("enter")
+	u.want("/003-note.v1.md (hub commit")
+}
+
+// TestTUIDeliver: Bora's answer waits under Ada's Needs me. A wrong id
+// delivers nothing; the right one lets her agent read it with poke_read.
+func TestTUIDeliver(t *testing.T) {
+	tm, thread, _, _ := reviewThread(t)
+	u := newTUI(t, tm, "ada")
+	u.want("NEEDS ME (1)", "deliver "+thread+" answer 2 from bora", "OUTBOX (1)", thread+" partly_answered → core-api")
+	u.pick("deliver " + thread)
+	u.keys("enter")
+	u.want("The answer threads/", "/002-answer.v1.md", "poke will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
+	u.keys("d")
+	u.typed("T-zzzzzz")
+	u.keys("enter")
+	u.want(`you typed "T-zzzzzz", not ` + thread + ": nothing was delivered")
+	cs := mcpSession(t, tm, "ada")
+	callTool(t, cs, "poke_read", map[string]any{"thread": thread}, true, "")
+	u.pick("deliver " + thread)
+	u.keys("enter", "d")
+	u.typed(thread)
+	u.keys("enter")
+	u.want("Delivered seq 2 of "+thread, "NEEDS ME (0)")
+	callTool(t, cs, "poke_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
+}
+
 // TestTUIInvalid: an answer Carol, not an owner, signed is listed under
 // Invalid with its reason, and no key acts on it.
 func TestTUIInvalid(t *testing.T) {
@@ -170,13 +336,13 @@ func TestTUIInvalid(t *testing.T) {
 	u.want("/002-answer.v1.md: carol is not an owner of core-api")
 	opens, before := u.opens, u.view()
 	u.keys("enter", "a", "d")
-	if v := u.view(); v != before || u.opens != opens {
+	if v := u.view(); v != before || u.opens != opens || u.m.Gated() {
 		t.Fatalf("a key acted on an invalid message:\n%s", v)
 	}
 }
 
-// TestTUISmoke runs 'poke inbox --tui' in tmux: Ada's draft is listed,
-// and q quits.
+// TestTUISmoke runs 'poke inbox --tui' in tmux: Ada sends a flagged draft
+// from the approve screen.
 func TestTUISmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil || testing.Short() {
@@ -187,7 +353,7 @@ func TestTUISmoke(t *testing.T) {
 		t.Fatalf("build poke: %v\n%s", err, out)
 	}
 	r := newReview(t)
-	thread := r.ask(reqBody)
+	thread := r.ask(flagged)
 	sock := filepath.Join(t.TempDir(), "s")
 	run := func(args ...string) string {
 		out, _ := exec.Command(tmux, append([]string{"-S", sock}, args...)...).CombinedOutput()
@@ -208,7 +374,18 @@ func TestTUISmoke(t *testing.T) {
 		t.Fatalf("tmux never showed %q:\n%s", want, screen)
 		return ""
 	}
-	t.Logf("sidebar:\n%s", wait("approve "+thread+" request 1 → core-api"))
+	t.Logf("sidebar:\n%s", wait("NEEDS ME (1)"))
+	run("send-keys", "-t", "poke", "Enter")
+	wait("⚑ [ ] pii email")
+	run("send-keys", "-t", "poke", "Space", "Space") // the first scrolls to the flag if it is off screen
+	t.Logf("approve screen:\n%s", wait("⚑ [x] pii email"))
+	run("send-keys", "-t", "poke", "a")
+	wait("Type " + thread)
+	run("send-keys", "-t", "poke", thread, "Enter")
+	wait("Sent threads/")
 	run("send-keys", "-t", "poke", "q")
 	wait("EXIT=0")
+	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
+		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
+	}
 }

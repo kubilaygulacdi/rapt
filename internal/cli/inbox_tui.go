@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/kubilaygulacdi/poke/internal/flow"
+	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
 )
 
@@ -20,23 +21,38 @@ func runTUI(ctx context.Context, env Env) error {
 	}
 	defer term.Close()
 	m := inbox.New(ctx, tuiDeps(env, term))
+	defer m.Close()
 	_, err = tea.NewProgram(fullScreen{m}, tea.WithContext(ctx), tea.WithInput(term), tea.WithOutput(term)).Run()
 	return err
 }
 
-// tuiDeps are what the inbox uses on term.
+// tuiDeps are what the inbox uses on term: approve's terminal check, run
+// again before each send or delivery, its drain of what was typed ahead,
+// and its $EDITOR.
 func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	return inbox.Deps{
 		Open: func(ctx context.Context) (*flow.Flow, error) { return openFlow(ctx, env) },
-		Now:  now,
+		Check: func() error {
+			t, err := terminal(env, "inbox", "your drafts and answers", "--tui", "Nothing was sent")
+			if err == nil {
+				t.Close()
+			}
+			return err
+		},
+		Drain: func() error { return drain(term, nil) },
+		Edit: func(ctx context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
+			return editDraft(ctx, env, term, f, m)
+		},
+		Now: now,
 	}
 }
 
-// fullScreen is the inbox on the whole terminal: ctrl+c or q quits.
+// fullScreen is the inbox on the whole terminal: ctrl+c quits, and so
+// does q unless a gate screen is open.
 type fullScreen struct{ *inbox.Model }
 
 func (s fullScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "ctrl+c" || k.String() == "q") {
+	if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "ctrl+c" || k.String() == "q" && !s.Gated()) {
 		return s, tea.Quit
 	}
 	_, cmd := s.Model.Update(msg)
