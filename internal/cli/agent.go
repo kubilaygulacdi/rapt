@@ -116,7 +116,11 @@ the terminal it runs in the foreground of: your agent can't deliver to itself.`,
 			if err := show(ctx, env, term, header, raw, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
 				return err
 			}
-			line, _ := bufio.NewReader(term).ReadString('\n')
+			in := bufio.NewReader(term)
+			if err := drain(term, in); err != nil {
+				return err
+			}
+			line, _ := in.ReadString('\n')
 			if typed := strings.TrimSpace(line); typed != thread {
 				fmt.Fprintln(term)
 				return fmt.Errorf("you typed %.20q, not %s: nothing was delivered", typed, thread)

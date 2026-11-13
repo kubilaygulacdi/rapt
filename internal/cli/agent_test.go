@@ -429,18 +429,28 @@ func TestReviewDirectoryUnframed(t *testing.T) {
 	}
 }
 
-// TestReviewProvenanceProject (review of PR #11): the provenance named the
-// answer's own ref.project, not the project the thread asked. An owner of
-// core-api signs an answer whose ref names another project; deliver and
-// poke_read now both name core-api, the project asked.
+// TestReviewProvenanceProject (review of PR #11): an owner of core-api signs
+// an answer whose ref names another project. poke_read's header names the
+// project asked (to.project), and since 7b flow holds such an answer
+// invalid: deliver refuses it, and poke_read never shows it, even with a
+// record poke deliver did not write.
 func TestReviewProvenanceProject(t *testing.T) {
 	tm, thread, blob, _ := reviewThread(t)
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	answerBy(t, tm, "bora", blob, 3, message.Ref{Project: "auth-service", Commit: commit}, ansBody)
-	tm.run("ada", thread+"\n", exitOK, "\n  project   core-api@"+commit+"\n", "", "deliver", "--seq", "3", thread)
-	got := callTool(t, mcpSession(t, tm, "ada"), "poke_read", map[string]any{"thread": thread}, false, "")
-	if !strings.Contains(got, "\nproject: core-api@"+commit+"\n") || strings.Contains(got[:strings.Index(got, "<<<")], "auth-service") {
-		t.Errorf("an answer in a thread to core-api reads as another project's:\n%s", got)
+	const marker = "Answered from another project's code."
+	b3 := answerBy(t, tm, "bora", blob, 3, message.Ref{Project: "auth-service", Commit: "0123456789abcdef0123456789abcdef01234567"},
+		strings.Replace(ansBody, "In advance(), src/refunds/job.go:40.", marker, 1))
+	shown := tm.run("ada", "", exitOK, "INVALID, never acted on: its ref is auth-service's code, not core-api's", "", "show", thread)
+	p := regexp.MustCompile(`== (threads/\S+/003-answer\.v1\.md)\n`).FindStringSubmatch(shown)
+	out := tm.run("ada", thread+"\n", exitError, "", "thread "+thread+" has no valid answer to your request at seq 3", "deliver", "--seq", "3", thread)
+	ada := mcpSession(t, tm, "ada")
+	callTool(t, ada, "poke_read", map[string]any{"thread": thread, "seq": 3}, true, "no seq 3 of thread "+thread+" has been delivered to you")
+	sum := sha256.Sum256(b3)
+	if err := delivery.Mark(filepath.Join(tm.homes["ada"], "data", "delivered"), delivery.Record{Thread: thread, Seq: 3, Path: p[1], SHA256: hex.EncodeToString(sum[:])}); err != nil {
+		t.Fatal(err)
+	}
+	got := callTool(t, ada, "poke_read", map[string]any{"thread": thread, "seq": 3}, true, "seq 3 of thread "+thread+" was delivered, but it is no longer a valid answer")
+	if strings.Contains(out+got, marker) || strings.Contains(got, "auth-service") {
+		t.Errorf("an answer about another project's code reached the screen or the agent:\n%s\n%s", out, got)
 	}
 }
 
