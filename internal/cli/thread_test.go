@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -201,9 +200,11 @@ func TestThreadRules(t *testing.T) {
 
 // TestLostReply: when the draft's exact bytes are on the hub at its path
 // under the sender's signature, approve finishes: it audits message.pushed
-// and deletes the draft. Other bytes of the sender's at that path, or the
-// same bytes signed by someone else, are not the draft: it moves to the
-// next seq instead.
+// and deletes the draft. Other bytes of the sender's at that path are not
+// the draft: it moves to the next seq. The same bytes signed by someone
+// else are not the draft either, and since that file holds the draft's id,
+// approve refuses to send a copy that would read as invalid (re-check of
+// PR #12).
 func TestLostReply(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
@@ -220,11 +221,15 @@ func TestLostReply(t *testing.T) {
 	other.ID, other.Body = message.NewID(time.Now()), "Another note.\n"
 	r.tm.push(r.signed(r.tm.ids["ada"], other), nil)
 	r.tm.run("ada", "no\n", exitError, "Your draft moved from seq 2 to seq 3", "you typed", "approve", thread)
-	r.tm.push(r.signed(r.tm.ids["carol"], draft("003-note.v1.md")), nil)
-	r.tm.run("ada", "no\n", exitError, "Your draft moved from seq 3 to seq 4", "you typed", "approve", thread)
+	mine := draft("003-note.v1.md")
+	r.tm.push(r.signed(r.tm.ids["carol"], mine), nil)
+	out := r.tm.run("ada", "no\n", exitError, "Your draft moved from seq 3 to seq 4", "its id "+mine.ID+" is taken on the hub, by 003-note.v1.md", "approve", thread)
+	if strings.Contains(out, "Type "+thread) {
+		t.Errorf("approve offered to send a copy whose id the hub has:\n%s", out)
+	}
 
 	r.tm.push(r.signed(r.tm.ids["ada"], draft("004-note.v1.md")), nil)
-	out := r.tm.run("ada", "\n", exitOK, "/004-note.v1.md is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft.\n", "", "approve", thread)
+	out = r.tm.run("ada", "\n", exitOK, "/004-note.v1.md is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft.\n", "", "approve", thread)
 	if strings.Contains(out, "Type "+thread) {
 		t.Errorf("approve asked to send a message the hub has:\n%s", out)
 	}
@@ -396,30 +401,140 @@ func TestRequestVersionTakesID(t *testing.T) {
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
 
-// TestStatusGoesOn: a thread whose state can't be computed is listed
-// invalid in 'poke status', and the other threads are still shown. Carol
-// corrects her request to fewer questions after Bora answered them all
-// (corrections are slice 7c), and a note as version 2 is no message at all.
+// TestStatusGoesOn: a thread that can't be read is listed invalid in
+// 'poke status', and the other threads are still shown. Carol's thread to
+// core-api gets 100,001 junk files in its home folder, more than a hub
+// folder may hold, and Ada a request of her own under the same id in a
+// later folder: the thread stays unreadable, never Ada's.
 func TestStatusGoesOn(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
 	cth := threadRe.FindString(r.tm.run("carol", "", exitOK, "Drafted the request", "", "ask", "--file", r.file(reqBody), "core-api"))
 	creq := r.hubMsg(sentRe.FindStringSubmatch(r.tm.run("carol", cth+"\n", exitOK, "Sent threads/", "", "approve", cth))[1])
-	r.answered(cth, ansBody)
-	now := time.Now().UTC().Truncate(time.Second)
-	v2 := creq
-	v2.ID, v2.Version, v2.Supersedes, v2.Created, v2.Questions = message.NewID(now), 2, creq.ID, now, []int{1}
-	note := message.Message{ID: message.NewID(now), Thread: cth, Kind: message.KindNote, Seq: 3, Version: 2, Supersedes: message.NewID(now),
-		From: "carol", To: creq.To, Created: now, Body: "Hello.\n"}
-	files := r.signed(r.tm.ids["carol"], v2)
-	maps.Copy(files, r.signed(r.tm.ids["carol"], note))
-	r.tm.push(files, nil)
+	wide(t, r.tm.remote, path.Dir(message.LocationOf(creq.Created.Year(), creq).Path()), 100_001)
+	takeover := creq
+	takeover.ID, takeover.From, takeover.Created = message.NewID(time.Now()), "ada", time.Date(2000, 1, 2, 3, 4, 5, 0, time.UTC)
+	r.tm.push(r.signed(r.tm.ids["ada"], takeover), nil)
 	for _, name := range []string{"bora", "ada"} {
-		r.tm.run(name, "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q1 Q2\n", thread, "open"), "", "status")
+		out := r.tm.run(name, "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q1 Q2\n", thread, "open"), "", "status")
+		check(t, name+"'s status", out, "Invalid, never acted on (1):\n  threads/*/"+cth+": list hub directory ")
+		if strings.Contains(out, cth+"  open") {
+			t.Errorf("%s's status shows a thread whose home folder can't be read:\n%s", name, out)
+		}
 	}
-	r.tm.run("bora", "", exitOK, "Invalid, never acted on (1):\n  "+path.Dir(message.LocationOf(creq.Created.Year(), creq).Path())+
-		": thread "+cth+": seq 2 answers Q2, which was never asked\n", "", "status")
-	r.tm.run("carol", "", exitError, "", "seq 2 answers Q2, which was never asked", "status", cth)
+	r.tm.run("carol", "", exitError, "", "more than 100000 entries", "status", cth)
+}
+
+// wide adds n junk files under dir on the hub's main, as a hub pusher
+// outside poke can.
+func wide(t *testing.T, remote, dir string, n int) {
+	t.Helper()
+	w := t.TempDir()
+	git := func(stdin string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=x", "-c", "user.email=x@example.com"}, args...)...)
+		cmd.Dir, cmd.Env = w, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args[0], err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "clone", "-q", "--no-checkout", remote, ".")
+	git("", "read-tree", "HEAD")
+	blob := git("x\n", "hash-object", "-w", "--stdin")
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "100644 %s\t%s/j%06d\n", blob, dir, i)
+	}
+	git(b.String(), "update-index", "--index-info")
+	git("", "commit", "-q", "-m", "junk")
+	git("", "push", "-q", "origin", "HEAD:main")
+}
+
+// TestUnreadableFolder (re-check of PR #12): a folder of a thread that is
+// not its home and can't be read (100,001 junk files) is listed invalid;
+// the thread itself reads as before.
+func TestUnreadableFolder(t *testing.T) {
+	r := newReview(t)
+	thread, _, _ := r.send(reqBody)
+	wide(t, r.tm.remote, "threads/2000/"+thread, 100_001)
+	out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
+	check(t, "inbox", out, "Invalid, never acted on (1):\n  threads/2000/"+thread+": this folder of thread "+thread+" can't be read: list hub directory ")
+	r.tm.run("bora", "", exitOK, "/001-request.v1.md\nvalid, signed by ada: request", "", "show", thread)
+}
+
+// TestBadYearFolder (re-check of PR #12): a year folder whose name
+// CheckPath refuses, holding a real thread's id, is left out, not even
+// listed: the thread reads as before.
+func TestBadYearFolder(t *testing.T) {
+	r := newReview(t)
+	thread, _, _ := r.send(reqBody)
+	r.tm.push(map[string][]byte{"threads/20 26/" + thread + "/x": []byte("x")}, nil)
+	if out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):", "", "inbox"); strings.Contains(out, "Invalid") {
+		t.Errorf("the inbox reads a folder whose path CheckPath refuses:\n%s", out)
+	}
+	r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+}
+
+// TestDeepJunk (re-check of PR #12): 420 nested folders of 200-character
+// names in a junk thread folder: poke never reads below
+// threads/<year>/<thread>, so inbox and show go on for everyone.
+func TestDeepJunk(t *testing.T) {
+	r := newReview(t)
+	thread, _, _ := r.send(reqBody)
+	w := t.TempDir()
+	git := func(stdin string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=x", "-c", "user.email=x@example.com"}, args...)...)
+		cmd.Dir, cmd.Env = w, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args[0], err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "clone", "-q", "--bare", r.tm.remote, ".")
+	tree := git("100644 blob "+git("x", "hash-object", "-w", "--stdin")+"\tx\n", "mktree")
+	for range 420 {
+		tree = git("040000 tree "+tree+"\t"+strings.Repeat("d", 200)+"\n", "mktree")
+	}
+	for _, level := range []string{"T-junk01", "2026x"} {
+		tree = git("040000 tree "+tree+"\t"+level+"\n", "mktree")
+	}
+	years := git("", "ls-tree", "main:threads")
+	threads := git(strings.Replace(git("", "ls-tree", tree), "\n", "", -1)+"\n"+years+"\n", "mktree")
+	var top []string
+	for _, l := range strings.Split(git("", "ls-tree", "main"), "\n") {
+		if strings.HasSuffix(l, "\tthreads") {
+			l = "040000 tree " + threads + "\tthreads"
+		}
+		top = append(top, l)
+	}
+	commit := git("", "commit-tree", git(strings.Join(top, "\n")+"\n", "mktree"), "-p", "main", "-m", "junk")
+	git("", "push", "-q", r.tm.remote, commit+":refs/heads/main")
+	r.tm.run("bora", "", exitOK, "Requests to your projects (1):", "", "inbox")
+	r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+	r.tm.run("ada", "", exitOK, thread+"  open", "", "status")
+}
+
+// TestLateRequestVersion (re-check of PR #12): Ada adds a request version 2
+// asking Q1-Q5 after her follow-up (Q3-Q4) and Bora's answer to it. Until
+// corrections, no version above 1 is valid, so both stay valid.
+func TestLateRequestVersion(t *testing.T) {
+	r := newReview(t)
+	thread, _, req := r.send(reqBody)
+	r.answered(thread, ansBody)
+	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
+	r.tm.run("ada", thread+"\n", exitOK, "/003-followup.v1.md", "", "approve", thread)
+	r.answered(thread, ans2Body)
+	v2 := req
+	v2.ID, v2.Version, v2.Supersedes, v2.Questions = message.NewID(time.Now()), 2, req.ID, []int{1, 2, 3, 4, 5}
+	v2.Body = strings.Replace(reqBody, "**Q2.** Which refund fields are safe to send?\n", "**Q2.** Which refund fields are safe to send?\n**Q3.** a?\n**Q4.** b?\n**Q5.** c?\n", 1)
+	r.tm.push(r.signed(r.tm.ids["ada"], v2), nil)
+	out := r.tm.run("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", thread)
+	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
+	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
 
 // TestSeqPast999: from seq 1000 on, file names no longer sort as seqs do.

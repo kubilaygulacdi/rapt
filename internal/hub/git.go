@@ -630,23 +630,70 @@ func (g *Git) names(ctx context.Context, rev, dir string) ([]string, error) {
 	if err == nil && len(names) > maxEntries {
 		err = fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
 	}
-	return names, err
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
-// Dirs returns every directory under dir at the local tip, at any depth,
-// as full paths, from one git call. Unlike List, it does not check them.
-func (g *Git) Dirs(dir string) ([]string, error) {
+// Folders returns the directories two levels under dir at the local tip,
+// as full paths: for threads/, each threads/<year>/<thread>. It makes two
+// git calls whatever the hub holds, an ls-tree -d of dir and one cat-file
+// --batch reading the trees in it, and never reads below them. Paths
+// CheckPath refuses are left out, and each tree read may have at most
+// maxEntries entries.
+func (g *Git) Folders(dir string) ([]string, error) {
+	ctx := context.Background()
 	if err := CheckPath(dir); err != nil {
 		return nil, err
 	}
-	out, err := g.git(context.Background(), "ls-tree", "-r", "-d", "-z", "--name-only", tipRef, "--", dir+"/")
-	var dirs []string
-	for d := range strings.SplitSeq(out, "\x00") {
-		if strings.HasPrefix(d, dir+"/") {
-			dirs = append(dirs, d)
+	out, err := g.git(ctx, "ls-tree", "-d", "-z", "--name-only", tipRef, "--", dir+"/")
+	var firsts []string
+	var batch bytes.Buffer
+	for p := range strings.SplitSeq(out, "\x00") {
+		if strings.HasPrefix(p, dir+"/") && CheckPath(p) == nil {
+			firsts = append(firsts, p)
+			batch.WriteString(tipRef + ":" + p + "\n")
 		}
 	}
-	return dirs, err
+	if err == nil && len(firsts) > maxEntries {
+		err = fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
+	}
+	if err != nil || len(firsts) == 0 {
+		return nil, err
+	}
+	raw, err := g.gitIn(ctx, g.repo, batch.Bytes(), nil, "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, p := range firsts {
+		header, rest, _ := strings.Cut(raw, "\n")
+		f := strings.Fields(header) // <oid> tree <size>
+		size, serr := -1, error(nil)
+		if len(f) == 3 {
+			size, serr = strconv.Atoi(f[2])
+		}
+		if len(f) != 3 || f[1] != "tree" || serr != nil || size < 0 || size >= len(rest) {
+			return nil, fmt.Errorf("list hub directory %s: unexpected cat-file output", p)
+		}
+		tree, n := rest[:size], 0
+		for ; tree != ""; n++ {
+			meta, after, ok := strings.Cut(tree, "\x00") // <mode> <name>\0<binary oid>
+			mode, name, _ := strings.Cut(meta, " ")
+			if !ok || len(after) < len(f[0])/2 {
+				return nil, fmt.Errorf("list hub directory %s: malformed tree", p)
+			}
+			if tree = after[len(f[0])/2:]; mode == "40000" && CheckPath(p+"/"+name) == nil {
+				dirs = append(dirs, p+"/"+name)
+			}
+		}
+		if n > maxEntries {
+			return nil, fmt.Errorf("list hub directory %s: more than %d entries: %w", p, maxEntries, ErrTooLarge)
+		}
+		raw = rest[size+1:]
+	}
+	return dirs, nil
 }
 
 // FirstAdded returns those of paths the local tip has, in the order its

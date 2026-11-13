@@ -328,13 +328,13 @@ func TestThreadBlocked(t *testing.T) {
 	})
 }
 
-// TestSecondRequest: a thread has one request; only its sender writes a
-// later version of it. Carol, who may poke core-api, adds 001-request.v2.md
-// to Ada's thread, once with Ada's request id and once with her own; both
-// are invalid, and Bora's answer to Ada is never Carol's.
+// TestSecondRequest: a thread has one request, and until corrections no
+// version above 1. Carol, who may poke core-api, adds 001-request.v2.md to
+// Ada's thread, once with Ada's request id and once with her own; both are
+// invalid, and Bora's answer to Ada is never Carol's.
 func TestSecondRequest(t *testing.T) {
 	r := newReview(t)
-	for i, why := range []string{"is 001-request.v1.md's, which the hub added first", "a thread has one request: only its sender may write a later version of it"} {
+	for i, why := range []string{"is 001-request.v1.md's, which the hub added first", "corrections are not supported yet"} {
 		thread, _, adas := r.send(reqBody)
 		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
 		r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
@@ -560,8 +560,8 @@ func TestTabs(t *testing.T) {
 // never stops an inbox. Two year folders hold a thread-folder name of 4070
 // characters, so its 001-request.v1.md path is over the hub path limit: the
 // junk files are listed invalid and the rest goes on. With the name in a
-// 30-character year folder as well, that thread can't be read at all: it
-// is listed invalid as a whole, and the rest goes on.
+// 30-character year folder as well, a path CheckPath refuses, that folder
+// is left out (re-check of PR #12) and nothing else changes.
 func TestLongNameFreeze(t *testing.T) {
 	r := newReview(t)
 	r.send(reqBody)
@@ -592,5 +592,5 @@ func TestLongNameFreeze(t *testing.T) {
 	check(t, "inbox", out, "Invalid, never acted on (2):\n  threads/2026/"+name+"/x: ")
 	junk("threads/" + strings.Repeat("y", 30) + "/" + name + "/x")
 	out = r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
-	check(t, "inbox", out, "Invalid, never acted on (1):\n  threads/*/"+name[:64]+": invalid hub path ")
+	check(t, "inbox", out, "Invalid, never acted on (2):\n  threads/2026/"+name+"/x: ")
 }

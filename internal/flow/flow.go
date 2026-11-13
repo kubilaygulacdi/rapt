@@ -52,6 +52,7 @@ type Msg struct {
 	Msg  message.Message
 	Err  error
 	Sum  string
+	id   string // the id the file claims if it parses, valid or not
 }
 
 // Outgoing is a draft at the gate: Bytes are what the user is shown and
@@ -344,6 +345,11 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 		err = fmt.Errorf("thread %s has no valid request on the hub", m.Thread)
 	case m.Seq != next:
 		err = fmt.Errorf("its seq %d is not the thread's next, %d", m.Seq, next)
+	default:
+		// The ids read checks: every file of the folder that parses.
+		if i := slices.IndexFunc(msgs, func(x Msg) bool { return x.id == m.ID && path.Dir(x.Path) == dir }); i >= 0 {
+			err = fmt.Errorf("its id %s is taken on the hub, by %s", m.ID, path.Base(msgs[i].Path))
+		}
 	}
 	if err == nil {
 		err = cmp.Or(f.member(), f.allowed(m, msgs))
@@ -419,32 +425,34 @@ func (f *Flow) Thread(thread string) (dir string, msgs []Msg, err error) {
 	return f.thread(thread, byID[thread])
 }
 
-// folders maps each thread id to the year folders holding it, from one
-// listing of the folders under threads/, so a hub full of junk year
-// folders costs one git call, not one each.
+// folders maps each thread id to the year folders holding it, from
+// hub.Git.Folders: two git calls however many junk folders the hub holds,
+// none below threads/<year>/<thread>, and only paths CheckPath accepts.
 func (f *Flow) folders() (map[string][]string, error) {
-	dirs, err := f.Hub.Dirs("threads")
+	dirs, err := f.Hub.Folders("threads")
 	byID := map[string][]string{}
 	for _, d := range dirs {
-		if parts := strings.Split(d, "/"); len(parts) == 3 && hub.CheckPath(parts[2]) == nil {
+		if parts := strings.Split(d, "/"); len(parts) == 3 {
 			byID[parts[2]] = append(byID[parts[2]], d)
 		}
 	}
 	return byID, err
 }
 
+// thread reads the folders dirs of thread. Only its home folder must be
+// readable: another that can't be read is listed invalid. Home is still
+// the folder whose request the hub added first, readable or not, so no
+// later folder takes the thread over by making the home unreadable.
 func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err error) {
-	byDir := map[string][]Msg{}
+	byDir, bad := map[string][]Msg{}, map[string]error{}
 	var folders, requests []string
 	for _, d := range dirs {
 		ms, err := f.read(d)
-		if err != nil {
-			return "", nil, err
+		if err == nil && len(ms) == 0 {
+			continue
 		}
-		if len(ms) > 0 {
-			folders, byDir[d] = append(folders, d), ms
-		}
-		if r := d + "/001-request.v1.md"; len(ms) > 0 && hub.CheckPath(r) == nil {
+		folders, byDir[d], bad[d] = append(folders, d), ms, err
+		if r := d + "/001-request.v1.md"; hub.CheckPath(r) == nil {
 			requests = append(requests, r)
 		}
 	}
@@ -460,6 +468,9 @@ func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err
 			home = path.Dir(first[0])
 		}
 	}
+	if bad[home] != nil {
+		return "", nil, bad[home]
+	}
 	var others []Msg
 	for _, d := range folders {
 		if d == home {
@@ -468,6 +479,9 @@ func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err
 				dir = d
 			}
 			continue
+		}
+		if bad[d] != nil {
+			others = append(others, Msg{Path: d, Err: fmt.Errorf("this folder of thread %s can't be read: %w", thread, bad[d])})
 		}
 		for _, m := range byDir[d] {
 			if home != "" {
@@ -486,6 +500,9 @@ func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err
 // version, or with its id, is one the hub's history added first.
 func (f *Flow) read(dir string) ([]Msg, error) {
 	names, err := f.Hub.Names(dir)
+	if err != nil {
+		return nil, err
+	}
 	free, slots := claims(dir, names)
 	var out []Msg
 	raws, idOf, ids := map[string][]byte{}, map[string]string{}, map[string][]string{}
@@ -509,7 +526,7 @@ func (f *Flow) read(dir string) ([]Msg, error) {
 				sum := sha256.Sum256(raw)
 				m.Sum, raws[m.Path] = hex.EncodeToString(sum[:]), raw
 				if pm, err := message.ParseFile(m.Path, raw); err == nil {
-					idOf[m.Path], ids[pm.ID] = pm.ID, append(ids[pm.ID], m.Path)
+					m.id, idOf[m.Path], ids[pm.ID] = pm.ID, pm.ID, append(ids[pm.ID], m.Path)
 				}
 			}
 		}
@@ -587,11 +604,11 @@ func (f *Flow) check(p string, raw []byte, before []Msg) (message.Message, error
 }
 
 // allowed checks that m's sender may write it after before, the messages
-// of the thread so far, of which only the valid ones count. No two messages
-// share an id. A thread has one request, at seq 1, asking from Q1; only its
-// sender, who may poke the project, writes later versions of it. Every
-// later message is about the request's project and comes before any close.
-// Only a request has later versions. An answer is an owner's, about the
+// of the thread so far, of which only the valid ones count (read and
+// Prepare keep ids unique). Until corrections, no message has a version
+// above 1. A thread has one request, at seq 1, asking from Q1, from someone
+// who may poke the project. Every later message is about the request's
+// project and comes before any close. An answer is an owner's, about the
 // project's code (its ref), replying to a request or follow-up and
 // answering only its questions. A follow-up is the requester's, replying to an
 // answer, its questions numbered on from the thread's last. A note or close
@@ -599,19 +616,13 @@ func (f *Flow) check(p string, raw []byte, before []Msg) (message.Message, error
 func (f *Flow) allowed(m message.Message, before []Msg) error {
 	valid := checked(before)
 	find := func(fn func(message.Message) bool) int { return slices.IndexFunc(valid, fn) }
-	if find(func(x message.Message) bool { return x.ID == m.ID }) >= 0 {
-		return fmt.Errorf("its id %s is an earlier message's", m.ID)
+	if m.Version > 1 {
+		return errors.New("corrections are not supported yet: no message has a version above 1")
 	}
 	if (m.Kind == message.KindRequest) != (m.Seq == 1) {
 		return errors.New("a thread has one request, at seq 1")
 	}
 	if m.Kind == message.KindRequest {
-		prev := find(func(x message.Message) bool {
-			return x.Kind == message.KindRequest && x.Version == m.Version-1 && x.ID == m.Supersedes && x.From == m.From
-		})
-		if m.Version > 1 && prev < 0 {
-			return errors.New("a thread has one request: only its sender may write a later version of it")
-		}
 		if m.Questions[0] != 1 {
 			return fmt.Errorf("its questions start at Q%d, not Q1", m.Questions[0])
 		}
@@ -619,9 +630,6 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 			return cmp.Or(err, errors.New(why))
 		}
 		return nil
-	}
-	if m.Version > 1 {
-		return errors.New("corrections are not supported yet: only a request has later versions")
 	}
 	if len(valid) == 0 || valid[0].Kind != message.KindRequest {
 		return errors.New("the thread has no valid request before it")
