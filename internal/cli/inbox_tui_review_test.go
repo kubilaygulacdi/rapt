@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,4 +229,49 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	u.typed("discard")
 	u.keys("enter")
 	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "NEEDS ME (0)")
+}
+
+// TestRecheck17AckWithoutApproval: Ada acknowledges 3 flags and types a
+// wrong id. Nothing is approved, so nothing is audited; then she approves,
+// and Approve audits the 3 flag.acknowledged entries right before its
+// message.approved.
+func TestRecheck17AckWithoutApproval(t *testing.T) {
+	r := newReview(t)
+	rnd := rand.New(rand.NewSource(2))
+	body := strings.Replace(reqBody, "checkout-web polls core-api for refund states.\n",
+		"checkout-web polls core-api for refund states.\n\n    api_key = \""+token(rnd)+"\"\n    api_key = \""+token(rnd)+"\"\n    api_key = \""+token(rnd)+"\"\n", 1)
+	thread := r.ask(body)
+	u := newTUI(t, r.tm, "ada")
+	audited := func() []audit.Event {
+		t.Helper()
+		es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evs []audit.Event
+		for _, e := range es {
+			if e.Thread == thread && (e.Event == audit.FlagAcknowledged || e.Event == audit.MessageApproved) {
+				evs = append(evs, e.Event)
+			}
+		}
+		return evs
+	}
+	u.pick("approve " + thread)
+	u.keys("enter")
+	u.want("0 of 3 scanner flags acknowledged")
+	u.keys("A", "y", "a")
+	u.typed("T-zzzzzz")
+	u.keys("enter")
+	u.want(`you typed "T-zzzzzz"`)
+	if evs := audited(); len(evs) > 0 {
+		t.Errorf("a wrong id audited %v", evs)
+	}
+	u.pick("approve " + thread)
+	u.keys("enter", "A", "y", "a")
+	u.typed(thread)
+	u.keys("enter")
+	u.want("Sent threads/")
+	if evs, want := audited(), []audit.Event{audit.FlagAcknowledged, audit.FlagAcknowledged, audit.FlagAcknowledged, audit.MessageApproved}; !slices.Equal(evs, want) {
+		t.Errorf("the approval audited %v, want %v", evs, want)
+	}
 }

@@ -3,7 +3,6 @@ package inbox
 import (
 	"cmp"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
 	"github.com/kubilaygulacdi/poke/internal/delivery"
 	"github.com/kubilaygulacdi/poke/internal/flow"
 	"github.com/kubilaygulacdi/poke/internal/hub"
@@ -281,25 +279,14 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 			return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: poke: answer for %s from %s is ready — call poke_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
 		}
 	}
-	// Each flag acknowledged is audited on its own, before the approval,
-	// which names how many and the SHA-256 of their list.
-	o, acks := g.out, make([]string, len(g.flags))
-	for i, fl := range g.flags {
-		acks[i] = fmt.Sprintf("%s line %d", fl.Rule, fl.Line)
-	}
-	if len(acks) > 0 {
-		o.Acked = fmt.Sprintf("scanner flags acknowledged: %d, list sha256 %x", len(acks), sha256.Sum256([]byte(strings.Join(acks, "\n"))))
+	// Approve audits each flag acknowledged once the id and draft check out.
+	o := g.out
+	for _, fl := range g.flags {
+		o.Acked = append(o.Acked, fmt.Sprintf("%s line %d", fl.Rule, fl.Line))
 	}
 	return func() tea.Msg {
 		if err := d.Check(); err != nil {
 			return result{g: g, err: err}
-		}
-		sum := sha256.Sum256(o.Bytes)
-		for _, a := range acks {
-			e := audit.Entry{Event: audit.FlagAcknowledged, Thread: o.Msg.Thread, MsgID: o.Msg.ID, Path: o.Path, ContentSHA256: hex.EncodeToString(sum[:]), Detail: a}
-			if _, err := g.f.Log.Append(e); err != nil {
-				return result{g: g, err: err}
-			}
 		}
 		sent, commit, err := g.f.Approve(ctx, o, typed)
 		if sent {

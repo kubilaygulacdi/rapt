@@ -23,8 +23,9 @@ import (
 // and a "push" git call, only by add. No package imports reflect
 // (MethodByName("AddMessage")) or uses go:linkname. In internal/tui/inbox,
 // confirm, which sends what the gate's typed holds, is used only in the
-// "enter" case of gateKey, and typed is set only by the key and paste
-// handlers, gateKey and gateMsg. Any new use fails, even a method value.
+// "enter" case of gateKey; typed is set only by the key and paste handlers,
+// gateKey and gateMsg, which only Update calls; and nothing anywhere takes
+// the address of a typed. Any new use fails, even a method value.
 func TestOneWayOut(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string][]string{
@@ -35,9 +36,11 @@ func TestOneWayOut(t *testing.T) {
 		`"push"`:     {"internal/hub.add"},
 		"confirm":    {"internal/tui/inbox.gateKey (enter)"},
 		"typed=":     {"internal/tui/inbox.gateMsg", "internal/tui/inbox.gateKey"},
+		"gateKey":    {"internal/tui/inbox.Update"},
+		"gateMsg":    {"internal/tui/inbox.Update"},
 	}
 	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
-	inboxOnly := map[string]bool{"confirm": true, "typed=": true}
+	inboxOnly := map[string]bool{"confirm": true, "typed=": true, "gateKey": true, "gateMsg": true}
 	got := map[string][]string{}
 	var banned []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -88,6 +91,10 @@ func TestOneWayOut(t *testing.T) {
 					name = lit.Value
 				} else if as, ok := n.(*ast.AssignStmt); ok && slices.ContainsFunc(as.Lhs, func(e ast.Expr) bool { s, ok := e.(*ast.SelectorExpr); return ok && s.Sel.Name == "typed" }) {
 					name = "typed="
+				} else if u, ok := n.(*ast.UnaryExpr); ok && u.Op == token.AND {
+					if s, ok := u.X.(*ast.SelectorExpr); ok && s.Sel.Name == "typed" {
+						banned = append(banned, where+" takes the address of typed")
+					}
 				}
 				switch {
 				case want[name] == nil, hubOnly[name] && dir != "internal/hub", inboxOnly[name] && dir != "internal/tui/inbox":
@@ -253,16 +260,17 @@ func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) e
 	}
 }
 
-// TestReview17GuardsCatchNewConfirmCaller (review of PR #17): the guards
-// allow Approve and Deliver in inbox.confirm, which sends whatever the
-// gate's typed holds. A new caller that fills typed itself, with no key
-// pressed, must fail TestOneWayOut and TestMarkOnlyInDeliver.
-func TestReview17GuardsCatchNewConfirmCaller(t *testing.T) {
+// TestOrig17Guards (review of PR #17): the guards allow Approve and
+// Deliver in inbox.confirm, which sends whatever the gate's typed holds.
+// Each bypass, a new caller that fills typed itself, feeds the key handler
+// keys of its own, or writes typed through a pointer, must fail both
+// TestOneWayOut and TestMarkOnlyInDeliver.
+func TestOrig17Guards(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil || testing.Short() {
 		t.Skip("needs go on PATH, and not -short")
 	}
-	bypass := `package inbox
+	bypasses := map[string]string{"original": `package inbox
 
 import tea "charm.land/bubbletea/v2"
 
@@ -275,43 +283,72 @@ func (m *Model) autoSend() tea.Cmd {
 	}
 	return m.confirm(g)
 }
-`
-	root := t.TempDir()
-	src := filepath.Join("..", "..")
-	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(src, p)
-		if d.IsDir() {
-			if d.Name() == ".git" {
-				return filepath.SkipDir
+`, "synthetic keys": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// autoSend types the thread id and Enter through the key handler itself.
+func (m *Model) autoSend() tea.Cmd {
+	g := m.gate
+	id := g.out.Msg.Thread
+	if g.deliver {
+		id = g.ans.Msg.Thread
+	}
+	g.mode = 't'
+	for _, r := range id {
+		m.gateKey(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return m.gateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+`, "write through a pointer": `package inbox
+
+// prefill puts the thread id at the prompt; the next Enter sends.
+func (m *Model) prefill() {
+	g := m.gate
+	p := &g.typed
+	*p, g.mode = g.out.Msg.Thread, 't'
+}
+`}
+	for name, bypass := range bypasses {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			src := filepath.Join("..", "..")
+			err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				rel, _ := filepath.Rel(src, p)
+				if d.IsDir() {
+					if d.Name() == ".git" {
+						return filepath.SkipDir
+					}
+					return os.MkdirAll(filepath.Join(root, rel), 0o700)
+				}
+				if !strings.HasSuffix(p, ".go") && d.Name() != "go.mod" && d.Name() != "go.sum" {
+					return nil
+				}
+				data, err := os.ReadFile(p)
+				if err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(root, rel), data, 0o600)
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			return os.MkdirAll(filepath.Join(root, rel), 0o700)
-		}
-		if !strings.HasSuffix(p, ".go") && d.Name() != "go.mod" && d.Name() != "go.sum" {
-			return nil
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(root, rel), data, 0o600)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "internal/tui/inbox/zz_autosend.go"), []byte(bypass), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command(gobin, "-C", root, "vet", "./internal/tui/inbox/").CombinedOutput(); err != nil {
-		t.Fatalf("the bypass does not build:\n%s", out)
-	}
-	for pkg, test := range map[string]string{"./internal/flow/": "^TestOneWayOut$", "./internal/delivery/": "^TestMarkOnlyInDeliver$"} {
-		cmd := exec.Command(gobin, "test", "-count=1", "-run", test, pkg)
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err == nil {
-			t.Errorf("%s passes with a new caller of inbox.confirm that sends with no typed id:\n%s", test, out)
-		}
+			if err := os.WriteFile(filepath.Join(root, "internal/tui/inbox/zz_autosend.go"), []byte(bypass), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(gobin, "-C", root, "vet", "./internal/tui/inbox/").CombinedOutput(); err != nil {
+				t.Fatalf("the bypass does not build:\n%s", out)
+			}
+			for pkg, test := range map[string]string{"./internal/flow/": "^TestOneWayOut$", "./internal/delivery/": "^TestMarkOnlyInDeliver$"} {
+				cmd := exec.Command(gobin, "test", "-count=1", "-run", test, pkg)
+				cmd.Dir = root
+				if out, err := cmd.CombinedOutput(); err == nil {
+					t.Errorf("%s passes with the bypass:\n%s", test, out)
+				}
+			}
+		})
 	}
 }
