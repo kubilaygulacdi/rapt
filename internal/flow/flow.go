@@ -56,11 +56,14 @@ type Msg struct {
 }
 
 // Outgoing is a draft at the gate: Bytes are what the user is shown and
-// what Approve signs and pushes to Path.
+// what Approve signs and pushes to Path. Acked, set by the caller, names
+// each scanner flag the user acknowledged, as its rule id and line, never
+// its value.
 type Outgoing struct {
 	Msg   message.Message
 	Path  string
 	Bytes []byte
+	Acked []string
 }
 
 var (
@@ -371,8 +374,10 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 
 // Approve is the gate's last step: once the user, shown o.Bytes on their
 // terminal, typed its thread id, and if the draft still renders to o.Bytes,
-// it signs exactly those bytes, audits message.approved, pushes the message
-// and its .sig, audits message.pushed and deletes the draft. sent reports
+// it signs exactly those bytes, audits flag.acknowledged for each of
+// o.Acked and message.approved, naming how many and the SHA-256 of their
+// list, pushes the message and its .sig, audits message.pushed and deletes
+// the draft. sent reports
 // whether the message reached the hub; err after that is only a warning.
 // Before it, the draft stays.
 func (f *Flow) Approve(ctx context.Context, o Outgoing, typed string) (sent bool, commit string, err error) {
@@ -389,7 +394,17 @@ func (f *Flow) Approve(ctx context.Context, o Outgoing, typed string) (sent bool
 		return false, "", err
 	}
 	sum := sha256.Sum256(o.Bytes)
-	e := audit.Entry{Event: audit.MessageApproved, Thread: o.Msg.Thread, MsgID: o.Msg.ID, Path: o.Path, ContentSHA256: hex.EncodeToString(sum[:])}
+	e := audit.Entry{Event: audit.FlagAcknowledged, Thread: o.Msg.Thread, MsgID: o.Msg.ID, Path: o.Path, ContentSHA256: hex.EncodeToString(sum[:])}
+	for _, a := range o.Acked {
+		e.Detail = a
+		if _, err := f.Log.Append(e); err != nil {
+			return false, "", err
+		}
+	}
+	e.Event, e.Detail = audit.MessageApproved, ""
+	if len(o.Acked) > 0 {
+		e.Detail = fmt.Sprintf("scanner flags acknowledged: %d, list sha256 %x", len(o.Acked), sha256.Sum256([]byte(strings.Join(o.Acked, "\n"))))
+	}
 	if _, err := f.Log.Append(e); err != nil {
 		return false, "", err
 	}
