@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -408,21 +409,34 @@ func (f *Flow) Approve(ctx context.Context, o Outgoing, typed string) (sent bool
 // each message (see check). The thread lives in the folder whose
 // 001-request.v1.md the hub's history added first, never one picked by the
 // year in its name; dir is that folder if its request is valid, else "".
-// msgs are that folder's messages in name (so seq) order, then the files of
-// every other folder with the thread's id, listed invalid.
+// msgs are that folder's messages in (seq, version) order, then the files
+// of every other folder with the thread's id, listed invalid.
 func (f *Flow) Thread(thread string) (dir string, msgs []Msg, err error) {
-	years, err := f.Hub.List("threads")
+	byID, err := f.folders()
 	if err != nil {
 		return "", nil, err
 	}
-	return f.thread(thread, years)
+	return f.thread(thread, byID[thread])
 }
 
-func (f *Flow) thread(thread string, years []string) (dir string, msgs []Msg, err error) {
+// folders maps each thread id to the year folders holding it, from one
+// listing of the folders under threads/, so a hub full of junk year
+// folders costs one git call, not one each.
+func (f *Flow) folders() (map[string][]string, error) {
+	dirs, err := f.Hub.Dirs("threads")
+	byID := map[string][]string{}
+	for _, d := range dirs {
+		if parts := strings.Split(d, "/"); len(parts) == 3 && hub.CheckPath(parts[2]) == nil {
+			byID[parts[2]] = append(byID[parts[2]], d)
+		}
+	}
+	return byID, err
+}
+
+func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err error) {
 	byDir := map[string][]Msg{}
 	var folders, requests []string
-	for _, y := range years {
-		d := "threads/" + y + "/" + thread
+	for _, d := range dirs {
 		ms, err := f.read(d)
 		if err != nil {
 			return "", nil, err
@@ -465,48 +479,90 @@ func (f *Flow) thread(thread string, years []string) (dir string, msgs []Msg, er
 	return dir, append(msgs, others...), nil
 }
 
-// read checks the message files in dir, in name order. A file is invalid
-// unread if its seq comes after one no name of dir claims, or if a file
-// with its seq and version is one the hub's history added first.
+// read checks the message files in dir, every name but a .sig, in (seq,
+// version) order, never name order: %03d stops padding at 1000. Names
+// that are no message path come last. A file is invalid unread if its seq
+// comes after one no name of dir claims, or if a file with its seq and
+// version, or with its id, is one the hub's history added first.
 func (f *Flow) read(dir string) ([]Msg, error) {
-	names, err := f.Hub.List(dir)
+	names, err := f.Hub.Names(dir)
 	free, slots := claims(dir, names)
 	var out []Msg
+	raws, idOf, ids := map[string][]byte{}, map[string]string{}, map[string][]string{}
 	for _, n := range names {
 		if strings.HasSuffix(n, ".sig") || strings.HasSuffix(n, ".sig.d") {
 			continue
 		}
 		m := Msg{Path: dir + "/" + n}
 		l, perr := message.ParsePath(m.Path)
-		k := [2]int{l.Seq, l.Version}
-		if perr == nil && len(slots[k]) > 1 {
-			first, ferr := f.Hub.FirstAdded(slots[k]...)
-			if ferr != nil {
-				return out, ferr
-			}
-			if len(first) > 0 {
-				slots[k] = first[:1]
-			}
-		}
+		won, ferr := first(f.Hub, slots, [2]int{l.Seq, l.Version})
 		switch {
+		case ferr != nil:
+			return nil, ferr
 		case perr == nil && l.Seq > free:
 			m.Err = fmt.Errorf("its seq %d comes after seq %d, which no file of the thread holds", l.Seq, free)
-		case perr == nil && slots[k][0] != m.Path:
-			m.Err = fmt.Errorf("its seq %d is %s's, which the hub added first", l.Seq, path.Base(slots[k][0]))
+		case perr == nil && won != m.Path:
+			m.Err = fmt.Errorf("its seq %d is %s's, which the hub added first", l.Seq, path.Base(won))
 		default:
 			raw, rerr := f.Hub.Read(m.Path)
 			if m.Err = rerr; rerr == nil {
 				sum := sha256.Sum256(raw)
-				m.Sum = hex.EncodeToString(sum[:])
-				m.Msg, m.Err = f.check(m.Path, raw, out)
+				m.Sum, raws[m.Path] = hex.EncodeToString(sum[:]), raw
+				if pm, err := message.ParseFile(m.Path, raw); err == nil {
+					idOf[m.Path], ids[pm.ID] = pm.ID, append(ids[pm.ID], m.Path)
+				}
 			}
+		}
+		out = append(out, m)
+	}
+	slices.SortStableFunc(out, func(a, b Msg) int {
+		key := func(p string) (int, int) {
+			if l, err := message.ParsePath(p); err == nil {
+				return l.Seq, l.Version
+			}
+			return math.MaxInt, 0
+		}
+		sa, va := key(a.Path)
+		sb, vb := key(b.Path)
+		return cmp.Or(cmp.Compare(sa, sb), cmp.Compare(va, vb))
+	})
+	for i, m := range out {
+		won, ferr := first(f.Hub, ids, idOf[m.Path])
+		switch {
+		case ferr != nil:
+			return nil, ferr
+		case m.Err != nil:
+		case won != "" && won != m.Path:
+			m.Err = fmt.Errorf("its id %s is %s's, which the hub added first", idOf[m.Path], path.Base(won))
+		default:
+			m.Msg, m.Err = f.check(m.Path, raws[m.Path], out[:i])
 		}
 		if m.Err != nil {
 			m.Msg = message.Message{}
 		}
-		out = append(out, m)
+		out[i] = m
 	}
 	return out, err
+}
+
+// first is the one of byKey[k] the hub's history added first, "" if none;
+// the answer is kept in byKey.
+func first[K comparable](h *hub.Git, byKey map[K][]string, k K) (string, error) {
+	ps := byKey[k]
+	if len(ps) > 1 {
+		order, err := h.FirstAdded(ps...)
+		if err != nil {
+			return "", err
+		}
+		if len(order) > 0 {
+			ps = order[:1]
+			byKey[k] = ps
+		}
+	}
+	if len(ps) == 0 {
+		return "", nil
+	}
+	return ps[0], nil
 }
 
 // check checks one message file: a strict parse, the author signature of its
@@ -535,8 +591,9 @@ func (f *Flow) check(p string, raw []byte, before []Msg) (message.Message, error
 // share an id. A thread has one request, at seq 1, asking from Q1; only its
 // sender, who may poke the project, writes later versions of it. Every
 // later message is about the request's project and comes before any close.
-// An answer is an owner's, replying to a request or follow-up and answering
-// only its questions. A follow-up is the requester's, replying to an
+// Only a request has later versions. An answer is an owner's, about the
+// project's code (its ref), replying to a request or follow-up and
+// answering only its questions. A follow-up is the requester's, replying to an
 // answer, its questions numbered on from the thread's last. A note or close
 // is the requester's or an owner's. in_reply_to names a valid message.
 func (f *Flow) allowed(m message.Message, before []Msg) error {
@@ -562,6 +619,9 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 			return cmp.Or(err, errors.New(why))
 		}
 		return nil
+	}
+	if m.Version > 1 {
+		return errors.New("corrections are not supported yet: only a request has later versions")
 	}
 	if len(valid) == 0 || valid[0].Kind != message.KindRequest {
 		return errors.New("the thread has no valid request before it")
@@ -591,6 +651,8 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 		return fmt.Errorf("it is about %s, its thread about %s", m.To.Project, req.To.Project)
 	case m.Kind == message.KindAnswer && !owner:
 		return fmt.Errorf("%s is not an owner of %s", m.From, m.To.Project)
+	case m.Kind == message.KindAnswer && m.Ref.Project != m.To.Project:
+		return fmt.Errorf("its ref is %s's code, not %s's", m.Ref.Project, m.To.Project)
 	case m.Kind == message.KindAnswer && to.Kind != message.KindRequest && to.Kind != message.KindFollowup:
 		return errors.New("it does not reply to a valid request or follow-up of the thread")
 	case m.Kind == message.KindFollowup && !requester:
@@ -610,58 +672,50 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 	return nil
 }
 
-// threads lists the hub's year folders and the thread ids in them.
-func (f *Flow) threads() (years, ids []string, err error) {
-	years, err = f.Hub.List("threads")
-	set := map[string]bool{}
-	for _, y := range years {
-		ts, terr := f.Hub.List("threads/" + y)
-		for _, t := range ts {
-			set[t] = true
-		}
-		err = cmp.Or(err, terr)
-	}
-	return years, slices.Sorted(maps.Keys(set)), err
-}
-
 // Status computes the hub-visible state of thread, or with thread "" of
 // each thread I asked in or own the project of, from its valid messages.
-// Without a thread, one with no valid request is left out.
-func (f *Flow) Status(thread string) ([]message.Thread, error) {
-	years, ids, err := f.threads()
+// Without a thread, one with no valid request is left out, and one that
+// can't be read or whose state can't be computed is listed invalid, so it
+// never stops the rest.
+func (f *Flow) Status(thread string) (threads []message.Thread, invalid []Msg, err error) {
+	byID, err := f.folders()
+	ids := slices.Sorted(maps.Keys(byID))
 	if thread != "" {
 		ids = []string{thread}
 	}
-	var out []message.Thread
 	for _, id := range ids {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		dir, msgs, terr := f.thread(id, years)
-		if terr != nil || dir == "" {
-			if thread != "" {
-				return nil, cmp.Or(terr, fmt.Errorf("thread %s has no valid request on the hub", thread))
+		dir, msgs, terr := f.thread(id, byID[id])
+		var t message.Thread
+		if terr == nil && dir != "" {
+			valid := checked(msgs)
+			owners, _ := f.owners(valid[0].To.Project)
+			if thread == "" && valid[0].From != f.Me.Handle && !slices.Contains(owners, f.Me.Handle) {
+				continue
 			}
-			continue
+			t, terr = state(valid)
 		}
-		valid := checked(msgs)
-		owners, _ := f.owners(valid[0].To.Project)
-		if thread == "" && valid[0].From != f.Me.Handle && !slices.Contains(owners, f.Me.Handle) {
-			continue
+		switch {
+		case thread != "" && (terr != nil || dir == ""):
+			return nil, nil, cmp.Or(terr, fmt.Errorf("thread %s has no valid request on the hub", thread))
+		case terr != nil:
+			invalid = append(invalid, Msg{Path: cmp.Or(dir, fmt.Sprintf("threads/*/%.64s", id)), Err: terr})
+		case dir != "":
+			threads = append(threads, t)
 		}
-		t, err := state(valid)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
 	}
-	return out, err
+	return threads, invalid, err
 }
 
 // state is message.NewThread over valid, a thread's valid messages, whose
 // seqs skip those of invalid files: NewThread sees them numbered 1, 2, …,
 // and the thread's messages get their seqs back.
 func state(valid []message.Message) (message.Thread, error) {
+	slices.SortStableFunc(valid, func(a, b message.Message) int {
+		return cmp.Or(cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Version, b.Version))
+	})
 	var ms []message.Message
 	var seqs []int
 	for _, m := range valid {
@@ -688,7 +742,7 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	if errors.As(err, new(audit.Breaks)) {
 		err = nil // a broken chain still names the messages it logged
 	}
-	years, ids, lerr := f.threads()
+	byID, lerr := f.folders()
 	if err = cmp.Or(err, lerr); err != nil {
 		return nil, nil, nil, err
 	}
@@ -696,8 +750,8 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	for _, e := range entries {
 		seen[string(e.Event)+" "+e.Path+" "+e.ContentSHA256] = true
 	}
-	for _, id := range ids {
-		dir, msgs, err := f.thread(id, years)
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		dir, msgs, err := f.thread(id, byID[id])
 		if err != nil {
 			invalid = append(invalid, Msg{Path: fmt.Sprintf("threads/*/%.64s", id), Err: err})
 			continue
@@ -737,12 +791,13 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 // nextSeq is the first seq no name in dir claims, valid or not, so a junk
 // file can't hold the seq a reply takes, nor a far one make a gap.
 func (f *Flow) nextSeq(dir string) (int, error) {
-	names, err := f.Hub.List(dir)
+	names, err := f.Hub.Names(dir)
 	free, _ := claims(dir, names)
 	return free, err
 }
 
-// claims reads names, dir's: free is the first seq none claims, a message
+// claims reads names, every entry of dir whatever its mode (hub.Names, the
+// names hub.commit counts): free is the first seq none claims, a message
 // file or its .sig, valid or not, and slots its message files by seq and
 // version.
 func claims(dir string, names []string) (free int, slots map[[2]int][]string) {

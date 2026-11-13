@@ -438,17 +438,19 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 			}
 		}
 		// A message's place in its thread folder is its seq and version: a
-		// file there under another kind takes it too.
+		// name there under another kind, whatever its mode, takes it too.
+		// Names lists the same names, so the flow never picks such a seq.
 		for _, p := range paths {
 			l, err := message.ParsePath(p)
 			if err != nil {
 				continue
 			}
-			names, err := g.git(ctx, "ls-tree", "-z", "--name-only", tip, "--", path.Dir(p)+"/")
+			names, err := g.names(ctx, tip, path.Dir(p))
 			if err != nil {
 				return "", err
 			}
-			for n := range strings.SplitSeq(names, "\x00") {
+			for _, n := range names {
+				n = path.Dir(p) + "/" + n
 				if o, err := message.ParsePath(n); err == nil && n != p && o.Seq == l.Seq && o.Version == l.Version {
 					return "", &PathTakenError{Path: n}
 				}
@@ -606,6 +608,45 @@ func (g *Git) List(dir string) ([]string, error) {
 	}
 	slices.Sort(names)
 	return names, nil
+}
+
+// Names returns the name of every entry in dir at the local tip, whatever
+// its mode: unlike List, symlinks and submodules too. Names CheckPath
+// refuses are left out. commit counts the same names when it refuses a
+// message whose seq is taken.
+func (g *Git) Names(dir string) ([]string, error) { return g.names(context.Background(), tipRef, dir) }
+
+func (g *Git) names(ctx context.Context, rev, dir string) ([]string, error) {
+	if err := CheckPath(dir); err != nil {
+		return nil, err
+	}
+	out, err := g.git(ctx, "ls-tree", "-z", "--name-only", rev, "--", dir+"/")
+	var names []string
+	for full := range strings.SplitSeq(out, "\x00") {
+		if n, ok := strings.CutPrefix(full, dir+"/"); ok && n != "" && CheckPath(full) == nil {
+			names = append(names, n)
+		}
+	}
+	if err == nil && len(names) > maxEntries {
+		err = fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
+	}
+	return names, err
+}
+
+// Dirs returns every directory under dir at the local tip, at any depth,
+// as full paths, from one git call. Unlike List, it does not check them.
+func (g *Git) Dirs(dir string) ([]string, error) {
+	if err := CheckPath(dir); err != nil {
+		return nil, err
+	}
+	out, err := g.git(context.Background(), "ls-tree", "-r", "-d", "-z", "--name-only", tipRef, "--", dir+"/")
+	var dirs []string
+	for d := range strings.SplitSeq(out, "\x00") {
+		if strings.HasPrefix(d, dir+"/") {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs, err
 }
 
 // FirstAdded returns those of paths the local tip has, in the order its

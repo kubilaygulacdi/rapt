@@ -208,6 +208,9 @@ deletes it.`,
 				if err != nil {
 					break
 				}
+				if err = drain(term, in); err != nil {
+					break
+				}
 				line, _ := in.ReadString('\n')
 				sent, commit, aerr := f.Approve(ctx, o, strings.TrimSpace(line))
 				if sent {
@@ -226,6 +229,19 @@ deletes it.`,
 			return err
 		},
 	}
+}
+
+// drain discards what was typed before the prompt it follows: the
+// terminal's pending input and what in has buffered, so text typed ahead,
+// such as a doubled paste, never confirms bytes shown after it.
+func drain(term io.Reader, in *bufio.Reader) error {
+	if t, ok := term.(*os.File); ok {
+		if err := flushInput(t.Fd()); err != nil {
+			return fmt.Errorf("discard what was typed ahead on the terminal: %w; nothing was sent", err)
+		}
+	}
+	in.Reset(term)
+	return nil
 }
 
 // renumber moves m to its thread's next seq if it is elsewhere, and says
@@ -431,17 +447,19 @@ func statusCmd() *command {
 		long: `Sync the hub, then show each thread you asked in or own the project of: its
 state (open, partly_answered, answered or closed) and its open questions.
 With a thread, show that thread, and each open question's latest status.
-The state is computed from the thread's valid messages only.`,
+The state is computed from the thread's valid messages only; a thread whose
+state can't be computed is listed invalid, with the reason.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) > 1 || len(args) == 1 && !message.ValidThreadID(args[0]) {
 				return usageError{"want at most one argument, a <thread> id like T-7f3k9q"}
 			}
 			f, err := openFlow(ctx, env)
 			var ts []message.Thread
+			var invalid []flow.Msg
 			if err == nil {
-				ts, err = f.Status(strings.Join(args, ""))
+				ts, invalid, err = f.Status(strings.Join(args, ""))
 			}
-			if err == nil && len(ts) == 0 {
+			if err == nil && len(ts)+len(invalid) == 0 {
 				fmt.Fprintln(env.Stdout, "You have no threads on the hub.")
 			}
 			for _, t := range ts {
@@ -455,6 +473,12 @@ The state is computed from the thread's valid messages only.`,
 				}
 				first := t.Messages[0]
 				fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s asked %s  open: %s\n%s", t.ID, t.State, first.From, first.To.Project, strings.Join(open, " "), b.String())))
+			}
+			if len(invalid) > 0 {
+				fmt.Fprintf(env.Stdout, "Invalid, never acted on (%d):\n", len(invalid))
+			}
+			for _, m := range invalid {
+				fmt.Fprintf(env.Stdout, "  %s: %s\n", m.Path, flow.Printable(m.Err.Error()))
 			}
 			return err
 		},
