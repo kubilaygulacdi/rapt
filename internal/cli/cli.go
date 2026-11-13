@@ -30,6 +30,7 @@ func newRoot() *command {
 		hubCmd(),
 		inboxCmd(),
 		noteCmd(),
+		paneCmd(),
 		pathsCmd(),
 		projectCmd(),
 		registerCmd(),

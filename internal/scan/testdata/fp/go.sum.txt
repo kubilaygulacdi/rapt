@@ -1,0 +1,10 @@
+github.com/google/uuid v1.6.0 h1:/wPMHsUaUBuewHKoMC94GeGxxUNarGcrmrZ9eNCnCsk=
+github.com/google/uuid v1.6.0/go.mod h1:b3ph5Q00YRo0lHAugXKaN/oux1CzCWikPrG8bvK22qM=
+github.com/stretchr/testify v1.9.0 h1:CQL+GnvVvamHA5uwseSeV+nKJ6tcYLoPoR6hL8BCXGQ=
+github.com/stretchr/testify v1.9.0/go.mod h1:l0FuzTbI6687Z+dG3c0Ef5wo71T9wlrnbmpNq19lPFI=
+golang.org/x/sys v0.27.0 h1:EizZwOVdojSm2FIwPUNe6sgDF4MlyBzYeeY602lK8YM=
+golang.org/x/sys v0.27.0/go.mod h1:GtmHy9Z24QwQsf8A2n6GS9hi1HFjfIRI+o4tYv5MDDo=
+golang.org/x/text v0.20.0 h1:uJG4nF5FklhlKLH28DbLGBR+c9MI13USLtV8Qefs4HY=
+golang.org/x/text v0.20.0/go.mod h1:WD5ckzrsKeqhSnMAQG4DUh8K6ztLc9Hs+9mbOOROUQg=
+gopkg.in/yaml.v3 v3.0.1 h1:TrWwbJ/hjDm8C06Hc9a1k/8OpJwuBGjYP6sIG1oV/3U=
+gopkg.in/yaml.v3 v3.0.1/go.mod h1:IsdmiqdfY1+MStwiFi6MaW2QbacBRood++8iRY+2PIg=
