@@ -170,8 +170,9 @@ func TestTUISidebar(t *testing.T) {
 	}
 }
 
-// flagged is a request whose body holds an email address the scanner flags.
-var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask bora.yilmaz@refunds-team.dev if stuck.", 1)
+// flagged is a request whose body holds an email address the scanner
+// flags: a made-up one, built from parts.
+var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "+"bora"+"@"+"mail-q7x"+".dev"+" if stuck.", 1)
 
 var sizeRe = regexp.MustCompile(`([0-9]+) bytes, sha256 ([0-9a-f]{64})`)
 
@@ -190,7 +191,7 @@ func TestTUIApprove(t *testing.T) {
 	u.pick("approve " + thread)
 	u.keys("enter")
 	u.want("poke will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
-		"⚑ [ ] pii email at line", ": bora…(28)", "0 of 1 scanner flags acknowledged")
+		"⚑ [ ] pii email at line", ": bora…(17)", "0 of 1 scanner flags acknowledged")
 	u.keys("a")
 	u.want("Acknowledge every flag first")
 	u.not("Type " + thread)
