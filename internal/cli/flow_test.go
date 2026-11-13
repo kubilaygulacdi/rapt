@@ -148,7 +148,7 @@ func TestFlow(t *testing.T) {
 	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.run("ada", "", exitError, "", "core-api is not mapped to a repo on this machine", "reply", "--file", ans, thread)
-	tm.run("bora", "", exitError, "", "has no valid request alone on the hub", "reply", "--file", ans, "T-zzzzzz")
+	tm.run("bora", "", exitError, "", "thread T-zzzzzz has no valid request on the hub", "reply", "--file", ans, "T-zzzzzz")
 	out = tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
 	t.Logf("bora: poke reply --file ans.md %s\n%s", thread, out)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)

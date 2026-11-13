@@ -54,7 +54,19 @@ func New(dir string, log *audit.Log) *Store { return &Store{dir: dir, log: log} 
 // the hash it replaces, and only then renames the temp file into place. If
 // the append fails, Save fails and the drafts are as they were. A crash in
 // between leaves an audit entry without its draft, never the reverse.
-func (s *Store) Save(m message.Message) error {
+func (s *Store) Save(m message.Message) error { return s.save(m, m.Seq) }
+
+// Move moves the draft m to seq: Save at seq, auditing draft.edited naming
+// the bytes it replaces, then removing the draft at m.Seq. A draft at seq
+// is an error, never replaced. It returns the moved draft.
+func (s *Store) Move(m message.Message, seq int) (message.Message, error) {
+	from := m.Seq
+	m.Seq = seq
+	return m, s.save(m, from)
+}
+
+// save is Save, of a draft that was at seq from.
+func (s *Store) save(m message.Message, from int) error {
 	data, err := message.Render(m) // validates m, so m.Thread is safe in a path
 	if err != nil {
 		return fmt.Errorf("save draft: %w", err)
@@ -79,8 +91,15 @@ func (s *Store) Save(m message.Message) error {
 			return err
 		case have != "" && have != name:
 			return fmt.Errorf("%q holds seq %d version %d as another kind", path.Join(m.Thread, have), m.Seq, m.Version)
-		case have != "":
-			old, err := readFile(filepath.Join(dir, name))
+		case have != "" && from != m.Seq:
+			return fmt.Errorf("%q holds seq %d version %d already", path.Join(m.Thread, have), m.Seq, m.Version)
+		case from != m.Seq:
+			if have, err = s.existing(m.Thread, from, m.Version); err != nil {
+				return err
+			}
+		}
+		if have != "" {
+			old, err := readFile(filepath.Join(dir, have))
 			if err != nil {
 				return err
 			}
@@ -97,6 +116,11 @@ func (s *Store) Save(m message.Message) error {
 		}
 		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
 			return err
+		}
+		if from != m.Seq {
+			if err := os.Remove(filepath.Join(dir, have)); err != nil {
+				return err
+			}
 		}
 		safefs.SyncDir(dir)
 		return nil

@@ -273,7 +273,7 @@ func TestParseRejects(t *testing.T) {
 		{"created with a fraction", swap(t, req, "14:02:11Z", "14:02:11.5Z"), "must be UTC in whole seconds"},
 		{"created not a time", swap(t, req, "2026-11-10T14:02:11Z", "yesterday"), "not an RFC 3339 time"},
 		// ref
-		{"followup without ref", swap(t, fup, "ref: { project: checkout-web, commit: 9c1e2ab }\n", ""), "ref.project is missing"},
+		{"answer without ref", swap(t, ans, "ref: { project: core-api, commit: 4d5e6f7 }\n", ""), "ref.project is missing"},
 		{"short commit", swap(t, req, "commit: 9c1e2ab", "commit: 9c1e"), `ref.commit "9c1e" is malformed`},
 		// questions
 		{"request without questions", swap(t, req, "questions: [Q1, Q2, Q3, Q4]\n", ""), "must have questions only if it asks them"},

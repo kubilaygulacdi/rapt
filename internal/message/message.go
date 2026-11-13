@@ -61,7 +61,7 @@ type Message struct {
 	From             string               // the sender's handle
 	To               To                   //
 	Created          time.Time            // UTC, whole seconds
-	Ref              Ref                  // the sender's repo state; optional for request, note and close
+	Ref              Ref                  // the sender's repo state; optional for request, followup, note and close
 	Questions        []int                // question numbers asked, Q<n> in the file (request, followup)
 	InReplyTo        string               // the id replied to (answer, followup; optional for note, close)
 	Answers          map[int]AnswerStatus // by question number (answer)
@@ -98,7 +98,7 @@ var kindRules = map[Kind]struct {
 }{
 	KindRequest:  {sections: []string{"Context", "What we plan", "What we need", "Questions", "Rules", "Answer format"}, questions: true},
 	KindAnswer:   {sections: []string{"Sources used", "Read first", "Answers", "Still open"}, reply: true, ref: true},
-	KindFollowup: {sections: []string{"Why", "Questions", "Rules"}, questions: true, reply: true, ref: true},
+	KindFollowup: {sections: []string{"Why", "Questions", "Rules"}, questions: true, reply: true},
 	KindNote:     {},
 	KindClose:    {},
 }
