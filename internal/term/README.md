@@ -10,6 +10,10 @@ expects. The UI component is `internal/tui/pane`.
 - `Session` owns the PTY: a read loop pumps output into the emulator, a write
   loop sends queued input (keys and the emulator's query replies, in order),
   and `Resize` resizes the emulator first, then the PTY.
+- `Write` blocks while the 256-entry input queue is full (the emulator's
+  replies must not be lost). The UI calls `TryWrite` instead, which drops the
+  input and returns `ErrInputFull`; the pane turns that into a `DroppedMsg`
+  and the workspace shows a warning.
 - A panic inside x/vt is recovered per call: `Emulator.Err` reports it, the
   emulator goes blank, and the session keeps draining the PTY so the child
   never blocks. `Session.Restart` swaps in a fresh emulator and wiggles the PTY

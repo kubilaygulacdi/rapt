@@ -256,3 +256,32 @@ func TestStartErrors(t *testing.T) {
 		t.Error("Start of a missing command succeeded")
 	}
 }
+
+func TestTryWriteNeverBlocks(t *testing.T) {
+	// The child stops reading: its PTY fills, then the input queue.
+	s := start(t, Config{Argv: sh("stty raw -echo; echo ready; exec sleep 60"), Env: os.Environ()})
+	waitScreen(t, s, "ready")
+	chunk := make([]byte, 4096)
+	done := make(chan error, 1)
+	go func() {
+		for range 10000 {
+			if err := s.TryWrite(chunk); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrInputFull) {
+			t.Fatalf("TryWrite to a child that does not read = %v, want ErrInputFull", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("TryWrite blocked")
+	}
+	s.Close()
+	if err := s.TryWrite([]byte("x")); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("TryWrite after Close = %v, want os.ErrClosed", err)
+	}
+}

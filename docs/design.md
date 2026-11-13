@@ -63,6 +63,17 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 └─ ctrl+p prefix · a approve · e edit · r reject · d deliver · ? help ──────┘
 ```
 
+**Workspace** (`poke ui [--cwd DIR] [-- <cmd>]`, slice 13): the title bar `poke ─ <project slug or dir name>`, the sidebar slot (24 columns), the panes, and a status bar with the key hints. A new pane runs `claude` with poke's MCP server configured for that process only (an inline `--mcp-config`; the user's Claude settings are untouched), or `$SHELL` when `claude` is not on PATH. The agent can draft but never send: approvals happen in poke's own screens and in `poke approve`.
+
+| Keys | Action |
+|---|---|
+| `ctrl+p s` · `ctrl+p ?` | show or hide the sidebar · help |
+| `ctrl+p r` | restart a crashed view; the command keeps running |
+| `ctrl+p q` | quit (y/n while commands still run) |
+| `ctrl+p ctrl+p` | send ctrl+p to the pane |
+
+Every other key, paste and mouse event goes to the focused pane only, with mouse coordinates relative to the pane. Splits and tabs come in slice 13b. Input to a command that has stopped reading is dropped, with a warning in the status bar, instead of freezing the UI. A command that exits leaves its pane showing `[exited: status]` until it is closed. A window below 20×5 shows only a message. The sidebar slot holds any Bubble Tea model with `SetSize` (`app.Sidebar`); the inbox goes there.
+
 ### 2.3 How the requester's agent calls poke: MCP + skill + CLI
 
 | Layer | Role | Why |

@@ -133,6 +133,26 @@ func (s *Session) Write(p []byte) (int, error) {
 	}
 }
 
+// ErrInputFull is TryWrite's error when the child has stopped reading its
+// input and the queue is full: the input was dropped.
+var ErrInputFull = errors.New("input dropped: the command is not reading its input")
+
+// TryWrite queues p like Write but never blocks, so a UI can call it: when
+// the queue is full it drops p and returns ErrInputFull.
+func (s *Session) TryWrite(p []byte) error {
+	select {
+	case <-s.closed:
+		return os.ErrClosed
+	default:
+	}
+	select {
+	case s.in <- bytes.Clone(p):
+		return nil
+	default:
+		return ErrInputFull
+	}
+}
+
 // Emulator returns the session's current emulator.
 func (s *Session) Emulator() Emulator {
 	s.mu.Lock()
