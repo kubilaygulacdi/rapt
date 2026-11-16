@@ -234,29 +234,47 @@ func TestBareRapt(t *testing.T) {
 }
 
 // TestPaneClaude (review L4): the panes' shim runs no claude the agent
-// could replace, one in the repo or a temp directory, and says why.
+// could replace, one in the repo, a temp directory, /dev/shm or
+// $XDG_RUNTIME_DIR, and says why; also when rapt ui has no Claude setup.
 func TestPaneClaude(t *testing.T) {
 	tmp := t.TempDir()
-	repo, temp, home := filepath.Join(tmp, "repo"), filepath.Join(tmp, "tmp"), filepath.Join(tmp, "home")
+	repo, temp, home, run := filepath.Join(tmp, "repo"), filepath.Join(tmp, "tmp"), filepath.Join(tmp, "home"), filepath.Join(tmp, "run")
 	c := integration.Claude{Root: repo, Cwd: filepath.Join(repo, "web"), Temp: []string{temp}}
+	getenv := func(k string) string { return map[string]string{"XDG_RUNTIME_DIR": run}[k] }
+	oldTemp := tempDirs
+	tempDirs = func() []string { return []string{temp} } // t.TempDir is in the real one
+	t.Cleanup(func() { tempDirs = oldTemp })
 	tests := []struct {
 		name, dir string
+		c         integration.Claude
 		ok        bool
 	}{
-		{"installed", filepath.Join(home, ".local", "bin"), true},
-		{"in the repo", filepath.Join(repo, "node_modules", ".bin"), false},
-		{"in a temp directory", filepath.Join(temp, "x"), false},
+		{"installed", filepath.Join(home, ".local", "bin"), c, true},
+		{"in the repo", filepath.Join(repo, "node_modules", ".bin"), c, false},
+		{"in a temp directory", filepath.Join(temp, "x"), c, false},
+		{"in XDG_RUNTIME_DIR", filepath.Join(run, "x"), c, false},
+		{"no Claude setup, in the working directory", filepath.Join(repo, "bin"), integration.Claude{}, false},
+		{"no Claude setup, installed", filepath.Join(home, "bin"), integration.Claude{}, true},
+		{"no Claude setup, in a temp directory", filepath.Join(temp, "y"), integration.Claude{}, false},
+	}
+	if shm, err := os.MkdirTemp("/dev/shm", "rapt-test-"); err == nil {
+		t.Cleanup(func() { _ = os.RemoveAll(shm) })
+		tests = append(tests, struct {
+			name, dir string
+			c         integration.Claude
+			ok        bool
+		}{"in /dev/shm", shm, c, false})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := fakeClaude(t, tt.dir, "claude")
-			real, why := paneClaude(c, tt.dir+":/usr/bin")
+			real, why := paneClaude(tt.c, repo, tt.dir+":/usr/bin", getenv)
 			if tt.ok && (real != p || why != "") || !tt.ok && (real != "" || !strings.Contains(why, p) || !strings.Contains(why, "could replace it")) {
 				t.Errorf("paneClaude: %q, %q", real, why)
 			}
 		})
 	}
-	if real, why := paneClaude(c, filepath.Join(tmp, "none")); real != "" || why != "" {
+	if real, why := paneClaude(c, repo, filepath.Join(tmp, "none"), getenv); real != "" || why != "" {
 		t.Errorf("without claude: %q, %q", real, why)
 	}
 }

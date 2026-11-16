@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // fakeClaude writes an executable claude into dir that prints its name and
@@ -185,8 +186,14 @@ func TestShimSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	crashed.lock.Close() // its process died
-	unlocked := filepath.Join(data, "shim", "starting")
-	if err := os.MkdirAll(unlocked, 0o700); err != nil {
+	unlocked, old := filepath.Join(data, "shim", "starting"), filepath.Join(data, "shim", "old")
+	for _, d := range []string{unlocked, old} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	day := time.Now().Add(-unlockedFor - time.Hour) // an old shim without a lock
+	if err := os.Chtimes(old, day, day); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(foreign, filepath.Join(data, "shim", "link")); err != nil {
@@ -199,8 +206,10 @@ func TestShimSweep(t *testing.T) {
 	if _, err := newShim(data, os.Getuid(), "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(crashed.dir); !os.IsNotExist(err) {
-		t.Errorf("a crashed workspace's shim is still there: %v", err)
+	for _, d := range []string{crashed.dir, old} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", d, err)
+		}
 	}
 	for _, p := range []string{foreign, unlocked, filepath.Join(data, "shim", "link")} {
 		if _, err := os.Lstat(p); err != nil {

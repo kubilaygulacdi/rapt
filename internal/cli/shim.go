@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
@@ -110,9 +113,13 @@ func newShim(data string, uid int, real string, flags []string) (*shim, error) {
 	return s, nil
 }
 
+// unlockedFor is how old a shim without a .lock must be for sweep to remove
+// it: one left by a crash before its lock existed, or an older rapt's.
+const unlockedFor = 24 * time.Hour
+
 // sweep removes the shims in base that uid owns and no workspace holds
-// locked: those of a workspace that crashed. A directory without a .lock
-// is left alone.
+// locked: those of a workspace that crashed. One without a .lock goes once
+// it is unlockedFor old.
 func sweep(base string, uid int) {
 	ents, _ := os.ReadDir(base)
 	for _, e := range ents {
@@ -122,6 +129,9 @@ func sweep(base string, uid int) {
 			continue
 		}
 		f, err := os.OpenFile(filepath.Join(p, ".lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		if errors.Is(err, fs.ErrNotExist) && time.Since(st.ModTime()) > unlockedFor {
+			_ = os.RemoveAll(p)
+		}
 		if err != nil {
 			continue
 		}

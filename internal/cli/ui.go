@@ -83,7 +83,7 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 			} else {
 				settings, warn = c.Session(), uiWarning(c)
 			}
-			real, why := paneClaude(c, env.Getenv("PATH"))
+			real, why := paneClaude(c, cwd, env.Getenv("PATH"), env.Getenv)
 			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
@@ -129,9 +129,18 @@ func uiWarning(c integration.Claude) string {
 }
 
 // paneClaude is the claude the panes' shim runs: the first on path, unless
-// the agent could replace it there (in the repo, the working directory or a
-// temp directory); then none, and why is the line that says so.
-func paneClaude(c integration.Claude, path string) (real, why string) {
+// the agent could replace it there (in the repo, the working directory, a
+// temp directory, /dev/shm or $XDG_RUNTIME_DIR); then none, and why is the
+// line that says so. c is rapt ui's Claude; zero when claudeAt failed, the
+// check then takes cwd as the repo.
+func paneClaude(c integration.Claude, cwd, path string, getenv func(string) string) (real, why string) {
+	if c.Cwd == "" {
+		c.Root, c.Cwd, c.Temp = cwd, cwd, tempDirs()
+	}
+	c.Temp = append(slices.Clone(c.Temp), "/dev/shm")
+	if d := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
+		c.Temp = append(c.Temp, d)
+	}
 	real = realClaude(path)
 	if w := c.Writable(real); real != "" && w != "" {
 		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
