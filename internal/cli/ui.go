@@ -65,13 +65,19 @@ are not touched.
 				return err
 			}
 			defer term.Close()
+			warn := ""
+			if c, err := claudeAt(ctx, env, "user", cwd); err == nil {
+				if _, ok := c.Status(); !ok {
+					warn = "Claude Code's sandbox is off: your agent could read poke's key. See 'poke integration status'."
+				}
+			}
 			box := inbox.New(ctx, tuiDeps(env, term))
 			defer box.Close()
 			a, err := app.New(app.Config{
 				Argv: paneArgv(args, env.Getenv, exec.LookPath, exe),
 				Dir:  cwd, Env: env.Environ(), Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
-				Sidebar: box,
+				Sidebar: box, Warn: warn,
 			})
 			if err != nil {
 				return err

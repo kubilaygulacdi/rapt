@@ -29,6 +29,18 @@ make build
 
 `make check` runs `gofmt`, `go vet` and the tests with the race detector, like CI does.
 
+## Quick start
+
+```sh
+poke register user --handle ada --name Ada
+poke hub init <git-url-or-path>     # or join a teammate's: poke hub join --admin-fingerprint <fp> <git-url>
+poke integration install --dry-run claude   # shows what it would change in Claude Code
+poke integration install claude             # MCP server, skill, deny rules and sandbox
+poke integration status
+```
+
+`install` registers poke's MCP server and skill for Claude Code and keeps your agent out of poke's own files (your signing key among them) with deny rules and Claude Code's sandbox. It merges only its own entries into your settings, after you type `yes`, and `poke integration uninstall claude` removes exactly them. `status` also says what Claude Code does not enforce.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

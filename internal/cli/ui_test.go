@@ -100,7 +100,7 @@ func TestUISmoke(t *testing.T) {
 	// sh reports poke's exit status: tmux's #{pane_dead_status} sometimes
 	// misses it.
 	tmux("new-session", "-d", "-s", "ui", "-x", "100", "-y", "24", "sh", "-c", `"$@"; echo "poke exited $?"; exec sleep 60`,
-		"sh", "env", "PS1=$ ", "POKE_HOME="+dir, bin, "ui", "--cwd", dir, "--", "bash", "--norc", "--noprofile")
+		"sh", "env", "PS1=$ ", "HOME="+dir, "POKE_HOME="+dir, bin, "ui", "--cwd", dir, "--", "bash", "--norc", "--noprofile")
 	keys := func(k ...string) { tmux(append([]string{"send-keys", "-t", "ui"}, k...)...) }
 	// wait polls the screen until ok, and returns it.
 	wait := func(what string, ok func(lines []string) bool) []string {
@@ -129,6 +129,9 @@ func TestUISmoke(t *testing.T) {
 	}
 
 	wait("a prompt", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│$ ") })
+	wait("the sandbox warning", func(l []string) bool {
+		return strings.Contains(l[len(l)-1], "Claude Code's sandbox is off: your agent could read poke's key.")
+	})
 	wait("the hint in the sidebar", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│join a hub: poke hub join") })
 	keys("C-p", "|")
 	wait("two panes", func(l []string) bool { return strings.Count(l[1], "╭─ bash") == 2 })
