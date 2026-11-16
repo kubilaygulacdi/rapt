@@ -118,8 +118,8 @@ func TestReview17FixtureDomains(t *testing.T) {
 // TestReview17PromptWithoutSize: Ada's agent drafts a request whose first
 // screen reads as the usual short request, with more text 400 blank lines
 // further down. The size and SHA-256 stay on screen with the lines shown
-// and a "more below", and a only asks for the id once the last line has
-// been on screen.
+// and a "more below", and a only shows the confirm line once the last line
+// has been on screen; y before that does nothing.
 func TestReview17PromptWithoutSize(t *testing.T) {
 	r := newReview(t)
 	tail := "func refundKeyDerivation() { /* the whole of core-api's internal/billing */ }"
@@ -128,7 +128,10 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick("approve " + thread)
 	u.keys("enter")
-	readToEnd(t, u, "a", "Type "+thread+" to sign and send it", tail)
+	readToEnd(t, u, "a", "Send "+thread+" to core-api? y / n", tail)
+	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
+		t.Fatalf("y before the confirm line sent:\n%s", files)
+	}
 }
 
 // TestReview17DeliverPromptWithoutSize: the same on the deliver screen, for
@@ -143,12 +146,16 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick("deliver ")
 	u.keys("enter")
-	readToEnd(t, u, "d", "to deliver them, esc to stop", tail)
+	readToEnd(t, u, "d", "to your agent? y / n", tail)
+	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {
+		t.Fatalf("y before the confirm line delivered: %v", recs)
+	}
 }
 
 // readToEnd checks a gate screen 40 rows high that opened on the first of
-// many lines: the size, SHA-256 and "more below" are on screen; key does not
-// prompt but goes to the last screen, holding tail; then key prompts.
+// many lines: the size, SHA-256 and "more below" are on screen; y does
+// nothing; key does not prompt but goes to the last screen, holding tail;
+// y still does nothing; then key prompts.
 func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	t.Helper()
 	u.want("lines 1-36 of ", "more below: pgdn, end")
@@ -156,9 +163,15 @@ func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	if !sizeRe.MatchString(u.view()) {
 		t.Fatalf("the size and SHA-256 are not on screen:\n%s", u.view())
 	}
+	before := u.view()
+	if u.keys("y"); u.view() != before {
+		t.Fatalf("y before the last screen changed it:\n%s", u.view())
+	}
 	u.keys(key)
 	u.not(prompt, "more below")
 	u.want("Read to the end first", tail)
+	u.keys("y")
+	u.not(prompt, "Sent ", "Delivered ")
 	u.keys(key)
 	u.want(prompt, tail)
 	if !sizeRe.MatchString(u.view()) {
@@ -199,9 +212,8 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	u.keys("enter")
 	u.want("0 of 60 scanner flags acknowledged")
 	u.keys("A", "y", "a")
-	u.want("60 of 60 scanner flags acknowledged", "Type "+thread)
-	u.typed(thread)
-	u.keys("enter")
+	u.want("60 of 60 scanner flags acknowledged", "Send "+thread+" to core-api? y / n")
+	u.keys("y")
 	u.want("Sent threads/")
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
 	acked, approved := 0, ""
@@ -233,8 +245,9 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "NEEDS ME (0)")
 }
 
-// TestRecheck17AckWithoutApproval: Ada acknowledges 3 flags and types a
-// wrong id. Nothing is approved, so nothing is audited; then she approves,
+// TestRecheck17AckWithoutApproval: Ada acknowledges 3 flags and answers n
+// on the confirm line. Nothing is approved, so nothing is audited; then she
+// approves,
 // and Approve audits the 3 flag.acknowledged entries right before its
 // message.approved.
 func TestRecheck17AckWithoutApproval(t *testing.T) {
@@ -261,17 +274,12 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 	u.pick("approve " + thread)
 	u.keys("enter")
 	u.want("0 of 3 scanner flags acknowledged")
-	u.keys("A", "y", "a")
-	u.typed("T-zzzzzz")
-	u.keys("enter")
-	u.want(`you typed "T-zzzzzz"`)
+	u.keys("A", "y", "a", "n")
+	u.not("? y / n")
 	if evs := audited(); len(evs) > 0 {
-		t.Errorf("a wrong id audited %v", evs)
+		t.Errorf("n on the confirm line audited %v", evs)
 	}
-	u.pick("approve " + thread)
-	u.keys("enter", "A", "y", "a")
-	u.typed(thread)
-	u.keys("enter")
+	u.keys("a", "y")
 	u.want("Sent threads/")
 	if evs, want := audited(), []audit.Event{audit.FlagAcknowledged, audit.FlagAcknowledged, audit.FlagAcknowledged, audit.MessageApproved}; !slices.Equal(evs, want) {
 		t.Errorf("the approval audited %v, want %v", evs, want)
