@@ -58,6 +58,7 @@ func (n *node) place(r rect, out map[*node]rect) {
 
 // tab is one project: a tree of panes running in dir.
 type tab struct {
+	id          int
 	dir, name   string
 	root, focus *node // focus is a leaf
 	zoom        bool

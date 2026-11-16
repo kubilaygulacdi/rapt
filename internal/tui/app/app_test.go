@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,4 +160,39 @@ func TestWarnOnce(t *testing.T) {
 	if v := ansi.Strip(a.View().Content); strings.Contains(v, "sandbox unavailable") {
 		t.Errorf("the warning came back:\n%s", v)
 	}
+}
+
+// TestRaptPane: each pane's RAPT_PANE is "<tab>:<pane>", unique in the
+// workspace, over one the workspace itself was started with.
+func TestRaptPane(t *testing.T) {
+	a, err := New(Config{
+		Argv: []string{"sh", "-c", `echo "pane=$RAPT_PANE."; exec sleep 30`},
+		Env:  append(os.Environ(), "RAPT_PANE=9:9"),
+		Dir:  t.TempDir(), Cols: 100, Rows: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	press(a, ctrlP, char('|'), ctrlP, char('c'))
+	want := []string{"1:2", "1:3", "4:5"}
+	var got []string
+	for _, n := range a.panes() {
+		got = append(got, n.p.id)
+		shows(t, n, "pane="+n.p.id+".")
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ids %q, want %q", got, want)
+	}
+}
+
+// shows waits until the pane shows text.
+func shows(t *testing.T, n *node, text string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if strings.Contains(ansi.Strip(n.p.m.View().Content), text) {
+			return
+		}
+	}
+	t.Fatalf("the pane never showed %q:\n%s", text, ansi.Strip(n.p.m.View().Content))
 }

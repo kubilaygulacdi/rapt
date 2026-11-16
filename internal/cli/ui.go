@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
@@ -28,14 +28,22 @@ func uiCmd() *command {
 	return &command{
 		name:  "ui",
 		args:  "[-- <cmd> [args...]]",
-		short: "Open the workspace: tabs of split panes running Claude",
+		short: "Open the workspace: tabs of split panes running your shell",
 		long: `Open rapt's full-screen workspace: a sidebar with your inbox, then tabs of
-split panes, one tab per project. A new pane runs claude, or $SHELL when
-claude is not on PATH; rapt ui -- <cmd> runs <cmd> instead. Claude gets
-rapt's MCP tools and rapt's deny rules and sandbox for that process only
-(--mcp-config and --settings): nothing to install, and your Claude settings
-are not touched. The sandbox is used where it works; where it can't run, a
-line in the status bar says so once, and 'rapt integration status' explains.
+split panes, one tab per project. 'rapt' alone, in a terminal, does the
+same. A new pane runs your $SHELL (else /bin/sh); rapt ui -- <cmd> runs
+<cmd> instead. Use it as any terminal, and run your agent there.
+
+'claude' typed in a pane gets rapt's MCP tools and rapt's deny rules and
+sandbox for that process only (--mcp-config and --settings): nothing to
+install, and your Claude settings, shell files and PATH elsewhere are not
+touched. A directory of rapt's goes first on the panes' PATH, and bash,
+zsh and fish (also as rapt ui -- <shell>) put it first again after your
+startup files. A claude inside the repo or a temp directory, which the
+agent could replace, is not used, and the status bar says so. The sandbox is
+used where it works; where it can't run, a line in the status bar says so
+once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
+<tab>:<pane>, two numbers unique in this workspace.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -43,7 +51,7 @@ line in the status bar says so once, and 'rapt integration status' explains.
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			in, ok := env.Stdin.(*os.File)
-			if !ok || env.IsTerminal == nil || !env.IsTerminal() {
+			if !ok || !interactive(env) {
 				return errors.New("needs an interactive terminal")
 			}
 			if cwd == "" {
@@ -69,16 +77,29 @@ line in the status bar says so once, and 'rapt integration status' explains.
 			}
 			defer term.Close()
 			settings, warn := "", ""
-			if c, err := claudeAt(ctx, env, "project", cwd); err != nil {
+			c, err := claudeAt(ctx, env, "project", cwd)
+			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
 				settings, warn = c.Session(), uiWarning(c)
 			}
+			real, why := paneClaude(c, cwd, env.Getenv("PATH"), env.Getenv)
+			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
+			p, err := config.Resolve(env.Getenv)
+			if err != nil {
+				return fmt.Errorf("resolve paths: %w", err)
+			}
+			flags := claudeFlags(exe, settings)
+			sh, err := newShim(p.Data, os.Getuid(), real, flags)
+			if err != nil {
+				return err
+			}
+			defer sh.remove() // after the panes stop
+			argv, penv := sh.start(paneArgv(args, flags), cmp.Or(env.Getenv("SHELL"), "/bin/sh"), env.Environ())
 			box := inbox.New(ctx, tuiDeps(env, term))
 			defer box.Close()
 			a, err := app.New(app.Config{
-				Argv: paneArgv(args, env.Getenv, exec.LookPath, exe, settings),
-				Dir:  cwd, Env: env.Environ(), Cols: cols, Rows: rows,
+				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar: box, Warn: warn,
 			})
@@ -107,31 +128,51 @@ func uiWarning(c integration.Claude) string {
 	return ""
 }
 
-// paneArgv is what a new pane runs: args, or claude, or $SHELL when claude
-// is not on PATH. claude gets this rapt binary's MCP server and settings,
+// paneClaude is the claude the panes' shim runs: the first on path, unless
+// the agent could replace it there (in the repo, the working directory, a
+// temp directory, /dev/shm or $XDG_RUNTIME_DIR); then none, and why is the
+// line that says so. c is rapt ui's Claude; zero when claudeAt failed, the
+// check then takes cwd as the repo.
+func paneClaude(c integration.Claude, cwd, path string, getenv func(string) string) (real, why string) {
+	if c.Cwd == "" {
+		c.Root, c.Cwd, c.Temp = cwd, cwd, tempDirs()
+	}
+	c.Temp = append(slices.Clone(c.Temp), "/dev/shm")
+	if d := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
+		c.Temp = append(c.Temp, d)
+	}
+	real = realClaude(path)
+	if w := c.Writable(real); real != "" && w != "" {
+		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
+	}
+	return real, ""
+}
+
+// claudeFlags give a claude this rapt binary's MCP server and settings,
 // rapt's rules (integration.Claude.Session), inline, for that process only.
 // The --flag=value form keeps the variadic flag from taking claude's later
 // arguments as more configs.
-func paneArgv(args []string, getenv func(string) string, lookPath func(string) (string, error), exe, settings string) []string {
-	argv := slices.Clone(args)
-	if len(argv) == 0 {
-		argv = []string{"claude"}
-		if _, err := lookPath("claude"); err != nil {
-			argv = []string{cmp.Or(getenv("SHELL"), "/bin/sh")}
-		}
-	}
-	if filepath.Base(argv[0]) != "claude" {
-		return argv
-	}
+func claudeFlags(exe, settings string) []string {
 	type server struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
 	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp"}}}})
+	flags := []string{"--mcp-config=" + string(cfg)}
 	if settings != "" {
-		argv = slices.Insert(argv, 1, "--settings="+settings)
+		flags = append(flags, "--settings="+settings)
 	}
-	return slices.Insert(argv, 1, "--mcp-config="+string(cfg))
+	return flags
+}
+
+// paneArgv is args, with flags after its name if it runs claude. Empty
+// args stay empty: the pane runs the shell (shim.start).
+func paneArgv(args, flags []string) []string {
+	argv := slices.Clone(args)
+	if len(argv) > 0 && filepath.Base(argv[0]) == "claude" {
+		argv = slices.Insert(argv, 1, flags...)
+	}
+	return argv
 }
 
 // projectName is the slug of the registered project dir is in, else the

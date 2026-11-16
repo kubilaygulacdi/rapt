@@ -420,6 +420,10 @@ func (c Claude) unlinked(path string, f func() error) error {
 // directory, which Claude Code runs in and its sandbox lets it write, or
 // under a temp directory. A binary elsewhere is fine, ~/.local/bin even in
 // a home directory that is a git repo, unless that home is the project.
+// Writable says where path is when the agent could replace it there: under
+// the repo or the working directory, or in a temp directory; "" if not.
+func (c Claude) Writable(path string) string { return c.writable(path) }
+
 func (c Claude) writable(path string) string {
 	real := evalOr(path)
 	var roots [][2]string

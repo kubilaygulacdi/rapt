@@ -35,6 +35,10 @@ type Env struct {
 	// isatty; a pipe or file never counts).
 	Stdin      io.Reader
 	IsTerminal func() bool
+	// OutIsTerminal reports whether Stdout is a terminal too (nil: never).
+	// 'rapt' alone opens the workspace only when both are, so 'rapt | less'
+	// still prints the usage.
+	OutIsTerminal func() bool
 	// TTY opens the terminal approve shows a draft on and reads its typed
 	// confirmation from: main opens /dev/tty, and only if this process is
 	// its foreground job. nil, or an error, means there is none.

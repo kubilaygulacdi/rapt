@@ -37,9 +37,9 @@ Every other key, and the mouse, goes to the focused
 pane, or to the inbox while it has the focus; a click
 focuses a pane. An approve or deliver screen, or a
 thread, takes the window and all input until it
-closes; ctrl+p then offers only q. Claude in a pane can
-draft requests with rapt's tools but never send them:
-you approve in rapt's own screens or 'rapt approve'.`
+closes; ctrl+p then offers only q. claude run in a pane
+gets rapt's tools: it can draft requests but never send
+them; you approve in rapt's own screens or 'rapt approve'.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
@@ -62,7 +62,7 @@ type Sidebar interface {
 type Config struct {
 	Argv    []string                // what a new pane runs
 	Dir     string                  // the first tab's directory
-	Env     []string                // the panes' environment
+	Env     []string                // the panes' environment; each also gets RAPT_PANE
 	Name    func(dir string) string // a tab's title: the project slug or the dir's name
 	Sidebar Sidebar                 // nil: a placeholder
 	Warn    string                  // shown in the status bar until a key
@@ -75,6 +75,7 @@ type tile struct {
 	m    *pane.Model
 	s    *term.Session
 	name string
+	id   string // RAPT_PANE: "<tab>:<pane>"
 	exit string // "" while the command runs
 }
 
@@ -93,6 +94,7 @@ type App struct {
 	ask     string         // a y/n question in the status bar
 	yes     func() tea.Cmd // what y does
 	warn    string
+	ids     int // the last tab or pane id given out
 }
 
 // New starts the first tab's first pane.
@@ -111,7 +113,8 @@ func New(c Config) (*App, error) {
 }
 
 func (a *App) newTab(dir string) (tea.Cmd, error) {
-	t := &tab{dir: dir, name: a.cfg.Name(dir), root: &node{}}
+	a.ids++
+	t := &tab{dir: dir, name: a.cfg.Name(dir), root: &node{}, id: a.ids}
 	t.focus = t.root
 	a.tabs = append(a.tabs, t)
 	cmd, err := a.start(t, t.root)
@@ -124,14 +127,19 @@ func (a *App) newTab(dir string) (tea.Cmd, error) {
 	return cmd, nil
 }
 
-// start runs a new pane's command in leaf at the size the layout gives it.
+// start runs a new pane's command in leaf at the size the layout gives it,
+// with RAPT_PANE set to "<tab>:<pane>": ids unique in this workspace, which
+// stay while the pane lives.
 func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
 	r := layout(t, a.w, a.h, a.side).panes[leaf].inner()
-	s, err := term.Start(term.Config{Argv: a.cfg.Argv, Dir: t.dir, Env: a.cfg.Env, Cols: r.w, Rows: r.h})
+	a.ids++
+	id := fmt.Sprintf("%d:%d", t.id, a.ids)
+	env := append(slices.Clone(a.cfg.Env), "RAPT_PANE="+id) // the last one wins
+	s, err := term.Start(term.Config{Argv: a.cfg.Argv, Dir: t.dir, Env: env, Cols: r.w, Rows: r.h})
 	if err != nil {
 		return nil, err
 	}
-	leaf.p = &tile{m: pane.New(s), s: s, name: filepath.Base(a.cfg.Argv[0])}
+	leaf.p = &tile{m: pane.New(s), s: s, name: filepath.Base(a.cfg.Argv[0]), id: id}
 	return leaf.p.m.Init(), nil
 }
 
