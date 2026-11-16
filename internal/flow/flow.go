@@ -68,7 +68,7 @@ type Outgoing struct {
 
 var (
 	qLine = regexp.MustCompile(`(?m)^\*\*Q([0-9]+)\.\*\*`)
-	aLine = regexp.MustCompile(`(?m)^\*\*A([0-9]+)\.\*\* \[(answered|not_found|by_human)\]`)
+	aLine = regexp.MustCompile(`(?m)^\*\*A([0-9]+)\.\*\* \[(answered|not_found|by_human|needs_human)\]`)
 )
 
 // Ask drafts a request to slug from body, markdown with **Q<n>.** lines;
@@ -83,13 +83,7 @@ func (f *Flow) Ask(slug, body string, ref message.Ref, now time.Time) (message.M
 // refOf gives a project's ref on this machine.
 func (f *Flow) Reply(thread, body string, now time.Time, refOf func(slug string) (message.Ref, error)) (message.Message, error) {
 	m, valid, err := f.next(thread, message.KindAnswer, body, now)
-	for _, x := range valid {
-		answered := slices.ContainsFunc(valid, func(a message.Message) bool { return a.Kind == message.KindAnswer && a.InReplyTo == x.ID })
-		if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && !answered {
-			m.InReplyTo = x.ID
-		}
-	}
-	if err == nil && m.InReplyTo == "" {
+	if m.InReplyTo = unanswered(valid).ID; err == nil && m.InReplyTo == "" {
 		err = fmt.Errorf("thread %s has no request or follow-up on the hub that no answer replies to", thread)
 	}
 	if err == nil {
@@ -99,6 +93,36 @@ func (f *Flow) Reply(thread, body string, now time.Time, refOf func(slug string)
 		return m, err
 	}
 	return f.save(m)
+}
+
+// unanswered is the latest request or follow-up of valid that no answer
+// of valid replies to, the one an answer replies to; zero if none.
+func unanswered(valid []message.Message) (q message.Message) {
+	for _, x := range valid {
+		answered := slices.ContainsFunc(valid, func(a message.Message) bool { return a.Kind == message.KindAnswer && a.InReplyTo == x.ID })
+		if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && !answered {
+			q = x
+		}
+	}
+	return q
+}
+
+// Asked returns the message of thread an answer of mine would reply to, as
+// Reply picks it, if I own its project.
+func (f *Flow) Asked(thread string) (message.Message, error) {
+	_, msgs, err := f.Thread(thread)
+	q := unanswered(checked(msgs))
+	var owners []string
+	if err == nil && q.ID == "" {
+		err = fmt.Errorf("thread %s has no request or follow-up on the hub that no answer replies to", thread)
+	}
+	if err == nil {
+		owners, err = f.owners(q.To.Project)
+	}
+	if err == nil && !slices.Contains(owners, f.Me.Handle) {
+		err = fmt.Errorf("you (%s) are not an owner of %s", f.Me.Handle, q.To.Project)
+	}
+	return q, err
 }
 
 // Followup drafts a follow-up from body, markdown with **Q<n>.** lines
@@ -181,7 +205,9 @@ func (f *Flow) save(m message.Message) (message.Message, error) {
 		m.To.Owners, err = f.owners(m.To.Project)
 	}
 	if err == nil {
-		_, err = f.Prepare(m)
+		if _, err = f.Prepare(m); errors.Is(err, ErrPending) {
+			err = nil // the human finishes it before approve
+		}
 	}
 	var ds []message.Message
 	if err == nil && m.Kind != message.KindRequest {
@@ -368,6 +394,9 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 		}
 		r, _ := utf8.DecodeRune(b[i:])
 		return Outgoing{}, fmt.Errorf("line %d holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", bytes.Count(b[:i], []byte("\n"))+1, r)
+	}
+	if err := Pending(m); err != nil {
+		return Outgoing{}, fmt.Errorf("the draft may not be sent yet: %w", err)
 	}
 	return Outgoing{Msg: m, Path: dir + "/" + path.Base(message.LocationOf(0, m).Path()), Bytes: b}, nil
 }
@@ -930,9 +959,10 @@ func numbered(m *message.Message) error {
 		case dup || sm[1] != strconv.Itoa(n):
 			return fmt.Errorf("**A%s.** is there twice, or is not a plain number", sm[1])
 		case m.Answers == nil:
-			m.Answers = map[int]message.AnswerStatus{n: message.AnswerStatus(sm[2])}
-		default:
-			m.Answers[n] = message.AnswerStatus(sm[2])
+			m.Answers = map[int]message.AnswerStatus{}
+			fallthrough
+		default: // needs_human is not_found on the hub, and Prepare refuses it
+			m.Answers[n] = cmp.Or(message.AnswerStatus(strings.TrimPrefix(sm[2], "needs_human")), message.NotFound)
 		}
 	}
 	return nil

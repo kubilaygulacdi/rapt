@@ -190,7 +190,9 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	body := strings.Replace(reqBody, "checkout-web polls core-api for refund states.\n",
 		"checkout-web polls core-api for refund states.\n\n"+strings.Join(lines, "\n")+"\n", 1)
 	cliThread := r.ask(body)
-	r.tm.run("ada", cliThread+"\n", exitOK, "Sent threads/", "", "approve", cliThread)
+	if code, out, _ := pokeAs(r.tm, "ada", nil, typed("ack 60", cliThread), nil, "approve", cliThread); code != exitOK || !strings.Contains(out, "Sent threads/") {
+		t.Fatalf("approve with ack 60: code %d\n%s", code, out)
+	}
 	thread := r.ask(body)
 	u := newTUI(t, r.tm, "ada")
 	u.pick("approve " + thread)

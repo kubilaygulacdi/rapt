@@ -38,16 +38,20 @@ const MaxBudgetUSD = 100
 type Opts struct {
 	Paths     config.Paths
 	Harness   harness.Harness
-	Repo      string        // the project's local git repository
-	Commit    string        // the revision to answer from; HEAD if empty
-	Request   []byte        // the request or follow-up file, as received
-	Deny      []string      // deny globs on top of DefaultDeny: Policy.Deny
-	Rules     string        // the project's rules, appended after poke's: Policy.Rules
-	BudgetUSD float64       // the most the run may spend
-	Timeout   time.Duration // the most the agent may take; harness.DefaultTimeout if zero
-	Env       []string      // git's environment: os.Environ() in production
-	Raw       io.Writer     // optional: receives the harness's raw stream
+	Repo      string              // the project's local git repository
+	Commit    string              // the revision to answer from; HEAD if empty
+	Request   []byte              // the request or follow-up file, as received
+	Deny      []string            // deny globs on top of DefaultDeny: Policy.Deny
+	Rules     string              // the project's rules, appended after poke's: Policy.Rules
+	BudgetUSD float64             // the most the run may spend
+	Timeout   time.Duration       // the most the agent may take; harness.DefaultTimeout if zero
+	Env       []string            // git's environment: os.Environ() in production
+	Raw       io.Writer           // optional: receives the harness's raw stream
+	Progress  func(harness.Event) // optional: gets each event once it is recorded
 }
+
+// ErrInvalid is the error, wrapped, of a run whose answer did not validate.
+var ErrInvalid = errors.New("the answer did not validate")
 
 // Result is what a run did. When Run fails, Answers and JSON are empty:
 // output that does not validate gives no answer.
@@ -61,6 +65,7 @@ type Result struct {
 	CostUSD          *float64 // nil if the run ended before the agent reported it
 	Answers          []Answer
 	JSON             []byte // Answers as {"answers": […]}
+	Outcome          string // set once the agent ran: "ok", or "failed: " and fixed words that never quote the agent
 }
 
 // Run answers o.Request from a snapshot of o.Repo at o.Commit.
@@ -136,13 +141,16 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 				return nil
 			}
 			started, res.Model = true, ev.Model
-			return record(audit.ResponderStarted, rel, "", fmt.Sprintf("commit %s harness %s model %s flags %s", res.Commit, res.Harness, ev.Model, ev.Flags))
+			err = record(audit.ResponderStarted, rel, "", fmt.Sprintf("commit %s harness %s model %s flags %s", res.Commit, res.Harness, ev.Model, ev.Flags))
 		case harness.Tool:
-			return record(audit.ResponderTool, "", "", toolDetail(ev))
+			err = record(audit.ResponderTool, "", "", toolDetail(ev))
 		case harness.Result:
 			result, res.CostUSD = &ev, &ev.CostUSD
 		}
-		return nil
+		if err == nil && o.Progress != nil {
+			o.Progress(ev)
+		}
+		return err
 	})
 	// outcome is what the audit log says: fixed words and the harness's
 	// status as a bare token, never the agent's text or quoted values.
@@ -163,7 +171,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 		outcome, err = "failed: the agent ended without a result", errors.New("the agent ended without a result")
 	default:
 		if res.Answers, res.JSON, err = validate(ctx, result.Output, req.Questions, dir); err != nil {
-			outcome = "failed: the answer did not validate"
+			outcome, err = "failed: the answer did not validate", fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 	}
 	if serr := f.Sync(); err == nil && serr != nil {
@@ -179,9 +187,10 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	if res.CostUSD != nil {
 		cost = fmt.Sprintf("%.4f", *res.CostUSD)
 	}
+	res.Outcome = outcome
 	detail := fmt.Sprintf("transcript sha256:%s cost %s %s", res.TranscriptSHA256, cost, outcome)
-	if aerr := record(audit.ResponderFinished, rel, hash, detail); err == nil {
-		err = aerr
+	if aerr := record(audit.ResponderFinished, rel, hash, detail); err == nil && aerr != nil {
+		err, res.Outcome = aerr, "failed: the run could not be audited"
 	}
 	if err != nil {
 		res.Answers, res.JSON = nil, nil

@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"text/tabwriter"
+
+	"github.com/kubilaygulacdi/poke/internal/harness"
 )
 
 // Env is what a command may use of the outside world. Tests pass buffers and
@@ -40,6 +42,8 @@ type Env struct {
 	// Getwd is the working directory: os.Getwd in production. Commands
 	// that work on "the repo you are in" use it.
 	Getwd func() (string, error)
+	// Harness is the agent 'poke reply --agent' runs; nil is Claude Code.
+	Harness harness.Harness
 }
 
 // Exit codes.
