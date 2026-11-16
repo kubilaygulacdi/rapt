@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -66,6 +67,11 @@ type Config struct {
 	Name    func(dir string) string // a tab's title: the project slug or the dir's name
 	Sidebar Sidebar                 // nil: a placeholder
 	Warn    string                  // shown in the status bar until a key
+	// NoRules reports whether a pane's foreground processes, argv each
+	// (term.Session.Foreground), run claude without rapt's rules: the pane
+	// is then marked. Checked every pollFor, off the UI goroutine; nil:
+	// never.
+	NoRules func(fg []term.Proc) bool
 	// Cols and Rows are the window size the first pane starts at.
 	Cols, Rows int
 }
@@ -77,6 +83,7 @@ type tile struct {
 	name string
 	id   string // RAPT_PANE: "<tab>:<pane>"
 	exit string // "" while the command runs
+	bare bool   // runs claude without rapt's rules (Config.NoRules)
 }
 
 // App is the workspace, a Bubble Tea model.
@@ -94,7 +101,8 @@ type App struct {
 	ask     string         // a y/n question in the status bar
 	yes     func() tea.Cmd // what y does
 	warn    string
-	ids     int // the last tab or pane id given out
+	held    string // a warning the noRules line covered, until no pane is marked
+	ids     int    // the last tab or pane id given out
 }
 
 // New starts the first tab's first pane.
@@ -186,7 +194,27 @@ func (a *App) Init() tea.Cmd {
 	for _, n := range a.panes() {
 		cmds = append(cmds, n.p.m.Init())
 	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, a.poll())...)
+}
+
+// pollFor is how often the panes' foreground jobs are checked.
+const pollFor = time.Second
+
+// noRules is the status line when a pane starts running claude without
+// rapt's rules: what usually causes it, and how to check.
+const noRules = "a pane's claude runs without rapt's rules: an alias, function, exec <shell> or PATH hook? check: type claude"
+
+type pollMsg struct{}
+
+// rulesMsg is, by session, whether its pane runs claude without rapt's
+// rules.
+type rulesMsg map[*term.Session]bool
+
+func (a *App) poll() tea.Cmd {
+	if a.cfg.NoRules == nil {
+		return nil
+	}
+	return tea.Tick(pollFor, func(time.Time) tea.Msg { return pollMsg{} })
 }
 
 // Update routes input to the shell (after ctrl+p) or the focused pane, and
@@ -216,6 +244,35 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pane.DroppedMsg:
 		a.warn = term.ErrInputFull.Error()
 		return a, nil
+	case pollMsg: // check the panes there are now, off the UI goroutine
+		var ss []*term.Session
+		for _, n := range a.panes() {
+			ss = append(ss, n.p.s)
+		}
+		check := a.cfg.NoRules
+		return a, func() tea.Msg {
+			out := rulesMsg{}
+			for _, s := range ss {
+				out[s] = check(s.Foreground())
+			}
+			return out
+		}
+	case rulesMsg:
+		anyBare := false
+		for _, n := range a.panes() {
+			bare := msg[n.p.s]
+			if bare && !n.p.bare { // once, until it changes
+				if a.warn != "" && a.warn != noRules {
+					a.held = a.warn // a line from the start, shown again after
+				}
+				a.warn = noRules
+			}
+			n.p.bare, anyBare = bare, anyBare || bare
+		}
+		if !anyBare && a.held != "" {
+			a.warn, a.held = a.held, ""
+		}
+		return a, a.poll()
 	}
 	var cmds []tea.Cmd
 	for _, n := range a.panes() {
@@ -479,7 +536,11 @@ func (a *App) View() tea.View {
 				v.Cursor = tea.NewCursor(pv.Cursor.X+in.x, pv.Cursor.Y+in.y)
 			}
 		}
-		put(r, box(r, n.p.title(t.zoom && n == t.focus), st, pv.Content)...)
+		ts := st
+		if n.p.bare {
+			ts = alertStyle
+		}
+		put(r, titled(r, n.p.title(t.zoom && n == t.focus), st, ts, pv.Content)...)
 	}
 	var b strings.Builder
 	for y, row := range rows {
@@ -507,6 +568,9 @@ func (p *tile) title(zoomed bool) string {
 		s += " [exited: " + p.exit + "]"
 	case p.s.Emulator().Err() != nil:
 		s += " [view crashed: ctrl+p r]"
+	}
+	if p.bare {
+		s += " · claude without rapt's rules"
 	}
 	if zoomed {
 		s += " [zoom]"
@@ -543,8 +607,13 @@ func bar(st lipgloss.Style, left, right string, w int) string {
 // box draws r's border, with title in the top edge, around body clipped
 // and padded to r.h-2 lines of r.w-2 columns.
 func box(r rect, title string, st lipgloss.Style, body string) []string {
+	return titled(r, title, st, st, body)
+}
+
+// titled is box with the title in its own style.
+func titled(r rect, title string, st, ts lipgloss.Style, body string) []string {
 	title = ansi.Truncate(" "+title+" ", r.w-4, "…")
-	out := []string{st.Render("╭─" + title + strings.Repeat("─", r.w-3-ansi.StringWidth(title)) + "╮")}
+	out := []string{st.Render("╭─") + ts.Render(title) + st.Render(strings.Repeat("─", r.w-3-ansi.StringWidth(title))+"╮")}
 	side := st.Render("│")
 	lines := strings.Split(body, "\n")
 	for i := range r.h - 2 {

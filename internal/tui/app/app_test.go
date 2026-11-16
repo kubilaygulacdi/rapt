@@ -196,3 +196,76 @@ func shows(t *testing.T, n *node, text string) {
 	}
 	t.Fatalf("the pane never showed %q:\n%s", text, ansi.Strip(n.p.m.View().Content))
 }
+
+// TestNoRules (review M1): the panes' foreground is checked with
+// Config.NoRules; a pane whose claude runs without rapt's rules gets a
+// marked title, and the status bar says so once, until that changes. A
+// start-up warning it covers comes back once no pane is marked.
+func TestNoRules(t *testing.T) {
+	const startup = "sandbox unavailable on this system"
+	bare := false
+	var seen []term.Proc
+	a, err := New(Config{
+		Argv: []string{"sleep", "30"}, Env: os.Environ(), Dir: t.TempDir(), Cols: 100, Rows: 30, Warn: startup,
+		NoRules: func(fg []term.Proc) bool { seen = fg; return bare },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	check := func() {
+		t.Helper()
+		_, cmd := a.Update(pollMsg{})
+		if _, next := a.Update(cmd()); next == nil {
+			t.Fatal("no next check")
+		}
+	}
+	status := func() string {
+		rows := strings.Split(ansi.Strip(a.View().Content), "\n")
+		return rows[len(rows)-1]
+	}
+	marked := func() bool { // the title, in the alert style
+		return strings.Contains(strings.Split(a.View().Content, "\n")[1], alertStyle.Render(" sleep · claude without rapt's rules "))
+	}
+	check()
+	if a.tabs[0].focus.p.bare || marked() || !strings.Contains(status(), startup) ||
+		!slices.ContainsFunc(seen, func(p term.Proc) bool { return slices.Equal(p.Argv, []string{"sleep", "30"}) }) {
+		t.Fatalf("a pane with rules is marked, the start-up line is gone (%q), or the check saw %+v", status(), seen)
+	}
+	steps := []struct {
+		bare   bool
+		key    bool   // a key first
+		status string // what the status bar holds
+		mark   bool
+	}{
+		{true, false, noRules[:40], true},      // covers the start-up line
+		{true, false, noRules[:40], true},      // unchanged
+		{false, false, startup, false},         // the start-up line again
+		{true, true, noRules[:40], true},       // the key cleared the start-up line
+		{true, true, "ctrl+p prefix", true},    // and this one, which stays away
+		{false, false, "ctrl+p prefix", false}, // nothing held
+		{true, false, noRules[:40], true},      // a change: the line again
+	}
+	for i, st := range steps {
+		if st.key {
+			press(a, char('x'))
+		}
+		bare = st.bare
+		check()
+		if !strings.HasPrefix(status(), " "+st.status) || marked() != st.mark {
+			t.Errorf("step %d: status %q, marked %v", i, status(), marked())
+		}
+	}
+	// Two panes marked one after the other: the start-up line the first
+	// covered is the one that comes back.
+	press(a, ctrlP, char('|'))
+	s1, s2 := a.panes()[0].p.s, a.panes()[1].p.s
+	a.Update(rulesMsg{s1: false, s2: false})
+	a.warn = startup
+	for _, m := range []rulesMsg{{s1: true, s2: false}, {s1: true, s2: true}, {s1: false, s2: false}} {
+		a.Update(m)
+	}
+	if !strings.HasPrefix(status(), " "+startup) {
+		t.Errorf("after two panes' marks: %q", status())
+	}
+}

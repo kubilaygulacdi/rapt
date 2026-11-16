@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -41,8 +42,12 @@ import (
 // typing claude runs that one, without rapt's tools and rules, as in any
 // terminal; rapt ui then marks the pane (noRules).
 type shim struct {
-	dir  string
-	lock *os.File // flocked while the workspace runs
+	dir string
+	// token is this workspace's RAPT_SHIM, which only its claude script
+	// exports, right before exec: rapt ui tells a claude started through
+	// the shim by it (bareClaude). Never in a pane's own environment.
+	token string
+	lock  *os.File // flocked while the workspace runs
 }
 
 // shimMark starts every shim script; realClaude skips files that start so.
@@ -66,7 +71,7 @@ func newShim(data string, uid int, real string, flags []string) (*shim, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create the shim directory: %w", err)
 	}
-	s := &shim{dir: dir}
+	s := &shim{dir: dir, token: rand.Text()}
 	q := shQuote(dir)
 	files := map[string]string{
 		// Locked before it is named .lock, so sweep never sees it free.
@@ -87,8 +92,8 @@ func newShim(data string, uid int, real string, flags []string) (*shim, error) {
 		for _, f := range flags {
 			args = append(args, shQuote(f))
 		}
-		files["claude"] = shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\nexec " +
-			strings.Join(args, " ") + ` "$@"` + "\n"
+		files["claude"] = shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\n" +
+			"export RAPT_SHIM=" + shQuote(s.token) + "\nexec " + strings.Join(args, " ") + ` "$@"` + "\n"
 	}
 	for name, text := range files {
 		p := filepath.Join(dir, name)
@@ -203,6 +208,15 @@ func (s *shim) start(args []string, sh string, environ []string) (argv, env []st
 }
 
 // remove deletes the shim, then lets go of its lock.
+// claude is the shim's claude script; "" if it has none.
+func (s *shim) claude() string {
+	p := filepath.Join(s.dir, "claude")
+	if _, err := os.Stat(p); err != nil {
+		return ""
+	}
+	return p
+}
+
 func (s *shim) remove() {
 	_ = os.RemoveAll(s.dir)
 	if s.lock != nil {

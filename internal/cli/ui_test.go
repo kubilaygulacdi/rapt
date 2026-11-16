@@ -19,29 +19,30 @@ import (
 func TestPaneArgv(t *testing.T) {
 	const exe, settings = "/opt/rapt/bin/rapt", `{"sandbox":{"enabled":true}}`
 	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp"]}}}`
-	flags := claudeFlags(exe, settings)
-	if want := []string{mcp, "--settings=" + settings}; !slices.Equal(flags, want) {
+	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + settings}; !slices.Equal(flags, want) {
 		t.Errorf("flags %q, want %q", flags, want)
 	}
 	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp}) {
 		t.Errorf("flags without settings %q", got)
 	}
+	const shim = "/data/shim/1/claude"
 	tests := []struct {
-		name string
-		args []string
-		want []string
+		name       string
+		args, want []string
 	}{
 		{"the shell by default", nil, nil},
 		{"another command", []string{"bash", "-l"}, []string{"bash", "-l"}},
-		{"claude with args", []string{"/usr/local/bin/claude", "--model", "x", "hi"},
-			[]string{"/usr/local/bin/claude", mcp, "--settings=" + settings, "--model", "x", "hi"}},
+		{"claude, through the shim", []string{"/usr/local/bin/claude", "--model", "x"}, []string{shim, "--model", "x"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := paneArgv(tt.args, flags); !slices.Equal(got, tt.want) {
+			if got := paneArgv(tt.args, shim); !slices.Equal(got, tt.want) {
 				t.Errorf("argv %q, want %q", got, tt.want)
 			}
 		})
+	}
+	if got := paneArgv([]string{"claude", "-c"}, ""); !slices.Equal(got, []string{"claude", "-c"}) {
+		t.Errorf("claude without a shim claude: %q", got)
 	}
 	var cfg struct {
 		MCPServers map[string]struct {

@@ -19,6 +19,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -40,7 +41,11 @@ install, and your Claude settings, shell files and PATH elsewhere are not
 touched. A directory of rapt's goes first on the panes' PATH, and bash,
 zsh and fish (also as rapt ui -- <shell>) put it first again after your
 startup files. A claude inside the repo or a temp directory, which the
-agent could replace, is not used, and the status bar says so. The sandbox is
+agent could replace, is not used, and the status bar says so. A pane whose
+claude runs without rapt's rules anyway (an alias, exec <shell>, a PATH
+hook) says so in its title. The mark sees only what a process shows: a
+claude wrapper planted where a PATH hook finds it can run first and then
+start rapt's claude unseen, as in any terminal with that hook. The sandbox is
 used where it works; where it can't run, a line in the status bar says so
 once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 <tab>:<pane>, two numbers unique in this workspace.
@@ -95,13 +100,14 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 				return err
 			}
 			defer sh.remove() // after the panes stop
-			argv, penv := sh.start(paneArgv(args, flags), cmp.Or(env.Getenv("SHELL"), "/bin/sh"), env.Environ())
+			argv, penv := sh.start(paneArgv(args, sh.claude()), cmp.Or(env.Getenv("SHELL"), "/bin/sh"), env.Environ())
+			pinned, _ := filepath.EvalSymlinks(real) // "" for none
 			box := inbox.New(ctx, tuiDeps(env, term))
 			defer box.Close()
 			a, err := app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
-				Sidebar: box, Warn: warn,
+				Sidebar: box, Warn: warn, NoRules: bareClaude(sh.token, flags, pinned, sh.claude()),
 			})
 			if err != nil {
 				return err
@@ -148,6 +154,39 @@ func paneClaude(c integration.Claude, cwd, path string, getenv func(string) stri
 	return real, ""
 }
 
+// interpreters run a script named claude: Claude Code from npm, or an
+// agent's own planted where a PATH hook finds it.
+var interpreters = []string{"node", "bun", "deno", "sh", "bash", "dash", "zsh"}
+
+// bareClaude reports whether fg, a pane's foreground job, runs claude
+// without rapt's rules. A process is claude when it is named claude, runs
+// exe (the binary the shim pinned) or is a claude script run by node, bun,
+// deno or a shell. It has the rules when its environment holds token as
+// RAPT_SHIM, which only the shim's exec sets; only where the environment
+// can't be read, when its argv holds every one of flags (npm's claude
+// wipes its argv). A claude with the rules covers the job: the rest run
+// in its sandbox. shim, the claude script about to exec, has them.
+func bareClaude(token string, flags []string, exe, shim string) func([]term.Proc) bool {
+	return func(fg []term.Proc) bool {
+		bare := false
+		for _, p := range fg {
+			a := p.Argv
+			named := filepath.Base(a[0]) == "claude" || exe != "" && p.Exe == exe
+			script := len(a) > 1 && slices.Contains(interpreters, filepath.Base(a[0])) &&
+				(filepath.Base(a[1]) == "claude" || strings.HasSuffix(a[1], "/claude-code/cli.js"))
+			ruled := slices.Contains(p.Env, "RAPT_SHIM="+token) ||
+				p.Env == nil && !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(a, f) })
+			switch {
+			case script && a[1] == shim, (named || script) && ruled:
+				return false
+			case named || script:
+				bare = true
+			}
+		}
+		return bare
+	}
+}
+
 // claudeFlags give a claude this rapt binary's MCP server and settings,
 // rapt's rules (integration.Claude.Session), inline, for that process only.
 // The --flag=value form keeps the variadic flag from taking claude's later
@@ -165,12 +204,13 @@ func claudeFlags(exe, settings string) []string {
 	return flags
 }
 
-// paneArgv is args, with flags after its name if it runs claude. Empty
-// args stay empty: the pane runs the shell (shim.start).
-func paneArgv(args, flags []string) []string {
+// paneArgv is args, with claude as the shim's claude, which gives it
+// rapt's rules as when it is typed in a pane; as it is if the shim has
+// none. Empty args stay empty: the pane runs the shell (shim.start).
+func paneArgv(args []string, shim string) []string {
 	argv := slices.Clone(args)
-	if len(argv) > 0 && filepath.Base(argv[0]) == "claude" {
-		argv = slices.Insert(argv, 1, flags...)
+	if len(argv) > 0 && filepath.Base(argv[0]) == "claude" && shim != "" {
+		argv[0] = shim
 	}
 	return argv
 }

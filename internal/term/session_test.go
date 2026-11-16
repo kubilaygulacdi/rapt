@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -283,5 +284,62 @@ func TestTryWriteNeverBlocks(t *testing.T) {
 	s.Close()
 	if err := s.TryWrite([]byte("x")); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("TryWrite after Close = %v, want os.ErrClosed", err)
+	}
+}
+
+// TestForeground: the processes that run in the terminal's foreground,
+// with argv, resolved executable and environment: the shell at its prompt,
+// every process of the job it starts, the shell again after it, and
+// nothing once the session is closed.
+func TestForeground(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	dir := t.TempDir()
+	claude := filepath.Join(dir, "claude") // a program named claude
+	if err := os.Symlink(sleep, claude); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := filepath.EvalSymlinks(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := start(t, Config{Argv: []string{"bash", "--norc", "--noprofile", "-i"}, Env: []string{"PATH=/usr/bin:/bin", "PS1=ready$ ", "HOME=" + dir}})
+	waitScreen(t, s, "ready$")
+	var fg []Proc
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if fg = s.Foreground(); ok() {
+				return
+			}
+		}
+		t.Fatalf("never saw %s: %+v", what, fg)
+	}
+	find := func(argv ...string) *Proc {
+		for i := range fg {
+			if slices.Equal(fg[i].Argv, argv) {
+				return &fg[i]
+			}
+		}
+		return nil
+	}
+	shell := func() bool { return len(fg) == 1 && filepath.Base(fg[0].Argv[0]) == "bash" }
+	wait("the shell", shell)
+	if _, err := s.Write([]byte("MARK=job " + claude + " 30 | cat\r")); err != nil {
+		t.Fatal(err)
+	}
+	wait("the job", func() bool { return len(fg) == 2 && find(claude, "30") != nil && find("cat") != nil })
+	if p := find(claude, "30"); p.Exe != exe || !slices.Contains(p.Env, "MARK=job") || slices.Contains(find("cat").Env, "MARK=job") {
+		t.Errorf("claude's exe %q (want %q), env %q; cat's env %q", p.Exe, exe, p.Env, find("cat").Env)
+	}
+	if _, err := s.Write([]byte{3}); err != nil { // ctrl+c
+		t.Fatal(err)
+	}
+	wait("the shell again", shell)
+	s.Close()
+	if fg := s.Foreground(); fg != nil {
+		t.Errorf("a closed session's foreground: %+v", fg)
 	}
 }
