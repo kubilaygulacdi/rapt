@@ -15,9 +15,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
@@ -359,17 +357,6 @@ func show(ctx context.Context, env Env, term io.ReadWriter, header string, data 
 		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\n%s", len(data), sha256.Sum256(data), prompt)
 	}
 	return err
-}
-
-// width is the terminal's width in columns (TIOCGWINSZ), 80 if unknown.
-func width(term io.Writer) int {
-	var ws struct{ Row, Col, X, Y uint16 }
-	if f, ok := term.(*os.File); ok {
-		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&ws))); e == 0 && ws.Col > 0 {
-			return int(ws.Col)
-		}
-	}
-	return 80
 }
 
 // editDraft has the user edit m's file in $EDITOR, on a 0600 copy in the

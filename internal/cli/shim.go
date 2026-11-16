@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
@@ -107,7 +106,7 @@ func newShim(data string, uid int, real string, flags []string) (*shim, error) {
 		}
 	}
 	if s.lock, err = os.Open(filepath.Join(dir, ".lock.new")); err == nil {
-		if err = safefs.Lock(s.lock, syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		if err = safefs.Lock(s.lock, safefs.LockEx|safefs.LockNB); err == nil {
 			err = os.Rename(filepath.Join(dir, ".lock.new"), filepath.Join(dir, ".lock"))
 		}
 	}
@@ -133,14 +132,14 @@ func sweep(base string, uid int) {
 		if err != nil || !st.IsDir() || !safefs.OwnedBy(st, uid) {
 			continue
 		}
-		f, err := os.OpenFile(filepath.Join(p, ".lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		f, err := os.OpenFile(filepath.Join(p, ".lock"), os.O_RDONLY|safefs.NoFollow, 0)
 		if errors.Is(err, fs.ErrNotExist) && time.Since(st.ModTime()) > unlockedFor {
 			_ = os.RemoveAll(p)
 		}
 		if err != nil {
 			continue
 		}
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		if safefs.Lock(f, safefs.LockEx|safefs.LockNB) == nil {
 			_ = os.RemoveAll(p)
 		}
 		f.Close()

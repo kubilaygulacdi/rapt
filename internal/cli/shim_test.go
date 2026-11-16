@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // fakeClaude writes an executable claude into dir that prints its name and
@@ -31,7 +32,7 @@ func locked(t *testing.T, dir string) bool {
 		t.Fatalf("open the lock: %v", err)
 	}
 	defer f.Close()
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil
+	return safefs.Lock(f, safefs.LockEx|safefs.LockNB) != nil
 }
 
 func TestShim(t *testing.T) {

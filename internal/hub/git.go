@@ -831,7 +831,7 @@ func (g *Git) lock(ctx context.Context) (unlock func(), err error) {
 		return nil, fmt.Errorf("lock hub repo: %w", err)
 	}
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err = safefs.Lock(f, safefs.LockEx|safefs.LockNB)
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			break
 		}

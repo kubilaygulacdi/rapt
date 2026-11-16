@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
@@ -105,11 +104,11 @@ func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string
 // exclusively and removes the snapshots older than staleAfter: with no run
 // live, they are what crashed runs left, and they hold copies of a repo.
 func lockTmp(tmp string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Join(tmp, ".lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(filepath.Join(tmp, ".lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open snapshot lock: %w", err)
 	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+	if safefs.Lock(f, safefs.LockEx|safefs.LockNB) == nil {
 		entries, _ := os.ReadDir(tmp)
 		for _, e := range entries {
 			st, err := e.Info()
@@ -119,7 +118,7 @@ func lockTmp(tmp string) (*os.File, error) {
 			}
 		}
 	}
-	if err := safefs.Lock(f, syscall.LOCK_SH); err != nil {
+	if err := safefs.Lock(f, safefs.LockSh); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("lock snapshots: %w", err)
 	}
@@ -207,7 +206,7 @@ func writeFile(p string, r io.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|safefs.NoFollow, 0o600)
 	if err != nil {
 		return err
 	}
