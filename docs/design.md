@@ -783,7 +783,7 @@ Stack:
 ## 8. v1 scope
 
 **In v1:**
-- Linux and macOS
+- Linux, macOS and Windows
 - the bring-your-own git hub with `hub init/join` and `team approve`
 - `register user` / `register project`
 - signed request / answer / follow-up messages with versions
@@ -801,7 +801,7 @@ Stack:
 - a detachable daemon; an OS sandbox around the responder
 - ntfy, Slack and desktop notifications; Claude channels
 - re-running the responder with human hints (`--resume`)
-- Windows (`go-pty`), keychain storage, multi-team federation
+- keychain storage, multi-team federation
 
 PR slices (each about 200–400 non-test lines, in order):
 
@@ -870,7 +870,7 @@ Accepted 2026-11-10.
 | 12 | Responder cost | Paid by the responder's own harness account, with a per-run cap (configurable, e.g. $2) |
 | 13 | Who may ask whom | Any approved member may ask any registered project; owners can restrict with `allow` |
 | 14 | Retention | Threads are kept as the audit trail; an admin can purge them (history rewrite) |
-| 15 | Platforms | Linux and macOS in v1; no Windows |
+| 15 | Platforms | Linux, macOS and Windows in v1 (decided 2026-11-16) |
 
 ## Sources
 
