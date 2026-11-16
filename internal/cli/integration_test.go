@@ -12,11 +12,23 @@ import (
 )
 
 // TestIntegration runs 'poke integration' on a temp HOME, with a claude,
-// bwrap and socat on PATH that only record what they are asked: install
-// shows the diff, writes only once yes is typed on a terminal, and changes
-// nothing a second time; status reports; uninstall gives the settings back.
+// bwrap and socat on PATH that only record what they are asked, and a poke
+// binary in no temp directory: install shows the diff, writes only once yes
+// is typed on a terminal, and changes nothing a second time; status
+// reports; uninstall gives the settings back. Flags go before or after
+// claude.
 func TestIntegration(t *testing.T) {
 	bin, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	exe := filepath.Join(home, "bin", "poke")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldExe, oldTemp := executable, tempDirs
+	executable, tempDirs = func() (string, error) { return exe, nil }, func() []string { return nil }
+	t.Cleanup(func() { executable, tempDirs = oldExe, oldTemp })
 	for name, script := range map[string]string{
 		"claude": `echo "$*" >> "$HOME/claude.log"
 case "$2" in
@@ -68,8 +80,14 @@ esac`,
 		}
 	}
 
-	out := poke("", exitOK, "poke's install for Claude Code, user scope would change:\n"+settings+" (a backup goes next to it):\n  {\n-   \"theme\": \"dark\"\n+   \"theme\": \"dark\",\n+   \"permissions\": {\n", "",
+	out := poke("", exitOK, "poke's install for Claude Code, user scope would change:\n"+settings+" (a backup goes to "+filepath.Join(home, "poke", "config", "backups", "settings.json-"), "",
 		"install", "--dry-run", "claude")
+	if !strings.Contains(out, "\n  {\n-   \"theme\": \"dark\"\n+   \"theme\": \"dark\",\n+   \"permissions\": {\n") {
+		t.Errorf("the dry run shows no diff")
+	}
+	poke("", exitOK, "This was a dry run: nothing was changed.", "", "install", "claude", "--dry-run")
+	poke("", exitOK, "This was a dry run: nothing was changed.", "", "install", "--scope", "user", "claude", "--dry-run", "--replace")
+	poke("", exitUsage, "", "flag provided but not defined: -nope", "install", "claude", "--nope")
 	t.Logf("poke integration install --dry-run claude\n%s", out)
 	for _, want := range []string{"Register poke's MCP server: claude mcp add --scope user poke -- ", "This was a dry run: nothing was changed.\nClaude Code, user scope:\n  no  MCP server  poke is not registered at user scope\n", "What these rules do not enforce:\n"} {
 		if !strings.Contains(out, want) {
@@ -84,7 +102,7 @@ esac`,
 	unchanged()
 
 	out = poke("yes\n", exitOK, "Done.\nClaude Code, user scope:\n  ok  MCP server  registered as ", "", "install", "claude")
-	for _, want := range []string{"  ok  deny rules  6 of poke's 6 in " + settings + "\n  ok  sandbox     on, denying reading and writing poke's config and data directories\n  ok  skill       "} {
+	for _, want := range []string{"  ok  deny rules  7 of poke's 7 in " + settings + "\n  ok  sandbox     on and starts, denying reading and writing poke's config and data directories\n  ok  skill       "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("install does not say %q:\n%s", want, out)
 		}
@@ -94,6 +112,7 @@ esac`,
 	}
 	poke("", exitOK, "Nothing to change in poke's install for Claude Code, user scope.\n", "", "install", "claude")
 	poke("", exitOK, "  ok  skill       "+filepath.Join(home, ".claude", "skills", "poke", "SKILL.md")+"\n", "", "status")
+	poke("", exitOK, "Claude Code, user scope:\n  ok  MCP server  registered as "+exe+" mcp\n", "", "status", "claude", "--scope", "user")
 	poke("", exitError, "", "Nothing was changed", "uninstall", "claude")
 	poke("yes\n", exitOK, "Remove Claude Code's MCP server poke: claude mcp remove --scope user poke\n", "", "uninstall", "claude")
 	if b, _ := os.ReadFile(settings); string(b) != theirs {

@@ -3,14 +3,17 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/kubilaygulacdi/poke/internal/config"
@@ -37,25 +40,36 @@ backup, and records what it added, which 'uninstall claude' removes.
 // changeCmd is install or uninstall.
 func changeCmd(verb string) *command {
 	var scope string
-	var dry bool
+	var dry, replace bool
+	flags := func(fs *flag.FlagSet) { // the defaults are the values so far: see flagsAfter
+		fs.StringVar(&scope, "scope", cmp.Or(scope, "user"), "`user` or project")
+		fs.BoolVar(&dry, "dry-run", dry, "show the changes and change nothing")
+		if verb == "install" {
+			fs.BoolVar(&replace, "replace", replace, "replace an MCP server named poke that poke did not register; uninstall puts it back")
+		}
+	}
 	return &command{
 		name:  verb,
 		args:  "claude",
 		short: map[string]string{"install": "Set poke up in Claude Code", "uninstall": "Remove what install added to Claude Code"}[verb],
 		long: `--scope user (the default) uses ~/.claude (or $CLAUDE_CONFIG_DIR) for every
 session; --scope project only this repo, in .claude/settings.local.json,
-.claude/skills and Claude Code's local MCP scope, which stay on this machine.
+.claude/skills and Claude Code's local MCP scope, which stay on this machine
+(poke adds them to the clone's .git/info/exclude if git doesn't ignore them).
 poke shows the changes, then asks you to type yes on the terminal it runs in
-the foreground of; --dry-run only shows them.`,
-		flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&scope, "scope", "user", "`user` or project")
-			fs.BoolVar(&dry, "dry-run", false, "show the changes and change nothing")
-		},
+the foreground of; --dry-run only shows them. It refuses a poke binary the
+agent could replace, such as one in a repo or a temp directory.`,
+		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 || args[0] != "claude" {
-				return usageError{"want one argument, claude, after the flags: poke integration " + verb + " [--scope user|project] [--dry-run] claude"}
+			args, err := flagsAfter(verb, args, flags)
+			if err == nil && (len(args) != 1 || args[0] != "claude") {
+				err = usageError{"want one argument, claude: poke integration " + verb + " [flags] claude"}
 			}
-			c, err := claudeAt(ctx, env, scope, "")
+			var c integration.Claude
+			if err == nil {
+				c, err = claudeAt(ctx, env, scope, "")
+				c.Replace = replace
+			}
 			var p integration.Plan
 			if err == nil && verb == "install" {
 				p, err = c.Install()
@@ -88,6 +102,22 @@ the foreground of; --dry-run only shows them.`,
 	}
 }
 
+// flagsAfter parses the flags after the harness, as in 'poke integration
+// install claude --dry-run', into what flags binds; the command tree
+// stops at the first argument.
+func flagsAfter(name string, args []string, flags func(*flag.FlagSet)) ([]string, error) {
+	if len(args) < 2 {
+		return args, nil
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	flags(fs)
+	if err := fs.Parse(args[1:]); err != nil {
+		return nil, usageError{err.Error()}
+	}
+	return append(args[:1:1], fs.Args()...), nil
+}
+
 // confirmPlan shows p on the terminal and reads the typed yes from there.
 func confirmPlan(env Env, verb, scope, what string, p integration.Plan) error {
 	term, err := terminal(env, "integration "+verb, "the changes", "--scope "+scope+" claude", "Nothing was changed")
@@ -108,16 +138,21 @@ func confirmPlan(env Env, verb, scope, what string, p integration.Plan) error {
 
 func integrationStatusCmd() *command {
 	var scope string
+	flags := func(fs *flag.FlagSet) { fs.StringVar(&scope, "scope", cmp.Or(scope, "user"), "`user` or project") }
 	return &command{
 		name:  "status",
 		args:  "[claude]",
 		short: "Say whether poke's MCP server, deny rules, sandbox and skill are in place in Claude Code",
-		flags: func(fs *flag.FlagSet) { fs.StringVar(&scope, "scope", "user", "`user` or project") },
+		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) > 1 || len(args) == 1 && args[0] != "claude" {
-				return usageError{"want at most one argument, claude"}
+			args, err := flagsAfter("status", args, flags)
+			if err == nil && (len(args) > 1 || len(args) == 1 && args[0] != "claude") {
+				err = usageError{"want at most one argument, claude"}
 			}
-			c, err := claudeAt(ctx, env, scope, "")
+			var c integration.Claude
+			if err == nil {
+				c, err = claudeAt(ctx, env, scope, "")
+			}
 			if err == nil {
 				report(env, c)
 			}
@@ -126,17 +161,29 @@ func integrationStatusCmd() *command {
 	}
 }
 
+// report prints c's status, the fix for a check that has one, and what
+// Claude Code does not enforce.
 func report(env Env, c integration.Claude) {
 	checks, _ := c.Status()
 	fmt.Fprintf(env.Stdout, "Claude Code, %s scope:\n", c.Scope)
 	for _, k := range checks {
 		fmt.Fprintf(env.Stdout, "  %-3s %-11s %s\n", map[bool]string{true: "ok", false: "no"}[k.OK], k.Name, k.Detail)
 	}
+	for _, k := range checks {
+		fmt.Fprint(env.Stdout, k.Fix)
+	}
 	fmt.Fprint(env.Stdout, integration.Limits)
 }
 
-// claudeAt is poke's install into Claude Code at scope, for the repo dir
-// is in: the working directory if dir is "".
+// executable and tempDirs are the binary poke runs as and the temp
+// directories a sandboxed agent may write; tests set them.
+var (
+	executable = os.Executable
+	tempDirs   = func() []string { return slices.Compact([]string{os.TempDir(), "/tmp", "/var/tmp"}) }
+)
+
+// claudeAt is poke's install into Claude Code at scope, run in dir (the
+// working directory if dir is ""), for its git work tree or dir.
 func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Claude, error) {
 	if scope != "user" && scope != "project" {
 		return integration.Claude{}, usageError{"--scope is user or project"}
@@ -157,18 +204,23 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 	if dir == "" && env.Getwd != nil {
 		dir, _ = env.Getwd()
 	}
+	root := dir
 	if top, err := repoGit(ctx, env, dir, "rev-parse", "--show-toplevel"); err == nil && dir != "" {
-		dir = top
+		root = top
 	}
-	if scope == "project" && !filepath.IsAbs(dir) {
+	if scope == "project" && !filepath.IsAbs(root) {
 		return integration.Claude{}, errors.New("--scope project needs a working directory: the repo to set up")
 	}
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
 		return integration.Claude{}, fmt.Errorf("find the poke binary: %w", err)
 	}
-	return integration.Claude{Scope: scope, Home: home, State: state, Root: dir, Poke: p, Exe: exe, Skill: skill, GOOS: runtime.GOOS,
-		Look: func(f string) error { _, err := exec.LookPath(f); return err },
+	managed := map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode"}[runtime.GOOS]
+	return integration.Claude{Scope: scope, Home: home, HomeDir: env.Getenv("HOME"), State: state, Managed: managed, Root: root, Cwd: dir,
+		Poke: p, Exe: exe, Skill: skill, GOOS: runtime.GOOS, Temp: tempDirs(),
+		Look:  func(f string) error { _, err := exec.LookPath(f); return err },
+		Probe: func() error { return integration.Probe(ctx, runtime.GOOS) },
+		Git:   func(args ...string) (string, error) { return repoGit(ctx, env, root, args...) },
 		Run: func(ctx context.Context, dir string, args ...string) error {
 			cmd := exec.CommandContext(ctx, "claude", args...)
 			cmd.Dir = dir
