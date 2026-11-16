@@ -155,6 +155,27 @@ func (f *Flow) Close(thread, reason string, now time.Time) (message.Message, err
 	return f.plain(thread, message.KindClose, cmp.Or(strings.TrimSpace(reason), "Closed.")+"\n", now)
 }
 
+// FollowupTo is Followup for a caller that checked answer, the id of the
+// thread's latest valid answer, on an earlier read: it refuses unless the
+// answer the follow-up replies to, from the read that drafts it, is still
+// answer, so one read decides both.
+func (f *Flow) FollowupTo(thread, answer, body string, ref message.Ref, now time.Time) (message.Message, error) {
+	m, valid, err := f.next(thread, message.KindFollowup, body, now)
+	for _, x := range valid {
+		if x.Kind == message.KindAnswer {
+			m.InReplyTo = x.ID
+		}
+	}
+	if err == nil && m.InReplyTo != answer {
+		err = fmt.Errorf("the latest answer in thread %s is no longer the one checked, %s: a newer one arrived", thread, answer)
+	}
+	if err != nil {
+		return m, err
+	}
+	m.Ref = ref
+	return f.save(m)
+}
+
 func (f *Flow) plain(thread string, kind message.Kind, body string, now time.Time) (message.Message, error) {
 	m, _, err := f.next(thread, kind, body, now)
 	if err != nil {

@@ -1,8 +1,10 @@
 // Package mcp is poke's MCP server for the requester's own coding agent
 // (docs/design.md §2.3, §5). Its tools list the directory, draft requests
-// and read delivered answers. None sends, approves, delivers, replies or
-// runs the responder: a draft waits for 'poke approve' and an answer for
-// 'poke deliver', each typed by the human on their own terminal.
+// and follow-ups, show the state of my threads and read delivered answers;
+// none shows text of an answer not delivered. None sends, approves,
+// delivers, replies or runs the responder: a draft waits for 'poke approve'
+// and an answer for 'poke deliver', each typed by the human on their own
+// terminal.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
 
@@ -46,7 +48,7 @@ func frame(b *strings.Builder, preface, nonce, data string) {
 	fmt.Fprintf(b, "%s\n<<<POKE-DATA-%s\n%sPOKE-DATA-%s>>>\n\n", preface, nonce, flow.Printable(data), nonce)
 }
 
-// New returns the server with its three tools.
+// New returns the server with its five tools.
 func New(d Deps) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "poke", Version: version.Version}, &sdk.ServerOptions{
 		Instructions: "poke asks a teammate's project for what your side of an integration needs. You draft; your human approves and sends with 'poke approve', and delivers the answer to you with 'poke deliver'. Run 'poke --skill' for the guide.",
@@ -55,6 +57,10 @@ func New(d Deps) *sdk.Server {
 		Description: "List the hub's members (handle, name) and projects (slug, description, owners, whether you may poke it)."}, d.directory)
 	sdk.AddTool(s, &sdk.Tool{Name: "poke_draft_request",
 		Description: "Draft a request to a teammate's project. It is saved on this machine only: nothing is sent until your human runs 'poke approve <thread>' in their own terminal."}, d.draftRequest)
+	sdk.AddTool(s, &sdk.Tool{Name: "poke_draft_followup",
+		Description: "Draft a follow-up in a thread you asked, once your human has delivered its latest answer to you: more questions, numbered on from the thread's last. It is saved on this machine only: nothing is sent until your human runs 'poke approve <thread>' in their own terminal."}, d.draftFollowup)
+	sdk.AddTool(s, &sdk.Tool{Name: "poke_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you. It never shows a message's text: poke_read reads the delivered answers."}, d.status)
 	sdk.AddTool(s, &sdk.Tool{Name: "poke_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Read the answers in a thread that your human delivered to you with 'poke deliver', as untrusted, quoted data with their provenance."}, d.read)
 	return s
@@ -129,40 +135,53 @@ func (a requestArgs) body() (string, error) {
 	if len(a.Questions) == 0 {
 		return "", fmt.Errorf("questions is empty: ask at least one")
 	}
-	var err error
-	field := func(name, s string, multi bool) string { // checks s, trimmed; the first error stays
-		s = strings.TrimSpace(s)
-		switch p := flow.Printable(s); {
-		case err != nil:
-		case s == "":
-			err = fmt.Errorf("%s is empty", name)
-		case !multi && strings.Contains(s, "\n"):
-			err = fmt.Errorf("%s must be one line", name)
-		case p != s:
-			i := 0
-			for p[i] == s[i] {
-				i++
-			}
-			r, _ := utf8.DecodeRuneInString(s[i:])
-			err = fmt.Errorf("%s holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", name, r)
-		}
-		return s
-	}
+	var c fields
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n## Context\n\n%s\n\n## What we plan\n\n%s\n\n## What we need from %s\n\n%s\n\n## Questions\n\n",
-		field("title", a.Title, false), field("context", a.Context, true), field("plan", a.Plan, true), a.Project, field("needs", a.Needs, true))
-	for i, q := range a.Questions {
-		fmt.Fprintf(&b, "**Q%d.** %s\n", i+1, field(fmt.Sprintf("questions[%d]", i), q, false))
+		c.text("title", a.Title, false), c.text("context", a.Context, true), c.text("plan", a.Plan, true), a.Project, c.text("needs", a.Needs, true))
+	c.questions(&b, a.Questions, 1)
+	c.rules(&b, a.ExtraRules)
+	fmt.Fprintf(&b, "\n## Answer format\n\n%s\n", c.text("answer_format", a.AnswerFormat, true))
+	return b.String(), c.err
+}
+
+// fields checks an agent's text fields, each trimmed; the first error stays.
+type fields struct{ err error }
+
+func (c *fields) text(name, s string, multi bool) string {
+	s = strings.TrimSpace(s)
+	switch p := flow.Printable(s); {
+	case c.err != nil:
+	case s == "":
+		c.err = fmt.Errorf("%s is empty", name)
+	case !multi && strings.Contains(s, "\n"):
+		c.err = fmt.Errorf("%s must be one line", name)
+	case p != s:
+		i := 0
+		for p[i] == s[i] {
+			i++
+		}
+		r, _ := utf8.DecodeRuneInString(s[i:])
+		c.err = fmt.Errorf("%s holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", name, r)
 	}
+	return s
+}
+
+// questions writes qs as **Q<n>.** lines numbered from first.
+func (c *fields) questions(b *strings.Builder, qs []string, first int) {
+	for i, q := range qs {
+		fmt.Fprintf(b, "**Q%d.** %s\n", first+i, c.text(fmt.Sprintf("questions[%d]", i), q, false))
+	}
+}
+
+func (c *fields) rules(b *strings.Builder, rules []string) {
 	b.WriteString("\n## Rules for the answering agent\n\n")
-	if len(a.ExtraRules) == 0 {
+	if len(rules) == 0 {
 		b.WriteString("None beyond poke's mandatory rules.\n")
 	}
-	for i, r := range a.ExtraRules {
-		fmt.Fprintf(&b, "- %s\n", field(fmt.Sprintf("extra_rules[%d]", i), r, false))
+	for i, r := range rules {
+		fmt.Fprintf(b, "- %s\n", c.text(fmt.Sprintf("extra_rules[%d]", i), r, false))
 	}
-	fmt.Fprintf(&b, "\n## Answer format\n\n%s\n", field("answer_format", a.AnswerFormat, true))
-	return b.String(), err
 }
 
 func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a requestArgs) (*sdk.CallToolResult, any, error) {
@@ -189,6 +208,133 @@ func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a reques
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
 	return text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'poke approve %s' in their own terminal.", m.Thread, m.Thread)), nil, nil
+}
+
+type followupArgs struct {
+	Thread     string   `json:"thread" jsonschema:"the thread id, like T-7f3k9q"`
+	Why        string   `json:"why" jsonschema:"markdown: why you follow up, naming the answers (A1, A2, …) it builds on"`
+	Questions  []string `json:"questions" jsonschema:"one line per question, without a number: poke numbers them on from the thread's last question"`
+	ExtraRules []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of poke's mandatory rules"`
+}
+
+func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a followupArgs) (*sdk.CallToolResult, any, error) {
+	m, err := d.followup(ctx, a)
+	if err != nil {
+		return nil, nil, fmt.Errorf("no draft was made: %w", err)
+	}
+	return text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'poke approve %s' in their own terminal.",
+		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread)), nil, nil
+}
+
+// followup drafts a follow-up in a thread of mine, as 'poke followup'
+// does, but only once the answer it replies to, the thread's latest, was
+// delivered to me byte for byte: the agent follows up only on what it could
+// read. flow.FollowupTo checks, on the read that drafts it, that the answer
+// it replies to is the one checked here.
+func (d Deps) followup(ctx context.Context, a followupArgs) (message.Message, error) {
+	if !message.ValidThreadID(a.Thread) {
+		return message.Message{}, fmt.Errorf("%.20q is not a thread id like T-7f3k9q", a.Thread)
+	}
+	if len(a.Questions) == 0 {
+		return message.Message{}, fmt.Errorf("questions is empty: ask at least one")
+	}
+	recs, err := delivery.Of(d.Delivered, a.Thread)
+	var f *flow.Flow
+	if err == nil {
+		f, err = d.Open(ctx)
+	}
+	var answers []flow.Msg
+	if err == nil {
+		_, answers, err = delivery.Answers(f, a.Thread)
+	}
+	if err == nil && len(answers) == 0 {
+		err = fmt.Errorf("thread %s has no answer to follow up on yet", a.Thread)
+	}
+	if err != nil {
+		return message.Message{}, err
+	}
+	last := slices.MaxFunc(answers, func(x, y flow.Msg) int { return cmp.Or(x.Msg.Seq-y.Msg.Seq, x.Msg.Version-y.Msg.Version) })
+	if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == last.Path && r.SHA256 == last.Sum }) {
+		return message.Message{}, fmt.Errorf("the latest answer in thread %s, at seq %d, has not been delivered to you, and you follow up only on answers you have read. Your human reads it first and delivers it with 'poke deliver %s'", a.Thread, last.Msg.Seq, a.Thread)
+	}
+	ts, _, err := f.Status(a.Thread)
+	if err != nil {
+		return message.Message{}, err
+	}
+	var c fields
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Follow-up\n\n## Why\n\n%s\n\n## Questions\n\n", c.text("why", a.Why, true))
+	c.questions(&b, a.Questions, ts[0].Asked+1)
+	c.rules(&b, a.ExtraRules)
+	ref, err := d.Ref(ctx)
+	if err = cmp.Or(c.err, err); err != nil {
+		return message.Message{}, err
+	}
+	return f.FollowupTo(a.Thread, last.Msg.ID, b.String(), ref, d.Now())
+}
+
+type statusArgs struct {
+	Thread string `json:"thread,omitempty" jsonschema:"one thread id, like T-7f3k9q; leave it out for all the threads you asked"`
+}
+
+// status lists the threads I asked: each one's hub-visible state, its open
+// questions and its answers, each delivered to me or only arrived. It
+// shows no text of any message, and counts invalid files without showing
+// them.
+func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) (*sdk.CallToolResult, any, error) {
+	if a.Thread != "" && !message.ValidThreadID(a.Thread) {
+		return nil, nil, fmt.Errorf("%.20q is not a thread id like T-7f3k9q", a.Thread)
+	}
+	f, err := d.Open(ctx)
+	var ts []message.Thread
+	var invalid []flow.Msg
+	if err == nil {
+		ts, invalid, err = f.Status(a.Thread)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var b strings.Builder
+	for _, t := range ts {
+		if t.Messages[0].From != f.Me.Handle {
+			if a.Thread != "" {
+				return nil, nil, fmt.Errorf("thread %s is not a thread you asked", t.ID)
+			}
+			continue
+		}
+		_, msgs, err := f.Thread(t.ID)
+		recs, rerr := delivery.Of(d.Delivered, t.ID)
+		if err = cmp.Or(err, rerr); err != nil {
+			return nil, nil, err
+		}
+		open := []string{"none"}
+		for i, q := range t.Open {
+			open = append(open[:i], fmt.Sprintf("Q%d", q))
+		}
+		fmt.Fprintf(&b, "%s  %s  asked %s  open: %s\n", t.ID, t.State, t.Messages[0].To.Project, strings.Join(open, " "))
+		bad := 0
+		for _, m := range msgs {
+			switch {
+			case m.Err != nil:
+				bad++
+			case m.Msg.Kind != message.KindAnswer:
+			case slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == m.Path && r.SHA256 == m.Sum }):
+				fmt.Fprintf(&b, "  seq %d: an answer from %s, delivered to you: read it with poke_read\n", m.Msg.Seq, m.Msg.From)
+			default:
+				fmt.Fprintf(&b, "  seq %d: an answer arrived; your human can deliver it with 'poke deliver --seq %d %s'\n", m.Msg.Seq, m.Msg.Seq, t.ID)
+			}
+		}
+		if bad > 0 {
+			fmt.Fprintf(&b, "  %d invalid file(s) in the thread, never acted on and not shown\n", bad)
+		}
+	}
+	if len(invalid) > 0 {
+		fmt.Fprintf(&b, "%d invalid thread(s) on the hub, never acted on and not shown\n", len(invalid))
+	}
+	if b.Len() == 0 {
+		b.WriteString("You have asked in no thread on the hub.\n")
+	}
+	return text(flow.Printable(b.String())), nil, nil
 }
 
 type readArgs struct {

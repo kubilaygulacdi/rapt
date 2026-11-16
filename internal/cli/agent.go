@@ -28,10 +28,12 @@ func mcpCmd() *command {
 		name:  "mcp",
 		short: "Serve poke's MCP tools to your coding agent on stdin and stdout",
 		long: `Serve poke's MCP tools to your coding agent on stdin and stdout:
-poke_directory lists the hub, poke_draft_request drafts a request on this
-machine, and poke_read reads the answers you delivered to the agent. No tool
-sends, approves or delivers: you do that with 'poke approve' and 'poke
-deliver', in your own terminal. 'poke --skill' prints the agent's guide.`,
+poke_directory lists the hub, poke_draft_request and poke_draft_followup
+draft a request or a follow-up on this machine, poke_status shows your
+threads' states without any message's text, and poke_read reads the answers
+you delivered to the agent. No tool sends, approves or delivers: you do that
+with 'poke approve' and 'poke deliver', in your own terminal. 'poke --skill'
+prints the agent's guide.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
