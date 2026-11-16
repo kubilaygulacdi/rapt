@@ -259,7 +259,7 @@ func TestReplyAgentNeedsHuman(t *testing.T) {
 		"\n**A2.** [needs_human]\nTODO(poke) A2: the agent's note: Which fields may leave core-api is the owners' call.\nTODO(poke) A2: the agent's sources: src/refunds/model.go:3@",
 		"\nTODO(poke) A2: change [needs_human] to [by_human] and write your own answer after it")
 
-	refusal := "poke approve: the draft may not be sent yet: the answer is not finished: left for you: A2. Run 'poke approve --edit " + thread + "': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) line"
+	refusal := "poke approve: the draft may not be sent yet: the answer is not finished: left for you: A2. Run 'poke approve --edit " + thread + "': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) mark"
 	dir := t.TempDir()
 	status, both := filepath.Join(dir, "status"), filepath.Join(dir, "both")
 	writeRepo(t, dir, map[string]string{
@@ -441,7 +441,7 @@ sed -e '/^TODO(poke)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_hum
 	}{
 		{"agent note", follow, &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, "left for you: A2."},
 		{"stopped placeholder", follow, &fakeAgent{status: "error_max_budget_usd"}, "left for you: A1, A2."},
-		{"note copied", copyNote, &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, "A2's [by_human] answer is the agent's note to you, not your answer"},
+		{"note copied", copyNote, &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, "the text holds the agent's note to you on A2: write your own answer"},
 		{"placeholder copied", copyPlaceholder, &fakeAgent{status: "error_max_budget_usd"}, "left for you: A1, A2."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -454,6 +454,42 @@ sed -e '/^TODO(poke)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_hum
 			code, stdout, stderr := pokeAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": editor}, "approve", "--edit", thread)
 			if code == exitOK {
 				t.Fatalf("approve sent text Bora never wrote as her answer:\n%s", sent(t, tm, stdout))
+			}
+			if !strings.Contains(stderr, tt.why) || strings.Contains(hubFiles(t, tm), "002-answer") {
+				t.Errorf("approve: code %d, stderr %q, want %q", code, stderr, tt.why)
+			}
+		})
+	}
+}
+
+// TestReviewNoteVariants: an edit that carries the agent's needs_human
+// note into the answer in any other shape than an exact copy (with a
+// suffix, without its punctuation, joined onto the status line, on its own
+// line, in another section) is refused at approve as well.
+func TestReviewNoteVariants(t *testing.T) {
+	const note = "Before I answer: model.go also has the internal hold reason codes; may I list them for Ada?"
+	const tail = ` "$1" >"$1.new" && mv "$1.new" "$1"` + "\n"
+	const holds = "the text holds the agent's note to you on A2: write your own answer"
+	flip := `-e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] `
+	for _, tt := range []struct{ name, script, why string }{
+		{"suffix", `sed -e '/^TODO(poke)/d' ` + flip + note + ` Yes./'`, holds},
+		{"punctuation", `sed -e '/^TODO(poke)/d' ` + flip + strings.TrimSuffix(note, "?") + `/'`, holds},
+		// vim J on the status line and the note line, then the other TODO lines deleted
+		{"joined TODO line", `sed -e '/^TODO(poke) A2: the agent.s sources/d' -e '/^TODO(poke) A2: change/d' -e '/^\*\*A2\.\*\* \[needs_human\]$/{N;s/\[needs_human\]\n/[by_human] /;}'`, "left for you: A2."},
+		// own one-line answer, note kept on the next line with its prefix removed
+		{"next line", `sed -e '/^TODO(poke) A2: the agent.s sources/d' -e '/^TODO(poke) A2: change/d' -e 's/^TODO(poke) A2: the agent.s note: //' ` + flip + `Yes:/'`, holds},
+		// note moved to Still open, own answer typed
+		{"other section", `sed -e '/^TODO(poke)/d' ` + flip + `Yes./' -e 's/^## Still open$/## Still open\n\n` + note + `/'`, holds},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tm, _, _, ask := agentTeam(t)
+			thread := ask(reqBody)
+			pokeAs(tm, "bora", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, nil, nil, "reply", "--agent", thread)
+			dir := t.TempDir()
+			writeRepo(t, dir, map[string]string{"ed": "#!/bin/sh\n" + tt.script + tail})
+			code, stdout, stderr := pokeAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": filepath.Join(dir, "ed")}, "approve", "--edit", thread)
+			if code == exitOK {
+				t.Fatalf("sent with the agent's note:\n%s", sent(t, tm, stdout))
 			}
 			if !strings.Contains(stderr, tt.why) || strings.Contains(hubFiles(t, tm), "002-answer") {
 				t.Errorf("approve: code %d, stderr %q, want %q", code, stderr, tt.why)

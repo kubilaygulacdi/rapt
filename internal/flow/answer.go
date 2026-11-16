@@ -2,12 +2,19 @@ package flow
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/poke/internal/message"
 )
@@ -37,53 +44,138 @@ var ErrPending = errors.New("the answer is not finished")
 const noAnswer = "the agent gave no answer."
 
 var (
-	// pendingRe finds what a human must still do in a draft answer: an
-	// **A<n>.** [needs_human] line, a TODO(poke) line, which AnswerBody writes
-	// for each of them and for a run that stopped, and a [by_human] line
-	// with no answer of the human's after it.
-	pendingRe = regexp.MustCompile(`(?m)^(?:\*\*A([0-9]+)\.\*\* \[(needs_human|by_human)\](.*)$|TODO\(poke\)(?: A([0-9]+))?)`)
-	// noteRe finds the agent's note to the owner on its TODO(poke) line.
-	noteRe = regexp.MustCompile(`(?m)^TODO\(poke\) A([0-9]+): the agent's note: (.*)$`)
+	// statusRe finds the **A<n>.** lines a human must still finish: one
+	// that is [needs_human], and one that is [by_human] with no answer of
+	// the human's after it.
+	statusRe = regexp.MustCompile(`(?m)^\*\*A([0-9]+)\.\*\* \[(needs_human|by_human)\](.*)$`)
+	// todoRe finds a TODO(poke) mark anywhere in a line, as joining lines
+	// (vim's J) leaves one.
+	todoRe = regexp.MustCompile(`TODO\(poke\)(?: A([0-9]+))?`)
 )
 
 // Pending reports, wrapping ErrPending, what is left to do in m if it is an
-// answer with a needs_human status, a TODO(poke) line, or a [by_human]
-// line with no answer of the human's (empty, or what poke wrote for a run
-// that stopped): which A-numbers, and how. Such an answer can't be sent.
+// answer with a needs_human status, a TODO(poke) mark anywhere, or a
+// [by_human] line with no answer of the human's (empty, or what poke wrote
+// for a run that stopped): which A-numbers, and how. Such an answer can't
+// be sent.
 func Pending(m message.Message) error {
 	if m.Kind != message.KindAnswer {
 		return nil
 	}
-	var left []string
+	var left []int
 	todo := false
-	for _, sm := range pendingRe.FindAllStringSubmatch(m.Body, -1) {
-		text := strings.Join(strings.Fields(sm[3]), " ")
-		if sm[2] == "by_human" && text != "" && !strings.EqualFold(text, noAnswer) {
-			continue
-		}
-		if n := "A" + sm[1] + sm[4]; n != "A" && !slices.Contains(left, n) {
-			left = append(left, n)
-		}
+	add := func(n string) {
 		todo = true
+		if q, err := strconv.Atoi(n); err == nil && !slices.Contains(left, q) {
+			left = append(left, q)
+		}
+	}
+	for _, sm := range statusRe.FindAllStringSubmatch(m.Body, -1) {
+		if text := strings.Join(strings.Fields(sm[3]), " "); sm[2] == "needs_human" || text == "" || strings.EqualFold(text, noAnswer) {
+			add(sm[1])
+		}
+	}
+	for _, sm := range todoRe.FindAllStringSubmatch(m.Body, -1) {
+		add(sm[1])
 	}
 	if !todo {
 		return nil
 	}
-	what := cmp.Or(strings.Join(left, ", "), "a TODO(poke) line")
-	return fmt.Errorf("%w: left for you: %s. Run 'poke approve --edit %s': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) line", ErrPending, what, m.Thread)
+	slices.Sort(left)
+	var what []string
+	for _, q := range left {
+		what = append(what, fmt.Sprint("A", q))
+	}
+	return fmt.Errorf("%w: left for you: %s. Run 'poke approve --edit %s': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) mark", ErrPending, cmp.Or(strings.Join(what, ", "), "a TODO(poke) line"), m.Thread)
 }
 
-// copiedNote refuses an edit that turns the agent's note to the owner, on
-// a TODO(poke) line of before, into the owner's [by_human] answer in after.
-func copiedNote(before, after string) error {
-	for _, note := range noteRe.FindAllStringSubmatch(before, -1) {
-		for _, a := range pendingRe.FindAllStringSubmatch(after, -1) {
-			if a[1] == note[1] && a[2] == "by_human" && strings.EqualFold(strings.Join(strings.Fields(a[3]), " "), note[2]) {
-				return fmt.Errorf("A%s's [by_human] answer is the agent's note to you, not your answer: write your own; the draft is unchanged", a[1])
-			}
+// minNote is the shortest note, in letters and digits, noteIn looks for:
+// a shorter one would turn up in answers that never copied it.
+const minNote = 12
+
+// agentNote is a needs_human note of the agent's to the owner.
+type agentNote struct {
+	A    int    `json:"a"`
+	Note string `json:"note"`
+}
+
+// notesFile keeps, on this machine only, the agent's needs_human notes
+// from every run that answered the message msgID of thread.
+func (f *Flow) notesFile(thread, msgID string) string {
+	return filepath.Join(f.Data, "agent-notes", thread, msgID+".json")
+}
+
+// keepNotes adds the needs_human notes of answers, a run's answers to q, to
+// those kept for answers to q, in a 0600 file under a 0700 directory.
+func (f *Flow) keepNotes(q message.Message, answers []AgentAnswer) error {
+	notes, err := f.notes(q.Thread, q.ID)
+	n := len(notes)
+	for _, a := range answers {
+		if num, _ := strconv.Atoi(strings.TrimPrefix(a.ID, "Q")); a.Status == "needs_human" && strings.TrimSpace(a.Answer) != "" {
+			notes = append(notes, agentNote{num, a.Answer})
 		}
 	}
+	p := f.notesFile(q.Thread, q.ID)
+	if err != nil || len(notes) == n {
+		return err
+	}
+	b, err := json.Marshal(notes)
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(p), 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(p+".new", b, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(p+".new", p)
+	}
+	if err != nil {
+		return fmt.Errorf("keep the agent's notes: %w", err)
+	}
 	return nil
+}
+
+// notes are the agent's notes kept for answers to msgID in thread.
+func (f *Flow) notes(thread, msgID string) ([]agentNote, error) {
+	var notes []agentNote
+	b, err := os.ReadFile(f.notesFile(thread, msgID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err == nil {
+		err = json.Unmarshal(b, &notes)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the agent's notes: %w", err)
+	}
+	return notes, nil
+}
+
+// noteIn reports, wrapping ErrPending, an answer m whose text holds one of
+// the agent's notes kept for the message it replies to: anywhere in the
+// body, in any case and with any spaces or punctuation, so a copied,
+// joined, moved or extended note can't go out as the owner's answer.
+func (f *Flow) noteIn(m message.Message) error {
+	if m.Kind != message.KindAnswer || m.InReplyTo == "" {
+		return nil
+	}
+	notes, err := f.notes(m.Thread, m.InReplyTo)
+	body := alnum(m.Body)
+	for _, n := range notes {
+		if k := alnum(n.Note); utf8.RuneCountInString(k) >= minNote && strings.Contains(body, k) {
+			return fmt.Errorf("%w: the text holds the agent's note to you on A%d: write your own answer; the agent's notes never go out. Run 'poke approve --edit %s'", ErrPending, n.A, m.Thread)
+		}
+	}
+	return err
+}
+
+// alnum is s's letters and digits, lower-cased.
+func alnum(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
 }
 
 // AgentReply drafts the answer to q, the message Asked returned, from r,
@@ -97,6 +189,9 @@ func (f *Flow) AgentReply(q message.Message, r AgentRun, now time.Time) (message
 	m, valid, err := f.next(q.Thread, message.KindAnswer, AnswerBody(q, r.Commit, r.Answers, r.Stopped), now)
 	if err == nil && unanswered(valid).ID != q.ID {
 		err = fmt.Errorf("thread %s changed while the agent ran: its message %s is no longer the one to answer", q.Thread, q.ID)
+	}
+	if err == nil {
+		err = f.keepNotes(q, r.Answers) // before the draft: approve needs them
 	}
 	if err != nil {
 		return m, err

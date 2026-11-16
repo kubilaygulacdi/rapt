@@ -285,9 +285,6 @@ func (f *Flow) Edit(m message.Message, edited []byte) (message.Message, error) {
 	if !ok {
 		return m, errors.New("the front matter, between the --- lines, is poke's: change only the text below it; the draft is unchanged")
 	}
-	if err := copiedNote(m.Body, string(body)); err != nil {
-		return m, err
-	}
 	m.Body = string(body)
 	if err := numbered(&m); err != nil {
 		return m, err
@@ -398,7 +395,7 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 		r, _ := utf8.DecodeRune(b[i:])
 		return Outgoing{}, fmt.Errorf("line %d holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", bytes.Count(b[:i], []byte("\n"))+1, r)
 	}
-	if err := Pending(m); err != nil {
+	if err := cmp.Or(Pending(m), f.noteIn(m)); err != nil {
 		return Outgoing{}, fmt.Errorf("the draft may not be sent yet: %w", err)
 	}
 	return Outgoing{Msg: m, Path: dir + "/" + path.Base(message.LocationOf(0, m).Path()), Bytes: b}, nil

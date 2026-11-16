@@ -3,6 +3,8 @@ package flow
 import (
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -69,7 +71,8 @@ Q2
 	if err := numbered(&m); err != nil || !maps.Equal(m.Answers, map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound, 3: message.NotFound}) {
 		t.Errorf("numbered: %v, %v; want Q3 not_found until the human answers it", m.Answers, err)
 	}
-	if err := Pending(m); !errors.Is(err, ErrPending) || !strings.Contains(err.Error(), ": left for you: A3. Run 'poke approve --edit T-7f3k9q'") {
+	// The agent's own "TODO(poke) A9", indented, counts too: such a draft is refused.
+	if err := Pending(m); !errors.Is(err, ErrPending) || !strings.Contains(err.Error(), ": left for you: A3, A9. Run 'poke approve --edit T-7f3k9q'") {
 		t.Errorf("Pending: %v", err)
 	}
 
@@ -99,7 +102,10 @@ func TestPending(t *testing.T) {
 		{"empty by_human", "**A1.** [by_human]\n**A2.** [by_human] Yes.\n", message.KindAnswer, "A1"},
 		{"blank by_human", "**A1.** [by_human]  \t\n", message.KindAnswer, "A1"},
 		{"placeholder as by_human", "**A1.** [by_human] The agent gave  no answer.\n", message.KindAnswer, "A1"},
-		{"indented", "**A1.** [answered] x\n  TODO(poke) A2: x\n  **A2.** [needs_human]\n", message.KindAnswer, ""},
+		{"indented", "**A1.** [answered] x\n    **A2.** [needs_human]\n", message.KindAnswer, ""},
+		{"indented TODO", "**A1.** [answered] x\n    TODO(poke) A2: x\n", message.KindAnswer, "A2"},
+		{"joined (vim J)", "**A2.** [by_human] Yes. TODO(poke) A2: the agent's note: x\n", message.KindAnswer, "A2"},
+		{"TODO mid-line", "**A1.** [by_human] Yes, see TODO(poke): the run stopped\n", message.KindAnswer, "a TODO(poke) line"},
 		{"not an answer", "**A1.** [needs_human] y\n", message.KindNote, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,5 +137,53 @@ func TestReviewAnswerBodyMarkdownStructure(t *testing.T) {
 	}
 	if len(forged) > 0 {
 		t.Errorf("agent text renders as Markdown structure (indented 1-3 spaces):\n%s\n\nbody:\n%s", strings.Join(forged, "\n"), body)
+	}
+}
+
+// TestNoteIn: the agent's needs_human notes are kept with the run, 0600 on
+// this machine, and an answer to the same message whose body holds one,
+// in any case, spacing or punctuation and in any section, is refused. A
+// note under 12 letters and digits is not looked for.
+func TestNoteIn(t *testing.T) {
+	f := &Flow{Data: t.TempDir()}
+	q := message.Message{ID: "01JC9Z6V3K8R2ZQ4W7P5N1M0XA", Thread: "T-7f3k9q"}
+	const note = "Before I answer: may I list the hold reason codes for Ada?"
+	run := func(answers ...AgentAnswer) {
+		t.Helper()
+		if err := f.keepNotes(q, answers); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(AgentAnswer{ID: "Q1", Status: "answered", Answer: "A long answer that is not a note at all."},
+		AgentAnswer{ID: "Q2", Status: "needs_human", Answer: note}, AgentAnswer{ID: "Q3", Status: "needs_human", Answer: "Ask Bora."})
+	run(AgentAnswer{ID: "Q2", Status: "needs_human", Answer: "A second run asks something else entirely."}) // a rerun adds its notes
+	if st, err := os.Stat(f.notesFile(q.Thread, q.ID)); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("notes file: %v, %v", st, err)
+	}
+	for _, tt := range []struct {
+		name, body, inReplyTo string
+		want                  string // "" for none
+	}{
+		{"own answer", "**A2.** [by_human] Yes, list them.\n", q.ID, ""},
+		{"note", "**A2.** [by_human] " + note + "\n", q.ID, "on A2"},
+		{"case, spacing, punctuation", "**A2.** [by_human] before I ANSWER may i list\n    the hold-reason codes for ada Yes.\n", q.ID, "on A2"},
+		{"other section", "**A2.** [by_human] Yes.\n\n## Still open\n\n" + note + "\n", q.ID, "on A2"},
+		{"second run's note", "## Still open\n\nA second run asks something else, entirely!\n", q.ID, "on A2"},
+		{"answered text is no note", "**A1.** [by_human] A long answer that is not a note at all.\n", q.ID, ""},
+		{"short note not looked for", "**A3.** [by_human] Ask Bora.\n", q.ID, ""},
+		{"another message's answer", "**A2.** [by_human] " + note + "\n", "01JC9Z6V3K8R2ZQ4W7P5N1M0XB", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := f.noteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: tt.inReplyTo, Body: tt.body})
+			if tt.want == "" && err != nil || tt.want != "" && (!errors.Is(err, ErrPending) || !strings.Contains(err.Error(), "the text holds the agent's note to you "+tt.want)) {
+				t.Errorf("noteIn = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	if err := os.WriteFile(filepath.Join(f.Data, "agent-notes", q.Thread, q.ID+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.noteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: q.ID, Body: "x\n"}); err == nil || !strings.Contains(err.Error(), "read the agent's notes") {
+		t.Errorf("noteIn with unreadable notes = %v, want a failure", err)
 	}
 }
