@@ -44,8 +44,14 @@ func members(pgid int) []int {
 	return procs.groups[pgid]
 }
 
-func argv(pid int) []string {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+func proc(pid int) Proc {
+	dir := "/proc/" + strconv.Itoa(pid) + "/"
+	exe, _ := os.Readlink(dir + "exe") // the kernel's resolved path
+	return Proc{Argv: nuls(os.ReadFile(dir + "cmdline")), Exe: exe, Env: nuls(os.ReadFile(dir + "environ"))}
+}
+
+// nuls splits a /proc file of NUL-terminated strings.
+func nuls(b []byte, err error) []string {
 	if err != nil || len(b) == 0 {
 		return nil
 	}

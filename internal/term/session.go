@@ -198,12 +198,19 @@ func (s *Session) Exit() error {
 	return s.exit
 }
 
-// Foreground is the argv of each process in the foreground process group
-// of the session's terminal: the job the person runs there now, or the
-// shell itself while it waits at its prompt. nil once the session is closed
-// or when the system can't tell. It reads the process table, so call it off
+// Proc is a process in a terminal's foreground job.
+type Proc struct {
+	Argv []string // as the process shows it now: a program may rewrite it
+	Exe  string   // its executable, symlinks resolved; "" if unknown
+	Env  []string // the environment it started with; nil if unreadable
+}
+
+// Foreground is each process in the foreground process group of the
+// session's terminal: the job the person runs there now, or the shell
+// itself while it waits at its prompt. nil once the session is closed or
+// when the system can't tell. It reads the process table, so call it off
 // the UI goroutine.
-func (s *Session) Foreground() [][]string {
+func (s *Session) Foreground() []Proc {
 	rc, err := s.ptmx.SyscallConn() // not Fd, which makes the PTY blocking
 	if err != nil {
 		return nil
@@ -216,10 +223,10 @@ func (s *Session) Foreground() [][]string {
 	}) != nil || pgid <= 0 {
 		return nil
 	}
-	var out [][]string
+	var out []Proc
 	for _, pid := range members(int(pgid)) {
-		if a := argv(pid); len(a) > 0 {
-			out = append(out, a)
+		if p := proc(pid); len(p.Argv) > 0 {
+			out = append(out, p)
 		}
 	}
 	return out

@@ -3,6 +3,7 @@ package term
 import (
 	"bytes"
 	"encoding/binary"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -20,21 +21,29 @@ func members(pgid int) []int {
 	return out
 }
 
-// argv reads kern.procargs2: argc, the executable's path and its NUL
-// padding, then argc NUL-terminated arguments.
-func argv(pid int) []string {
+// proc reads kern.procargs2: argc, the executable's path and its NUL
+// padding, then argc NUL-terminated arguments, then the environment up to
+// an empty string.
+func proc(pid int) Proc {
 	b, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil || len(b) < 4 {
-		return nil
+		return Proc{}
 	}
 	argc := int(binary.LittleEndian.Uint32(b))
-	b = b[4:]
-	if i := bytes.IndexByte(b, 0); i >= 0 {
-		b = bytes.TrimLeft(b[i:], "\x00")
+	exe, rest, _ := bytes.Cut(b[4:], []byte{0})
+	f := strings.Split(string(bytes.TrimLeft(rest, "\x00")), "\x00")
+	if argc < 1 || len(f) < argc {
+		return Proc{}
 	}
-	args := strings.SplitN(string(b), "\x00", argc+1)
-	if argc < 1 || len(args) < argc {
-		return nil
+	p := Proc{Argv: f[:argc], Env: []string{}}
+	if r, err := filepath.EvalSymlinks(string(exe)); err == nil && filepath.IsAbs(string(exe)) {
+		p.Exe = r
 	}
-	return args[:argc]
+	for _, kv := range f[argc:] {
+		if kv == "" {
+			break
+		}
+		p.Env = append(p.Env, kv)
+	}
+	return p
 }

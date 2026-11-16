@@ -18,13 +18,16 @@ expects. The UI component is `internal/tui/pane`.
   emulator goes blank, and the session keeps draining the PTY so the child
   never blocks. `Session.Restart` swaps in a fresh emulator and wiggles the PTY
   size so the child redraws.
-- `Session.Foreground` is the argv of each process in the terminal's
-  foreground process group: `TIOCGPGRP` on the PTY master (through
-  `SyscallConn`, since `Fd` would make the PTY blocking), then the group's
-  members. Linux reads `/proc/*/stat` once per 500 ms for all callers and
-  `/proc/<pid>/cmdline`; macOS asks `sysctl` (`kern.proc.pgrp`,
-  `kern.procargs2`). `rapt ui` uses it to see a claude running without
-  rapt's rules; a later slice finds the person's agent with it.
+- `Session.Foreground` is each process in the terminal's foreground process
+  group, as a `Proc`: argv (as the process shows it now; node's
+  `process.title` wipes it), executable (symlinks resolved) and the
+  environment it started with. It asks `TIOCGPGRP` on the PTY master
+  (through `SyscallConn`, since `Fd` would make the PTY blocking), then for
+  the group's members: Linux scans `/proc/*/stat` once per 500 ms for all
+  callers and reads `cmdline`, `exe` and `environ`; macOS asks `sysctl`
+  (`kern.proc.pgrp`, `kern.procargs2`). `rapt ui` uses it to see a claude
+  running without rapt's rules; a later slice finds the person's agent
+  with it.
 
 ## Tests
 

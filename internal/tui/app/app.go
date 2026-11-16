@@ -71,7 +71,7 @@ type Config struct {
 	// (term.Session.Foreground), run claude without rapt's rules: the pane
 	// is then marked. Checked every pollFor, off the UI goroutine; nil:
 	// never.
-	NoRules func(fg [][]string) bool
+	NoRules func(fg []term.Proc) bool
 	// Cols and Rows are the window size the first pane starts at.
 	Cols, Rows int
 }
@@ -101,7 +101,8 @@ type App struct {
 	ask     string         // a y/n question in the status bar
 	yes     func() tea.Cmd // what y does
 	warn    string
-	ids     int // the last tab or pane id given out
+	held    string // a warning the noRules line covered, until no pane is marked
+	ids     int    // the last tab or pane id given out
 }
 
 // New starts the first tab's first pane.
@@ -257,13 +258,19 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return out
 		}
 	case rulesMsg:
+		anyBare := false
 		for _, n := range a.panes() {
-			if bare := msg[n.p.s]; bare != n.p.bare {
-				n.p.bare = bare
-				if bare { // once, until it changes
-					a.warn = noRules
+			bare := msg[n.p.s]
+			if bare && !n.p.bare { // once, until it changes
+				if a.warn != "" && a.warn != noRules {
+					a.held = a.warn // a line from the start, shown again after
 				}
+				a.warn = noRules
 			}
+			n.p.bare, anyBare = bare, anyBare || bare
+		}
+		if !anyBare && a.held != "" {
+			a.warn, a.held = a.held, ""
 		}
 		return a, a.poll()
 	}

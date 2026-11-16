@@ -63,6 +63,11 @@ func TestShim(t *testing.T) {
 			t.Errorf("%s: %v, want 0700", p, err)
 		}
 	}
+	script, _ := os.ReadFile(filepath.Join(s.dir, "claude"))
+	if other, _ := newShim(data, os.Getuid(), "", nil); len(s.token) < 20 || other.token == s.token ||
+		!strings.Contains(string(script), "\nexport RAPT_SHIM="+shQuote(s.token)+"\nexec ") || s.claude() != filepath.Join(s.dir, "claude") || other.claude() != "" {
+		t.Errorf("token %q (another shim's %q), claude %q; script:\n%s", s.token, other.token, s.claude(), script)
+	}
 	out, err := exec.Command(filepath.Join(s.dir, "claude"), "-p", "two words").CombinedOutput()
 	want := strings.Join(append(append([]string{"real"}, flags...), "-p", "two words"), "\n") + "\n"
 	if err != nil || string(out) != want {
@@ -222,7 +227,7 @@ func TestShimSweep(t *testing.T) {
 }
 
 func TestShimStart(t *testing.T) {
-	s := &shim{dir: "/data/shim/1.2"}
+	s := &shim{dir: "/data/shim/1.2", token: "T0KEN"}
 	environ := []string{"HOME=/home/ada", "PATH=/usr/bin:/bin", "ZDOTDIR=/home/ada/.config/zsh"}
 	path := []string{"PATH=/data/shim/1.2:/usr/bin:/bin"}
 	zsh := []string{"RAPT_ZDOTDIR=/home/ada/.config/zsh", "ZDOTDIR=/data/shim/1.2/zsh", "PATH=/data/shim/1.2:/usr/bin:/bin"}
@@ -247,6 +252,9 @@ func TestShimStart(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			argv, env := s.start(tt.args, tt.sh, tt.environ)
+			if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "RAPT_SHIM=") }) {
+				t.Errorf("the pane's own environment has the shim's marker: %q", env)
+			}
 			if !slices.Equal(argv, tt.argv) || !slices.Equal(env, append(slices.Clone(tt.environ), tt.add...)) {
 				t.Errorf("start: %q %q, want %q and %q added", argv, env, tt.argv, tt.add)
 			}
