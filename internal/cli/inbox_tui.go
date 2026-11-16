@@ -55,8 +55,8 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	}
 }
 
-// fullScreen is the inbox on the whole terminal: ctrl+c quits, and so
-// does q unless a gate screen is open.
+// fullScreen is the inbox on the whole terminal, with the mouse: ctrl+c
+// quits, and so does q unless a gate screen is open.
 type fullScreen struct{ *inbox.Model }
 
 func (s fullScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -69,6 +69,6 @@ func (s fullScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (s fullScreen) View() tea.View {
 	v := s.Model.View()
-	v.AltScreen = true
+	v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
 	return v
 }

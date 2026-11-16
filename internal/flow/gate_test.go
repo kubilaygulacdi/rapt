@@ -25,10 +25,10 @@ import (
 // and a "push" git call, only by add. No package imports reflect
 // (MethodByName("AddMessage")) or uses go:linkname. In internal/tui/inbox,
 // confirm, which sends the gate's bytes, is used only in the "y" case of
-// gateKey, the key handler, which only Update calls, and nothing in the
-// package builds a key press (KeyPressMsg is named only by Update and
-// gateKey) or a mouse event (no mouse message type is named), or calls
-// Update. What lets that y count is set only in gateMsg,
+// gateKey, the key handler, which only Update calls, and only Update builds
+// a key press and calls Update with it, a click on a button as its key
+// (KeyPressMsg is named only by Update and gateKey, the mouse message types
+// and click and wheel only by Update). What lets that y count is set only in gateMsg,
 // which only Update calls: the confirm line (a gate's mode set to
 // confirming; any other mode is set only to a literal, and the literal 'c'
 // appears only where confirming is declared), its query's number (fence),
@@ -146,10 +146,10 @@ var gateWant = map[string][]string{
 	"&":               nil,
 	"DA1":             {"internal/tui/inbox.gateMsg"},
 	"KeyPressMsg":     {"internal/tui/inbox.gateKey", "internal/tui/inbox.Update"},
-	"MouseMsg":        nil, // the mouse types, named only where Update takes them
-	"click":           nil,
-	"wheel":           nil,
-	"Update":          nil,
+	"MouseMsg":        {"internal/tui/inbox.Update"}, // the mouse types, named only where Update takes them
+	"click":           {"internal/tui/inbox.Update"},
+	"wheel":           {"internal/tui/inbox.Update"},
+	"Update":          {"internal/tui/inbox.Update"}, // a click on a button is its key press
 }
 
 // gateUses names what n does that a y on an inbox gate's confirm line rests
@@ -391,8 +391,9 @@ func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) e
 // TestOrig17Guards (reviews of PRs #17 and #28): the guards allow Approve
 // and Deliver in inbox.confirm, which sends the gate's bytes. Each bypass,
 // a new caller of confirm, of the key handler or of Update with a y of its
-// own, a confirm line shown without the drain (by a literal, an expression
-// or the constant), a count of queries or answers changed, through a
+// own, a mouse event of its own (a click on [ y ], a wheel to the last
+// line), a confirm line shown without the drain (by a literal, an
+// expression or the constant), a count of queries or answers changed, through a
 // pointer too, or a second query (by any name, as bytes, in pieces) whose
 // answer could stand in for the fence's, must fail both TestOneWayOut and
 // TestMarkOnlyInDeliver.
@@ -480,6 +481,26 @@ import tea "charm.land/bubbletea/v2"
 
 // probe asks the terminal too, in two pieces.
 func (m *Model) probe() tea.Cmd { return tea.Raw("\x1b[" + "c") }
+`, "a synthetic click (re-check of #29)": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// autoClick clicks [ y ] once the confirm line is answered: a Cmd whose
+// message Update turns into the y key.
+func (m *Model) autoClick() tea.Cmd {
+	x := len(m.gate.bar(true, m.w).String()) - 8
+	return func() tea.Msg { return tea.MouseClickMsg{X: x, Y: m.h - 1, Button: tea.MouseLeft} }
+}
+`, "a synthetic wheel": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// skim scrolls a gate to its last line, which then counts as read.
+func (m *Model) skim() {
+	for range 1000 {
+		m.wheel(tea.Mouse{Button: tea.MouseWheelDown})
+	}
+}
 `}
 	for name, bypass := range bypasses {
 		t.Run(name, func(t *testing.T) {

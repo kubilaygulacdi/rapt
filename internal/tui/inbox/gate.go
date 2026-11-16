@@ -450,10 +450,37 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 	return lines, at
 }
 
+// bar is the gate's last line, w columns wide, the keys or the prompt,
+// with its buttons: send (a or d) and back while it reads, y and n on the
+// confirm line once the terminal answered its query ("…" before; "y / n"
+// without buttons if both do not fit).
+func (g *gate) bar(answered bool, w int) bar {
+	send, ask, keys := part{"[ Send ]", "a"}, fmt.Sprintf("Send %s to %s?", g.out.Msg.Thread, g.out.Msg.To.Project), "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
+	if g.deliver {
+		send, ask, keys = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From), "d deliver"
+	}
+	switch g.mode {
+	case 0:
+		return bar{send, {" ", ""}, {"[ Back ]", "q"}, {" " + keys + " · ↑↓ pgup pgdn scroll · q back", ""}}
+	case confirming:
+		if !answered {
+			return bar{{one(ask) + " …", ""}}
+		}
+		if b := (bar{{one(ask) + " ", ""}, {"[ y ]", "y"}, {" ", ""}, {"[ n ]", "n"}}); ansi.StringWidth(b.String()) <= w {
+			return b
+		}
+		return bar{{one(ask) + " y / n", ""}} // no room for both buttons: the keys work
+	case 't':
+		return bar{{"Type discard to delete this draft, esc to stop: " + one(g.typed) + "█", ""}}
+	case 'y':
+		return bar{{"Acknowledge every flag without reading each? y/n", ""}}
+	}
+	return bar{{"…", ""}}
+}
+
 // view is the gate screen, w by h: the lines from top, then, pinned, the
 // size of the bytes, which lines are shown and whether more follow, their
-// SHA-256, the flags and a note, and the prompt or the keys. The confirm
-// line offers y / n only once the terminal answered its query.
+// SHA-256, the flags and a note, and the bar.
 func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
@@ -466,23 +493,15 @@ func (g *gate) view(w, h int, answered bool) string {
 	if g.top+body < n {
 		size += red.Styled(" · more below: pgdn, end")
 	}
-	ask, key := fmt.Sprintf("Send %s to %s? ", g.out.Msg.Thread, g.out.Msg.To.Project), "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
-	if g.deliver {
-		ask, key = fmt.Sprintf("Deliver %s answer %d from %s to your agent? ", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From), "d deliver"
-	}
-	ask += map[bool]string{false: "…", true: "y / n"}[answered]
 	status := fmt.Sprintf("%d of %d scanner flags acknowledged", len(g.acked)-strings.Count(fmt.Sprint(g.acked), "false"), len(g.flags))
 	if g.deliver {
 		status = "untrusted data from " + g.ans.Msg.From
 	}
-	prompt := map[byte]string{0: key + " · ↑↓ pgup pgdn scroll · q back", 'w': "…", 'b': "…", confirming: one(ask),
-		't': "Type discard to delete this draft, esc to stop: " + one(g.typed) + "█",
-		'y': "Acknowledge every flag without reading each? y/n"}[g.mode]
 	if g.note != "" {
 		status += " · " + one(g.note)
 	}
 	out := make([]string, 0, h)
-	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, bold.Styled(prompt)) {
+	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, bold.Styled(g.bar(answered, w).String())) {
 		out = append(out, fit(l, w))
 	}
 	return strings.Join(out, "\n")

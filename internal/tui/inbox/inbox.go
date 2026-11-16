@@ -127,17 +127,21 @@ type Model struct {
 	snap    snapshot
 	synced  bool
 	syncing bool
-	syncErr string // why the last sync failed
-	opening bool   // a gate screen is being opened
-	gate    *gate  // the open gate screen, or nil
-	cur     int    // the selected row
-	scroll  int    // of the thread view
-	invalid bool   // the Invalid group is expanded
-	focused bool   // the model has the input: its selection shows
-	thread  bool   // the selected thread is open, in a narrow box
-	cancel  bool   // the focus left while a gate screen was opening
-	queries int    // the terminal queries (DA1) sent, one per confirm line
-	answers int    // the terminal's answers to them so far, in order, and lost queries; never more than queries
+	syncErr string       // why the last sync failed
+	opening bool         // a gate screen is being opened
+	gate    *gate        // the open gate screen, or nil
+	cur     int          // the selected row
+	scroll  int          // of the thread view
+	invalid bool         // the Invalid group is expanded
+	focused bool         // the model has the input: its selection shows
+	thread  bool         // the selected thread is open, in a narrow box
+	cancel  bool         // the focus left while a gate screen was opening
+	queries int          // the terminal queries (DA1) sent, one per confirm line
+	answers int          // the terminal's answers to them so far, in order, and lost queries; never more than queries
+	known   map[row]bool // the rows the last sync listed
+	fresh   map[row]bool // the rows that are new: listed since the first sync, not looked at yet
+	looking row          // the selected row, while it shows
+	looks   int          // how often looking changed
 	note    string
 	bad     bool // note is an error
 }
@@ -260,7 +264,11 @@ func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", "
 func (m *Model) rows() []row {
 	var out []row
 	for i, sec := range m.snap.secs[:3] {
-		out = append(append(out, row{kind: 'h', label: fmt.Sprintf("%s (%d)", names[i], len(sec))}), sec...)
+		h := fmt.Sprintf("%s (%d)", names[i], len(sec))
+		if n := len(slices.DeleteFunc(slices.Clone(sec), func(r row) bool { return !m.fresh[r] })); n > 0 {
+			h += fmt.Sprintf(" · %d new", n)
+		}
+		out = append(append(out, row{kind: 'h', label: h}), sec...)
 	}
 	if n := len(m.snap.secs[3]); n > 0 {
 		out = append(out, row{kind: 'i', label: fmt.Sprintf("Invalid (%d), never acted on %s", n, map[bool]string{false: "▸ i", true: "▾"}[m.invalid])})
@@ -282,7 +290,8 @@ func (m *Model) move(d int) {
 	}
 }
 
-func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
+	defer func() { cmd = tea.Batch(cmd, m.watch()) }()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
@@ -294,7 +303,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncErr = msg.err.Error()
 			return m, nil
 		}
-		sel := m.rows()[min(m.cur, len(m.rows())-1)]
+		sel := m.selected()
+		m.mark(msg.secs)
 		m.snap, m.synced = snapshot(msg), true
 		m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return r == sel }), 0)
 		if m.rows()[m.cur].kind == 'h' {
@@ -305,6 +315,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.gateKey(msg)
 		}
 		return m, m.key(msg.String())
+	case tea.MouseClickMsg:
+		// A click on a button is its key, pressed on the terminal.
+		if k := m.click(msg.Mouse()); k == "enter" {
+			return m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		} else if k != "" {
+			return m.Update(tea.KeyPressMsg{Code: []rune(k)[0], Text: k})
+		}
+	case tea.MouseWheelMsg:
+		m.wheel(msg.Mouse())
+	case looked:
+		if int(msg) == m.looks && m.focused && m.gate == nil && m.selected() == m.looking {
+			delete(m.fresh, m.looking)
+		}
 	default:
 		return m, m.gateMsg(msg)
 	}
@@ -312,7 +335,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) key(k string) tea.Cmd {
-	r := m.rows()[min(m.cur, len(m.rows())-1)]
+	r := m.selected()
 	switch k {
 	case "up", "k":
 		m.move(-1)
@@ -331,9 +354,11 @@ func (m *Model) key(k string) tea.Cmd {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
 		case !m.opening && (r.kind == 'D' && k != "d" || r.kind == 'A' && k != "a"):
+			delete(m.fresh, r)
 			m.opening, m.cancel, m.note = true, false, "opening "+r.thread+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
 		case k == "enter" && r.thread != "":
+			delete(m.fresh, r)
 			m.thread = true
 		}
 	}
@@ -361,27 +386,7 @@ func (m *Model) View() tea.View {
 	if m.gate != nil {
 		return tea.NewView(m.gate.view(m.w, m.h, m.answers >= m.gate.fence))
 	}
-	rows, side := m.rows(), min(max(m.w*2/5, 20), 48)
-	if m.w-side <= 20 {
-		side = m.w // no room for the thread: the rows take the width
-	}
-	status := "not synced yet"
-	if m.synced {
-		status = "synced " + m.snap.at.Format("15:04:05")
-	}
-	if m.syncErr != "" {
-		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
-	}
-	if note := one(cmp.Or(m.note, "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid")); m.bad {
-		status += " · " + red.Styled(note)
-	} else {
-		status += " · " + note
-	}
-	foot := []string{fit(status, m.w)}
-	if side == m.w { // a narrow box: the status wraps onto up to 4 lines
-		foot = strings.Split(ansi.Wrap(status, m.w, ""), "\n")
-		foot = foot[:min(len(foot), 4)]
-	}
+	rows, side, foot := m.rows(), m.side(), m.foot()
 	body := m.h - len(foot)
 	var right []string
 	if !m.synced && m.syncErr != "" {
@@ -397,7 +402,7 @@ func (m *Model) View() tea.View {
 	for i := range body {
 		l := ""
 		if r := top + i; r < len(rows) {
-			l = fit(rows[r].label, side-1)
+			l = fit(map[bool]string{true: "● "}[m.fresh[rows[r]]]+rows[r].label, side-1)
 			switch {
 			case r == m.cur && m.focused && m.synced:
 				l = rev.Styled(l)
@@ -413,6 +418,42 @@ func (m *Model) View() tea.View {
 	}
 	b.WriteString(strings.Join(foot, "\n"))
 	return tea.NewView(b.String())
+}
+
+// side is how wide the rows are: the box's width when there is no room for
+// the thread beside them.
+func (m *Model) side() int {
+	if side := min(max(m.w*2/5, 20), 48); m.w-side > 20 {
+		return side
+	}
+	return m.w
+}
+
+// foot is the lines below the rows: the status, wrapped onto up to 4 lines
+// in a narrow box, then on the thread screen its buttons.
+func (m *Model) foot() []string {
+	status := "not synced yet"
+	if m.synced {
+		status = "synced " + m.snap.at.Format("15:04:05")
+	}
+	if m.syncErr != "" {
+		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
+	}
+	if note := one(cmp.Or(m.note, "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid")); m.bad {
+		status += " · " + red.Styled(note)
+	} else {
+		status += " · " + note
+	}
+	foot := []string{fit(status, m.w)}
+	if m.side() == m.w { // a narrow box: the status wraps onto up to 4 lines
+		foot = strings.Split(ansi.Wrap(status, m.w, ""), "\n")
+		foot = foot[:min(len(foot), 4)]
+	}
+	if m.thread {
+		b, _ := m.threadBar()
+		foot = append(foot, fit(bold.Styled(b.String()), m.w))
+	}
+	return foot
 }
 
 // fit cuts s, which may be styled, to w columns.

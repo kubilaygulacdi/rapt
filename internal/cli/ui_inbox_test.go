@@ -280,7 +280,7 @@ func TestUIApprove(t *testing.T) {
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
 	u.keys("end", "a")
-	shown := u.until("Send " + thread + " to core-api? y / n")
+	shown := u.until("Send " + thread + " to core-api? [ y ] [ n ]")
 	u.keys("y")
 	u.until("· Sent")
 	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-request.v1.md`).FindString(hubFiles(t, r.tm)))
@@ -328,7 +328,7 @@ func TestUIInboxSmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "a")
 	t.Logf("approve screen:\n%s", wait("rapt will sign and push exactly these bytes"))
 	run("send-keys", "-t", "rapt", "End", "a")
-	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? y / n"))
+	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
 	run("send-keys", "-t", "rapt", "y")
 	t.Logf("sent:\n%s", wait("· Sent"))
 	run("send-keys", "-t", "rapt", "C-p", "q")
@@ -357,7 +357,7 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 		t.Fatalf("the screen at 20×5:\n%s", v)
 	}
 	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
-	if v := u.view(); strings.Contains(v, "? y / n") || strings.Contains(v, "LAST-LINE") {
+	if v := u.view(); strings.Contains(v, "? [ y ] [ n ]") || strings.Contains(v, "LAST-LINE") {
 		t.Fatalf("keys at 20×5 scrolled or prompted:\n%s", v)
 	}
 	u.keys("a")
