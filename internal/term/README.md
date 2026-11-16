@@ -25,7 +25,8 @@ expects. The UI component is `internal/tui/pane`.
   (through `SyscallConn`, since `Fd` would make the PTY blocking), then for
   the group's members: Linux scans `/proc/*/stat` once per 500 ms for all
   callers and reads `cmdline`, `exe` and `environ`; macOS asks `sysctl`
-  (`kern.proc.pgrp`, `kern.procargs2`). `rapt ui` uses it to see a claude
+  (`kern.proc.pgrp`, `kern.procargs2`). Windows has no process groups, so
+  there it is nil for now (`fg_windows.go`). `rapt ui` uses it to see a claude
   running without rapt's rules; a later slice finds the person's agent
   with it.
 
