@@ -450,10 +450,11 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 	return lines, at
 }
 
-// bar is the gate's last line, the keys or the prompt, with its buttons:
-// send (a or d) and back while it reads, y and n on the confirm line once
-// the terminal answered its query, "…" before.
-func (g *gate) bar(answered bool) bar {
+// bar is the gate's last line, w columns wide, the keys or the prompt,
+// with its buttons: send (a or d) and back while it reads, y and n on the
+// confirm line once the terminal answered its query ("…" before; "y / n"
+// without buttons if both do not fit).
+func (g *gate) bar(answered bool, w int) bar {
 	send, ask, keys := part{"[ Send ]", "a"}, fmt.Sprintf("Send %s to %s?", g.out.Msg.Thread, g.out.Msg.To.Project), "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
 	if g.deliver {
 		send, ask, keys = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From), "d deliver"
@@ -465,7 +466,10 @@ func (g *gate) bar(answered bool) bar {
 		if !answered {
 			return bar{{one(ask) + " …", ""}}
 		}
-		return bar{{one(ask) + " ", ""}, {"[ y ]", "y"}, {" ", ""}, {"[ n ]", "n"}}
+		if b := (bar{{one(ask) + " ", ""}, {"[ y ]", "y"}, {" ", ""}, {"[ n ]", "n"}}); ansi.StringWidth(b.String()) <= w {
+			return b
+		}
+		return bar{{one(ask) + " y / n", ""}} // no room for both buttons: the keys work
 	case 't':
 		return bar{{"Type discard to delete this draft, esc to stop: " + one(g.typed) + "█", ""}}
 	case 'y':
@@ -497,7 +501,7 @@ func (g *gate) view(w, h int, answered bool) string {
 		status += " · " + one(g.note)
 	}
 	out := make([]string, 0, h)
-	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, bold.Styled(g.bar(answered).String())) {
+	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, bold.Styled(g.bar(answered, w).String())) {
 		out = append(out, fit(l, w))
 	}
 	return strings.Join(out, "\n")

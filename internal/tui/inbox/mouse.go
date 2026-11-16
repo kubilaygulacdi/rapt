@@ -28,14 +28,19 @@ func (b bar) String() string {
 	return s.String()
 }
 
-// at is the key of the button at column x, or "".
-func (b bar) at(x int) string {
+// at is the key of the button at column x of b drawn w columns wide, or "".
+// Only a button wholly on screen has one; a bar wider than w is cut to w-1
+// columns and "…".
+func (b bar) at(x, w int) string {
+	if ansi.StringWidth(b.String()) > w {
+		w--
+	}
 	for _, p := range b {
-		w := ansi.StringWidth(p.text)
-		if x < w {
+		pw := ansi.StringWidth(p.text)
+		if x >= 0 && x < pw && pw <= w {
 			return p.key
 		}
-		x -= w
+		x, w = x-pw, w-pw
 	}
 	return ""
 }
@@ -63,15 +68,15 @@ func (m *Model) threadBar() (b bar, at int) {
 // line or the thread screen's, or enter on the selected row. A click on
 // another row selects it.
 func (m *Model) click(c tea.Mouse) string {
-	if c.Button != tea.MouseLeft {
+	if c.Button != tea.MouseLeft || c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h { // the box's border, or beyond
 		return ""
 	} else if g := m.gate; g != nil {
 		if m.w < gateW || m.h < gateH || c.Y != m.h-1 { // as small, it takes only Esc
 			return ""
 		}
-		return g.bar(m.answers >= g.fence).at(c.X)
+		return g.bar(m.answers >= g.fence, m.w).at(c.X, m.w)
 	} else if b, at := m.threadBar(); m.thread && c.Y == m.h-1 {
-		k := b.at(c.X)
+		k := b.at(c.X, m.w)
 		if k == "a" || k == "d" {
 			m.cur = at
 		}
@@ -94,6 +99,7 @@ func (m *Model) click(c tea.Mouse) string {
 func (m *Model) wheel(c tea.Mouse) {
 	d := map[tea.MouseButton]int{tea.MouseWheelUp: -1, tea.MouseWheelDown: 1}[c.Button]
 	switch g := m.gate; {
+	case c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h:
 	case g != nil:
 		if g.mode == 0 && m.w >= gateW && m.h >= gateH { // its view notes the last line seen
 			g.top = max(g.top+3*d, 0)
