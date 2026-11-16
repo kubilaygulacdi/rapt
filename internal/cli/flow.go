@@ -26,6 +26,7 @@ import (
 	"github.com/kubilaygulacdi/poke/internal/hub"
 	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/responder"
+	"github.com/kubilaygulacdi/poke/internal/scan"
 )
 
 func askCmd() *command {
@@ -44,15 +45,48 @@ run in a project's repo, its HEAD commit.`,
 }
 
 func replyCmd() *command {
-	return draftCmd("reply", "<thread>", "Draft the answer to a request to your project", `Draft an answer, as an owner of the thread's project, to its latest request
+	var agent bool
+	var budget float64
+	c := draftCmd("reply", "<thread>", "Draft the answer to a request to your project", `Draft an answer, as an owner of the thread's project, to its latest request
 or follow-up that no answer replies to yet; answer only its questions.
 --file is its markdown, with the sections ## Sources used, ## Read first,
 ## Answers (an **A<n>.** [answered|not_found|by_human] line per answer) and
 ## Still open. Its ref is the HEAD commit of the project's repo as mapped
-here.`,
+here.
+
+--agent, instead of --file, has the responder agent draft it: Claude Code,
+headless and read-only, on a snapshot of the tip of the project's mapped
+branch (never HEAD, never a commit the request names), minus the paths the
+built-in list and the repo's .poke/deny deny, with .poke/rules.md added to
+poke's rules. The request goes to it as untrusted data. Its progress shows
+on stderr; its transcript stays in the data directory, and only its SHA-256
+goes in the answer. Its answers, checked again by poke, become the draft:
+sources as path:line@commit. An answer only you can give is [needs_human]
+with a TODO(poke) line: approve refuses the draft until you write it
+('poke approve --edit'). A run that stops (out of --budget, timed out)
+leaves a draft with every question for you; an answer that fails poke's
+checks leaves none.`,
 		func(ctx context.Context, env Env, f *flow.Flow, thread, body string) (message.Message, error) {
 			return f.Reply(thread, body, now(), func(slug string) (message.Ref, error) { return repoRef(ctx, env, slug) })
 		})
+	flags, run := c.flags, c.run
+	var file flag.Value
+	c.flags = func(fs *flag.FlagSet) {
+		flags(fs)
+		file = fs.Lookup("file").Value
+		fs.BoolVar(&agent, "agent", false, "have the responder agent draft it, instead of --file")
+		fs.Float64Var(&budget, "budget", defaultBudget, "with --agent, the most the run may spend, in `USD`")
+	}
+	c.run = func(ctx context.Context, env Env, args []string) error {
+		if !agent {
+			return run(ctx, env, args)
+		}
+		if len(args) != 1 || file.String() != "" {
+			return usageError{"want one argument, <thread>, and --agent or --file"}
+		}
+		return agentReply(ctx, env, args[0], budget)
+	}
+	return c
 }
 
 func followupCmd() *command {
@@ -148,7 +182,10 @@ func approveCmd() *command {
 		short: "Read your draft's exact bytes, then sign and send it (on a terminal)",
 		long: `Show the exact bytes of your draft in a thread, as poke will sign and push
 them to the hub, through $PAGER if it is set; --edit opens the draft in
-$EDITOR first. To send it, type the thread id. approve uses only the terminal
+$EDITOR first. Each place the scanner flags as a possible secret or personal
+data shows after its line, marked ⚑; with N of them, type ack N first. A
+draft answer with a [needs_human] or TODO(poke) line is refused until you
+finish it with --edit. To send it, type the thread id. approve uses only the terminal
 it runs in the foreground of, and no flag skips the typing: your coding agent
 can draft, only you can send. Anything else stops, and the draft is kept.
 
@@ -198,17 +235,34 @@ deletes it.`,
 			in := bufio.NewReader(term)
 			for err == nil {
 				var o flow.Outgoing
+				var flags []scan.Flag
+				var line string
+				send := "Type " + m.Thread + " to sign and send it, anything else to stop: "
+				prompt := send
 				if o, err = f.Prepare(m); err == nil {
-					err = show(ctx, env, term, "poke will sign and push exactly these bytes as "+o.Path, o.Bytes, "Type "+o.Msg.Thread+" to sign and send it, anything else to stop: ")
+					// Shown bytes are scanned anew, so acknowledgements never carry over an edit or a move.
+					if flags = scan.Scan(string(o.Bytes)); len(flags) > 0 {
+						prompt = fmt.Sprintf("The scanner flagged %d places, each marked ⚑ after its line: check each. Type ack %d to acknowledge them, anything else to stop: ", len(flags), len(flags))
+					}
+					err = show(ctx, env, term, "poke will sign and push exactly these bytes as "+o.Path, o.Bytes, prompt, flags...)
+				}
+				if err == nil {
+					line, err = readLine(term, in)
+				}
+				if err == nil && len(flags) > 0 {
+					if want := fmt.Sprintf("ack %d", len(flags)); line != want {
+						err = fmt.Errorf("you typed %.20q, not %s: nothing was sent and the draft is kept", line, want)
+					} else if _, err = fmt.Fprint(term, send); err == nil {
+						line, err = readLine(term, in)
+					}
+					for _, fl := range flags {
+						o.Acked = append(o.Acked, fmt.Sprintf("%s line %d", fl.Rule, fl.Line)) // as the TUI's gate names them
+					}
 				}
 				if err != nil {
 					break
 				}
-				if err = drain(term, in); err != nil {
-					break
-				}
-				line, _ := in.ReadString('\n')
-				sent, commit, aerr := f.Approve(ctx, o, strings.TrimSpace(line))
+				sent, commit, aerr := f.Approve(ctx, o, line)
 				if sent {
 					fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, cmp.Or(commit, "unknown"))
 					if aerr != nil {
@@ -242,6 +296,16 @@ func drain(term io.Reader, in *bufio.Reader) error {
 	return nil
 }
 
+// readLine discards what was typed ahead, then reads a line from the
+// terminal.
+func readLine(term io.Reader, in *bufio.Reader) (string, error) {
+	if err := drain(term, in); err != nil {
+		return "", err
+	}
+	line, _ := in.ReadString('\n')
+	return strings.TrimSpace(line), nil
+}
+
 // renumber moves m to its thread's next seq if it is elsewhere, and says
 // so on the terminal.
 func renumber(term io.Writer, f *flow.Flow, m message.Message) (message.Message, error) {
@@ -269,11 +333,22 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 
 // show writes header and data's exact bytes to the terminal, laid out by
 // flow.Screen and marked by flow.Printable (a no-op on a draft Prepare
-// passed), through $PAGER if set; then their size and SHA-256, and prompt.
-func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string) error {
+// passed), each scanner flag on a line of its own after the line it is on,
+// with no gutter, as the TUI's gate shows it; through $PAGER if set; then
+// their size and SHA-256, and prompt.
+func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string, flags ...scan.Flag) error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, flow.Gutter, flow.More)
-	b.WriteString(flow.Screen(flow.Printable(string(data)), width(term)))
+	n := 0
+	for line := range strings.Lines(flow.Printable(string(data))) {
+		n++
+		b.WriteString(flow.Screen(line, width(term)))
+		for _, fl := range flags {
+			if fl.Line == n {
+				fmt.Fprintf(&b, "  ⚑ %s %s at line %d col %d: %s\n", fl.Kind, fl.Rule, fl.Line, fl.Col, flow.Printable(fl.Excerpt))
+			}
+		}
+	}
 	var err error
 	if pager := env.Getenv("PAGER"); pager != "" {
 		err = shell(ctx, env, term, pager, &b)
