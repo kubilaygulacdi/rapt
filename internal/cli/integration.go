@@ -185,7 +185,7 @@ func report(env Env, c integration.Claude, full bool) {
 	}
 	switch {
 	case full:
-		fmt.Fprint(env.Stdout, c.Picture(ready))
+		fmt.Fprint(env.Stdout, c.Picture(checks, ready))
 	case ready != nil:
 		fmt.Fprintln(env.Stdout, integration.Unavailable)
 	}

@@ -192,7 +192,7 @@ func TestUISettings(t *testing.T) {
 	}
 	c.Probe = func() error { return nil }
 	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Poke.Config+`"]}}}`)
-	if w := uiWarning(c); !strings.HasPrefix(w, "Claude Code's settings weaken the sandbox here") {
+	if w := uiWarning(c); w != "poke's rules don't fully hold here: reduced protection — see 'poke integration status'" {
 		t.Errorf("weakening settings warn %q", w)
 	}
 }

@@ -98,8 +98,12 @@ func (c Claude) Ready() error {
 	return c.Probe()
 }
 
-// Unavailable is the one line said where the sandbox can't run.
-const Unavailable = "sandbox unavailable on this system: reduced protection — see 'poke integration status'"
+// Unavailable is the one line said where the sandbox can't run, and
+// Weakened where poke's rules don't fully hold for another reason.
+const (
+	Unavailable = "sandbox unavailable on this system: reduced protection — see 'poke integration status'"
+	Weakened    = "poke's rules don't fully hold here: reduced protection — see 'poke integration status'"
+)
 
 // apparmorFix is Claude Code's AppArmor profile for /usr/bin/bwrap
 // (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile for
@@ -166,20 +170,41 @@ func (c Claude) Fix(ready error) string {
 }
 
 // Picture says what holds poke's rules on this system and what doesn't,
-// with ready, Ready's error, and then the optional fix.
-func (c Claude) Picture(ready error) string {
+// from checks, Status's, and ready, Ready's error, and then the optional
+// fix. It claims the deny rules and the sandbox only where they hold: in a
+// poke ui pane, and in the sessions an install at c's scope covers.
+func (c Claude) Picture(checks []Check, ready error) string {
+	ok := func(name string) bool {
+		i := slices.IndexFunc(checks, func(k Check) bool { return k.Name == name })
+		return i >= 0 && checks[i].OK
+	}
+	installed := "in the sessions the " + c.Scope + "-scope install covers"
+	var rules, box []string
+	if c.managedRules() == "" && c.paths() == nil {
+		rules = append(rules, "in each poke ui pane")
+	}
+	if ok("deny rules") {
+		rules = append(rules, installed)
+	}
+	if ok("poke ui") {
+		box = append(box, "in each poke ui pane")
+	}
+	if ok("sandbox") {
+		box = append(box, installed)
+	}
 	var b strings.Builder
-	b.WriteString(`Enforced on this system:
-  - Claude Code's deny rules keep its file tools (Read, Edit, Write; Grep and
-    Glob on a best-effort basis) and the file commands it recognizes in Bash
-    (cat, head, tail, sed, tee, redirections) out of poke's directories and
-    off its binary, with the sandbox or without it.
-`)
+	b.WriteString("Enforced on this system:\n")
+	if len(rules) > 0 {
+		b.WriteString(bullet("Claude Code's deny rules, " + strings.Join(rules, " and ") + ": they keep its file tools (Read, Edit, Write; Grep and Glob on a best-effort basis) and the file commands it recognizes in Bash (cat, head, tail, sed, tee, redirections) out of poke's directories and off its binary, with the sandbox or without it."))
+	}
+	if len(box) > 0 {
+		b.WriteString(bullet("The sandbox, " + strings.Join(box, " and ") + ": it holds every Bash command and what it starts to the same rules at the OS level."))
+	}
+	if len(rules)+len(box) == 0 {
+		b.WriteString(bullet("Nothing of poke's: run 'poke ui', or install with 'poke integration install claude'."))
+	}
 	if ready == nil {
-		b.WriteString(`  - The sandbox holds every Bash command and what it starts to the same rules
-    at the OS level: in each poke ui pane, and where install turned it on.
-Not enforced:
-`)
+		b.WriteString("Not enforced:\n")
 	} else {
 		b.WriteString(`Not enforced on this system (reduced protection):
   - The sandbox can't run here, so Bash commands run unsandboxed: a script the
@@ -198,9 +223,25 @@ Not enforced:
     own edits, can turn the sandbox off or open holes in it: the checks above
     read the files Claude Code reads here.
 `)
+	b.WriteString(bullet("poke reads managed settings only from " + cmp.Or(c.Managed, "(none on "+c.GOOS+")") + "/managed-settings.json and managed-settings.d/: it can't read a macOS configuration profile (plist, MDM), a Windows registry policy, or server-managed settings from the Claude.ai admin console, so it can't see what those set."))
 	if fix := c.Fix(ready); fix != "" {
 		b.WriteString("Optional: stronger protection (poke works without it)\n" + fix)
 	}
+	return b.String()
+}
+
+// bullet is s as a list item, wrapped at 80 columns.
+func bullet(s string) string {
+	var b strings.Builder
+	line := "  -"
+	for _, w := range strings.Fields(s) {
+		if len(line)+1+len(w) > 80 && line != "  -" {
+			b.WriteString(line + "\n")
+			line = "   "
+		}
+		line += " " + w
+	}
+	b.WriteString(line + "\n")
 	return b.String()
 }
 
@@ -299,18 +340,49 @@ func (c Claude) Session() string {
 	return string(o.raw())
 }
 
-// check refuses an install that would deny the wrong paths, register a
-// binary the agent could replace, or write through a repo's symlinks.
-func (c Claude) check() error {
+// paths refuses what would make poke's rules miss, in an install or a
+// poke ui pane: a path the rules would read as a pattern, or a binary the
+// agent could replace.
+func (c Claude) paths() error {
 	for _, x := range [][2]string{{"config directory", c.Poke.Config}, {"data directory", c.Poke.Data}, {"binary", c.Exe}} {
 		if strings.ContainsAny(x[1], "*?[]{}\\") {
 			return fmt.Errorf("poke's %s %s holds a character Claude Code's rules read as a pattern (* ? [ ] { } \\), so they would miss it: use a path without one (POKE_HOME sets poke's directories)", x[0], x[1])
 		}
 	}
 	if why := c.writable(c.Exe); why != "" {
-		return fmt.Errorf("poke is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside this project and any temp directory first (go install, or copy it to ~/.local/bin), then run that binary's 'poke integration install claude'", c.Exe, why)
+		return fmt.Errorf("poke is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside this project and any temp directory first (go install, or copy it to ~/.local/bin)", c.Exe, why)
+	}
+	return nil
+}
+
+// check refuses an install that paths refuses, one into a local settings
+// file the repo tracks, or one that would write through a repo's symlinks.
+func (c Claude) check() error {
+	if err := c.paths(); err != nil {
+		return err
+	}
+	if c.Git != nil && !c.user() {
+		if _, err := c.Git("ls-files", "--error-unmatch", ".claude/settings.local.json"); err == nil {
+			return fmt.Errorf("%s is tracked by git, so the repo would share what poke writes there, your directories among it: untrack it ('git rm --cached .claude/settings.local.json') or install with --scope user", c.Settings())
+		}
 	}
 	return c.noLinks(c.Settings(), c.skill())
+}
+
+// managedRules names the managed settings file that keeps every other
+// source's permission rules out (allowManagedPermissionRulesOnly), and so
+// poke's deny rules; "" if none does.
+func (c Claude) managedRules() string {
+	for _, st := range c.settings() {
+		if st.kind == "managed" && slices.Contains([]string{string(lookup(st.o, "allowManagedPermissionRulesOnly")), string(lookup(st.o, "permissions.allowManagedPermissionRulesOnly"))}, "true") {
+			return st.file
+		}
+	}
+	return ""
+}
+
+func managedRulesWhy(file string) string {
+	return file + " sets allowManagedPermissionRulesOnly: Claude Code takes permission rules only from managed settings, so poke's deny rules don't apply"
 }
 
 // noLinks refuses, in project scope, a symlink on the way from Root to
@@ -774,9 +846,12 @@ var weakens = []struct {
 }{
 	{"sandbox.filesystem.allowRead", "re-opens reading inside poke's directories", "", "", func(c Claude, base string, v json.RawMessage) bool {
 		l, err := strs(v)
+		dirs := []string{c.Poke.Config, c.Poke.Data, evalOr(c.Poke.Config), evalOr(c.Poke.Data)}
 		return err != nil || slices.ContainsFunc(l, func(e string) bool {
 			p := c.expand(e, base)
-			return slices.ContainsFunc([]string{c.Poke.Config, c.Poke.Data}, func(d string) bool { return within(p, d) || within(d, p) })
+			return slices.ContainsFunc([]string{p, evalOr(p)}, func(p string) bool {
+				return slices.ContainsFunc(dirs, func(d string) bool { return within(p, d) || within(d, p) })
+			})
 		})
 	}},
 	{"sandbox.excludedCommands", "runs those commands outside the sandbox", "repo", "user", func(_ Claude, _ string, v json.RawMessage) bool {
@@ -826,6 +901,12 @@ func (c Claude) weak(session bool, ready error) (why, warn []string) {
 	}
 	if !on {
 		why = append(why, "off: no settings file turns it on")
+	}
+	if f := c.managedRules(); session && f != "" {
+		why = append(why, managedRulesWhy(f))
+	}
+	if err := c.paths(); session && err != nil {
+		why = append(why, err.Error())
 	}
 	for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
 		if !session && (!slices.Contains(lists[path], c.Poke.Config) || !slices.Contains(lists[path], c.Poke.Data)) {
@@ -880,7 +961,11 @@ func (c Claude) Status() (checks []Check, ready error) {
 	}
 	rules := c.lists()[0][1].([]string)
 	n := len(slices.DeleteFunc(slices.Clone(rules), func(r string) bool { return !slices.Contains(mine, r) }))
-	add("deny rules", n == len(rules), "%d of poke's %d in %s", n, len(rules), c.Settings())
+	if f := c.managedRules(); f != "" {
+		add("deny rules", false, "%s", managedRulesWhy(f))
+	} else {
+		add("deny rules", n == len(rules), "%d of poke's %d in %s", n, len(rules), c.Settings())
+	}
 	ready = c.Ready()
 	why, warn := c.weak(false, ready)
 	add("sandbox", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing poke's config and data directories"))

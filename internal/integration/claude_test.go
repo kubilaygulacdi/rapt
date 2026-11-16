@@ -29,7 +29,7 @@ func fakeClaude(t *testing.T, scope string) (*Claude, *[]string) {
 		Poke: config.Paths{Config: filepath.Join(home, ".config", "poke"), Data: filepath.Join(home, ".local", "share", "poke")},
 		Exe:  filepath.Join(dir, "bin", "poke"), Skill: "# poke\n\nThe skill.\n", GOOS: "linux",
 		Look: func(string) error { return nil }, Probe: func() error { return nil }}
-	c.Git = func(args ...string) (string, error) { return git(c.Root, "/dev/null", args...) }
+	c.Git = func(args ...string) (string, error) { return git(c.Root, c.HomeDir, "/dev/null", args...) }
 	ran := &[]string{}
 	c.Run = func(_ context.Context, dir string, args ...string) error {
 		*ran = append(*ran, dir+": claude "+strings.Join(args, " "))
@@ -57,10 +57,13 @@ func fakeClaude(t *testing.T, scope string) (*Claude, *[]string) {
 }
 
 // git runs git in dir with gitconfig as the global config and no system
-// one, and none of the caller's GIT_ variables.
-func git(dir, gitconfig string, args ...string) (string, error) {
+// one, home as HOME and its .config as XDG_CONFIG_HOME, so the host's
+// global excludes stay out, and none of the caller's GIT_ variables.
+func git(dir, home, gitconfig string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") }), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+gitconfig)
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=")
+	}), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+gitconfig, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
@@ -421,7 +424,7 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		if checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "it can't run here: 'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied") || !errors.Is(ready, ErrUserns) {
 			t.Errorf("status: %+v, %v", checks, ready)
 		}
-		pic := c.Picture(ready)
+		pic := c.Picture(checks, ready)
 		for _, want := range []string{"Not enforced on this system (reduced protection):", "a script the\n    agent runs (python, node, grep -r) can read key.pem",
 			"The guard left is Claude Code's own permission\n    prompt", "Optional: stronger protection (poke works without it)\n", "\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\n"} {
 			if !strings.Contains(pic, want) {
@@ -436,8 +439,9 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 	})
 	t.Run("the sandbox works", func(t *testing.T) {
 		c := sandboxedUser(t)
-		_, ready := c.Status()
-		if pic := c.Picture(ready); ready != nil || strings.Contains(pic, "Optional") || strings.Contains(pic, "reduced protection") || !strings.Contains(pic, "The sandbox holds every Bash command") {
+		checks, ready := c.Status()
+		if pic := c.Picture(checks, ready); ready != nil || strings.Contains(pic, "Optional") || strings.Contains(pic, "reduced protection") ||
+			!strings.Contains(pic, "  - The sandbox, in each poke ui pane and in the sessions the user-scope install\n    covers: it holds every Bash command") {
 			t.Errorf("status where the sandbox works (%v):\n%s", ready, pic)
 		}
 	})
@@ -644,8 +648,8 @@ func TestReviewProjectFilesReachGit(t *testing.T) {
 	writeFile(t, excl, "**/.claude/settings.local.json\n")
 	gc := filepath.Join(t.TempDir(), "gitconfig")
 	writeFile(t, gc, "[core]\n\texcludesFile = "+excl+"\n")
-	c.Git = func(args ...string) (string, error) { return git(c.Root, gc, args...) }
-	if _, err := git(c.Root, gc, "init", "-q"); err != nil {
+	c.Git = func(args ...string) (string, error) { return git(c.Root, c.HomeDir, gc, args...) }
+	if _, err := git(c.Root, c.HomeDir, gc, "init", "-q"); err != nil {
 		t.Fatal(err)
 	}
 	exclude := filepath.Join(c.Root, ".git", "info", "exclude")
@@ -655,7 +659,7 @@ func TestReviewProjectFilesReachGit(t *testing.T) {
 	if got := readFile(t, exclude); got != before+"/.claude/skills/poke/\n" {
 		t.Errorf("info/exclude after install:\n%s", got)
 	}
-	status, _ := git(c.Root, gc, "status", "--porcelain", "--untracked-files=all")
+	status, _ := git(c.Root, c.HomeDir, gc, "status", "--porcelain", "--untracked-files=all")
 	for _, l := range strings.Split(status, "\n") {
 		if strings.Contains(l, ".claude") || strings.Contains(l, "backup") {
 			t.Errorf("project install left a file git would commit: %q", l)
@@ -774,4 +778,155 @@ func TestStatusWarning(t *testing.T) {
 	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `settings.json sets sandbox.excludedCommands to ["python3 *"]`) || !checks[4].OK {
 		t.Errorf("a repo's excludedCommands: %+v / %+v", checks[2], checks[4])
 	}
+}
+
+// zzInstalled is an install at scope on a temp HOME (re-check of #24).
+func zzInstalled(t *testing.T, scope string) *Claude {
+	t.Helper()
+	c, _ := fakeClaude(t, scope)
+	apply(t, plan(t, c, true))
+	return c
+}
+
+// TestZZGlob (re-check N1): install refused glob characters, but a poke ui
+// pane got Session's rules for the same paths with no notice. Now the pane's
+// check fails, so poke ui shows the notice.
+func TestZZGlob(t *testing.T) {
+	c, _ := fakeClaude(t, "project")
+	c.Poke.Config = filepath.Join(t.TempDir(), "poke[ada]", "config")
+	if _, err := c.Install(); err == nil {
+		t.Errorf("install accepts %s", c.Poke.Config)
+	}
+	why, _, ready := c.Sandbox(true)
+	if ready != nil || !strings.Contains(strings.Join(why, "; "), "holds a character Claude Code's rules read as a pattern") {
+		t.Errorf("poke ui pane with rules %s: %q (%v), want the pattern check to fail it", c.Session(), why, ready)
+	}
+	if checks, _ := c.Status(); checks[4].OK {
+		t.Errorf("status's poke ui check: %+v", checks[4])
+	}
+}
+
+// TestZZManagedRulesOnly (re-check N2): managed allowManagedPermissionRulesOnly
+// makes managed settings the only source of permission rules, so poke's deny
+// rules (the user's file and --settings) are dropped: the deny rules check
+// and the poke ui check fail, and the picture claims no deny rules and says
+// which managed sources poke can't read.
+func TestZZManagedRulesOnly(t *testing.T) {
+	c := zzInstalled(t, "user")
+	c.Managed = t.TempDir()
+	writeFile(t, filepath.Join(c.Managed, "managed-settings.json"), `{"allowManagedPermissionRulesOnly": true}`)
+	checks, ready := c.Status()
+	want := "managed-settings.json sets allowManagedPermissionRulesOnly: Claude Code takes permission rules only from managed settings, so poke's deny rules don't apply"
+	if checks[1].OK || checks[4].OK || !strings.Contains(checks[1].Detail, want) || !strings.Contains(checks[4].Detail, want) {
+		t.Errorf("managed settings drop poke's deny rules, yet: %+v / %+v", checks[1], checks[4])
+	}
+	if pic := c.Picture(checks, ready); strings.Contains(pic, "Claude Code's deny rules,") ||
+		!strings.Contains(strings.Join(strings.Fields(pic), " "), "it can't read a macOS configuration profile (plist, MDM), a Windows registry policy, or server-managed settings") {
+		t.Errorf("the picture:\n%s", pic)
+	}
+}
+
+// TestZZProjectGit (re-check N3): backups leave the repo and untracked
+// files get excluded, but a .claude/settings.local.json the repo tracks would
+// get poke's personal paths, and info/exclude can't keep a tracked file out
+// of a commit: a project install refuses it.
+func TestZZProjectGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	for _, tracked := range []bool{false, true} {
+		c, ran := fakeClaude(t, "project")
+		g := func(args ...string) string {
+			out, err := git(c.Root, c.HomeDir, "/dev/null", args...)
+			if err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+			return out
+		}
+		g("init", "-q")
+		writeFile(t, c.Settings(), `{"env": {"EXAMPLE_TOKEN": "example-secret"}}`+"\n")
+		if tracked {
+			g("add", "-f", ".claude/settings.local.json")
+			g("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-qm", "x")
+			refused(t, c, ran, "settings.local.json is tracked by git, so the repo would share what poke writes there, your directories among it: untrack it ('git rm --cached .claude/settings.local.json') or install with --scope user")
+			continue
+		}
+		apply(t, plan(t, c, true))
+		if st := g("status", "--porcelain", "--untracked-files=all"); st != "" {
+			t.Errorf("after a project install git would commit:\n%s", st)
+		}
+	}
+}
+
+// TestZZPictureNotInstalled (re-check N4): before any install, status's
+// picture said the deny rules were enforced. Now it claims them only where
+// they hold: a poke ui pane, and the install's scope once installed.
+func TestZZPictureNotInstalled(t *testing.T) {
+	c, _ := fakeClaude(t, "user")
+	checks, ready := c.Status()
+	pic := c.Picture(checks, ready)
+	if checks[1].OK || !strings.Contains(pic, "Enforced on this system:\n  - Claude Code's deny rules, in each poke ui pane: they keep") || strings.Contains(pic, "install covers") {
+		t.Errorf("%s: %s, yet the picture says:\n%s", checks[1].Name, checks[1].Detail, pic)
+	}
+	apply(t, plan(t, c, true))
+	checks, ready = c.Status()
+	if pic := c.Picture(checks, ready); !strings.Contains(pic, "  - Claude Code's deny rules, in each poke ui pane and in the sessions the\n    user-scope install covers: they keep") {
+		t.Errorf("after install the picture says:\n%s", pic)
+	}
+	c.Exe = filepath.Join(c.Root, "poke") // a pane's rules miss: nothing to claim for it
+	writeFile(t, c.Exe, "")
+	os.Remove(c.Settings())
+	checks, ready = c.Status()
+	if pic := c.Picture(checks, ready); !strings.Contains(pic, "Enforced on this system:\n  - Nothing of poke's") {
+		t.Errorf("with neither the rules nor a pane's check holding, the picture says:\n%s", pic)
+	}
+}
+
+// TestZZAllowReadRealPath (re-check N5): allowRead was compared lexically;
+// through a symlinked ~/.config the real path re-opened key.pem and status
+// said ok.
+func TestZZAllowReadRealPath(t *testing.T) {
+	c := zzInstalled(t, "user")
+	real := filepath.Join(c.HomeDir, "dotfiles", "config")
+	if err := os.MkdirAll(filepath.Join(real, "poke"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(c.HomeDir, ".config"))
+	if err := os.Symlink(real, filepath.Join(c.HomeDir, ".config")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["`+filepath.Join(real, "poke", "key.pem")+`"]}}}`)
+	if checks, _ := c.Status(); checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "re-opens reading inside poke's directories") {
+		t.Errorf("allowRead of the real key path passes: %+v / %+v", checks[2], checks[4])
+	}
+
+	// The entry's side: a link of the user's own that leads into poke's
+	// directory.
+	c = zzInstalled(t, "user")
+	if err := os.Symlink(c.Poke.Config, filepath.Join(c.HomeDir, "peek")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["~/peek"]}}}`)
+	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `allowRead to ["~/peek"], which re-opens reading inside poke's directories`) {
+		t.Errorf("allowRead through a link to poke's directory passes: %+v", checks[2])
+	}
+}
+
+// TestGitHelperHome (re-check, test hygiene): the tests' git runs with the
+// temp HOME, so git's default global excludes (~/.config/git/ignore) of the
+// host don't leak in: here a leaky HOME ignores settings.local.json, and the
+// project install must still add both of its lines to info/exclude.
+func TestGitHelperHome(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	leaky := t.TempDir()
+	writeFile(t, filepath.Join(leaky, ".config", "git", "ignore"), ".claude/settings.local.json\n")
+	t.Setenv("HOME", leaky)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	c, _ := fakeClaude(t, "project")
+	if _, err := git(c.Root, c.HomeDir, "/dev/null", "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	plan(t, c, true, "Add /.claude/settings.local.json and /.claude/skills/poke/ to ")
 }

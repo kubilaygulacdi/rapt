@@ -95,14 +95,14 @@ line in the status bar says so once, and 'poke integration status' explains.
 }
 
 // uiWarning is the one line 'poke ui' shows once, at start, when its Claude
-// panes get less than poke's sandbox; "" when they get all of it. Claude
-// starts either way.
+// panes get less than poke's rules and sandbox (status's poke ui check);
+// "" when they get all of it. Claude starts either way.
 func uiWarning(c integration.Claude) string {
 	switch why, _, ready := c.Sandbox(true); {
 	case ready != nil:
 		return integration.Unavailable
 	case len(why) > 0:
-		return "Claude Code's settings weaken the sandbox here: reduced protection — see 'poke integration status'"
+		return integration.Weakened
 	}
 	return ""
 }
