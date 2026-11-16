@@ -27,8 +27,9 @@ import (
 
 // tui is a person's inbox model with the deps 'rapt inbox --tui' gives it,
 // driven as Bubble Tea drives it but one message at a time. Its clock is
-// fake and never ticks by itself; opens counts the syncs, and lost holds
-// each wait for a query's answer, to end by hand.
+// fake and never ticks by itself; opens counts the syncs, looks holds each
+// second a new row was selected for, and lost each wait for a query's
+// answer, to end by hand.
 type tui struct {
 	t      *testing.T
 	m      *inbox.Model
@@ -36,6 +37,7 @@ type tui struct {
 	opens  int
 	drains int
 	noTTY  bool // the terminal check fails
+	looks  []func(time.Time) tea.Msg
 	lost   []func(time.Time) tea.Msg
 }
 
@@ -64,7 +66,9 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 	drain := d.Drain
 	d.Drain = func() error { u.drains++; return drain() }
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
-		if d != inbox.Every {
+		if d == time.Second {
+			u.looks = append(u.looks, f)
+		} else if d != inbox.Every {
 			u.lost = append(u.lost, f)
 		}
 		return nil
@@ -196,7 +200,7 @@ var sizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+
 func TestTUIApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(flagged)
-	ask := "Send " + thread + " to core-api? y / n"
+	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
 	u := newTUI(t, r.tm, "ada")
 	u.want("NEEDS ME (1)", "approve "+thread+" request 1 → core-api", "INBOX (0)", "OUTBOX (0)", "synced 12:00:00")
 
@@ -310,7 +314,7 @@ func TestTUIRenumber(t *testing.T) {
 	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
 	u.keys("a", "y")
 	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "seq: 3\n", "a approve · e edit")
-	u.not("? y / n", "Sent ")
+	u.not("? [ y ] [ n ]", "Sent ")
 	u.keys("y")
 	u.not("Sent ")
 	u.keys("a", "y")
@@ -327,9 +331,9 @@ func TestTUIDeliver(t *testing.T) {
 	u.keys("enter")
 	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	u.keys("d")
-	u.want("Deliver " + thread + " answer 2 from bora to your agent? y / n")
+	u.want("Deliver " + thread + " answer 2 from bora to your agent? [ y ] [ n ]")
 	u.keys("n")
-	u.not("? y / n")
+	u.not("? [ y ] [ n ]")
 	cs := mcpSession(t, tm, "ada")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.keys("d", "y")
@@ -398,7 +402,7 @@ func TestTUISmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "Space")
 	wait("⚑ [x] pii email")
 	run("send-keys", "-t", "rapt", "End", "a")
-	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? y / n"))
+	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
 	run("send-keys", "-t", "rapt", "y")
 	wait("Sent threads/")
 	run("send-keys", "-t", "rapt", "q")

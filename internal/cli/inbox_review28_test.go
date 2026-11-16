@@ -62,7 +62,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 	}
 	u.want(ask + "…")
 	u.send(answer)
-	u.want(ask + "y / n")
+	u.want(ask + "[ y ] [ n ]")
 
 	u.keys("n")
 	line()
@@ -81,7 +81,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 		t.Fatal("a lost query counted for the next line")
 	}
 	u.send(answer)
-	u.want(ask + "y / n")
+	u.want(ask + "[ y ] [ n ]")
 	if u.keys("y"); !sent() {
 		t.Fatalf("a gate opened again stays without its answer:\n%s", u.view())
 	}

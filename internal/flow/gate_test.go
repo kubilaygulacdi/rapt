@@ -25,10 +25,10 @@ import (
 // and a "push" git call, only by add. No package imports reflect
 // (MethodByName("AddMessage")) or uses go:linkname. In internal/tui/inbox,
 // confirm, which sends the gate's bytes, is used only in the "y" case of
-// gateKey, the key handler, which only Update calls, and nothing in the
-// package builds a key press (KeyPressMsg is named only by Update and
-// gateKey) or a mouse event (no mouse message type is named), or calls
-// Update. What lets that y count is set only in gateMsg,
+// gateKey, the key handler, which only Update calls, and only Update builds
+// a key press and calls Update with it, a click on a button as its key
+// (KeyPressMsg is named only by Update and gateKey, the mouse message types
+// and click and wheel only by Update). What lets that y count is set only in gateMsg,
 // which only Update calls: the confirm line (a gate's mode set to
 // confirming; any other mode is set only to a literal, and the literal 'c'
 // appears only where confirming is declared), its query's number (fence),
@@ -146,10 +146,10 @@ var gateWant = map[string][]string{
 	"&":               nil,
 	"DA1":             {"internal/tui/inbox.gateMsg"},
 	"KeyPressMsg":     {"internal/tui/inbox.gateKey", "internal/tui/inbox.Update"},
-	"MouseMsg":        nil, // the mouse types, named only where Update takes them
-	"click":           nil,
-	"wheel":           nil,
-	"Update":          nil,
+	"MouseMsg":        {"internal/tui/inbox.Update"}, // the mouse types, named only where Update takes them
+	"click":           {"internal/tui/inbox.Update"},
+	"wheel":           {"internal/tui/inbox.Update"},
+	"Update":          {"internal/tui/inbox.Update"}, // a click on a button is its key press
 }
 
 // gateUses names what n does that a y on an inbox gate's confirm line rests

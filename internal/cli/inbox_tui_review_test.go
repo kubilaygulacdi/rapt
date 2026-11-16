@@ -128,7 +128,7 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick("approve " + thread)
 	u.keys("enter")
-	readToEnd(t, u, "a", "Send "+thread+" to core-api? y / n", tail)
+	readToEnd(t, u, "a", "Send "+thread+" to core-api? [ y ] [ n ]", tail)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
 		t.Fatalf("y before the confirm line sent:\n%s", files)
 	}
@@ -146,7 +146,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick("deliver ")
 	u.keys("enter")
-	readToEnd(t, u, "d", "to your agent? y / n", tail)
+	readToEnd(t, u, "d", "to your agent? [ y ] [ n ]", tail)
 	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {
 		t.Fatalf("y before the confirm line delivered: %v", recs)
 	}
@@ -212,7 +212,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	u.keys("enter")
 	u.want("0 of 60 scanner flags acknowledged")
 	u.keys("A", "y", "a")
-	u.want("60 of 60 scanner flags acknowledged", "Send "+thread+" to core-api? y / n")
+	u.want("60 of 60 scanner flags acknowledged", "Send "+thread+" to core-api? [ y ] [ n ]")
 	u.keys("y")
 	u.want("Sent threads/")
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
@@ -275,7 +275,7 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 	u.keys("enter")
 	u.want("0 of 3 scanner flags acknowledged")
 	u.keys("A", "y", "a", "n")
-	u.not("? y / n")
+	u.not("? [ y ] [ n ]")
 	if evs := audited(); len(evs) > 0 {
 		t.Errorf("n on the confirm line audited %v", evs)
 	}

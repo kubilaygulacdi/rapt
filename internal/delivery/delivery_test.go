@@ -19,7 +19,8 @@ import (
 // only in those two, tests aside, even as a value, and no file dot-imports
 // this package. In internal/tui/inbox, confirm, which delivers the gate's
 // bytes, is used only in gateKey, the key handler, which only Update calls,
-// and nothing in the package builds a key press or calls Update; what lets
+// and only Update builds a key press, a click on a button as its key, and
+// calls Update with it; what lets
 // its y count (the confirm line, its fence, the counts of queries and
 // answers) is set only in gateMsg, which only Update calls; nothing takes
 // their address; and only gateMsg sends the query, DA1 (gateUses, as
@@ -101,10 +102,10 @@ var gateWant = map[string][]string{
 	"&":               nil,
 	"DA1":             {"internal/tui/inbox.gateMsg"},
 	"KeyPressMsg":     {"internal/tui/inbox.gateKey", "internal/tui/inbox.Update"},
-	"MouseMsg":        nil, // the mouse types, named only where Update takes them
-	"click":           nil,
-	"wheel":           nil,
-	"Update":          nil,
+	"MouseMsg":        {"internal/tui/inbox.Update"}, // the mouse types, named only where Update takes them
+	"click":           {"internal/tui/inbox.Update"},
+	"wheel":           {"internal/tui/inbox.Update"},
+	"Update":          {"internal/tui/inbox.Update"}, // a click on a button is its key press
 }
 
 // gateUses names what n does that a y on an inbox gate's confirm line rests
