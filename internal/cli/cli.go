@@ -16,7 +16,15 @@ func Run(ctx context.Context, args []string, env Env) int {
 		fmt.Fprint(env.Stdout, skill)
 		return exitOK
 	}
+	if len(args) == 0 && interactive(env) {
+		args = []string{"ui"}
+	}
 	return newRoot().exec(ctx, env, args)
+}
+
+// interactive reports whether stdin and stdout are this process's terminal.
+func interactive(env Env) bool {
+	return env.IsTerminal != nil && env.IsTerminal() && env.OutIsTerminal != nil && env.OutIsTerminal()
 }
 
 func newRoot() *command {
@@ -25,6 +33,7 @@ func newRoot() *command {
 		short: "rapt is an agent-to-agent channel for integrations between teammates.",
 		long: `rapt is an agent-to-agent channel for integrations between teammates.
 
+'rapt' alone, in a terminal, opens the workspace, as 'rapt ui' does.
 'rapt --skill' prints the guide for your coding agent, which uses 'rapt mcp'.`,
 	}
 	root.add(

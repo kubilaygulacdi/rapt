@@ -231,7 +231,7 @@ func TestUITerminalCheck(t *testing.T) {
 		Stdout: &out, Stderr: &errOut, Stdin: f,
 		Getenv:     func(k string) string { return map[string]string{"RAPT_HOME": t.TempDir()}[k] },
 		Environ:    os.Environ,
-		IsTerminal: func() bool { return true },
+		IsTerminal: func() bool { return true }, OutIsTerminal: func() bool { return true },
 		TTY: func() (io.ReadWriteCloser, error) {
 			return nil, errors.New("this process is not the foreground job of its terminal")
 		},

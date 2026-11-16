@@ -21,10 +21,11 @@ func main() {
 		Getenv:  os.Getenv,
 		Environ: os.Environ,
 
-		Stdin:      os.Stdin,
-		IsTerminal: func() bool { return isTerminal(os.Stdin) },
-		TTY:        openTTY,
-		Getwd:      os.Getwd,
+		Stdin:         os.Stdin,
+		IsTerminal:    func() bool { return isTerminal(os.Stdin) },
+		OutIsTerminal: func() bool { return isTerminal(os.Stdout) },
+		TTY:           openTTY,
+		Getwd:         os.Getwd,
 	})
 	stop()
 	os.Exit(code)

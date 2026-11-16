@@ -35,10 +35,10 @@ make build
 install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agent can't replace it
 rapt register user --handle ada --name Ada
 rapt hub init <git-url-or-path>     # or join a teammate's: rapt hub join --admin-fingerprint <fp> <git-url>
-rapt ui                              # the workspace: Claude panes with rapt's tools and rules, nothing to install
+rapt                                 # the workspace: your shell in panes, claude there with rapt's tools and rules
 ```
 
-`rapt ui` gives each Claude pane rapt's MCP tools and keeps the agent out of rapt's own files (your signing key among them) for that session, with Claude Code's deny rules and its sandbox. It writes no settings file. The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, says so in one line, and `rapt integration status` explains what that means and shows an optional fix for your system.
+`rapt` (or `rapt ui`) opens the workspace: your inbox in a sidebar and your shell in split panes, to use as any terminal. `claude` typed in a pane gets rapt's MCP tools and keeps the agent out of rapt's own files (your signing key among them) for that session, with Claude Code's deny rules and its sandbox. It writes no settings file and changes no shell file: a directory of rapt's goes first on the panes' PATH, and its `claude` runs yours with rapt's flags. The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, says so in one line, and `rapt integration status` explains what that means and shows an optional fix for your system.
 
 To use rapt from Claude outside `rapt ui`, install it for the repo you are in (`--scope user` for every Claude Code session):
 

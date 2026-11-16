@@ -18,28 +18,27 @@ import (
 
 func TestPaneArgv(t *testing.T) {
 	const exe, settings = "/opt/rapt/bin/rapt", `{"sandbox":{"enabled":true}}`
-	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
-	missing := func(string) (string, error) { return "", errors.New("not found") }
-	shell := func(k string) string { return map[string]string{"SHELL": "/bin/zsh"}[k] }
-	none := func(string) string { return "" }
 	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp"]}}}`
+	flags := claudeFlags(exe, settings)
+	if want := []string{mcp, "--settings=" + settings}; !slices.Equal(flags, want) {
+		t.Errorf("flags %q, want %q", flags, want)
+	}
+	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp}) {
+		t.Errorf("flags without settings %q", got)
+	}
 	tests := []struct {
-		name     string
-		args     []string
-		getenv   func(string) string
-		lookPath func(string) (string, error)
-		want     []string
+		name string
+		args []string
+		want []string
 	}{
-		{"claude by default", nil, shell, onPath, []string{"claude", mcp, "--settings=" + settings}},
-		{"shell without claude", nil, shell, missing, []string{"/bin/zsh"}},
-		{"sh without SHELL", nil, none, missing, []string{"/bin/sh"}},
-		{"another command", []string{"bash", "-l"}, shell, onPath, []string{"bash", "-l"}},
-		{"claude with args", []string{"/usr/local/bin/claude", "--model", "x", "hi"}, shell, onPath,
+		{"the shell by default", nil, nil},
+		{"another command", []string{"bash", "-l"}, []string{"bash", "-l"}},
+		{"claude with args", []string{"/usr/local/bin/claude", "--model", "x", "hi"},
 			[]string{"/usr/local/bin/claude", mcp, "--settings=" + settings, "--model", "x", "hi"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := paneArgv(tt.args, tt.getenv, tt.lookPath, exe, settings); !slices.Equal(got, tt.want) {
+			if got := paneArgv(tt.args, flags); !slices.Equal(got, tt.want) {
 				t.Errorf("argv %q, want %q", got, tt.want)
 			}
 		})
@@ -66,6 +65,7 @@ func TestUIArgs(t *testing.T) {
 		wantStderr string
 	}{
 		{[]string{"ui"}, exitError, "", "needs an interactive terminal"},
+		{[]string{"help", "ui"}, exitOK, "RAPT_PANE", ""},
 		{[]string{"help", "ui"}, exitOK, "ctrl+p |", ""},
 		{[]string{"help", "ui"}, exitOK, "never send", ""},
 	}
@@ -161,8 +161,7 @@ func TestUISettings(t *testing.T) {
 	c := integration.Claude{Scope: "project", Home: filepath.Join(dir, ".claude"), HomeDir: dir, Root: dir, Cwd: dir, GOOS: "linux",
 		Rapt: config.Paths{Config: filepath.Join(dir, "config"), Data: filepath.Join(dir, "data")}, Exe: "/opt/rapt/bin/rapt",
 		Look: func(string) error { return nil }, Probe: func() error { return nil }}
-	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
-	argv := paneArgv(nil, func(string) string { return "" }, onPath, c.Exe, c.Session())
+	argv := claudeFlags(c.Exe, c.Session())
 	i := slices.IndexFunc(argv, func(a string) bool { return strings.HasPrefix(a, "--settings=") })
 	var s struct {
 		Permissions struct{ Deny []string }
@@ -175,7 +174,7 @@ func TestUISettings(t *testing.T) {
 		t.Fatalf("argv %q has no --settings JSON", argv)
 	}
 	sb := s.Sandbox
-	if argv[0] != "claude" || sb.Enabled == nil || !*sb.Enabled || sb.AllowUnsandboxedCommands == nil || *sb.AllowUnsandboxedCommands || sb.FailIfUnavailable != nil ||
+	if sb.Enabled == nil || !*sb.Enabled || sb.AllowUnsandboxedCommands == nil || *sb.AllowUnsandboxedCommands || sb.FailIfUnavailable != nil ||
 		!slices.Contains(s.Permissions.Deny, "Read(/"+c.Rapt.Config+"/**)") || !slices.Contains(s.Permissions.Deny, "Edit(/"+c.Exe+")") ||
 		!slices.Equal(sb.Filesystem.DenyRead, []string{c.Rapt.Config, c.Rapt.Data}) || !slices.Contains(sb.Filesystem.DenyWrite, c.Exe) {
 		t.Errorf("--settings: %+v", s)
@@ -187,7 +186,7 @@ func TestUISettings(t *testing.T) {
 	if w := uiWarning(c); w != "sandbox unavailable on this system: reduced protection — see 'rapt integration status'" {
 		t.Errorf("a failed probe warns %q", w)
 	}
-	if again := paneArgv(nil, func(string) string { return "" }, onPath, c.Exe, c.Session()); !slices.Equal(again, argv) {
+	if again := claudeFlags(c.Exe, c.Session()); !slices.Equal(again, argv) {
 		t.Errorf("with the sandbox unavailable the pane runs %q, want Claude as before", again)
 	}
 	c.Probe = func() error { return nil }
@@ -204,5 +203,32 @@ func writeTestFile(t *testing.T, p, s string) {
 	}
 	if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestBareRapt: 'rapt' alone opens the workspace only when stdin and stdout
+// are both the terminal; otherwise it prints the usage as before.
+func TestBareRapt(t *testing.T) {
+	yes, no := func() bool { return true }, func() bool { return false }
+	tests := []struct {
+		name       string
+		in, out    func() bool
+		wantCode   int
+		wantStderr string
+	}{
+		{"no terminal", nil, nil, exitUsage, "Usage: rapt <command>"},
+		{"stdout piped", yes, no, exitUsage, "Usage: rapt <command>"},
+		{"stdin piped", no, yes, exitUsage, "Usage: rapt <command>"},
+		// ui runs, and finds no real terminal on a test's Stdin.
+		{"a terminal", yes, yes, exitError, "rapt ui: needs an interactive terminal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut strings.Builder
+			code := Run(t.Context(), nil, Env{Stdout: &out, Stderr: &errOut, Getenv: func(string) string { return "" }, IsTerminal: tt.in, OutIsTerminal: tt.out})
+			if code != tt.wantCode || !strings.Contains(errOut.String(), tt.wantStderr) || out.Len() > 0 {
+				t.Errorf("code %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+			}
+		})
 	}
 }
