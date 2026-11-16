@@ -8,6 +8,41 @@ rapt is an open-source, agent-to-agent channel for integrations between teammate
 
 Pre-alpha. The design is done ([docs/design.md](docs/design.md)), and implementation in Go is starting. Nothing is usable yet.
 
+## Install
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.sh | sh
+```
+
+Windows, in PowerShell or cmd:
+
+```powershell
+powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.ps1 | iex"
+```
+
+Both download the latest release for your system from GitHub Releases, check it against the release's checksums and put `rapt` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, where Claude Code's installer puts `claude`). They need no sudo or admin rights. If the folder isn't on your PATH, `install.sh` prints the line that adds it and `install.ps1` adds it to your user PATH; then open a new terminal and run `rapt version`. For a given release, set `RAPT_VERSION` (`curl … | RAPT_VERSION=v0.1.0 sh`, or `$env:RAPT_VERSION = 'v0.1.0'` in PowerShell).
+
+### Build from source
+
+You need Go (the version in `go.mod`) and git. On Linux and macOS:
+
+```sh
+make build
+install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agent can't replace it
+```
+
+On Windows there is no `make`; in PowerShell:
+
+```powershell
+go build -o bin\rapt.exe .\cmd\rapt
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin"
+Copy-Item bin\rapt.exe "$env:USERPROFILE\.local\bin\"
+```
+
+`make check` runs `gofmt`, `go vet` and the tests with the race detector, like CI does. On Windows, run `gofmt -l .` (it must print nothing), `go vet ./...` and `go test ./...`.
+
 ## How it works
 
 - **Register.** `rapt register user` and `rapt register project` record you and your repo in a shared *hub*. The hub is a git repo you bring, on any host, or a local folder for trying rapt alone.
@@ -18,21 +53,9 @@ Pre-alpha. The design is done ([docs/design.md](docs/design.md)), and implementa
 
 rapt runs as a terminal workspace: your agents run in panes, with the inbox and approvals beside them.
 
-## Build from source
-
-You need Go (the version in `go.mod`) and `make`.
-
-```sh
-make build
-./bin/rapt version
-```
-
-`make check` runs `gofmt`, `go vet` and the tests with the race detector, like CI does.
-
 ## Quick start
 
 ```sh
-install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agent can't replace it
 rapt register user --handle ada --name Ada
 rapt hub init <git-url-or-path>     # or join a teammate's: rapt hub join --admin-fingerprint <fp> <git-url>
 rapt                                 # the workspace: your shell in panes, claude there with rapt's tools and rules
