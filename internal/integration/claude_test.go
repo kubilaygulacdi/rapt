@@ -911,6 +911,48 @@ func TestZZAllowReadRealPath(t *testing.T) {
 	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `allowRead to ["~/peek"], which re-opens reading inside rapt's directories`) {
 		t.Errorf("allowRead through a link to rapt's directory passes: %+v", checks[2])
 	}
+
+	// A file not made yet, through a link to a directory in rapt's: only
+	// the part that exists resolves (macOS's temp paths are all like this,
+	// through /var -> /private/var).
+	c = zzInstalled(t, "user")
+	sub := filepath.Join(c.Rapt.Config, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, filepath.Join(c.HomeDir, "peek")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["~/peek/key.pem"]}}}`)
+	if checks, _ := c.Status(); checks[2].OK {
+		t.Errorf("allowRead of a new file through a link into rapt's directory passes: %+v", checks[2])
+	}
+}
+
+// TestWritableCase (os-audit W13): on a case-insensitive file system
+// (macOS, Windows) a path in another case names the same file; Writable
+// compared names, and so missed rapt's binary in the repo.
+func TestWritableCase(t *testing.T) {
+	c, _ := fakeClaude(t, "user")
+	writeFile(t, filepath.Join(c.Root, "bin", "rapt"), "")
+	exe := filepath.Join(filepath.Dir(c.Root), strings.ToUpper(filepath.Base(c.Root)), "bin", "rapt")
+	if _, err := os.Stat(exe); err != nil {
+		t.Skip("case-sensitive file system")
+	}
+	if w := c.Writable(exe); !strings.HasPrefix(w, "under "+c.Root) {
+		t.Errorf("Writable(%s) = %q, want under %s", exe, w, c.Root)
+	}
+}
+
+// TestWithinRelative: within compares a relative path (an empty allowRead
+// entry resolves to ".") by name only; by file identity it would be read
+// against rapt's own working directory.
+func TestWithinRelative(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if within(filepath.Join(dir, "x"), ".") || within(".", dir) {
+		t.Error(`within took "." for the working directory`)
+	}
 }
 
 // TestGitHelperHome (re-check, test hygiene): the tests' git runs with the
