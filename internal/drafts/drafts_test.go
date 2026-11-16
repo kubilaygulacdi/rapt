@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 const thread = "T-7f3k9q"

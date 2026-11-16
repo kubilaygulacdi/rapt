@@ -1,9 +1,9 @@
-// Package hub is poke's transport: the hub, a git repository the team
+// Package hub is rapt's transport: the hub, a git repository the team
 // brings, that every member clones (docs/design.md §3).
 //
 // This package moves files. The one trust decision it makes is the hub's
 // root: hub init signs hub.json, join verifies that signature, and the
-// poke home pins hub.json's hash and admin keys (see Pin). Everything
+// rapt home pins hub.json's hash and admin keys (see Pin). Everything
 // else, people cards first, is checked by internal/registry.
 package hub
 
@@ -21,13 +21,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 // Transport is what later slices use to read and write the hub. Paths are
 // hub-relative and must pass CheckPath.
 type Transport interface {
-	// ID is the hub id, pinned locally when this poke home joined the hub.
+	// ID is the hub id, pinned locally when this rapt home joined the hub.
 	ID() string
 	// Sync fetches the hub and moves the local tip to its main. A main
 	// that deletes or changes a file, or rewrote history, is refused with
@@ -61,12 +61,12 @@ var (
 	// file. See Transport.
 	ErrNotRegular = errors.New("not a regular file")
 	ErrTooLarge   = errors.New("too large")
-	// ErrNotJoined: this poke home has no hub yet.
+	// ErrNotJoined: this rapt home has no hub yet.
 	ErrNotJoined = errors.New("not in a hub")
-	// ErrJoined: this poke home already has a hub; v1 allows one.
+	// ErrJoined: this rapt home already has a hub; v1 allows one.
 	ErrJoined = errors.New("already in a hub")
 	// ErrHistory matches the errors for a hub main that broke the
-	// append-only rule. poke never adopts it.
+	// append-only rule. rapt never adopts it.
 	ErrHistory = errors.New("hub history is no longer append-only")
 
 	errRewritten = historyError("hub history was rewritten (force-push or branch deletion)")
@@ -106,7 +106,7 @@ const InfoFile = "hub.json"
 // Info is hub.json, written once by hub init with its author signature,
 // hub.json.sig, by an admin it lists.
 type Info struct {
-	Poke    int       `json:"poke"`    // format version, 1
+	Rapt    int       `json:"rapt"`    // format version, 1
 	ID      string    `json:"id"`      // random; see identity.ValidHubID
 	Name    string    `json:"name"`    // the team's name for the hub
 	Created time.Time `json:"created"` // UTC, whole seconds
@@ -137,8 +137,8 @@ func ParseInfo(b []byte) (Info, error) {
 
 func (in Info) check() error {
 	errs := []error{identity.ValidHubID(in.ID), identity.ValidName(in.Name)}
-	if in.Poke != 1 {
-		errs = append(errs, fmt.Errorf("unsupported format poke: %d, want 1", in.Poke))
+	if in.Rapt != 1 {
+		errs = append(errs, fmt.Errorf("unsupported format rapt: %d, want 1", in.Rapt))
 	}
 	if in.Created.IsZero() || in.Created.Location() != time.UTC {
 		errs = append(errs, errors.New("created is missing or not UTC (Z)"))
@@ -182,7 +182,7 @@ func VerifyInfo(b, sig []byte) (Info, Admin, error) {
 	return Info{}, Admin{}, errors.New("hub.json.sig is not a valid signature by an admin hub.json lists")
 }
 
-// Pin is what a poke home trusts about its hub, fixed at init or join:
+// Pin is what a rapt home trusts about its hub, fixed at init or join:
 // the hub id, the SHA-256 of hub.json's bytes and the admins' keys, which
 // registry.Load parses.
 type Pin struct {
@@ -199,7 +199,7 @@ func pinOf(in Info, b []byte) Pin {
 // Match checks that b, hub.json as read from the hub, is the pinned one.
 func (p Pin) Match(b []byte) error {
 	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != p.SHA256 {
-		return errors.New("hub.json is not the one pinned when this poke home joined the hub")
+		return errors.New("hub.json is not the one pinned when this rapt home joined the hub")
 	}
 	return nil
 }
@@ -211,7 +211,7 @@ func (p Pin) check() error {
 	return identity.ValidHubID(p.ID)
 }
 
-// Local is this poke home's hub, saved by hub init or join in
+// Local is this rapt home's hub, saved by hub init or join in
 // <config>/hub.json, 0600.
 type Local struct {
 	URL string `json:"url"` // as given; local paths made absolute
@@ -256,6 +256,6 @@ func DecodeCanonical(b []byte, v any) error {
 var credRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@`)
 
 // Redact hides the user part of every URL in s, where a token can hide:
-// https://user:token@host/x becomes https://***@host/x. Everything poke
+// https://user:token@host/x becomes https://***@host/x. Everything rapt
 // prints that might hold a URL, git's own messages included, goes through it.
 func Redact(s string) string { return credRe.ReplaceAllString(s, "${1}***@") }

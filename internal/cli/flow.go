@@ -19,21 +19,21 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/drafts"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/responder"
-	"github.com/kubilaygulacdi/poke/internal/scan"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/drafts"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 func askCmd() *command {
 	return draftCmd("ask", "<project>", "Draft a request to a teammate's project", `Draft a request to a project. --file is its markdown, with the sections
 ## Context, ## What we plan, ## What we need from <project>, ## Questions
 (a **Q1.**, **Q2.**, ... line per question), ## Rules and ## Answer format.
-poke adds the front matter: a new thread id, you, the project's owners and,
+rapt adds the front matter: a new thread id, you, the project's owners and,
 run in a project's repo, its HEAD commit.`,
 		func(ctx context.Context, env Env, f *flow.Flow, slug, body string) (message.Message, error) {
 			ref, err := repoRef(ctx, env, "")
@@ -57,14 +57,14 @@ here.
 --agent, instead of --file, has the responder agent draft it: Claude Code,
 headless and read-only, on a snapshot of the tip of the project's mapped
 branch (never HEAD, never a commit the request names), minus the paths the
-built-in list and the repo's .poke/deny deny, with .poke/rules.md added to
-poke's rules. The request goes to it as untrusted data. Its progress shows
+built-in list and the repo's .rapt/deny deny, with .rapt/rules.md added to
+rapt's rules. The request goes to it as untrusted data. Its progress shows
 on stderr; its transcript stays in the data directory, and only its SHA-256
-goes in the answer. Its answers, checked again by poke, become the draft:
+goes in the answer. Its answers, checked again by rapt, become the draft:
 sources as path:line@commit. An answer only you can give is [needs_human]
-with a TODO(poke) line: approve refuses the draft until you write it
-('poke approve --edit'). A run that stops (out of --budget, timed out)
-leaves a draft with every question for you; an answer that fails poke's
+with a TODO(rapt) line: approve refuses the draft until you write it
+('rapt approve --edit'). A run that stops (out of --budget, timed out)
+leaves a draft with every question for you; an answer that fails rapt's
 checks leaves none.`,
 		func(ctx context.Context, env Env, f *flow.Flow, thread, body string) (message.Message, error) {
 			return f.Reply(thread, body, now(), func(slug string) (message.Ref, error) { return repoRef(ctx, env, slug) })
@@ -121,7 +121,7 @@ func closeCmd() *command {
 with --reason as its text. Once a close is on the hub, every later message
 of the thread is invalid.
 
-Nothing is sent: review the draft and send it with 'poke approve <thread>'.`,
+Nothing is sent: review the draft and send it with 'rapt approve <thread>'.`,
 		flags: func(fs *flag.FlagSet) { fs.StringVar(&reason, "reason", "", "why the thread ends") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 {
@@ -145,7 +145,7 @@ func draftCmd(name, arg, short, long string, draft func(context.Context, Env, *f
 	var file string
 	return &command{
 		name: name, args: arg, short: short + "; nothing is sent until you approve it",
-		long:  long + "\n\nNothing is sent: review the draft and send it with 'poke approve <thread>'.",
+		long:  long + "\n\nNothing is sent: review the draft and send it with 'rapt approve <thread>'.",
 		flags: func(fs *flag.FlagSet) { fs.StringVar(&file, "file", "", "the message's markdown") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || file == "" {
@@ -170,7 +170,7 @@ func draftCmd(name, arg, short, long string, draft func(context.Context, Env, *f
 }
 
 func drafted(env Env, m message.Message) {
-	fmt.Fprintf(env.Stdout, "Drafted the %s in thread %s at seq %d: %s.\nNothing was sent; review it with 'poke approve %s'.\n", m.Kind, m.Thread, m.Seq, about(m), m.Thread)
+	fmt.Fprintf(env.Stdout, "Drafted the %s in thread %s at seq %d: %s.\nNothing was sent; review it with 'rapt approve %s'.\n", m.Kind, m.Thread, m.Seq, about(m), m.Thread)
 }
 
 func approveCmd() *command {
@@ -180,17 +180,17 @@ func approveCmd() *command {
 		name:  "approve",
 		args:  "<thread>",
 		short: "Read your draft's exact bytes, then sign and send it (on a terminal)",
-		long: `Show the exact bytes of your draft in a thread, as poke will sign and push
+		long: `Show the exact bytes of your draft in a thread, as rapt will sign and push
 them to the hub, through $PAGER if it is set; --edit opens the draft in
 $EDITOR first. Each place the scanner flags as a possible secret or personal
 data shows after its line, marked ⚑; with N of them, type ack N first. A
-draft answer with a [needs_human] or TODO(poke) line is refused until you
+draft answer with a [needs_human] or TODO(rapt) line is refused until you
 finish it with --edit. To send it, type the thread id. approve uses only the terminal
 it runs in the foreground of, and no flag skips the typing: your coding agent
 can draft, only you can send. Anything else stops, and the draft is kept.
 
 With several drafts in the thread, --seq picks one. A draft goes at the
-thread's next seq: if someone else wrote that seq first, poke moves the
+thread's next seq: if someone else wrote that seq first, rapt moves the
 draft and shows it again, and you type the thread id again. If the draft is
 on the hub already, sent by an approve whose reply was lost, approve
 deletes it.`,
@@ -244,7 +244,7 @@ deletes it.`,
 					if flags = scan.Scan(string(o.Bytes)); len(flags) > 0 {
 						prompt = fmt.Sprintf("The scanner flagged %d places, each marked ⚑ after its line: check each. Type ack %d to acknowledge them, anything else to stop: ", len(flags), len(flags))
 					}
-					err = show(ctx, env, term, "poke will sign and push exactly these bytes as "+o.Path, o.Bytes, prompt, flags...)
+					err = show(ctx, env, term, "rapt will sign and push exactly these bytes as "+o.Path, o.Bytes, prompt, flags...)
 				}
 				if err == nil {
 					line, err = readLine(term, in)
@@ -266,7 +266,7 @@ deletes it.`,
 				if sent {
 					fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, cmp.Or(commit, "unknown"))
 					if aerr != nil {
-						fmt.Fprintf(env.Stderr, "poke approve: warning: the message was sent, but %v\n", aerr)
+						fmt.Fprintf(env.Stderr, "rapt approve: warning: the message was sent, but %v\n", aerr)
 					}
 					return nil
 				}
@@ -326,7 +326,7 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 		term, err = env.TTY()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s shows %s and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'poke %s %s' yourself in a terminal, not through an agent or a '!' shell. %s", cmd, what, err, cmd, thread, nothing)
+		return nil, fmt.Errorf("%s shows %s and reads your confirmation only on the terminal it runs in the foreground of, and %v: run 'rapt %s %s' yourself in a terminal, not through an agent or a '!' shell. %s", cmd, what, err, cmd, thread, nothing)
 	}
 	return term, nil
 }
@@ -422,13 +422,13 @@ func inboxCmd() *command {
 		long: `Sync the hub, then list the requests and follow-ups to projects you own that
 you have not answered, in threads not closed, and the answers to your
 requests. Each message is checked: its format, its sender's signature with
-their current key, and that the sender may write it (may poke the project;
+their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
 listed as invalid, with the reason, and never acted on.
 
 --tui opens the inbox full screen: what needs you, your inbox and outbox,
-each thread, and approve and deliver screens with the rules of 'poke
-approve' and 'poke deliver'. It syncs every minute, and on g.`,
+each thread, and approve and deliver screens with the rules of 'rapt
+approve' and 'rapt deliver'. It syncs every minute, and on g.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
@@ -476,7 +476,7 @@ func showCmd() *command {
 				_, msgs, err = f.Thread(args[0])
 			}
 			if err == nil && len(msgs) == 0 {
-				err = fmt.Errorf("no thread %s on the hub ('poke approve' shows a draft)", args[0])
+				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", args[0])
 			}
 			for _, m := range msgs {
 				if m.Err != nil {
@@ -575,7 +575,7 @@ func repoRef(ctx context.Context, env Env, slug string) (message.Ref, error) {
 	case err != nil || !ok && optional:
 		return message.Ref{}, err
 	case !ok:
-		return message.Ref{}, fmt.Errorf("%s is not mapped to a repo on this machine: run 'poke register project' in it", slug)
+		return message.Ref{}, fmt.Errorf("%s is not mapped to a repo on this machine: run 'rapt register project' in it", slug)
 	}
 	head, err := repoGit(ctx, env, l.Path, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {

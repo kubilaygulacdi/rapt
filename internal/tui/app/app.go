@@ -1,4 +1,4 @@
-// Package app is poke's workspace shell, 'poke ui': a title bar, a sidebar
+// Package app is rapt's workspace shell, 'rapt ui': a title bar, a sidebar
 // slot, tabs of split panes and a status bar, driven by the ctrl+p prefix.
 // Each pane is an internal/tui/pane component on its own term.Session.
 package app
@@ -14,11 +14,11 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/term"
-	"github.com/kubilaygulacdi/poke/internal/tui/pane"
+	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
 )
 
-// Help is the workspace's keymap, for 'poke help ui' and ctrl+p ?.
+// Help is the workspace's keymap, for 'rapt help ui' and ctrl+p ?.
 const Help = `ctrl+p |        split side by side
 ctrl+p -        split top and bottom
 ctrl+p arrows   move the focus
@@ -38,8 +38,8 @@ pane, or to the inbox while it has the focus; a click
 focuses a pane. An approve or deliver screen, or a
 thread, takes the window and all input until it
 closes; ctrl+p then offers only q. Claude in a pane can
-draft requests with poke's tools but never send them:
-you approve in poke's own screens or 'poke approve'.`
+draft requests with rapt's tools but never send them:
+you approve in rapt's own screens or 'rapt approve'.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
@@ -427,7 +427,7 @@ func (a *App) View() tea.View {
 	t := a.tabs[a.cur]
 	f := layout(t, a.w, a.h, a.side)
 	if f.small {
-		v.Content = fmt.Sprintf("poke ui needs a window of at least %d×%d", minW, minH)
+		v.Content = fmt.Sprintf("rapt ui needs a window of at least %d×%d", minW, minH)
 		return v
 	}
 	rows := make([][]piece, a.h)
@@ -444,7 +444,7 @@ func (a *App) View() tea.View {
 			tabs += fmt.Sprintf("  %d %s ", i+1, t.name)
 		}
 	}
-	put(rect{y: 0}, bar(barStyle, " poke ─ "+t.name+" ", tabs+" ", a.w))
+	put(rect{y: 0}, bar(barStyle, " rapt ─ "+t.name+" ", tabs+" ", a.w))
 	put(rect{y: a.h - 1}, a.statusBar(a.side && f.sidebar.w == 0))
 	sideSt := dimStyle
 	if a.inbox {

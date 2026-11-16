@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // TestReview17ManyInvalidSync: a pusher adds 6,000 junk files to one
 // thread folder, each listed invalid. The TUI's sync lists them in about
-// the time 'poke inbox' does, not in quadratic time.
+// the time 'rapt inbox' does, not in quadratic time.
 func TestReview17ManyInvalidSync(t *testing.T) {
 	tm, _, _, _ := reviewThread(t)
 	files := map[string][]byte{}
@@ -37,9 +37,9 @@ func TestReview17ManyInvalidSync(t *testing.T) {
 	u := newTUI(t, tm, "ada")
 	tui := time.Since(start)
 	u.want("Invalid (6000)")
-	t.Logf("poke inbox: %v; the TUI's first sync: %v", cli, tui)
+	t.Logf("rapt inbox: %v; the TUI's first sync: %v", cli, tui)
 	if tui > 3*cli+2*time.Second {
-		t.Errorf("the TUI's sync took %v where 'poke inbox' took %v: the Invalid dedupe is quadratic", tui, cli)
+		t.Errorf("the TUI's sync took %v where 'rapt inbox' took %v: the Invalid dedupe is quadratic", tui, cli)
 	}
 }
 
@@ -176,7 +176,7 @@ func token(r *rand.Rand) string {
 	return string(b)
 }
 
-// TestReview17ManyFlagsApprove: a draft with 60 scanner flags, which 'poke
+// TestReview17ManyFlagsApprove: a draft with 60 scanner flags, which 'rapt
 // approve' sends, the TUI sends too once every flag is acknowledged: each
 // flag gets its own flag.acknowledged entry, and the approval only their
 // count and the SHA-256 of their list, so no entry outgrows the audit cap.
@@ -190,7 +190,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	body := strings.Replace(reqBody, "checkout-web polls core-api for refund states.\n",
 		"checkout-web polls core-api for refund states.\n\n"+strings.Join(lines, "\n")+"\n", 1)
 	cliThread := r.ask(body)
-	if code, out, _ := pokeAs(r.tm, "ada", nil, typed("ack 60", cliThread), nil, "approve", cliThread); code != exitOK || !strings.Contains(out, "Sent threads/") {
+	if code, out, _ := raptAs(r.tm, "ada", nil, typed("ack 60", cliThread), nil, "approve", cliThread); code != exitOK || !strings.Contains(out, "Sent threads/") {
 		t.Fatalf("approve with ack 60: code %d\n%s", code, out)
 	}
 	thread := r.ask(body)
@@ -226,7 +226,7 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.pick("approve " + thread)
 	u.keys("enter", "r", "y", "enter")
-	u.want("Nothing was discarded", "poke will sign and push exactly these bytes")
+	u.want("Nothing was discarded", "rapt will sign and push exactly these bytes")
 	u.keys("r")
 	u.typed("discard")
 	u.keys("enter")

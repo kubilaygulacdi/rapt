@@ -16,7 +16,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "defaults under HOME",
 			env:  map[string]string{"HOME": "/home/ada"},
-			want: Paths{Config: "/home/ada/.config/poke", Data: "/home/ada/.local/share/poke"},
+			want: Paths{Config: "/home/ada/.config/rapt", Data: "/home/ada/.local/share/rapt"},
 		},
 		{
 			name: "XDG vars set",
@@ -25,56 +25,56 @@ func TestResolve(t *testing.T) {
 				"XDG_CONFIG_HOME": "/xdg/config",
 				"XDG_DATA_HOME":   "/xdg/data",
 			},
-			want: Paths{Config: "/xdg/config/poke", Data: "/xdg/data/poke"},
+			want: Paths{Config: "/xdg/config/rapt", Data: "/xdg/data/rapt"},
 		},
 		{
 			name: "only XDG_CONFIG_HOME set",
 			env:  map[string]string{"HOME": "/home/ada", "XDG_CONFIG_HOME": "/xdg/config"},
-			want: Paths{Config: "/xdg/config/poke", Data: "/home/ada/.local/share/poke"},
+			want: Paths{Config: "/xdg/config/rapt", Data: "/home/ada/.local/share/rapt"},
 		},
 		{
 			name: "only XDG_DATA_HOME set",
 			env:  map[string]string{"HOME": "/home/ada", "XDG_DATA_HOME": "/xdg/data/"},
-			want: Paths{Config: "/home/ada/.config/poke", Data: "/xdg/data/poke"},
+			want: Paths{Config: "/home/ada/.config/rapt", Data: "/xdg/data/rapt"},
 		},
 		{
 			name: "empty XDG vars count as unset",
 			env:  map[string]string{"HOME": "/home/ada", "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""},
-			want: Paths{Config: "/home/ada/.config/poke", Data: "/home/ada/.local/share/poke"},
+			want: Paths{Config: "/home/ada/.config/rapt", Data: "/home/ada/.local/share/rapt"},
 		},
 		{
 			name: "relative XDG vars are ignored",
 			env:  map[string]string{"HOME": "/home/ada", "XDG_CONFIG_HOME": "cfg", "XDG_DATA_HOME": "./data"},
-			want: Paths{Config: "/home/ada/.config/poke", Data: "/home/ada/.local/share/poke"},
+			want: Paths{Config: "/home/ada/.config/rapt", Data: "/home/ada/.local/share/rapt"},
 		},
 		{
-			name: "POKE_HOME wins over XDG and HOME",
+			name: "RAPT_HOME wins over XDG and HOME",
 			env: map[string]string{
-				"POKE_HOME":       "/tmp/poke-ada",
+				"RAPT_HOME":       "/tmp/rapt-ada",
 				"HOME":            "/home/ada",
 				"XDG_CONFIG_HOME": "/xdg/config",
 				"XDG_DATA_HOME":   "/xdg/data",
 			},
-			want: Paths{Config: "/tmp/poke-ada/config", Data: "/tmp/poke-ada/data"},
+			want: Paths{Config: "/tmp/rapt-ada/config", Data: "/tmp/rapt-ada/data"},
 		},
 		{
-			name: "POKE_HOME without HOME",
-			env:  map[string]string{"POKE_HOME": "/tmp/poke-bora/"},
-			want: Paths{Config: "/tmp/poke-bora/config", Data: "/tmp/poke-bora/data"},
+			name: "RAPT_HOME without HOME",
+			env:  map[string]string{"RAPT_HOME": "/tmp/rapt-bora/"},
+			want: Paths{Config: "/tmp/rapt-bora/config", Data: "/tmp/rapt-bora/data"},
 		},
 		{
-			name: "empty POKE_HOME counts as unset",
-			env:  map[string]string{"POKE_HOME": "", "HOME": "/home/ada"},
-			want: Paths{Config: "/home/ada/.config/poke", Data: "/home/ada/.local/share/poke"},
+			name: "empty RAPT_HOME counts as unset",
+			env:  map[string]string{"RAPT_HOME": "", "HOME": "/home/ada"},
+			want: Paths{Config: "/home/ada/.config/rapt", Data: "/home/ada/.local/share/rapt"},
 		},
 		{
 			name: "XDG vars set without HOME",
 			env:  map[string]string{"XDG_CONFIG_HOME": "/xdg/config", "XDG_DATA_HOME": "/xdg/data"},
-			want: Paths{Config: "/xdg/config/poke", Data: "/xdg/data/poke"},
+			want: Paths{Config: "/xdg/config/rapt", Data: "/xdg/data/rapt"},
 		},
 		{
-			name:    "relative POKE_HOME",
-			env:     map[string]string{"POKE_HOME": "poke-home", "HOME": "/home/ada"},
+			name:    "relative RAPT_HOME",
+			env:     map[string]string{"RAPT_HOME": "rapt-home", "HOME": "/home/ada"},
 			wantErr: true,
 		},
 		{
@@ -113,9 +113,9 @@ func TestResolve(t *testing.T) {
 }
 
 func TestResolveCreatesNothing(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "poke")
+	home := filepath.Join(t.TempDir(), "rapt")
 	p, err := Resolve(func(k string) string {
-		if k == "POKE_HOME" {
+		if k == "RAPT_HOME" {
 			return home
 		}
 		return ""

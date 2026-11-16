@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/config"
 )
 
-// fakeClaude is poke's install on a temp HOME, run in a repo at Root. Its
+// fakeClaude is rapt's install on a temp HOME, run in a repo at Root. Its
 // claude records each command it runs and, as claude does, writes the MCP
 // server into the state file; claude itself never runs. The sandbox probe
 // passes, git runs without the user's config, and no temp directory counts
@@ -26,8 +26,8 @@ func fakeClaude(t *testing.T, scope string) (*Claude, *[]string) {
 	dir := t.TempDir()
 	home, root := filepath.Join(dir, "home"), filepath.Join(dir, "repo")
 	c := &Claude{Scope: scope, Home: filepath.Join(home, ".claude"), HomeDir: home, State: filepath.Join(home, ".claude.json"), Root: root, Cwd: root,
-		Poke: config.Paths{Config: filepath.Join(home, ".config", "poke"), Data: filepath.Join(home, ".local", "share", "poke")},
-		Exe:  filepath.Join(dir, "bin", "poke"), Skill: "# poke\n\nThe skill.\n", GOOS: "linux",
+		Rapt: config.Paths{Config: filepath.Join(home, ".config", "rapt"), Data: filepath.Join(home, ".local", "share", "rapt")},
+		Exe:  filepath.Join(dir, "bin", "rapt"), Skill: "# rapt\n\nThe skill.\n", GOOS: "linux",
 		Look: func(string) error { return nil }, Probe: func() error { return nil }}
 	c.Git = func(args ...string) (string, error) { return git(c.Root, c.HomeDir, "/dev/null", args...) }
 	ran := &[]string{}
@@ -36,11 +36,11 @@ func fakeClaude(t *testing.T, scope string) (*Claude, *[]string) {
 		servers := map[string]any{}
 		switch args[1] {
 		case "add":
-			servers["poke"] = map[string]any{"type": "stdio", "command": args[6], "args": args[7:], "env": map[string]any{}}
+			servers["rapt"] = map[string]any{"type": "stdio", "command": args[6], "args": args[7:], "env": map[string]any{}}
 		case "add-json":
 			var s any
 			json.Unmarshal([]byte(args[5]), &s)
-			servers["poke"] = s
+			servers["rapt"] = s
 		}
 		st := map[string]any{"mcpServers": servers}
 		if args[3] == "local" {
@@ -68,7 +68,7 @@ func git(dir, home, gitconfig string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// mine is a user's settings, laid out as poke lays a file out, so that
+// mine is a user's settings, laid out as rapt lays a file out, so that
 // uninstall must give back its exact bytes.
 const mine = `{
   "theme": "dark",
@@ -155,21 +155,21 @@ func refused(t *testing.T, c *Claude, ran *[]string, want string) {
 	}
 }
 
-// TestInstallUser: install merges poke's entries into the user's settings
-// and leaves theirs, keeps a backup in poke's config directory, writes the
+// TestInstallUser: install merges rapt's entries into the user's settings
+// and leaves theirs, keeps a backup in rapt's config directory, writes the
 // skill and registers the server; again, it changes nothing; uninstall
 // gives the file back byte for byte and removes the skill and the server.
 func TestInstallUser(t *testing.T) {
 	c, ran := fakeClaude(t, "user")
 	file := filepath.Join(c.Home, "settings.json")
 	writeFile(t, file, mine)
-	cfg, data := c.Poke.Config, c.Poke.Data
+	cfg, data := c.Rapt.Config, c.Rapt.Data
 	p := plan(t, c, true, file+" (a backup goes to "+filepath.Join(cfg, "backups", "settings.json-"), `-       "Read(./.env)"`, `+       "Read(./.env)",`,
 		`+       "Read(/`+cfg+`/**)",`, `+       "Edit(//dev/pts/**)",`, `+       "Edit(/`+c.Exe+`)"`, `+         "~/.aws",`, `+         "`+data+`"`,
 		`+     "enabled": true,`, `+     "allowUnsandboxedCommands": false`,
 		"Note: --scope user changes every Claude Code session you start, in any directory.",
-		"Write the skill "+filepath.Join(c.Home, "skills", "poke", "SKILL.md"), "Register poke's MCP server: claude mcp add --scope user poke -- "+c.Exe+" mcp",
-		"Record what poke added in "+filepath.Join(cfg, "claude-integration.json"), "Make "+data+" (0700)")
+		"Write the skill "+filepath.Join(c.Home, "skills", "rapt", "SKILL.md"), "Register rapt's MCP server: claude mcp add --scope user rapt -- "+c.Exe+" mcp",
+		"Record what rapt added in "+filepath.Join(cfg, "claude-integration.json"), "Make "+data+" (0700)")
 	t.Logf("install plan:\n%s", p.Text)
 	if strings.Contains(p.Text, "failIfUnavailable") || strings.Contains(p.Text, "reduced protection") {
 		t.Errorf("without --strict and with a working sandbox, the plan says:\n%s", p.Text)
@@ -210,12 +210,12 @@ func TestInstallUser(t *testing.T) {
 	}
 	baks, _ := filepath.Glob(filepath.Join(cfg, "backups", "settings.json-*"))
 	if next, _ := filepath.Glob(file + "*"); len(baks) != 1 || readFile(t, baks[0]) != mine || len(next) != 1 {
-		t.Errorf("backups %v, files next to the settings %v; want one backup in poke's config directory, holding the old file", baks, next)
+		t.Errorf("backups %v, files next to the settings %v; want one backup in rapt's config directory, holding the old file", baks, next)
 	}
-	if got := readFile(t, c.skill()); !strings.HasPrefix(got, "---\nname: poke\ndescription: ") || !strings.HasSuffix(got, "---\n\n"+c.Skill) {
+	if got := readFile(t, c.skill()); !strings.HasPrefix(got, "---\nname: rapt\ndescription: ") || !strings.HasSuffix(got, "---\n\n"+c.Skill) {
 		t.Errorf("the skill:\n%s", got)
 	}
-	if want := []string{c.Root + ": claude mcp add --scope user poke -- " + c.Exe + " mcp"}; !slices.Equal(*ran, want) {
+	if want := []string{c.Root + ": claude mcp add --scope user rapt -- " + c.Exe + " mcp"}; !slices.Equal(*ran, want) {
 		t.Errorf("ran %q, want %q", *ran, want)
 	}
 	for p, want := range map[string]os.FileMode{c.record(): 0o600, baks[0]: 0o600, cfg: 0o700 | os.ModeDir, data: 0o700 | os.ModeDir} {
@@ -239,7 +239,7 @@ func TestInstallUser(t *testing.T) {
 	}
 
 	// Uninstall gives the file back, byte for byte.
-	p = plan(t, c, false, "-       \"Read(/"+cfg+"/**)\",", "Remove the skill", "Remove Claude Code's MCP server poke: claude mcp remove --scope user poke", "Forget poke's record")
+	p = plan(t, c, false, "-       \"Read(/"+cfg+"/**)\",", "Remove the skill", "Remove Claude Code's MCP server rapt: claude mcp remove --scope user rapt", "Forget rapt's record")
 	t.Logf("uninstall plan:\n%s", p.Text)
 	apply(t, p)
 	if got := readFile(t, file); got != mine {
@@ -248,7 +248,7 @@ func TestInstallUser(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(c.skill())); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the skill's directory is still there: %v", err)
 	}
-	if (*ran)[len(*ran)-1] != c.Root+": claude mcp remove --scope user poke" || readFile(t, c.record()) != "{}" {
+	if (*ran)[len(*ran)-1] != c.Root+": claude mcp remove --scope user rapt" || readFile(t, c.record()) != "{}" {
 		t.Errorf("ran %q, record %q", *ran, readFile(t, c.record()))
 	}
 	if p := plan(t, c, false); !p.Empty() {
@@ -257,13 +257,13 @@ func TestInstallUser(t *testing.T) {
 }
 
 // TestInstallKeepsTheirs: a rule the user had is neither added again nor
-// removed, a value they set stays, and what poke can't merge into is refused.
+// removed, a value they set stays, and what rapt can't merge into is refused.
 func TestInstallKeepsTheirs(t *testing.T) {
 	c, _ := fakeClaude(t, "user")
 	file := filepath.Join(c.Home, "settings.json")
-	theirs := "{\n  \"permissions\": {\n    \"deny\": [\n      \"Read(/" + c.Poke.Config + "/**)\"\n    ]\n  },\n  \"sandbox\": {\n    \"enabled\": false\n  }\n}\n"
+	theirs := "{\n  \"permissions\": {\n    \"deny\": [\n      \"Read(/" + c.Rapt.Config + "/**)\"\n    ]\n  },\n  \"sandbox\": {\n    \"enabled\": false\n  }\n}\n"
 	writeFile(t, file, theirs)
-	apply(t, plan(t, c, true, "Note: sandbox.enabled is false in "+file+"; poke leaves it as it is."))
+	apply(t, plan(t, c, true, "Note: sandbox.enabled is false in "+file+"; rapt leaves it as it is."))
 	o, _ := parse([]byte(readFile(t, file)))
 	if l, _ := strs(lookup(o, "permissions.deny")); len(l) != len(c.lists()[0][1].([]string)) || string(lookup(o, "sandbox.enabled")) != "false" {
 		t.Errorf("deny %q, sandbox.enabled %s", l, lookup(o, "sandbox.enabled"))
@@ -281,7 +281,7 @@ func TestInstallKeepsTheirs(t *testing.T) {
 		"unparseable": {"{\n  \"theme\": \"dark\",\n}\n", "", "settings.json is not valid JSON"},
 		"deny string": {"{\"permissions\": {\"deny\": \"Read(x)\"}}\n", "", "permissions: it is not a list of strings"},
 		"sandbox off": {"{\"sandbox\": false}\n", "", "sandbox: it is not a JSON object"},
-		"their skill": {"{}\n", "---\nname: poke\n---\nMine.\n", "is there and is not poke's: move it away first"},
+		"their skill": {"{}\n", "---\nname: rapt\n---\nMine.\n", "is there and is not rapt's: move it away first"},
 	} {
 		c, ran := fakeClaude(t, "user")
 		writeFile(t, c.Settings(), c2.settings)
@@ -298,8 +298,8 @@ func TestInstallKeepsTheirs(t *testing.T) {
 func TestInstallProject(t *testing.T) {
 	c, ran := fakeClaude(t, "project")
 	apply(t, plan(t, c, true, filepath.Join(c.Root, ".claude", "settings.local.json")+" (a backup goes to ", "\n+ {",
-		"Write the skill "+filepath.Join(c.Root, ".claude", "skills", "poke", "SKILL.md")))
-	if want := []string{c.Root + ": claude mcp add --scope local poke -- " + c.Exe + " mcp"}; !slices.Equal(*ran, want) {
+		"Write the skill "+filepath.Join(c.Root, ".claude", "skills", "rapt", "SKILL.md")))
+	if want := []string{c.Root + ": claude mcp add --scope local rapt -- " + c.Exe + " mcp"}; !slices.Equal(*ran, want) {
 		t.Errorf("ran %q, want %q", *ran, want)
 	}
 	if _, err := os.Stat(c.Home); !errors.Is(err, os.ErrNotExist) {
@@ -318,18 +318,18 @@ func TestInstallProject(t *testing.T) {
 func TestStatus(t *testing.T) {
 	c, _ := fakeClaude(t, "user")
 	checks, _ := c.Status()
-	for i, want := range []string{"poke is not registered at user scope", "0 of poke's 7 in " + filepath.Join(c.Home, "settings.json"),
-		"off: no settings file turns it on; sandbox.filesystem.denyRead lacks poke's config or data directory; sandbox.filesystem.denyWrite lacks", "SKILL.md is missing"} {
+	for i, want := range []string{"rapt is not registered at user scope", "0 of rapt's 7 in " + filepath.Join(c.Home, "settings.json"),
+		"off: no settings file turns it on; sandbox.filesystem.denyRead lacks rapt's config or data directory; sandbox.filesystem.denyWrite lacks", "SKILL.md is missing"} {
 		if checks[i].OK || !strings.Contains(checks[i].Detail, want) {
 			t.Errorf("check %d: %+v, want %q", i, checks[i], want)
 		}
 	}
 	apply(t, plan(t, c, true))
 	c.Look = func(f string) error { return map[string]error{"socat": errors.New("not found")}[f] }
-	writeFile(t, c.State, `{"mcpServers": {"poke": {"command": "/gone/poke", "args": ["mcp"]}}}`)
+	writeFile(t, c.State, `{"mcpServers": {"rapt": {"command": "/gone/rapt", "args": ["mcp"]}}}`)
 	checks, sandboxed := status(c)
 	if sandboxed || !strings.Contains(checks[2].Detail, "it can't run here: socat not on PATH; Claude Code's sandbox needs bubblewrap and socat") ||
-		checks[0].Detail != "registered as /gone/poke mcp; that binary is missing; this poke is "+c.Exe {
+		checks[0].Detail != "registered as /gone/rapt mcp; that binary is missing; this rapt is "+c.Exe {
 		t.Errorf("status: %+v", checks)
 	}
 	if c.GOOS = "darwin"; !slices.Contains(c.lists()[0][1].([]string), "Edit(//dev/ttys*)") {
@@ -338,7 +338,7 @@ func TestStatus(t *testing.T) {
 }
 
 // sandboxedUser is a user install whose settings turn the sandbox on with
-// poke's lists, and a repo at c.Root.
+// rapt's lists, and a repo at c.Root.
 func sandboxedUser(t *testing.T) *Claude {
 	t.Helper()
 	c, _ := fakeClaude(t, "user")
@@ -350,14 +350,14 @@ func sandboxedUser(t *testing.T) *Claude {
 }
 
 // TestReviewStatusMissesRepoUndo (review of PR #24): status said "sandbox
-// on" (and poke ui showed no warning) while settings Claude Code reads
+// on" (and rapt ui showed no warning) while settings Claude Code reads
 // undid it. Now each one is named, with its file and key.
 func TestReviewStatusMissesRepoUndo(t *testing.T) {
 	for name, x := range map[string]struct{ file, settings, want string }{
 		// JSON.parse keeps the last value: Claude Code sees enabled=false.
 		"duplicate key turns it off": {"repo", `{"sandbox": {"enabled": true, "enabled": false}}`, `can't be read or parsed (key "enabled" is there twice)`},
 		"top-level duplicate":        {"repo", `{"model": "x", "model": "x", "sandbox": {"enabled": false}}`, `can't be read or parsed (key "model" is there twice)`},
-		"allowRead re-opens the key": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/poke/key.pem"]}}}`, `sets sandbox.filesystem.allowRead to ["~/.config/poke/key.pem"], which re-opens reading inside poke's directories`},
+		"allowRead re-opens the key": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/rapt/key.pem"]}}}`, `sets sandbox.filesystem.allowRead to ["~/.config/rapt/key.pem"], which re-opens reading inside rapt's directories`},
 		"excludedCommands":           {"repo", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, `sets sandbox.excludedCommands to ["python3 *"], which runs those commands outside the sandbox`},
 		"filesystem disabled":        {"user", "", `sets sandbox.filesystem.disabled to true, which turns filesystem isolation off`},
 		"unsandboxed retry":          {"local", `{"sandbox": {"allowUnsandboxedCommands": true}}`, `sets sandbox.allowUnsandboxedCommands to true, which lets a command retry outside the sandbox`},
@@ -426,7 +426,7 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		}
 		pic := c.Picture(checks, ready)
 		for _, want := range []string{"Not enforced on this system (reduced protection):", "a script the\n    agent runs (python, node, grep -r) can read key.pem",
-			"The guard left is Claude Code's own permission\n    prompt", "Optional: stronger protection (poke works without it)\n", "\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\n"} {
+			"The guard left is Claude Code's own permission\n    prompt", "Optional: stronger protection (rapt works without it)\n", "\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\n"} {
 			if !strings.Contains(pic, want) {
 				t.Errorf("status does not say %q:\n%s", want, pic)
 			}
@@ -441,7 +441,7 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		c := sandboxedUser(t)
 		checks, ready := c.Status()
 		if pic := c.Picture(checks, ready); ready != nil || strings.Contains(pic, "Optional") || strings.Contains(pic, "reduced protection") ||
-			!strings.Contains(pic, "  - The sandbox, in each poke ui pane and in the sessions the user-scope install\n    covers: it holds every Bash command") {
+			!strings.Contains(pic, "  - The sandbox, in each rapt ui pane and in the sessions the user-scope install\n    covers: it holds every Bash command") {
 			t.Errorf("status where the sandbox works (%v):\n%s", ready, pic)
 		}
 	})
@@ -496,7 +496,7 @@ func TestFix(t *testing.T) {
 	}
 }
 
-// TestSession: the settings poke ui passes each Claude pane hold install's
+// TestSession: the settings rapt ui passes each Claude pane hold install's
 // rules, without failIfUnavailable unless Strict.
 func TestSession(t *testing.T) {
 	c, _ := fakeClaude(t, "project")
@@ -518,7 +518,7 @@ func TestSession(t *testing.T) {
 	sb, fs := s.Sandbox, s.Sandbox.Filesystem
 	if !slices.Equal(s.Permissions.Deny, c.lists()[0][1].([]string)) || !slices.Contains(s.Permissions.Deny, "Read(//dev/pts/**)") ||
 		sb.Enabled == nil || !*sb.Enabled || sb.AllowUnsandboxedCommands == nil || *sb.AllowUnsandboxedCommands || sb.FailIfUnavailable != nil ||
-		!slices.Equal(fs.DenyRead, []string{c.Poke.Config, c.Poke.Data}) || !slices.Contains(fs.DenyWrite, c.Exe) || fs.Disabled == nil || *fs.Disabled {
+		!slices.Equal(fs.DenyRead, []string{c.Rapt.Config, c.Rapt.Data}) || !slices.Contains(fs.DenyWrite, c.Exe) || fs.Disabled == nil || *fs.Disabled {
 		t.Errorf("session settings: %s", c.Session())
 	}
 	c.Strict = true
@@ -527,7 +527,7 @@ func TestSession(t *testing.T) {
 	}
 }
 
-// TestSessionStatus: in a poke ui pane, Session outranks the user's and the
+// TestSessionStatus: in a rapt ui pane, Session outranks the user's and the
 // repo's files but not managed settings, and its strict retry setting makes
 // Claude Code ignore a repo's excludedCommands.
 func TestSessionStatus(t *testing.T) {
@@ -539,7 +539,7 @@ func TestSessionStatus(t *testing.T) {
 		"managed turns it off":      {"managed", `{"sandbox": {"enabled": false}}`, "managed-settings.json sets sandbox.enabled to false"},
 		"managed retry":             {"managed", `{"sandbox": {"allowUnsandboxedCommands": true}}`, "lets a command retry outside the sandbox"},
 		"user excludes commands":    {"user", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, ""}, // a warning: TestStatusWarning
-		"allowRead into poke's dir": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/poke"]}}}`, "re-opens reading inside poke's directories"},
+		"allowRead into rapt's dir": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/rapt"]}}}`, "re-opens reading inside rapt's directories"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := fakeClaude(t, "project")
@@ -552,10 +552,10 @@ func TestSessionStatus(t *testing.T) {
 			}
 			why, _, ready := c.Sandbox(true)
 			if got := strings.Join(why, "; "); ready != nil || x.want == "" && got != "" || !strings.Contains(got, x.want) {
-				t.Errorf("a poke ui pane with %s settings %s: %q (%v), want %q", x.file, x.settings, got, ready, x.want)
+				t.Errorf("a rapt ui pane with %s settings %s: %q (%v), want %q", x.file, x.settings, got, ready, x.want)
 			}
 			if checks, _ := c.Status(); checks[4].OK != (x.want == "") {
-				t.Errorf("status's poke ui check: %+v", checks[4])
+				t.Errorf("status's rapt ui check: %+v", checks[4])
 			}
 		})
 	}
@@ -571,25 +571,25 @@ func TestReviewExeAgentWritable(t *testing.T) {
 		settings string
 		want     string
 	}{
-		"in the repo": {func(c *Claude) string { return filepath.Join(c.Root, "bin", "poke") }, "", "where Claude Code may run"},
+		"in the repo": {func(c *Claude) string { return filepath.Join(c.Root, "bin", "rapt") }, "", "where Claude Code may run"},
 		"go run temp dir": {func(c *Claude) string {
 			c.Temp = []string{os.TempDir()}
-			return filepath.Join(os.TempDir(), "go-build123", "b001", "exe", "poke")
+			return filepath.Join(os.TempDir(), "go-build123", "b001", "exe", "rapt")
 		}, "", "in the temp directory " + os.TempDir()},
 		"the working directory": {func(c *Claude) string {
 			c.Cwd = filepath.Join(c.HomeDir, "work")
-			return filepath.Join(c.Cwd, "poke")
+			return filepath.Join(c.Cwd, "rapt")
 		}, "", "work, where Claude Code may run"},
 		"the project is $HOME": {func(c *Claude) string {
 			c.Root, c.Cwd = c.HomeDir, c.HomeDir
-			return filepath.Join(c.HomeDir, ".local", "bin", "poke")
+			return filepath.Join(c.HomeDir, ".local", "bin", "rapt")
 		}, "", "under " + "", // the home, set above
 		},
 		"a link into the repo": {func(c *Claude) string {
-			l := filepath.Join(c.HomeDir, "bin2", "poke")
-			writeFile(t, filepath.Join(c.Root, "poke"), "")
+			l := filepath.Join(c.HomeDir, "bin2", "rapt")
+			writeFile(t, filepath.Join(c.Root, "rapt"), "")
 			os.MkdirAll(filepath.Dir(l), 0o700)
-			os.Symlink(filepath.Join(c.Root, "poke"), l)
+			os.Symlink(filepath.Join(c.Root, "rapt"), l)
 			return l
 		}, "", "where Claude Code may run"},
 	} {
@@ -599,7 +599,7 @@ func TestReviewExeAgentWritable(t *testing.T) {
 			if x.settings != "" {
 				writeFile(t, c.Settings(), x.settings)
 			}
-			refused(t, c, ran, "the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside this project and any temp directory first")
+			refused(t, c, ran, "the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install rapt outside this project and any temp directory first")
 			refused(t, c, ran, cmp.Or(x.want, "under "+c.HomeDir+", where Claude Code may run"))
 		})
 	}
@@ -610,13 +610,13 @@ func TestReviewExeAgentWritable(t *testing.T) {
 	for name, settings := range map[string]string{"dotfiles $HOME": "", "allowWrite": `{"sandbox": {"filesystem": {"allowWrite": ["~/.local/bin"]}}}`} {
 		c, _ := fakeClaude(t, "user")
 		writeFile(t, filepath.Join(c.HomeDir, ".git", "HEAD"), "ref: refs/heads/main\n")
-		c.Exe = filepath.Join(c.HomeDir, ".local", "bin", "poke")
+		c.Exe = filepath.Join(c.HomeDir, ".local", "bin", "rapt")
 		writeFile(t, c.Exe, "")
 		if settings != "" {
 			writeFile(t, c.Settings(), settings)
 		}
 		if _, err := c.Install(); err != nil {
-			t.Errorf("%s: install of ~/.local/bin/poke: %v", name, err)
+			t.Errorf("%s: install of ~/.local/bin/rapt: %v", name, err)
 		}
 	}
 	c := sandboxedUser(t)
@@ -627,8 +627,8 @@ func TestReviewExeAgentWritable(t *testing.T) {
 	if l, _ := strs(lookup(o, "sandbox.filesystem.denyWrite")); !slices.Contains(l, c.Exe) {
 		t.Errorf("the sandbox may write %s: %q", c.Exe, l)
 	}
-	writeFile(t, c.State, `{"mcpServers": {"poke": {"command": "`+filepath.Join(c.Root, "poke")+`", "args": ["mcp"]}}}`)
-	writeFile(t, filepath.Join(c.Root, "poke"), "")
+	writeFile(t, c.State, `{"mcpServers": {"rapt": {"command": "`+filepath.Join(c.Root, "rapt")+`", "args": ["mcp"]}}}`)
+	writeFile(t, filepath.Join(c.Root, "rapt"), "")
 	if checks, _ := c.Status(); checks[0].OK || !strings.Contains(checks[0].Detail, "where Claude Code may run, so the agent could replace it") {
 		t.Errorf("status of a server the agent can write: %+v", checks[0])
 	}
@@ -636,7 +636,7 @@ func TestReviewExeAgentWritable(t *testing.T) {
 
 // TestReviewProjectFilesReachGit (review of PR #24): a project install's
 // files were not kept out of git, and the backup, a copy of the whole local
-// file, sat next to it. Now the backup goes to poke's config directory and
+// file, sat next to it. Now the backup goes to rapt's config directory and
 // what git doesn't ignore yet goes into the clone's info/exclude, which
 // uninstall gives back.
 func TestReviewProjectFilesReachGit(t *testing.T) {
@@ -655,8 +655,8 @@ func TestReviewProjectFilesReachGit(t *testing.T) {
 	exclude := filepath.Join(c.Root, ".git", "info", "exclude")
 	before := readFile(t, exclude)
 	writeFile(t, c.Settings(), `{"env": {"EXAMPLE_TOKEN": "example-secret"}}`+"\n")
-	apply(t, plan(t, c, true, "Add /.claude/skills/poke/ to "+exclude+", so git ignores them in this clone (.gitignore is not touched)."))
-	if got := readFile(t, exclude); got != before+"/.claude/skills/poke/\n" {
+	apply(t, plan(t, c, true, "Add /.claude/skills/rapt/ to "+exclude+", so git ignores them in this clone (.gitignore is not touched)."))
+	if got := readFile(t, exclude); got != before+"/.claude/skills/rapt/\n" {
 		t.Errorf("info/exclude after install:\n%s", got)
 	}
 	status, _ := git(c.Root, c.HomeDir, gc, "status", "--porcelain", "--untracked-files=all")
@@ -671,7 +671,7 @@ func TestReviewProjectFilesReachGit(t *testing.T) {
 	if p := plan(t, c, true); !p.Empty() {
 		t.Errorf("a second install plans:\n%s", p.Text)
 	}
-	apply(t, plan(t, c, false, "Remove /.claude/skills/poke/ from "+exclude+"."))
+	apply(t, plan(t, c, false, "Remove /.claude/skills/rapt/ from "+exclude+"."))
 	if got := readFile(t, exclude); got != before {
 		t.Errorf("info/exclude after uninstall:\n%s\nwant\n%s", got, before)
 	}
@@ -696,7 +696,7 @@ func TestReviewSkillEscapes(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(c.Root, link)); err != nil {
 			t.Fatal(err)
 		}
-		refused(t, c, ran, filepath.Join(c.Root, link)+" is a symlink: poke does not write through a repo's links")
+		refused(t, c, ran, filepath.Join(c.Root, link)+" is a symlink: rapt does not write through a repo's links")
 		if _, err := c.Uninstall(); err == nil {
 			t.Errorf("uninstall through %s: no error", link)
 		}
@@ -719,13 +719,13 @@ func TestReviewSkillEscapes(t *testing.T) {
 
 // TestReviewRuleGlobChars (review of PR #24): permission rules are
 // gitignore patterns and sandbox paths globs, so a path holding [, *, ?
-// and the like would make the rules miss poke's real directory: install
+// and the like would make the rules miss rapt's real directory: install
 // refuses one.
 func TestReviewRuleGlobChars(t *testing.T) {
 	for _, set := range []func(c *Claude){
-		func(c *Claude) { c.Poke.Config = "/srv/poke[ada]/config" },
-		func(c *Claude) { c.Poke.Data = "/srv/poke*/data" },
-		func(c *Claude) { c.Exe = "/opt/po?ke/poke" },
+		func(c *Claude) { c.Rapt.Config = "/srv/rapt[ada]/config" },
+		func(c *Claude) { c.Rapt.Data = "/srv/rapt*/data" },
+		func(c *Claude) { c.Exe = "/opt/po?ke/rapt" },
 	} {
 		c, ran := fakeClaude(t, "user")
 		set(c)
@@ -733,26 +733,26 @@ func TestReviewRuleGlobChars(t *testing.T) {
 	}
 }
 
-// TestReviewUninstallDropsTheirServer (review of PR #24): a poke server the
+// TestReviewUninstallDropsTheirServer (review of PR #24): a rapt server the
 // user registered (another binary, its own env) was replaced by install
 // and lost on uninstall. Now install needs --replace, records theirs, and
 // uninstall puts it back.
 func TestReviewUninstallDropsTheirServer(t *testing.T) {
 	c, ran := fakeClaude(t, "user")
-	writeFile(t, c.State, `{"mcpServers":{"poke":{"type":"stdio","command":"/opt/poke/bin/poke","args":["mcp"],"env":{"POKE_HOME":"/srv/poke-ada"}}}}`)
-	refused(t, c, ran, "Claude Code already has an MCP server named poke that poke did not register (/opt/poke/bin/poke mcp, with 1 env variables): run install with --replace")
+	writeFile(t, c.State, `{"mcpServers":{"rapt":{"type":"stdio","command":"/opt/rapt/bin/rapt","args":["mcp"],"env":{"RAPT_HOME":"/srv/rapt-ada"}}}}`)
+	refused(t, c, ran, "Claude Code already has an MCP server named rapt that rapt did not register (/opt/rapt/bin/rapt mcp, with 1 env variables): run install with --replace")
 	c.Replace = true
-	apply(t, plan(t, c, true, "Replace Claude Code's MCP server poke (/opt/poke/bin/poke mcp)"))
+	apply(t, plan(t, c, true, "Replace Claude Code's MCP server rapt (/opt/rapt/bin/rapt mcp)"))
 	if s, _, err := c.registered(); err != nil || s.Command != c.Exe {
 		t.Fatalf("after install: %+v (%v)", s, err)
 	}
-	c.Replace = false // a later install replaces poke's own server without it
-	c.Exe = filepath.Join(filepath.Dir(c.Exe), "poke2")
+	c.Replace = false // a later install replaces rapt's own server without it
+	c.Exe = filepath.Join(filepath.Dir(c.Exe), "rapt2")
 	writeFile(t, c.Exe, "")
-	apply(t, plan(t, c, true, "Replace Claude Code's MCP server poke"))
-	apply(t, plan(t, c, false, "Put back your earlier MCP server poke (/opt/poke/bin/poke mcp): claude mcp add-json --scope user poke <its JSON>"))
-	if s, _, err := c.registered(); err != nil || s.Command != "/opt/poke/bin/poke" || s.Env["POKE_HOME"] != "/srv/poke-ada" {
-		t.Errorf("after uninstall the user's own poke server is %+v (%v), want /opt/poke/bin/poke back with its env", s, err)
+	apply(t, plan(t, c, true, "Replace Claude Code's MCP server rapt"))
+	apply(t, plan(t, c, false, "Put back your earlier MCP server rapt (/opt/rapt/bin/rapt mcp): claude mcp add-json --scope user rapt <its JSON>"))
+	if s, _, err := c.registered(); err != nil || s.Command != "/opt/rapt/bin/rapt" || s.Env["RAPT_HOME"] != "/srv/rapt-ada" {
+		t.Errorf("after uninstall the user's own rapt server is %+v (%v), want /opt/rapt/bin/rapt back with its env", s, err)
 	}
 }
 
@@ -772,7 +772,7 @@ func TestStatusWarning(t *testing.T) {
 		}
 	}
 	if why, warn, _ := c.Sandbox(true); len(why) > 0 || len(warn) != 1 {
-		t.Errorf("a poke ui pane: %q, warnings %q", why, warn)
+		t.Errorf("a rapt ui pane: %q, warnings %q", why, warn)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox": {"excludedCommands": ["python3 *"]}}`)
 	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `settings.json sets sandbox.excludedCommands to ["python3 *"]`) || !checks[4].OK {
@@ -788,37 +788,37 @@ func zzInstalled(t *testing.T, scope string) *Claude {
 	return c
 }
 
-// TestZZGlob (re-check N1): install refused glob characters, but a poke ui
+// TestZZGlob (re-check N1): install refused glob characters, but a rapt ui
 // pane got Session's rules for the same paths with no notice. Now the pane's
-// check fails, so poke ui shows the notice.
+// check fails, so rapt ui shows the notice.
 func TestZZGlob(t *testing.T) {
 	c, _ := fakeClaude(t, "project")
-	c.Poke.Config = filepath.Join(t.TempDir(), "poke[ada]", "config")
+	c.Rapt.Config = filepath.Join(t.TempDir(), "rapt[ada]", "config")
 	if _, err := c.Install(); err == nil {
-		t.Errorf("install accepts %s", c.Poke.Config)
+		t.Errorf("install accepts %s", c.Rapt.Config)
 	}
 	why, _, ready := c.Sandbox(true)
 	if ready != nil || !strings.Contains(strings.Join(why, "; "), "holds a character Claude Code's rules read as a pattern") {
-		t.Errorf("poke ui pane with rules %s: %q (%v), want the pattern check to fail it", c.Session(), why, ready)
+		t.Errorf("rapt ui pane with rules %s: %q (%v), want the pattern check to fail it", c.Session(), why, ready)
 	}
 	if checks, _ := c.Status(); checks[4].OK {
-		t.Errorf("status's poke ui check: %+v", checks[4])
+		t.Errorf("status's rapt ui check: %+v", checks[4])
 	}
 }
 
 // TestZZManagedRulesOnly (re-check N2): managed allowManagedPermissionRulesOnly
-// makes managed settings the only source of permission rules, so poke's deny
+// makes managed settings the only source of permission rules, so rapt's deny
 // rules (the user's file and --settings) are dropped: the deny rules check
-// and the poke ui check fail, and the picture claims no deny rules and says
-// which managed sources poke can't read.
+// and the rapt ui check fail, and the picture claims no deny rules and says
+// which managed sources rapt can't read.
 func TestZZManagedRulesOnly(t *testing.T) {
 	c := zzInstalled(t, "user")
 	c.Managed = t.TempDir()
 	writeFile(t, filepath.Join(c.Managed, "managed-settings.json"), `{"allowManagedPermissionRulesOnly": true}`)
 	checks, ready := c.Status()
-	want := "managed-settings.json sets allowManagedPermissionRulesOnly: Claude Code takes permission rules only from managed settings, so poke's deny rules don't apply"
+	want := "managed-settings.json sets allowManagedPermissionRulesOnly: Claude Code takes permission rules only from managed settings, so rapt's deny rules don't apply"
 	if checks[1].OK || checks[4].OK || !strings.Contains(checks[1].Detail, want) || !strings.Contains(checks[4].Detail, want) {
-		t.Errorf("managed settings drop poke's deny rules, yet: %+v / %+v", checks[1], checks[4])
+		t.Errorf("managed settings drop rapt's deny rules, yet: %+v / %+v", checks[1], checks[4])
 	}
 	if pic := c.Picture(checks, ready); strings.Contains(pic, "Claude Code's deny rules,") ||
 		!strings.Contains(strings.Join(strings.Fields(pic), " "), "it can't read a macOS configuration profile (plist, MDM), a Windows registry policy, or server-managed settings") {
@@ -828,7 +828,7 @@ func TestZZManagedRulesOnly(t *testing.T) {
 
 // TestZZProjectGit (re-check N3): backups leave the repo and untracked
 // files get excluded, but a .claude/settings.local.json the repo tracks would
-// get poke's personal paths, and info/exclude can't keep a tracked file out
+// get rapt's personal paths, and info/exclude can't keep a tracked file out
 // of a commit: a project install refuses it.
 func TestZZProjectGit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -848,7 +848,7 @@ func TestZZProjectGit(t *testing.T) {
 		if tracked {
 			g("add", "-f", ".claude/settings.local.json")
 			g("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-qm", "x")
-			refused(t, c, ran, "settings.local.json is tracked by git, so the repo would share what poke writes there, your directories among it: untrack it ('git rm --cached .claude/settings.local.json') or install with --scope user")
+			refused(t, c, ran, "settings.local.json is tracked by git, so the repo would share what rapt writes there, your directories among it: untrack it ('git rm --cached .claude/settings.local.json') or install with --scope user")
 			continue
 		}
 		apply(t, plan(t, c, true))
@@ -860,24 +860,24 @@ func TestZZProjectGit(t *testing.T) {
 
 // TestZZPictureNotInstalled (re-check N4): before any install, status's
 // picture said the deny rules were enforced. Now it claims them only where
-// they hold: a poke ui pane, and the install's scope once installed.
+// they hold: a rapt ui pane, and the install's scope once installed.
 func TestZZPictureNotInstalled(t *testing.T) {
 	c, _ := fakeClaude(t, "user")
 	checks, ready := c.Status()
 	pic := c.Picture(checks, ready)
-	if checks[1].OK || !strings.Contains(pic, "Enforced on this system:\n  - Claude Code's deny rules, in each poke ui pane: they keep") || strings.Contains(pic, "install covers") {
+	if checks[1].OK || !strings.Contains(pic, "Enforced on this system:\n  - Claude Code's deny rules, in each rapt ui pane: they keep") || strings.Contains(pic, "install covers") {
 		t.Errorf("%s: %s, yet the picture says:\n%s", checks[1].Name, checks[1].Detail, pic)
 	}
 	apply(t, plan(t, c, true))
 	checks, ready = c.Status()
-	if pic := c.Picture(checks, ready); !strings.Contains(pic, "  - Claude Code's deny rules, in each poke ui pane and in the sessions the\n    user-scope install covers: they keep") {
+	if pic := c.Picture(checks, ready); !strings.Contains(pic, "  - Claude Code's deny rules, in each rapt ui pane and in the sessions the\n    user-scope install covers: they keep") {
 		t.Errorf("after install the picture says:\n%s", pic)
 	}
-	c.Exe = filepath.Join(c.Root, "poke") // a pane's rules miss: nothing to claim for it
+	c.Exe = filepath.Join(c.Root, "rapt") // a pane's rules miss: nothing to claim for it
 	writeFile(t, c.Exe, "")
 	os.Remove(c.Settings())
 	checks, ready = c.Status()
-	if pic := c.Picture(checks, ready); !strings.Contains(pic, "Enforced on this system:\n  - Nothing of poke's") {
+	if pic := c.Picture(checks, ready); !strings.Contains(pic, "Enforced on this system:\n  - Nothing of rapt's") {
 		t.Errorf("with neither the rules nor a pane's check holding, the picture says:\n%s", pic)
 	}
 }
@@ -888,27 +888,27 @@ func TestZZPictureNotInstalled(t *testing.T) {
 func TestZZAllowReadRealPath(t *testing.T) {
 	c := zzInstalled(t, "user")
 	real := filepath.Join(c.HomeDir, "dotfiles", "config")
-	if err := os.MkdirAll(filepath.Join(real, "poke"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(real, "rapt"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	os.RemoveAll(filepath.Join(c.HomeDir, ".config"))
 	if err := os.Symlink(real, filepath.Join(c.HomeDir, ".config")); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["`+filepath.Join(real, "poke", "key.pem")+`"]}}}`)
-	if checks, _ := c.Status(); checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "re-opens reading inside poke's directories") {
+	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["`+filepath.Join(real, "rapt", "key.pem")+`"]}}}`)
+	if checks, _ := c.Status(); checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "re-opens reading inside rapt's directories") {
 		t.Errorf("allowRead of the real key path passes: %+v / %+v", checks[2], checks[4])
 	}
 
-	// The entry's side: a link of the user's own that leads into poke's
+	// The entry's side: a link of the user's own that leads into rapt's
 	// directory.
 	c = zzInstalled(t, "user")
-	if err := os.Symlink(c.Poke.Config, filepath.Join(c.HomeDir, "peek")); err != nil {
+	if err := os.Symlink(c.Rapt.Config, filepath.Join(c.HomeDir, "peek")); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["~/peek"]}}}`)
-	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `allowRead to ["~/peek"], which re-opens reading inside poke's directories`) {
-		t.Errorf("allowRead through a link to poke's directory passes: %+v", checks[2])
+	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `allowRead to ["~/peek"], which re-opens reading inside rapt's directories`) {
+		t.Errorf("allowRead through a link to rapt's directory passes: %+v", checks[2])
 	}
 }
 
@@ -928,5 +928,5 @@ func TestGitHelperHome(t *testing.T) {
 	if _, err := git(c.Root, c.HomeDir, "/dev/null", "init", "-q"); err != nil {
 		t.Fatal(err)
 	}
-	plan(t, c, true, "Add /.claude/settings.local.json and /.claude/skills/poke/ to ")
+	plan(t, c, true, "Add /.claude/settings.local.json and /.claude/skills/rapt/ to ")
 }

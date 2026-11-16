@@ -16,7 +16,7 @@ import (
 
 // wire is the front matter as YAML sees it.
 type wire struct {
-	Poke             int                     `yaml:"poke"`
+	Rapt             int                     `yaml:"rapt"`
 	ID               string                  `yaml:"id"`
 	Thread           string                  `yaml:"thread"`
 	Kind             Kind                    `yaml:"kind"`
@@ -44,7 +44,7 @@ func Render(m Message) ([]byte, error) {
 	var b bytes.Buffer
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	b.WriteString("---\n")
-	line("poke: %d", SchemaVersion)
+	line("rapt: %d", SchemaVersion)
 	line("id: %s", m.ID)
 	line("thread: %s", m.Thread)
 	line("kind: %s", m.Kind)
@@ -106,8 +106,8 @@ func parse(data []byte) (Message, error) {
 	if err := decode(front, &w); err != nil {
 		return Message{}, fmt.Errorf("front matter: %w", err)
 	}
-	if w.Poke != SchemaVersion {
-		return Message{}, fmt.Errorf("schema version poke: %d is not supported (want %d)", w.Poke, SchemaVersion)
+	if w.Rapt != SchemaVersion {
+		return Message{}, fmt.Errorf("schema version rapt: %d is not supported (want %d)", w.Rapt, SchemaVersion)
 	}
 	m := Message{
 		ID: w.ID, Thread: w.Thread, Kind: w.Kind, Seq: w.Seq, Version: w.Version,

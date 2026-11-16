@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// TestMarkOnlyInDeliver (review of PR #11): only 'poke deliver' and the
+// TestMarkOnlyInDeliver (review of PR #11): only 'rapt deliver' and the
 // inbox TUI's deliver screen record a delivery, after their human typed the
 // thread id on their terminal: Mark is used only in Deliver, and Deliver
 // only in those two, tests aside, even as a value, and no file dot-imports
@@ -38,7 +38,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 		}
 		dir, _ := filepath.Rel(root, filepath.Dir(p))
 		for _, imp := range f.Imports {
-			if imp.Path.Value == `"github.com/kubilaygulacdi/poke/internal/delivery"` && imp.Name != nil && imp.Name.Name == "." {
+			if imp.Path.Value == `"github.com/kubilaygulacdi/rapt/internal/delivery"` && imp.Name != nil && imp.Name.Name == "." {
 				got["."] = append(got["."], p+" dot-imports delivery")
 			}
 		}

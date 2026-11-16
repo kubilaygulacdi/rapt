@@ -92,7 +92,7 @@ func ruleCases() []ruleCase {
 	serviceAccount := func(typ, field string) string {
 		return "{\n  \"type\": \"" + typ + "\",\n  \"project_id\": \"demo\",\n  " + field + "\n}"
 	}
-	digest := sha256.Sum256([]byte("poke scanner fixture"))
+	digest := sha256.Sum256([]byte("rapt scanner fixture"))
 	awsKeyID := "AKIA" + "QZ7X" + rep("A1B2", 3)
 	iban := makeIBAN("DE", "100100100100100100")
 	cardNo := withLuhn("400012345678901")

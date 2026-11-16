@@ -13,17 +13,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 )
 
-// team is a test hub with one poke home per person.
+// team is a test hub with one rapt home per person.
 type team struct {
 	t      *testing.T
 	remote string
-	homes  map[string]string // name -> POKE_HOME
+	homes  map[string]string // name -> RAPT_HOME
 	wd     map[string]string // name -> working directory
 	ids    map[string]identity.Identity
 }
@@ -40,7 +40,7 @@ func newTeam(t *testing.T, people ...string) *team {
 	return tm
 }
 
-// register makes a poke home called name, for handle.
+// register makes a rapt home called name, for handle.
 func (tm *team) register(name, handle string) {
 	tm.t.Helper()
 	home := tm.t.TempDir()
@@ -55,7 +55,7 @@ func (tm *team) register(name, handle string) {
 
 func (tm *team) fp(name string) string { return tm.ids[name].PublicKey().Fingerprint() }
 
-// run runs poke as name; typed, unless "", is what they type on a terminal.
+// run runs rapt as name; typed, unless "", is what they type on a terminal.
 func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, args ...string) string {
 	tm.t.Helper()
 	var code int
@@ -66,13 +66,13 @@ func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, a
 		code, stdout, stderr = runIn(tm.t, tm.homes[name], tm.wd[name], strings.NewReader(typed), args...)
 	}
 	if code != wantCode || !strings.Contains(stdout, wantOut) || !strings.Contains(stderr, wantErr) {
-		tm.t.Fatalf("%s: poke %s: code %d, stdout:\n%s\nstderr: %s\nwant code %d, stdout with %q, stderr with %q",
+		tm.t.Fatalf("%s: rapt %s: code %d, stdout:\n%s\nstderr: %s\nwant code %d, stdout with %q, stderr with %q",
 			name, strings.Join(args, " "), code, stdout, stderr, wantCode, wantOut, wantErr)
 	}
 	return stdout
 }
 
-// notJoined checks that name's poke home holds no hub.
+// notJoined checks that name's rapt home holds no hub.
 func (tm *team) notJoined(name string) {
 	tm.t.Helper()
 	for _, p := range []string{filepath.Join(tm.homes[name], "config", "hub.json"), filepath.Join(tm.homes[name], "data", "hub.git")} {
@@ -82,7 +82,7 @@ func (tm *team) notJoined(name string) {
 	}
 }
 
-// registry loads the registry as name's poke home sees it.
+// registry loads the registry as name's rapt home sees it.
 func (tm *team) registry(name string) *registry.Registry {
 	tm.t.Helper()
 	home := tm.homes[name]
@@ -109,7 +109,7 @@ func (tm *team) member(name, handle string, want identity.PublicKey) {
 	}
 }
 
-// push has a hub writer, outside poke, commit files and symlinks.
+// push has a hub writer, outside rapt, commit files and symlinks.
 func (tm *team) push(files map[string][]byte, links map[string]string) {
 	tm.t.Helper()
 	w := tm.t.TempDir()
@@ -150,14 +150,14 @@ func row(t *testing.T, out, handle, status string) []string {
 	return nil
 }
 
-// TestTeamFlow is the two-person flow on a local bare hub, with a poke home
+// TestTeamFlow is the two-person flow on a local bare hub, with a rapt home
 // each: Ada inits, Bora joins with Ada's fingerprint and is pending, Ada
 // approves, and Bora is a member on both sides. Carol confirms by typing
 // fingerprints on a terminal instead.
 func TestTeamFlow(t *testing.T) {
 	tm := newTeam(t, "ada", "bora", "carol")
 	out := tm.run("ada", "", exitOK, "Created the hub.", "", "hub", "init", "--name", "Team", tm.remote)
-	check(t, "init stdout", out, "poke hub join --admin-fingerprint "+tm.fp("ada")+" "+tm.remote+"\n")
+	check(t, "init stdout", out, "rapt hub join --admin-fingerprint "+tm.fp("ada")+" "+tm.remote+"\n")
 	out = tm.run("ada", "", exitOK, "HANDLE", "", "team", "list")
 	if got, want := row(t, out, "ada", "approved"), []string{"ada", `"Ada"`, "approved", "v1", tm.fp("ada"), "admin"}; !slices.Equal(got, want) {
 		t.Errorf("ada's row = %q, want %q", got, want)
@@ -202,7 +202,7 @@ func TestTeamFlow(t *testing.T) {
 		}
 		tm.member(name, "bora", tm.ids["bora"].PublicKey())
 	}
-	// Joining again, as after losing the poke home but not the key, adds
+	// Joining again, as after losing the rapt home but not the key, adds
 	// nothing.
 	for _, p := range []string{filepath.Join(tm.homes["bora"], "data"), filepath.Join(tm.homes["bora"], "config", "hub.json")} {
 		if err := os.RemoveAll(p); err != nil {
@@ -222,7 +222,7 @@ func TestJoinMultiAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	ada, mal := tm.ids["ada"], tm.ids["mallory"]
-	in := hub.Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: "Team", Created: time.Now().UTC().Truncate(time.Second),
+	in := hub.Info{Rapt: 1, ID: strings.ToLower(rand.Text()), Name: "Team", Created: time.Now().UTC().Truncate(time.Second),
 		Admins: []hub.Admin{{Handle: "ada", PublicKey: ada.PublicKey().String()}, {Handle: "mallory", PublicKey: mal.PublicKey().String()}}}
 	b := in.Marshal()
 	sig, err := mal.Sign(identity.Target{Hub: in.ID, Path: hub.InfoFile, Purpose: identity.Author}, b)

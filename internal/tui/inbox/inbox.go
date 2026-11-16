@@ -1,11 +1,11 @@
-// Package inbox is poke's inbox in the terminal (docs/design.md §2.4): a
+// Package inbox is rapt's inbox in the terminal (docs/design.md §2.4): a
 // sidebar of what needs me, my inbox and my outbox, the selected thread's
 // messages, and the gate screens, approve and deliver (gate.go), which keep
-// the rules of 'poke approve' and 'poke deliver' (§5) by calling the same
+// the rules of 'rapt approve' and 'rapt deliver' (§5) by calling the same
 // flow and delivery functions.
 //
 // Model is a Bubble Tea v2 model with SetSize, for the workspace's sidebar
-// slot; 'poke inbox --tui' runs it alone, full screen. Everything it shows
+// slot; 'rapt inbox --tui' runs it alone, full screen. Everything it shows
 // that someone else wrote goes through flow.Printable.
 package inbox
 
@@ -20,16 +20,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/delivery"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // Deps is what the model uses of the outside world. Open syncs the hub and
-// returns my flow. Check is the terminal check of 'poke approve': it fails
+// returns my flow. Check is the terminal check of 'rapt approve': it fails
 // unless this process is the foreground job of its terminal. Drain discards
 // what was typed ahead there. Edit has me edit a draft in $EDITOR as
-// 'poke approve --edit' does, while the TUI is suspended. Tick schedules the
+// 'rapt approve --edit' does, while the TUI is suspended. Tick schedules the
 // next background sync (tea.Tick if nil), and Now is the clock.
 type Deps struct {
 	Open  func(context.Context) (*flow.Flow, error)
@@ -71,7 +71,7 @@ type snapshot struct {
 }
 
 // pane is a thread's view at one width: its state, each question's status,
-// and its messages in order, each checked as 'poke show' checks it, bodies
+// and its messages in order, each checked as 'rapt show' checks it, bodies
 // laid out by flow.Screen through flow.Printable. It is laid out a line at
 // a time, only as far as it is shown.
 type pane struct {

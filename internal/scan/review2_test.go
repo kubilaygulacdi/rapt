@@ -137,7 +137,7 @@ func TestReferenceNarrowingOneByOne(t *testing.T) {
 // Inside a key block only base64 lines lose their high-entropy flags; an
 // armor header line keeps every flag.
 func TestPEMHeaderLinesKeepHighEntropy(t *testing.T) {
-	digest := sha256.Sum256([]byte("poke scanner fixture"))
+	digest := sha256.Sum256([]byte("rapt scanner fixture"))
 	text := zz2PEMHdr + "\nComment: " + base64.RawStdEncoding.EncodeToString(digest[:]) + "\n"
 	if got := ruleIDs(Scan(text)); !slices.Equal(got, []string{"private-key", "high-entropy"}) {
 		t.Errorf("rules = %v, want [private-key high-entropy]", got)

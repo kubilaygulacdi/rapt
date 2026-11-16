@@ -1,4 +1,4 @@
-// Package message is the poke message file: YAML front matter and a markdown
+// Package message is the rapt message file: YAML front matter and a markdown
 // body, one immutable file per message version in the hub (docs/design.md §6).
 // It renders and parses that file, maps it to and from its hub path, and
 // computes thread state from a set of parsed messages. It does no I/O, no
@@ -17,7 +17,7 @@ import (
 )
 
 // SchemaVersion is the front matter version this package reads and writes,
-// the `poke:` field.
+// the `rapt:` field.
 const SchemaVersion = 1
 
 // MaxSize is the largest message file, in bytes, that Parse accepts and Render

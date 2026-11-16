@@ -12,17 +12,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/integration"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
 func TestPaneArgv(t *testing.T) {
-	const exe, settings = "/opt/poke/bin/poke", `{"sandbox":{"enabled":true}}`
+	const exe, settings = "/opt/rapt/bin/rapt", `{"sandbox":{"enabled":true}}`
 	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
 	missing := func(string) (string, error) { return "", errors.New("not found") }
 	shell := func(k string) string { return map[string]string{"SHELL": "/bin/zsh"}[k] }
 	none := func(string) string { return "" }
-	mcp := `--mcp-config={"mcpServers":{"poke":{"command":"/opt/poke/bin/poke","args":["mcp"]}}}`
+	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp"]}}}`
 	tests := []struct {
 		name     string
 		args     []string
@@ -53,7 +53,7 @@ func TestPaneArgv(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(mcp, "--mcp-config=")), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.MCPServers["poke"]; len(cfg.MCPServers) != 1 || s.Command != exe || !slices.Equal(s.Args, []string{"mcp"}) {
+	if s := cfg.MCPServers["rapt"]; len(cfg.MCPServers) != 1 || s.Command != exe || !slices.Equal(s.Args, []string{"mcp"}) {
 		t.Errorf("the MCP config is %+v", cfg)
 	}
 }
@@ -72,7 +72,7 @@ func TestUIArgs(t *testing.T) {
 	for _, tt := range tests {
 		code, stdout, stderr := run(t, nil, tt.args...)
 		if code != tt.wantCode || !strings.Contains(stdout, tt.wantStdout) || !strings.Contains(stderr, tt.wantStderr) {
-			t.Errorf("poke %v: code %d, stdout %q, stderr %q", tt.args, code, stdout, stderr)
+			t.Errorf("rapt %v: code %d, stdout %q, stderr %q", tt.args, code, stdout, stderr)
 		}
 	}
 }
@@ -84,9 +84,9 @@ func TestUISmoke(t *testing.T) {
 		t.Skip("tmux is not on PATH")
 	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "poke")
-	if out, err := exec.Command("go", "build", "-o", bin, "github.com/kubilaygulacdi/poke/cmd/poke").CombinedOutput(); err != nil {
-		t.Fatalf("build poke: %v\n%s", err, out)
+	bin := filepath.Join(dir, "rapt")
+	if out, err := exec.Command("go", "build", "-o", bin, "github.com/kubilaygulacdi/rapt/cmd/rapt").CombinedOutput(); err != nil {
+		t.Fatalf("build rapt: %v\n%s", err, out)
 	}
 	if code, _, stderr := runHome(t, dir, "register", "user", "--handle", "ada", "--name", "Ada"); code != exitOK {
 		t.Fatalf("register: %s", stderr)
@@ -101,10 +101,10 @@ func TestUISmoke(t *testing.T) {
 		return string(out)
 	}
 	t.Cleanup(func() { _ = exec.Command("tmux", "-S", sock, "kill-server").Run() })
-	// sh reports poke's exit status: tmux's #{pane_dead_status} sometimes
+	// sh reports rapt's exit status: tmux's #{pane_dead_status} sometimes
 	// misses it.
-	tmux("new-session", "-d", "-s", "ui", "-x", "100", "-y", "24", "sh", "-c", `"$@"; echo "poke exited $?"; exec sleep 60`,
-		"sh", "env", "PS1=$ ", "HOME="+dir, "POKE_HOME="+dir, bin, "ui", "--cwd", dir, "--", "bash", "--norc", "--noprofile")
+	tmux("new-session", "-d", "-s", "ui", "-x", "100", "-y", "24", "sh", "-c", `"$@"; echo "rapt exited $?"; exec sleep 60`,
+		"sh", "env", "PS1=$ ", "HOME="+dir, "RAPT_HOME="+dir, bin, "ui", "--cwd", dir, "--", "bash", "--norc", "--noprofile")
 	keys := func(k ...string) { tmux(append([]string{"send-keys", "-t", "ui"}, k...)...) }
 	// wait polls the screen until ok, and returns it.
 	wait := func(what string, ok func(lines []string) bool) []string {
@@ -133,7 +133,7 @@ func TestUISmoke(t *testing.T) {
 	}
 
 	wait("a prompt", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│$ ") })
-	wait("the hint in the sidebar", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│join a hub: poke hub join") })
+	wait("the hint in the sidebar", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│join a hub: rapt hub join") })
 	keys("C-p", "|")
 	wait("two panes", func(l []string) bool { return strings.Count(l[1], "╭─ bash") == 2 })
 	keys("echo one", "Enter")
@@ -150,16 +150,16 @@ func TestUISmoke(t *testing.T) {
 	keys("C-p", "q")
 	wait("the quit question", func(l []string) bool { return strings.Contains(l[len(l)-1], "quit and stop 2") })
 	keys("y")
-	wait("poke exit 0", func(l []string) bool { return slices.Contains(l, "poke exited 0") })
+	wait("rapt exit 0", func(l []string) bool { return slices.Contains(l, "rapt exited 0") })
 }
 
-// TestUISettings (integration-003, -004): each Claude pane gets poke's rules
+// TestUISettings (integration-003, -004): each Claude pane gets rapt's rules
 // with --settings, parsed back here, and starts even where the sandbox
 // can't run; the status bar then says so in one line.
 func TestUISettings(t *testing.T) {
 	dir := t.TempDir()
 	c := integration.Claude{Scope: "project", Home: filepath.Join(dir, ".claude"), HomeDir: dir, Root: dir, Cwd: dir, GOOS: "linux",
-		Poke: config.Paths{Config: filepath.Join(dir, "config"), Data: filepath.Join(dir, "data")}, Exe: "/opt/poke/bin/poke",
+		Rapt: config.Paths{Config: filepath.Join(dir, "config"), Data: filepath.Join(dir, "data")}, Exe: "/opt/rapt/bin/rapt",
 		Look: func(string) error { return nil }, Probe: func() error { return nil }}
 	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
 	argv := paneArgv(nil, func(string) string { return "" }, onPath, c.Exe, c.Session())
@@ -176,23 +176,23 @@ func TestUISettings(t *testing.T) {
 	}
 	sb := s.Sandbox
 	if argv[0] != "claude" || sb.Enabled == nil || !*sb.Enabled || sb.AllowUnsandboxedCommands == nil || *sb.AllowUnsandboxedCommands || sb.FailIfUnavailable != nil ||
-		!slices.Contains(s.Permissions.Deny, "Read(/"+c.Poke.Config+"/**)") || !slices.Contains(s.Permissions.Deny, "Edit(/"+c.Exe+")") ||
-		!slices.Equal(sb.Filesystem.DenyRead, []string{c.Poke.Config, c.Poke.Data}) || !slices.Contains(sb.Filesystem.DenyWrite, c.Exe) {
+		!slices.Contains(s.Permissions.Deny, "Read(/"+c.Rapt.Config+"/**)") || !slices.Contains(s.Permissions.Deny, "Edit(/"+c.Exe+")") ||
+		!slices.Equal(sb.Filesystem.DenyRead, []string{c.Rapt.Config, c.Rapt.Data}) || !slices.Contains(sb.Filesystem.DenyWrite, c.Exe) {
 		t.Errorf("--settings: %+v", s)
 	}
 	if w := uiWarning(c); w != "" {
 		t.Errorf("a working sandbox warns %q", w)
 	}
 	c.Probe = func() error { return errors.New("bwrap: setting up uid map: Permission denied") }
-	if w := uiWarning(c); w != "sandbox unavailable on this system: reduced protection — see 'poke integration status'" {
+	if w := uiWarning(c); w != "sandbox unavailable on this system: reduced protection — see 'rapt integration status'" {
 		t.Errorf("a failed probe warns %q", w)
 	}
 	if again := paneArgv(nil, func(string) string { return "" }, onPath, c.Exe, c.Session()); !slices.Equal(again, argv) {
 		t.Errorf("with the sandbox unavailable the pane runs %q, want Claude as before", again)
 	}
 	c.Probe = func() error { return nil }
-	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Poke.Config+`"]}}}`)
-	if w := uiWarning(c); w != "poke's rules don't fully hold here: reduced protection — see 'poke integration status'" {
+	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Rapt.Config+`"]}}}`)
+	if w := uiWarning(c); w != "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'" {
 		t.Errorf("weakening settings warn %q", w)
 	}
 }

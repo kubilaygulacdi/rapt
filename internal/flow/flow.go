@@ -27,12 +27,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/drafts"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/drafts"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 )
 
 // Flow is one person's view of the hub, synced by the caller.
@@ -255,7 +255,7 @@ func (f *Flow) DraftAt(thread string, seq int) (message.Message, error) {
 	case len(ds) == 0 && seq != 0:
 		err = fmt.Errorf("you have no draft at seq %d in thread %s", seq, thread)
 	case len(ds) == 0:
-		err = fmt.Errorf("you have 0 drafts in thread %s (see 'poke ask', 'reply', 'followup', 'note' and 'close')", thread)
+		err = fmt.Errorf("you have 0 drafts in thread %s (see 'rapt ask', 'reply', 'followup', 'note' and 'close')", thread)
 	case len(ds) > 1:
 		var s []string
 		for _, d := range ds {
@@ -295,7 +295,7 @@ func (f *Flow) Lock(thread string) (unlock func(), err error) {
 }
 
 // Edit makes edited, m's file as the user changed it, the draft. The front
-// matter is poke's and must be unchanged; the questions or answer statuses
+// matter is rapt's and must be unchanged; the questions or answer statuses
 // are read again from the new body.
 func (f *Flow) Edit(m message.Message, edited []byte) (message.Message, error) {
 	b, err := message.Render(m)
@@ -304,7 +304,7 @@ func (f *Flow) Edit(m message.Message, edited []byte) (message.Message, error) {
 	}
 	body, ok := bytes.CutPrefix(edited, b[:len(b)-len(m.Body)])
 	if !ok {
-		return m, errors.New("the front matter, between the --- lines, is poke's: change only the text below it; the draft is unchanged")
+		return m, errors.New("the front matter, between the --- lines, is rapt's: change only the text below it; the draft is unchanged")
 	}
 	m.Body = string(body)
 	if err := numbered(&m); err != nil {
@@ -710,7 +710,7 @@ func (f *Flow) check(p string, raw []byte, before []Msg) (message.Message, error
 // of the thread so far, of which only the valid ones count (read and
 // Prepare keep ids unique). Until corrections, no message has a version
 // above 1. A thread has one request, at seq 1, asking from Q1, from someone
-// who may poke the project. Every later message is about the request's
+// who may ask the project. Every later message is about the request's
 // project and comes before any close. An answer is an owner's, about the
 // project's code (its ref), replying to a request or follow-up and
 // answering only its questions. A follow-up is the requester's, replying to an
@@ -729,7 +729,7 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 		if m.Questions[0] != 1 {
 			return fmt.Errorf("its questions start at Q%d, not Q1", m.Questions[0])
 		}
-		if ok, why, err := f.Reg.CanPoke(m.From, m.To.Project); !ok {
+		if ok, why, err := f.Reg.CanAsk(m.From, m.To.Project); !ok {
 			return cmp.Or(err, errors.New(why))
 		}
 		return nil
@@ -1018,7 +1018,7 @@ func Printable(s string) string {
 }
 
 // Gutter starts every line of the bytes a gate shows, and More every screen
-// line a long line wraps onto, so no line of the text can pass for poke's
+// line a long line wraps onto, so no line of the text can pass for rapt's
 // own output.
 const Gutter, More = "│ ", "│↪ "
 

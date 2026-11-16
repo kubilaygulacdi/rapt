@@ -1,4 +1,4 @@
-module github.com/kubilaygulacdi/poke
+module github.com/kubilaygulacdi/rapt
 
 go 1.27.0
 

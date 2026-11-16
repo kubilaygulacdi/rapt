@@ -16,13 +16,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/drafts"
-	"github.com/kubilaygulacdi/poke/internal/harness"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/responder"
-	"github.com/kubilaygulacdi/poke/internal/scan"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/drafts"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 // fakeAgent is a responder harness that emits a canned stream: init, a
@@ -72,9 +72,9 @@ func (t *typedLines) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// pokeAs runs poke as name with h as the responder harness (nil: Claude
-// Code), typed on the terminal (nil: none), and env on top of POKE_HOME.
-func pokeAs(tm *team, name string, h harness.Harness, typed io.Reader, env map[string]string, args ...string) (int, string, string) {
+// raptAs runs rapt as name with h as the responder harness (nil: Claude
+// Code), typed on the terminal (nil: none), and env on top of RAPT_HOME.
+func raptAs(tm *team, name string, h harness.Harness, typed io.Reader, env map[string]string, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	environ := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tm.homes[name], "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 	if env["REAL"] != "" {
@@ -83,7 +83,7 @@ func pokeAs(tm *team, name string, h harness.Harness, typed io.Reader, env map[s
 	code := Run(context.Background(), args, Env{
 		Stdout: &out, Stderr: &errOut, Harness: h,
 		Getenv: func(k string) string {
-			if k == "POKE_HOME" {
+			if k == "RAPT_HOME" {
 				return tm.homes[name]
 			}
 			return env[k]
@@ -184,7 +184,7 @@ func wantAll(t *testing.T, name, got string, want ...string) {
 const answered = `{"answers":[{"id":"Q1","status":"answered","answer":"In advance(), which every state change goes through.","sources":["src/refunds/job.go:40"]},` +
 	`{"id":"Q2","status":"%s","answer":"%s","sources":["src/refunds/model.go:3"]}]}`
 
-// TestReplyAgent: an answer that fails poke's checks makes no draft; one
+// TestReplyAgent: an answer that fails rapt's checks makes no draft; one
 // that passes becomes the draft, with sources at the tip of the mapped
 // branch (HEAD is elsewhere), the agent, and the SHA-256 of the
 // transcript, which stays local, 0600. The agent's progress shows on
@@ -192,7 +192,7 @@ const answered = `{"answers":[{"id":"Q1","status":"answered","answer":"In advanc
 func TestReplyAgent(t *testing.T) {
 	tm, core, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
-	code, _, stderr := pokeAs(tm, "bora", &fakeAgent{status: "success", output: `{"answers": "none"}`}, nil, nil, "reply", "--agent", thread)
+	code, _, stderr := raptAs(tm, "bora", &fakeAgent{status: "success", output: `{"answers": "none"}`}, nil, nil, "reply", "--agent", thread)
 	if code != exitError || !strings.Contains(stderr, "no draft: responder run ") || !strings.Contains(stderr, "the answer did not validate: the answer does not match the schema") || draftOf(t, tm, "bora", thread) != "" {
 		t.Fatalf("invalid output: code %d, stderr:\n%s", code, stderr)
 	}
@@ -216,12 +216,12 @@ func TestReplyAgent(t *testing.T) {
 			return nil
 		})
 	}}
-	code, stdout, stderr := pokeAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
-	t.Logf("bora: poke reply --agent %s\nstdout:\n%s\nstderr:\n%s", thread, stdout, stderr)
+	code, stdout, stderr := raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
+	t.Logf("bora: rapt reply --agent %s\nstdout:\n%s\nstderr:\n%s", thread, stdout, stderr)
 	if head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD")); code != exitOK || head == tip || strings.Join(snapshot, " ") != "src/refunds/job.go src/refunds/model.go" {
 		t.Fatalf("code %d, HEAD %s, tip %s, snapshot %v", code, head, tip, snapshot)
 	}
-	wantAll(t, "stdout", stdout, "Drafted the answer in thread "+thread+" at seq 2", "Nothing was sent; review it with 'poke approve "+thread+"'.")
+	wantAll(t, "stdout", stdout, "Drafted the answer in thread "+thread+" at seq 2", "Nothing was sent; review it with 'rapt approve "+thread+"'.")
 	wantAll(t, "stderr", stderr, "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, for at most $0.50. Nothing is sent.\n",
 		"  agent: started, model test-model\n  agent: Read src/refunds/job.go\n  agent: Grep refund<U+001B>[2J src\n  agent: finished: success after 3 turns, $0.0123\n")
 	transcript := regexp.MustCompile(`Its transcript stays on this machine: (\S+)\n`).FindStringSubmatch(stderr)
@@ -239,7 +239,7 @@ func TestReplyAgent(t *testing.T) {
 		"\nagent: { harness: fake, version: \"2.1.322\", model: test-model }\ntranscript_sha256: "+hex.EncodeToString(sum[:])+"\n",
 		"\n**A1.** [answered] In advance(), which every state change goes through.\n  Sources: src/refunds/job.go:40@"+tip[:7]+"\n")
 
-	code, stdout, stderr = pokeAs(tm, "bora", nil, typed(thread), nil, "approve", thread)
+	code, stdout, stderr = raptAs(tm, "bora", nil, typed(thread), nil, "approve", thread)
 	if code != exitOK || !strings.Contains(stdout, "/002-answer.v1.md (hub commit") || strings.Contains(hubFiles(t, tm), "transcript") {
 		t.Fatalf("approve: code %d\n%s\n%s", code, stdout, stderr)
 	}
@@ -253,18 +253,18 @@ func TestReplyAgentNeedsHuman(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	agent := &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", "Which fields may leave core-api is the owners' call.")}
-	_, stdout, _ := pokeAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
-	wantAll(t, "stdout", stdout, "left for you: A2. Run 'poke approve --edit "+thread+"'")
+	_, stdout, _ := raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
+	wantAll(t, "stdout", stdout, "left for you: A2. Run 'rapt approve --edit "+thread+"'")
 	wantAll(t, "the draft", draftOf(t, tm, "bora", thread), "\nanswers: { Q1: answered, Q2: not_found }\n",
-		"\n**A2.** [needs_human]\nTODO(poke) A2: the agent's note: Which fields may leave core-api is the owners' call.\nTODO(poke) A2: the agent's sources: src/refunds/model.go:3@",
-		"\nTODO(poke) A2: change [needs_human] to [by_human] and write your own answer after it")
+		"\n**A2.** [needs_human]\nTODO(rapt) A2: the agent's note: Which fields may leave core-api is the owners' call.\nTODO(rapt) A2: the agent's sources: src/refunds/model.go:3@",
+		"\nTODO(rapt) A2: change [needs_human] to [by_human] and write your own answer after it")
 
-	refusal := "poke approve: the draft may not be sent yet: the answer is not finished: left for you: A2. Run 'poke approve --edit " + thread + "': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) mark"
+	refusal := "rapt approve: the draft may not be sent yet: the answer is not finished: left for you: A2. Run 'rapt approve --edit " + thread + "': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(rapt) mark"
 	dir := t.TempDir()
 	status, both := filepath.Join(dir, "status"), filepath.Join(dir, "both")
 	writeRepo(t, dir, map[string]string{
 		"status": "#!/bin/sh\nsed 's/^\\*\\*A2\\.\\*\\* \\[needs_human\\].*/**A2.** [by_human] id and state; never the amount./' \"$1\" >\"$1.new\" && mv \"$1.new\" \"$1\"\n",
-		"both":   "#!/bin/sh\nsed '/^TODO(poke)/d' \"$1\" >\"$1.new\" && mv \"$1.new\" \"$1\"\n",
+		"both":   "#!/bin/sh\nsed '/^TODO(rapt)/d' \"$1\" >\"$1.new\" && mv \"$1.new\" \"$1\"\n",
 	})
 	for _, run := range []struct {
 		editor string
@@ -275,9 +275,9 @@ func TestReplyAgentNeedsHuman(t *testing.T) {
 		if run.editor != "" {
 			args = []string{"approve", "--edit", thread}
 		}
-		code, stdout, stderr := pokeAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": run.editor}, args...)
+		code, stdout, stderr := raptAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": run.editor}, args...)
 		if code != run.code || !strings.Contains(stderr, run.want) {
-			t.Fatalf("poke %v: code %d, stderr %q, want %q", args, code, stderr, run.want)
+			t.Fatalf("rapt %v: code %d, stderr %q, want %q", args, code, stderr, run.want)
 		}
 		if code == exitOK {
 			wantAll(t, "the answer sent", sent(t, tm, stdout), "\nanswers: { Q1: answered, Q2: by_human }\n", "\n**A2.** [by_human] id and state; never the amount.\n")
@@ -293,18 +293,18 @@ func TestReplyAgentNeedsHuman(t *testing.T) {
 func TestReplyAgentStopped(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
-	code, stdout, stderr := pokeAs(tm, "bora", &fakeAgent{status: "error_max_budget_usd"}, nil, nil, "reply", "--agent", thread)
+	code, stdout, stderr := raptAs(tm, "bora", &fakeAgent{status: "error_max_budget_usd"}, nil, nil, "reply", "--agent", thread)
 	if code != exitError || !strings.Contains(stdout, "Drafted the answer in thread "+thread) {
 		t.Fatalf("code %d\n%s\n%s", code, stdout, stderr)
 	}
-	wantAll(t, "stderr", stderr, "the agent's run stopped (the agent's run ended with error_max_budget_usd), so the draft has no answer: answer each question with 'poke approve --edit "+thread+"'")
+	wantAll(t, "stderr", stderr, "the agent's run stopped (the agent's run ended with error_max_budget_usd), so the draft has no answer: answer each question with 'rapt approve --edit "+thread+"'")
 	draft := draftOf(t, tm, "bora", thread)
-	wantAll(t, "the draft", draft, "\nanswers: { Q1: not_found, Q2: not_found }\n", "\nTODO(poke): the agent's run stopped (the agent's run ended with error_max_budget_usd) and gave no answer.",
-		"\n**A1.** [needs_human]\nTODO(poke) A1: the agent gave no answer.\n", "\n**A2.** [needs_human]\nTODO(poke) A2: the agent gave no answer.\n")
+	wantAll(t, "the draft", draft, "\nanswers: { Q1: not_found, Q2: not_found }\n", "\nTODO(rapt): the agent's run stopped (the agent's run ended with error_max_budget_usd) and gave no answer.",
+		"\n**A1.** [needs_human]\nTODO(rapt) A1: the agent gave no answer.\n", "\n**A2.** [needs_human]\nTODO(rapt) A2: the agent gave no answer.\n")
 	if strings.Contains(draft, "agent: {") || strings.Contains(draft, "transcript_sha256") {
 		t.Errorf("a draft the agent wrote nothing of names it:\n%s", draft)
 	}
-	_, _, stderr = pokeAs(tm, "bora", nil, typed(thread), nil, "approve", thread)
+	_, _, stderr = raptAs(tm, "bora", nil, typed(thread), nil, "approve", thread)
 	wantAll(t, "approve stderr", stderr, "left for you: A1, A2.")
 }
 
@@ -319,7 +319,7 @@ func TestReplyAgentThreadChanged(t *testing.T) {
 		tm.run("bora", "", exitOK, "", "", "reply", "--file", ans, thread)
 		tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 	}}
-	code, _, stderr := pokeAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
+	code, _, stderr := raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
 	if code != exitError || !strings.Contains(stderr, "thread "+thread+" changed while the agent ran") || draftOf(t, tm, "bora", thread) != "" {
 		t.Fatalf("code %d, stderr %s", code, stderr)
 	}
@@ -352,17 +352,17 @@ func TestApproveScannerFlags(t *testing.T) {
 		if run.edit {
 			args = []string{"approve", "--edit", thread}
 		}
-		code, stdout, stderr := pokeAs(tm, "ada", nil, typed(run.typed...), map[string]string{"EDITOR": filepath.Join(filepath.Dir(req), "add")}, args...)
+		code, stdout, stderr := raptAs(tm, "ada", nil, typed(run.typed...), map[string]string{"EDITOR": filepath.Join(filepath.Dir(req), "add")}, args...)
 		if code != exitError || !strings.Contains(stderr, run.want) || strings.Contains(hubFiles(t, tm), "threads/") {
-			t.Fatalf("poke %v, typed %q: code %d, stderr %q, want %q", args, run.typed, code, stderr, run.want)
+			t.Fatalf("rapt %v, typed %q: code %d, stderr %q, want %q", args, run.typed, code, stderr, run.want)
 		}
 		if !run.edit {
 			wantAll(t, "approve stdout", stdout, fmt.Sprintf("\n%s    api_key = %q\n  ⚑ secret secret-assignment at line ", "│ ", keys[0]),
 				": Zx9Q…(22)\n", "The scanner flagged 2 places, each marked ⚑ after its line: check each. Type ack 2 to acknowledge them, anything else to stop: ")
 		}
 	}
-	code, stdout, stderr := pokeAs(tm, "ada", nil, typed("ack 3", thread), nil, "approve", thread)
-	t.Logf("ada: poke approve %s (typed ack 3, %s)\n%s", thread, thread, stdout)
+	code, stdout, stderr := raptAs(tm, "ada", nil, typed("ack 3", thread), nil, "approve", thread)
+	t.Logf("ada: rapt approve %s (typed ack 3, %s)\n%s", thread, thread, stdout)
 	if code != exitOK || !strings.Contains(stdout, "Type ack 3 to acknowledge them, anything else to stop: Type "+thread+" to sign and send it") {
 		t.Fatalf("code %d\n%s\n%s", code, stdout, stderr)
 	}
@@ -406,7 +406,7 @@ func TestReviewSnapshotTagNamedLikeBranch(t *testing.T) {
 
 	ran := false
 	agent := &fakeAgent{status: "success", output: fmt.Sprintf(answered, "answered", "id and state."), during: func(string) { ran = true }}
-	code, _, stderr := pokeAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
+	code, _, stderr := raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
 	t.Logf("tip of main at register %s, tag commit %s\nstderr:\n%s", tip[:12], old[:12], stderr)
 	if code != exitError || ran || draftOf(t, tm, "bora", thread) != "" ||
 		!strings.Contains(stderr, "core-api: "+core+` has no local branch "main": check it out, or map the project to an existing local branch`) {
@@ -416,24 +416,24 @@ func TestReviewSnapshotTagNamedLikeBranch(t *testing.T) {
 	// origin/HEAD names a branch this clone does not have: register warns.
 	gitDo(t, core, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
 	_, stdout, stderr := runIn(t, tm.homes["bora"], core, nil, "register", "project", "--allow", "ada,bora")
-	if !strings.Contains(stdout, `(branch "dev")`) || !strings.Contains(stderr, "warning: 'poke reply --agent' answers only from a local branch's tip, and "+core+` has no local branch "dev"`) {
+	if !strings.Contains(stdout, `(branch "dev")`) || !strings.Contains(stderr, "warning: 'rapt reply --agent' answers only from a local branch's tip, and "+core+` has no local branch "dev"`) {
 		t.Errorf("register project in a clone without the default branch: stdout %q, stderr %q", stdout, stderr)
 	}
 }
 
-// TestReviewNeedsHumanTextSentAsByHuman: an owner who follows poke's
-// TODO(poke) lines mechanically (marks the answer [by_human] and turns the
-// TODO lines into text, or copies the agent's note or poke's placeholder
+// TestReviewNeedsHumanTextSentAsByHuman: an owner who follows rapt's
+// TODO(rapt) lines mechanically (marks the answer [by_human] and turns the
+// TODO lines into text, or copies the agent's note or rapt's placeholder
 // after [by_human]) never sends text they did not write as their answer.
 func TestReviewNeedsHumanTextSentAsByHuman(t *testing.T) {
 	const note = "Before I answer: model.go also has the internal hold reason codes; may I list them for Ada?"
 	const tail = ` "$1" >"$1.new" && mv "$1.new" "$1"` + "\n"
 	follow := `#!/bin/sh
-sed -e '/^TODO(poke): /d' -e 's/^TODO(poke) A\([0-9]*\): .*/Answer \1, written by Bora./' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]/\1 [by_human]/'` + tail
+sed -e '/^TODO(rapt): /d' -e 's/^TODO(rapt) A\([0-9]*\): .*/Answer \1, written by Bora./' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]/\1 [by_human]/'` + tail
 	copyNote := `#!/bin/sh
-sed -e '/^TODO(poke)/d' -e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] ` + note + `/'` + tail
+sed -e '/^TODO(rapt)/d' -e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] ` + note + `/'` + tail
 	copyPlaceholder := `#!/bin/sh
-sed -e '/^TODO(poke)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_human] The agent gave no answer./'` + tail
+sed -e '/^TODO(rapt)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_human] The agent gave no answer./'` + tail
 	for _, tt := range []struct {
 		name, editor string
 		agent        *fakeAgent
@@ -447,11 +447,11 @@ sed -e '/^TODO(poke)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_hum
 		t.Run(tt.name, func(t *testing.T) {
 			tm, _, _, ask := agentTeam(t)
 			thread := ask(reqBody)
-			pokeAs(tm, "bora", tt.agent, nil, nil, "reply", "--agent", thread)
+			raptAs(tm, "bora", tt.agent, nil, nil, "reply", "--agent", thread)
 			dir := t.TempDir()
 			editor := filepath.Join(dir, "editor")
 			writeRepo(t, dir, map[string]string{"editor": tt.editor})
-			code, stdout, stderr := pokeAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": editor}, "approve", "--edit", thread)
+			code, stdout, stderr := raptAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": editor}, "approve", "--edit", thread)
 			if code == exitOK {
 				t.Fatalf("approve sent text Bora never wrote as her answer:\n%s", sent(t, tm, stdout))
 			}
@@ -472,22 +472,22 @@ func TestReviewNoteVariants(t *testing.T) {
 	const holds = "the text holds the agent's note to you on A2: write your own answer"
 	flip := `-e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] `
 	for _, tt := range []struct{ name, script, why string }{
-		{"suffix", `sed -e '/^TODO(poke)/d' ` + flip + note + ` Yes./'`, holds},
-		{"punctuation", `sed -e '/^TODO(poke)/d' ` + flip + strings.TrimSuffix(note, "?") + `/'`, holds},
+		{"suffix", `sed -e '/^TODO(rapt)/d' ` + flip + note + ` Yes./'`, holds},
+		{"punctuation", `sed -e '/^TODO(rapt)/d' ` + flip + strings.TrimSuffix(note, "?") + `/'`, holds},
 		// vim J on the status line and the note line, then the other TODO lines deleted
-		{"joined TODO line", `sed -e '/^TODO(poke) A2: the agent.s sources/d' -e '/^TODO(poke) A2: change/d' -e '/^\*\*A2\.\*\* \[needs_human\]$/{N;s/\[needs_human\]\n/[by_human] /;}'`, "left for you: A2."},
+		{"joined TODO line", `sed -e '/^TODO(rapt) A2: the agent.s sources/d' -e '/^TODO(rapt) A2: change/d' -e '/^\*\*A2\.\*\* \[needs_human\]$/{N;s/\[needs_human\]\n/[by_human] /;}'`, "left for you: A2."},
 		// own one-line answer, note kept on the next line with its prefix removed
-		{"next line", `sed -e '/^TODO(poke) A2: the agent.s sources/d' -e '/^TODO(poke) A2: change/d' -e 's/^TODO(poke) A2: the agent.s note: //' ` + flip + `Yes:/'`, holds},
+		{"next line", `sed -e '/^TODO(rapt) A2: the agent.s sources/d' -e '/^TODO(rapt) A2: change/d' -e 's/^TODO(rapt) A2: the agent.s note: //' ` + flip + `Yes:/'`, holds},
 		// note moved to Still open, own answer typed
-		{"other section", `sed -e '/^TODO(poke)/d' ` + flip + `Yes./' -e 's/^## Still open$/## Still open\n\n` + note + `/'`, holds},
+		{"other section", `sed -e '/^TODO(rapt)/d' ` + flip + `Yes./' -e 's/^## Still open$/## Still open\n\n` + note + `/'`, holds},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tm, _, _, ask := agentTeam(t)
 			thread := ask(reqBody)
-			pokeAs(tm, "bora", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, nil, nil, "reply", "--agent", thread)
+			raptAs(tm, "bora", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, nil, nil, "reply", "--agent", thread)
 			dir := t.TempDir()
 			writeRepo(t, dir, map[string]string{"ed": "#!/bin/sh\n" + tt.script + tail})
-			code, stdout, stderr := pokeAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": filepath.Join(dir, "ed")}, "approve", "--edit", thread)
+			code, stdout, stderr := raptAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": filepath.Join(dir, "ed")}, "approve", "--edit", thread)
 			if code == exitOK {
 				t.Fatalf("sent with the agent's note:\n%s", sent(t, tm, stdout))
 			}
@@ -500,14 +500,14 @@ func TestReviewNoteVariants(t *testing.T) {
 
 // TestReplyAgentRealClaude runs the responder with the real claude CLI and
 // the account it is logged in to. It spends money, so it runs only with
-// POKE_REAL_CLAUDE=1.
+// RAPT_REAL_CLAUDE=1.
 func TestReplyAgentRealClaude(t *testing.T) {
-	if os.Getenv("POKE_REAL_CLAUDE") != "1" {
-		t.Skip("set POKE_REAL_CLAUDE=1 to run the responder with the real claude; it spends from its account")
+	if os.Getenv("RAPT_REAL_CLAUDE") != "1" {
+		t.Skip("set RAPT_REAL_CLAUDE=1 to run the responder with the real claude; it spends from its account")
 	}
 	tm, _, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
-	code, stdout, stderr := pokeAs(tm, "bora", nil, nil, map[string]string{"REAL": "1"}, "reply", "--agent", "--budget", "0.30", thread)
+	code, stdout, stderr := raptAs(tm, "bora", nil, nil, map[string]string{"REAL": "1"}, "reply", "--agent", "--budget", "0.30", thread)
 	t.Logf("code %d\nstdout:\n%s\nstderr:\n%s\ndraft:\n%s", code, stdout, stderr, draftOf(t, tm, "bora", thread))
 	if !strings.Contains(stdout, "Drafted the answer in thread "+thread) || !strings.Contains(draftOf(t, tm, "bora", thread), "commit: "+tip) {
 		t.Fatal("no draft at the tip of main")

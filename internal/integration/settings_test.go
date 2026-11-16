@@ -31,7 +31,7 @@ func TestEdit(t *testing.T) {
 			return marshal(append(l, e)), err
 		}
 	}
-	for path, e := range map[string]string{"permissions.deny": "Read(//home/ada/.config/poke/**)", "sandbox.filesystem.denyRead": "/home/ada/.config/poke"} {
+	for path, e := range map[string]string{"permissions.deny": "Read(//home/ada/.config/rapt/**)", "sandbox.filesystem.denyRead": "/home/ada/.config/rapt"} {
 		if err := edit(o, path, add(e)); err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestEdit(t *testing.T) {
         ],
         "deny": [
             "Read(./.env)",
-            "Read(//home/ada/.config/poke/**)"
+            "Read(//home/ada/.config/rapt/**)"
         ]
     },
     "env": {
@@ -56,7 +56,7 @@ func TestEdit(t *testing.T) {
     "sandbox": {
         "filesystem": {
             "denyRead": [
-                "/home/ada/.config/poke"
+                "/home/ada/.config/rapt"
             ]
         },
         "enabled": true
@@ -70,7 +70,7 @@ func TestEdit(t *testing.T) {
 		t.Errorf("lookup: %s %s %s", lookup(o, "sandbox.enabled"), lookup(o, "sandbox.nope"), lookup(o, "theme.x"))
 	}
 
-	// Deleting the last entry of what poke made drops the emptied objects.
+	// Deleting the last entry of what rapt made drops the emptied objects.
 	for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.enabled"} {
 		edit(o, path, func(json.RawMessage) (json.RawMessage, error) { return nil, nil })
 	}
@@ -140,7 +140,7 @@ func TestBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	bak := filepath.Join(dir, "config", "backups", "settings.json-1")
-	if err := backup(link, bak, []byte("{\"x\": 1}\n"), []byte("{\"y\": 2}\n")); err == nil || !strings.Contains(err.Error(), "it changed since poke read it") {
+	if err := backup(link, bak, []byte("{\"x\": 1}\n"), []byte("{\"y\": 2}\n")); err == nil || !strings.Contains(err.Error(), "it changed since rapt read it") {
 		t.Fatalf("backup over a changed file: %v", err)
 	}
 	if err := backup(link, bak, []byte("{}\n"), []byte("{\"y\": 2}\n")); err != nil {

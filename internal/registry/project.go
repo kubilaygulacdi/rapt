@@ -4,7 +4,7 @@ package registry
 // like people cards: at most MaxCardSize bytes, canonical, with the author
 // signature <file>.sig and maybe an admin's countersignature
 // <file>.sig.d/<admin>.sig. A version is well-formed when it is a canonical
-// card whose slug is its directory and whose version is n, with poke 1,
+// card whose slug is its directory and whose version is n, with rapt 1,
 // created in UTC, a printable description and remote, 1 to MaxOwners owners
 // and allow "team" or a list, both sorted lists of distinct handles, and
 // prev linking it to v<n-1> as for people cards (whatever v<n-1>'s status).
@@ -47,9 +47,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // Caps on a project card's fields.
@@ -61,18 +61,18 @@ const (
 
 // ProjectCard is one version of a project's card.
 type ProjectCard struct {
-	Poke        int       `json:"poke"`        // format version, 1
+	Rapt        int       `json:"rapt"`        // format version, 1
 	Slug        string    `json:"slug"`        // must be the directory's name; message.ValidSlug
 	Description string    `json:"description"` // one printable line, may be empty
 	Owners      []string  `json:"owners"`      // handles of members
-	Allow       Allow     `json:"allow"`       // who may poke the project
+	Allow       Allow     `json:"allow"`       // who may ask the project
 	Remote      string    `json:"remote"`      // the repo's git remote, normalised: display only, never trusted
 	Version     int       `json:"version"`     // n in v<n>.json
 	Created     time.Time `json:"created"`     // UTC
 	Prev        *string   `json:"prev"`        // hex SHA-256 of v<n-1>.json's bytes; null for v1
 }
 
-// Allow is who may poke a project: every member (nil, "team" in JSON) or
+// Allow is who may ask a project: every member (nil, "team" in JSON) or
 // the handles listed.
 type Allow []string
 
@@ -125,10 +125,10 @@ func (r *Registry) Projects() ([]Project, int, error) {
 	return list(r, "projects", message.ValidSlug, r.Project)
 }
 
-// CanPoke reports whether sender may poke slug: sender is a member, and
+// CanAsk reports whether sender may ask slug: sender is a member, and
 // slug's card allows the team or lists sender. If not, reason, our own
 // text, says why. A hub that can't be read is an error, and also a no.
-func (r *Registry) CanPoke(sender, slug string) (bool, string, error) {
+func (r *Registry) CanAsk(sender, slug string) (bool, string, error) {
 	if _, ok, err := r.Member(sender); err != nil || !ok {
 		return false, fmt.Sprintf("%.40q is not a member of this hub", sender), err
 	}
@@ -175,8 +175,8 @@ func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion, assum
 	case err != nil:
 	case why != "":
 		v.Reason = why
-	case c.Poke != 1 || c.Slug != slug || c.Version != n || c.Created.IsZero() || c.Created.Location() != time.UTC || !c.fieldsOK():
-		v.Reason = "a field is wrong: poke, slug, version, created, description, owners, allow or remote"
+	case c.Rapt != 1 || c.Slug != slug || c.Version != n || c.Created.IsZero() || c.Created.Location() != time.UTC || !c.fieldsOK():
+		v.Reason = "a field is wrong: rapt, slug, version, created, description, owners, allow or remote"
 	default:
 		v.Reason, err = r.checkPrev(dir, n, c.Prev)
 	}
@@ -261,7 +261,7 @@ func printable(s string, n int) bool {
 }
 
 // ProposeProject publishes c, signed by id, as the next version of its card
-// (versions.next), filling in Poke, Version, Created and Prev. With a
+// (versions.next), filling in Rapt, Version, Created and Prev. With a
 // current version, id must be one of its owners, and the new version is an
 // update, current at once. Without (none yet, or stopped), it is a claim:
 // c's owners must include id, and it is pending until an admin approves it.
@@ -276,7 +276,7 @@ func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c P
 	if k, ok, err := r.Member(id.Handle); err != nil {
 		return "", err
 	} else if !ok || k != id.PublicKey() {
-		return "", fmt.Errorf("%s is not a member of this hub (with this key): an admin approves members with 'poke team approve'", id.Handle)
+		return "", fmt.Errorf("%s is not a member of this hub (with this key): an admin approves members with 'rapt team approve'", id.Handle)
 	}
 	dir := "projects/" + c.Slug
 	defer func() { r.pmu.Lock(); delete(r.projects, c.Slug); r.pmu.Unlock() }()
@@ -303,7 +303,7 @@ func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c P
 		}
 		return p.versions, cur != nil && sameCard(cur.Card, c) || last != nil && sameCard(last.Card, c), err
 	}, func(n int, prev []byte) (map[string][]byte, error) {
-		c.Poke, c.Version, c.Created, c.Prev = 1, n, created, nil
+		c.Rapt, c.Version, c.Created, c.Prev = 1, n, created, nil
 		if n > 1 {
 			h := sum(prev)
 			c.Prev = &h

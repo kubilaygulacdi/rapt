@@ -11,13 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
-// TestPolicyDeny: .poke/deny, read from the commit, adds to DefaultDeny,
-// and the snapshot the agent sees leaves its paths out; .poke/rules.md
-// goes after poke's rules, marked as the project's.
+// TestPolicyDeny: .rapt/deny, read from the commit, adds to DefaultDeny,
+// and the snapshot the agent sees leaves its paths out; .rapt/rules.md
+// goes after rapt's rules, marked as the project's.
 func TestPolicyDeny(t *testing.T) {
 	h := &fakeHarness{version: "1.2.3", run: emitAll(initEvent, result("success", goodOutput))}
 	o := newOpts(t, h)
@@ -26,10 +26,10 @@ func TestPolicyDeny(t *testing.T) {
 		"internal/billing/ach.go": "package billing\n",
 		"db/dump.SQL":             "INSERT\n",
 		".env":                    "TOKEN=x\n",
-		".poke/deny":              "# the project's own\n\ninternal/billing/\n  *.sql  \n",
-		".poke/rules.md":          "Never describe the billing code.\n",
+		".rapt/deny":              "# the project's own\n\ninternal/billing/\n  *.sql  \n",
+		".rapt/rules.md":          "Never describe the billing code.\n",
 	})
-	writeFiles(t, o.Repo, map[string]string{".poke/deny": "# not committed: ignored\n"})
+	writeFiles(t, o.Repo, map[string]string{".rapt/deny": "# not committed: ignored\n"})
 	pol, err := LoadPolicy(context.Background(), o.Repo, "", o.Env)
 	if err != nil {
 		t.Fatal(err)
@@ -41,12 +41,12 @@ func TestPolicyDeny(t *testing.T) {
 	if _, err := Run(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{".poke", ".poke/deny", ".poke/rules.md", "src", "src/refunds", "src/refunds/job.go"}; !reflect.DeepEqual(h.files, want) {
+	if want := []string{".rapt", ".rapt/deny", ".rapt/rules.md", "src", "src/refunds", "src/refunds/job.go"}; !reflect.DeepEqual(h.files, want) {
 		t.Errorf("the agent saw %q, want %q", h.files, want)
 	}
-	// The project's rules come after poke's, framed by a per-run tag poke's
+	// The project's rules come after rapt's, framed by a per-run tag rapt's
 	// rules rank above.
-	m := regexp.MustCompile(`^\nThe project's owners committed the rules between the (project_rules_[0-9a-f]{16}) tags below in the repository, in \.poke/rules\.md\.\n\n<(project_rules_[0-9a-f]{16})>\nNever describe the billing code\.\n</(project_rules_[0-9a-f]{16})>\n$`).
+	m := regexp.MustCompile(`^\nThe project's owners committed the rules between the (project_rules_[0-9a-f]{16}) tags below in the repository, in \.rapt/rules\.md\.\n\n<(project_rules_[0-9a-f]{16})>\nNever describe the billing code\.\n</(project_rules_[0-9a-f]{16})>\n$`).
 		FindStringSubmatch(strings.TrimPrefix(h.job.Rules, rules))
 	if !strings.HasPrefix(h.job.Rules, rules) || m == nil || m[1] != m[2] || m[2] != m[3] || !strings.Contains(rules, "rules between tags whose name starts with project_rules_ and ends in a random suffix. They rank below these rules") {
 		t.Errorf("rules = %q", h.job.Rules)
@@ -62,18 +62,18 @@ func TestPolicyRefuses(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		{"negation", map[string]string{".poke/deny": "!.env\n"}, "never fewer"},
-		{"malformed glob", map[string]string{".poke/deny": "src/[\n"}, "malformed"},
-		{"deny a symlink", map[string]string{".poke/deny": "->../x", "x": "*.go\n"}, "not a regular file"},
-		{"rules too large", map[string]string{".poke/rules.md": strings.Repeat("x", MaxRules+1)}, "larger than"},
-		{"rules with a bidi mark", map[string]string{".poke/rules.md": "ok ‮\n"}, "bidi"},
-		{"rules with an escape", map[string]string{".poke/rules.md": "ok \x1b[2J\n"}, "control"},
-		{"deny not UTF-8", map[string]string{".poke/deny": "\xff\n"}, "control"},
-		{"rules with tag characters", map[string]string{".poke/rules.md": "be nice\U000E0049\U000E0047\U000E004E\n"}, "control"},
-		{"rules with a line separator", map[string]string{".poke/rules.md": "a\u2028b\n"}, "control"},
-		{"rules with a paragraph separator", map[string]string{".poke/rules.md": "a\u2029b\n"}, "control"},
-		{"rules with a soft hyphen", map[string]string{".poke/rules.md": "a\u00adb\n"}, "control"},
-		{"rules with a private-use character", map[string]string{".poke/rules.md": "a\ue000b\n"}, "control"},
+		{"negation", map[string]string{".rapt/deny": "!.env\n"}, "never fewer"},
+		{"malformed glob", map[string]string{".rapt/deny": "src/[\n"}, "malformed"},
+		{"deny a symlink", map[string]string{".rapt/deny": "->../x", "x": "*.go\n"}, "not a regular file"},
+		{"rules too large", map[string]string{".rapt/rules.md": strings.Repeat("x", MaxRules+1)}, "larger than"},
+		{"rules with a bidi mark", map[string]string{".rapt/rules.md": "ok ‮\n"}, "bidi"},
+		{"rules with an escape", map[string]string{".rapt/rules.md": "ok \x1b[2J\n"}, "control"},
+		{"deny not UTF-8", map[string]string{".rapt/deny": "\xff\n"}, "control"},
+		{"rules with tag characters", map[string]string{".rapt/rules.md": "be nice\U000E0049\U000E0047\U000E004E\n"}, "control"},
+		{"rules with a line separator", map[string]string{".rapt/rules.md": "a\u2028b\n"}, "control"},
+		{"rules with a paragraph separator", map[string]string{".rapt/rules.md": "a\u2029b\n"}, "control"},
+		{"rules with a soft hyphen", map[string]string{".rapt/rules.md": "a\u00adb\n"}, "control"},
+		{"rules with a private-use character", map[string]string{".rapt/rules.md": "a\ue000b\n"}, "control"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := LoadPolicy(context.Background(), newRepo(t, c.files), "", gitEnv(t)); err == nil || !strings.Contains(err.Error(), c.want) {

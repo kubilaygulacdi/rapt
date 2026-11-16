@@ -10,15 +10,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/term"
-	"github.com/kubilaygulacdi/poke/internal/tui/pane"
+	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
 )
 
-// With POKE_TEST_HEXECHO set, the test binary is the child: it prints the
+// With RAPT_TEST_HEXECHO set, the test binary is the child: it prints the
 // variable's value (mode switches, then "ready"), then every byte it reads
 // as hex.
 func TestMain(m *testing.M) {
-	if setup, ok := os.LookupEnv("POKE_TEST_HEXECHO"); ok {
+	if setup, ok := os.LookupEnv("RAPT_TEST_HEXECHO"); ok {
 		fmt.Print(setup)
 		buf := make([]byte, 1024)
 		for {
@@ -39,7 +39,7 @@ func newApp(t *testing.T, setup string) *App {
 	t.Helper()
 	a, err := New(Config{
 		Argv: []string{"sh", "-c", `stty raw -echo && exec "$0"`, os.Args[0]},
-		Env:  append(os.Environ(), "POKE_TEST_HEXECHO="+setup+"ready\r\n"),
+		Env:  append(os.Environ(), "RAPT_TEST_HEXECHO="+setup+"ready\r\n"),
 		Dir:  t.TempDir(), Cols: 100, Rows: 30,
 	})
 	if err != nil {
@@ -135,14 +135,14 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-// TestWarnOnce (integration-004): Config.Warn, poke ui's one line about the
+// TestWarnOnce (integration-004): Config.Warn, rapt ui's one line about the
 // sandbox, shows in the status bar at start; the first key clears it, and
 // nothing brings it back for the session.
 func TestWarnOnce(t *testing.T) {
-	const warn = "sandbox unavailable on this system: reduced protection — see 'poke integration status'"
+	const warn = "sandbox unavailable on this system: reduced protection — see 'rapt integration status'"
 	a, err := New(Config{
 		Argv: []string{"sh", "-c", `stty raw -echo && exec "$0"`, os.Args[0]},
-		Env:  append(os.Environ(), "POKE_TEST_HEXECHO=ready\r\n"),
+		Env:  append(os.Environ(), "RAPT_TEST_HEXECHO=ready\r\n"),
 		Dir:  t.TempDir(), Cols: 140, Rows: 30, Warn: warn,
 	})
 	if err != nil {

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/drafts"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/drafts"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // bodyMarker is in every draft body; no audit output may contain it.
@@ -18,7 +18,7 @@ const bodyMarker = "BODY-MARKER-9c41e7"
 
 func TestAudit(t *testing.T) {
 	home := t.TempDir()
-	env := map[string]string{"POKE_HOME": home}
+	env := map[string]string{"RAPT_HOME": home}
 	data := filepath.Join(home, "data")
 	logPath := filepath.Join(data, "audit.jsonl")
 
@@ -70,8 +70,8 @@ func TestAudit(t *testing.T) {
 		{"verify", []string{"audit", "verify"}, exitOK, []string{logPath + ": 4 entries, chain intact\n"}, "", ""},
 		{"verify extra arg", []string{"audit", "verify", "x"}, exitUsage, nil, "", `unexpected argument "x"`},
 		{"flag before subcommand", []string{"audit", "--thread", "../x", "verify"}, exitUsage, nil, "",
-			`poke audit: flag -thread of "poke audit" cannot be used with "verify"`},
-		{"help", []string{"help", "audit"}, exitOK, []string{"Usage: poke audit [flags]", "verify  Check the audit log's hash chain"}, "", ""},
+			`rapt audit: flag -thread of "rapt audit" cannot be used with "verify"`},
+		{"help", []string{"help", "audit"}, exitOK, []string{"Usage: rapt audit [flags]", "verify  Check the audit log's hash chain"}, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = run(t, env, "audit", "verify")
-	if want := "poke audit verify: audit chain broken in 2 places:\n" +
+	if want := "rapt audit verify: audit chain broken in 2 places:\n" +
 		"  line 2 [unexplained]: the hash does not match the entry (the line was edited)\n" +
 		"  line 4 [unexplained]: not a JSON entry with the known fields\n" +
 		"[marked]: "; code != exitError || stdout != "" || !strings.HasPrefix(stderr, want) {

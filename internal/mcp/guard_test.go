@@ -24,10 +24,10 @@ import (
 // sends, approves, delivers, replies, edits a draft, writes a file, runs a
 // program or opens a connection. The package is type-checked:
 //   - it may import only allowedImports, with no dot import;
-//   - a function of poke's packages, or a method whose receiver (or, when
-//     promoted, declaring) type is poke's, must be on allowedCalls, so a
+//   - a function of rapt's packages, or a method whose receiver (or, when
+//     promoted, declaring) type is rapt's, must be on allowedCalls, so a
 //     field (f.Hub.AddMessage, f.Drafts.Save) or a method value counts;
-//   - it declares no interface type, so no method of poke's can hide
+//   - it declares no interface type, so no method of rapt's can hide
 //     behind one of its own;
 //   - of the MCP SDK it may use only allowedSDK, by name (no transports,
 //     clients or sessions);
@@ -38,22 +38,22 @@ import (
 var (
 	allowedImports = []string{"cmp", "context", "crypto/rand", "fmt", "slices", "strings", "time", "unicode/utf8",
 		sdkPath,
-		"github.com/kubilaygulacdi/poke/internal/delivery", "github.com/kubilaygulacdi/poke/internal/flow",
-		"github.com/kubilaygulacdi/poke/internal/message", "github.com/kubilaygulacdi/poke/internal/version"}
+		"github.com/kubilaygulacdi/rapt/internal/delivery", "github.com/kubilaygulacdi/rapt/internal/flow",
+		"github.com/kubilaygulacdi/rapt/internal/message", "github.com/kubilaygulacdi/rapt/internal/version"}
 	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Of", "message.ValidSlug", "message.ValidThreadID",
-		"flow.Flow.Ask", "flow.Flow.FollowupTo", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanPoke", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
+		"flow.Flow.Ask", "flow.Flow.FollowupTo", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",
 		"Name", "Version", "Instructions", "Annotations", "Description", "ReadOnlyHint", "Text"}
 	// neverImports may never join allowedImports: they write files, run
 	// programs, call by name or reach around the type system.
 	neverImports = []string{"os", "os/exec", "syscall", "golang.org/x/sys", "C", "reflect", "unsafe", "plugin", "text/template", "html/template", "net",
-		"github.com/kubilaygulacdi/poke/internal/hub", "github.com/kubilaygulacdi/poke/internal/drafts", "github.com/kubilaygulacdi/poke/internal/audit",
-		"github.com/kubilaygulacdi/poke/internal/identity", "github.com/kubilaygulacdi/poke/internal/responder",
-		"github.com/kubilaygulacdi/poke/internal/harness", "github.com/kubilaygulacdi/poke/internal/cli"}
+		"github.com/kubilaygulacdi/rapt/internal/hub", "github.com/kubilaygulacdi/rapt/internal/drafts", "github.com/kubilaygulacdi/rapt/internal/audit",
+		"github.com/kubilaygulacdi/rapt/internal/identity", "github.com/kubilaygulacdi/rapt/internal/responder",
+		"github.com/kubilaygulacdi/rapt/internal/harness", "github.com/kubilaygulacdi/rapt/internal/cli"}
 )
 
-const module, sdkPath = "github.com/kubilaygulacdi/poke/internal/", "github.com/modelcontextprotocol/go-sdk/mcp"
+const module, sdkPath = "github.com/kubilaygulacdi/rapt/internal/", "github.com/modelcontextprotocol/go-sdk/mcp"
 
 // exports maps each package the module builds on to its compiled export
 // data, from 'go list -export'.
@@ -142,7 +142,7 @@ func wayOut(t *testing.T, dir string) []string {
 		case obj.Pkg() == nil:
 		case obj.Pkg().Path() == sdkPath:
 			use(id.Pos(), "sdk."+obj.Name(), prefixed("sdk.", allowedSDK))
-		case isFn && fn.Signature().Recv() == nil && pokeType(obj.Pkg(), "") != "":
+		case isFn && fn.Signature().Recv() == nil && raptType(obj.Pkg(), "") != "":
 			use(id.Pos(), strings.TrimPrefix(fn.Origin().FullName(), module), allowedCalls)
 		}
 	}
@@ -157,20 +157,20 @@ func wayOut(t *testing.T, dir string) []string {
 	return bad
 }
 
-// typeName names t, or what t points to, if one of poke's packages other
+// typeName names t, or what t points to, if one of rapt's packages other
 // than mcp declares it: "flow.Flow".
 func typeName(t types.Type) string {
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
 	}
 	if n, ok := types.Unalias(t).(*types.Named); ok {
-		return pokeType(n.Obj().Pkg(), n.Obj().Name())
+		return raptType(n.Obj().Pkg(), n.Obj().Name())
 	}
 	return ""
 }
 
-// pokeType is "pkg.name" if pkg is one of poke's packages other than mcp.
-func pokeType(pkg *types.Package, name string) string {
+// raptType is "pkg.name" if pkg is one of rapt's packages other than mcp.
+func raptType(pkg *types.Package, name string) string {
 	if pkg == nil || !strings.HasPrefix(pkg.Path(), module) || pkg.Path() == module+"mcp" {
 		return ""
 	}
@@ -208,7 +208,7 @@ func TestNoWayOut(t *testing.T) {
 // TestNoWayOutCatches checks that wayOut finds each bypass, and
 // TestReviewGuardMisses (review of PR #11) those it once missed.
 func TestNoWayOutCatches(t *testing.T) {
-	const flowImport = "package mcp\n\nimport \"github.com/kubilaygulacdi/poke/internal/flow\"\n\n"
+	const flowImport = "package mcp\n\nimport \"github.com/kubilaygulacdi/rapt/internal/flow\"\n\n"
 	caught(t, map[string]string{
 		"flow.Approve":            flowImport + "func f(x *flow.Flow) { x.Approve(nil, flow.Outgoing{}, \"T-7f3k9q\") }\n",
 		"flow.Approve as a value": flowImport + "func f(x *flow.Flow) any { return x.Approve }\n",
@@ -217,20 +217,20 @@ func TestNoWayOutCatches(t *testing.T) {
 		"hub.Add":                 flowImport + "func f(x *flow.Flow) { x.Hub.Add(nil, nil, \"\") }\n",
 		"signing, as a value":     flowImport + "func f(x *flow.Flow) any { return x.Me.Sign }\n",
 		"registry.Propose":        flowImport + "import \"time\"\n\nfunc f(x *flow.Flow) { x.Reg.Propose(nil, x.Me, time.Time{}) }\n",
-		"delivery.Mark":           "package mcp\n\nimport \"github.com/kubilaygulacdi/poke/internal/delivery\"\n\nvar mark = delivery.Mark\n",
-		"the hub":                 "package mcp\n\nimport _ \"github.com/kubilaygulacdi/poke/internal/hub\"\n",
-		"the responder":           "package mcp\n\nimport _ \"github.com/kubilaygulacdi/poke/internal/responder\"\n",
+		"delivery.Mark":           "package mcp\n\nimport \"github.com/kubilaygulacdi/rapt/internal/delivery\"\n\nvar mark = delivery.Mark\n",
+		"the hub":                 "package mcp\n\nimport _ \"github.com/kubilaygulacdi/rapt/internal/hub\"\n",
+		"the responder":           "package mcp\n\nimport _ \"github.com/kubilaygulacdi/rapt/internal/responder\"\n",
 		"running a program":       "package mcp\n\nimport _ \"os/exec\"\n",
 		"reflection":              "package mcp\n\nimport _ \"reflect\"\n",
 		"flow.Approve promoted through a local struct": flowImport + "type w struct{ *flow.Flow }\n\nfunc f(x *flow.Flow) any { return w{x}.Approve }\n",
-		"linkname": "package mcp\n\n//go:linkname approve github.com/kubilaygulacdi/poke/internal/flow.(*Flow).Approve\nfunc approve()\n",
+		"linkname": "package mcp\n\n//go:linkname approve github.com/kubilaygulacdi/rapt/internal/flow.(*Flow).Approve\nfunc approve()\n",
 	})
 }
 
 func TestReviewGuardMisses(t *testing.T) {
-	const flowImport = "package mcp\n\nimport \"github.com/kubilaygulacdi/poke/internal/flow\"\n\n"
+	const flowImport = "package mcp\n\nimport \"github.com/kubilaygulacdi/rapt/internal/flow\"\n\n"
 	caught(t, map[string]string{
-		"dot import of delivery.Mark": "package mcp\n\nimport . \"github.com/kubilaygulacdi/poke/internal/delivery\"\n\nvar mark = Mark\n",
+		"dot import of delivery.Mark": "package mcp\n\nimport . \"github.com/kubilaygulacdi/rapt/internal/delivery\"\n\nvar mark = Mark\n",
 		"text/template calls Hub.AddMessage": "package mcp\n\nimport (\n\t\"io\"\n\t\"text/template\"\n)\n\n" +
 			"func push(w io.Writer, data any) error {\n\treturn template.Must(template.New(\"\").Parse(`{{.F.Hub.AddMessage .Ctx .Files .Msg}}`)).Execute(w, data)\n}\n",
 		"os.StartProcess runs git push": "package mcp\n\nimport \"os\"\n\nfunc push(dir string) {\n\tos.StartProcess(\"/usr/bin/git\", []string{\"git\", \"-C\", dir, \"push\"}, &os.ProcAttr{})\n}\n",
@@ -238,10 +238,10 @@ func TestReviewGuardMisses(t *testing.T) {
 		"cgo system()":                  "package mcp\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc run() { C.system(C.CString(\"git push\")) }\n",
 		"os.WriteFile of a delivery record": "package mcp\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\n\n" +
 			"func deliver(dir, thread string, rec []byte) { os.WriteFile(filepath.Join(dir, thread+\"-2.json\"), rec, 0o600) }\n",
-		"Drafts.Save of an answer": flowImport + "import \"github.com/kubilaygulacdi/poke/internal/message\"\n\n" +
+		"Drafts.Save of an answer": flowImport + "import \"github.com/kubilaygulacdi/rapt/internal/message\"\n\n" +
 			"func reply(f *flow.Flow, m message.Message) error { m.Kind = message.KindAnswer; return f.Drafts.Save(m) }\n",
 		"flow.Edit of an existing draft": flowImport + "func edit(f *flow.Flow, thread string, b []byte) error {\n\tm, err := f.Draft(thread)\n\tif err == nil {\n\t\t_, err = f.Edit(m, b)\n\t}\n\treturn err\n}\n",
-		"a helper in another package":    "package mcp\n\nimport \"github.com/kubilaygulacdi/poke/internal/delivery\"\n\nvar deliver = delivery.Deliver // func Deliver(...) { Mark(...) }\n",
+		"a helper in another package":    "package mcp\n\nimport \"github.com/kubilaygulacdi/rapt/internal/delivery\"\n\nvar deliver = delivery.Deliver // func Deliver(...) { Mark(...) }\n",
 	})
 }
 
@@ -250,7 +250,7 @@ func TestReviewGuardMisses(t *testing.T) {
 // or call the network: through an interface of the package's own, or
 // through the SDK.
 func TestReviewGuardMissesB(t *testing.T) {
-	const flowImport = "package mcp\n\nimport (\n\t\"context\"\n\n\t\"github.com/kubilaygulacdi/poke/internal/flow\"\n\t\"github.com/kubilaygulacdi/poke/internal/message\"\n)\n\nvar _ context.Context\nvar _ message.Message\n\n"
+	const flowImport = "package mcp\n\nimport (\n\t\"context\"\n\n\t\"github.com/kubilaygulacdi/rapt/internal/flow\"\n\t\"github.com/kubilaygulacdi/rapt/internal/message\"\n)\n\nvar _ context.Context\nvar _ message.Message\n\n"
 	const sdkImport = "package mcp\n\nimport (\n\t\"context\"\n\n\tsdk \"github.com/modelcontextprotocol/go-sdk/mcp\"\n)\n\n"
 	caught(t, map[string]string{
 		"hub.Git.Add through a local interface (pushes to the hub)": flowImport +

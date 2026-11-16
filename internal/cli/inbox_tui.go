@@ -7,13 +7,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
-// runTUI runs 'poke inbox --tui', the inbox model alone and full screen,
+// runTUI runs 'rapt inbox --tui', the inbox model alone and full screen,
 // on the terminal this process is the foreground job of, as approve
 // shows a draft: it reads keys only there, never from stdin.
 func runTUI(ctx context.Context, env Env) error {
@@ -36,7 +36,7 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 		Open: func(ctx context.Context) (*flow.Flow, error) {
 			f, err := openFlow(ctx, env)
 			if errors.Is(err, hub.ErrNotJoined) {
-				err = errors.New("join a hub: poke hub join <url>, or start one: poke hub init <url>")
+				err = errors.New("join a hub: rapt hub join <url>, or start one: rapt hub init <url>")
 			}
 			return f, err
 		},

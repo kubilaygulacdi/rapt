@@ -9,8 +9,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 func registerCmd() *command {
@@ -24,11 +24,11 @@ func registerUserCmd() *command {
 	return &command{
 		name:  "user",
 		short: "Create your identity: a handle, a name and a signing key",
-		long: `Create your poke identity: a handle, a display name and an ed25519 signing
+		long: `Create your rapt identity: a handle, a display name and an ed25519 signing
 key. They are stored in the identity directory under the config directory
-(see 'poke paths'): the directory 0700, the files 0600.
+(see 'rapt paths'): the directory 0700, the files 0600.
 
-The identity is local only; no hub knows about it. poke never replaces an
+The identity is local only; no hub knows about it. rapt never replaces an
 identity or a key: if one exists, this prints it and fails.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&handle, "handle", "", "your handle: 2-32 characters from a-z, 0-9 and -, starting with a letter")
@@ -58,7 +58,7 @@ identity or a key: if one exists, this prints it and fails.`,
 					return fmt.Errorf("%w, but it cannot be loaded: %w", err, lerr)
 				}
 				printIdentity(env.Stdout, old, dir)
-				return fmt.Errorf("%w; poke never replaces it", err)
+				return fmt.Errorf("%w; rapt never replaces it", err)
 			}
 			if err != nil {
 				return fmt.Errorf("create identity: %w", err)

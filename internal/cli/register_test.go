@@ -15,7 +15,7 @@ import (
 
 func TestRegisterUser(t *testing.T) {
 	home := t.TempDir()
-	env := map[string]string{"POKE_HOME": home}
+	env := map[string]string{"RAPT_HOME": home}
 
 	code, stdout, stderr := run(t, env, "register", "user", "--handle", "ada", "--name", " Ada Lovelace ")
 	if code != exitOK || stderr != "" {
@@ -68,13 +68,13 @@ func TestRegisterUser(t *testing.T) {
 	if code != exitError {
 		t.Errorf("second run: code %d, want %d", code, exitError)
 	}
-	check(t, "stderr", stderr, "poke register user: an identity already exists in "+dir+"; poke never replaces it\n")
+	check(t, "stderr", stderr, "rapt register user: an identity already exists in "+dir+"; rapt never replaces it\n")
 	check(t, "stdout", stdout, "handle       ada\n")
 	check(t, "stdout", stdout, pubLine)
 }
 
 func TestRegisterUserUsage(t *testing.T) {
-	env := map[string]string{"POKE_HOME": t.TempDir()}
+	env := map[string]string{"RAPT_HOME": t.TempDir()}
 	tests := []struct {
 		name       string
 		args       []string
@@ -83,7 +83,7 @@ func TestRegisterUserUsage(t *testing.T) {
 		wantStdout string
 		wantStderr string
 	}{
-		{name: "group alone", args: []string{"register"}, wantCode: exitUsage, wantStderr: "Usage: poke register <command>"},
+		{name: "group alone", args: []string{"register"}, wantCode: exitUsage, wantStderr: "Usage: rapt register <command>"},
 		{name: "help register", args: []string{"help", "register"}, wantCode: exitOK, wantStdout: "user     Create your identity"},
 		{name: "help register user", args: []string{"help", "register", "user"}, wantCode: exitOK, wantStdout: "-handle string"},
 		{name: "no flags", args: []string{"register", "user"}, wantCode: exitUsage, wantStderr: "--handle and --name are required"},
@@ -92,7 +92,7 @@ func TestRegisterUserUsage(t *testing.T) {
 		{name: "bad handle", args: []string{"register", "user", "--handle", "Ada", "--name", "Ada"}, wantCode: exitUsage, wantStderr: `invalid handle "Ada"`},
 		{name: "escape in name", args: []string{"register", "user", "--handle", "ada", "--name", "\x1b[2JAda"}, wantCode: exitUsage, wantStderr: "control or non-printing"},
 		{name: "extra argument", args: []string{"register", "user", "--handle", "ada", "--name", "Ada", "x"}, wantCode: exitUsage, wantStderr: `unexpected argument "x"`},
-		{name: "relative POKE_HOME", args: []string{"register", "user", "--handle", "ada", "--name", "Ada"}, env: map[string]string{"POKE_HOME": "rel"}, wantCode: exitError, wantStderr: "POKE_HOME must be an absolute path"},
+		{name: "relative RAPT_HOME", args: []string{"register", "user", "--handle", "ada", "--name", "Ada"}, env: map[string]string{"RAPT_HOME": "rel"}, wantCode: exitError, wantStderr: "RAPT_HOME must be an absolute path"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/version"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/version"
 )
 
-// Run runs the poke command line args (without the program name) and returns
+// Run runs the rapt command line args (without the program name) and returns
 // the process exit code.
 func Run(ctx context.Context, args []string, env Env) int {
 	if len(args) == 1 && (args[0] == "--skill" || args[0] == "-skill") {
@@ -21,11 +21,11 @@ func Run(ctx context.Context, args []string, env Env) int {
 
 func newRoot() *command {
 	root := &command{
-		name:  "poke",
-		short: "poke is an agent-to-agent channel for integrations between teammates.",
-		long: `poke is an agent-to-agent channel for integrations between teammates.
+		name:  "rapt",
+		short: "rapt is an agent-to-agent channel for integrations between teammates.",
+		long: `rapt is an agent-to-agent channel for integrations between teammates.
 
-'poke --skill' prints the guide for your coding agent, which uses 'poke mcp'.`,
+'rapt --skill' prints the guide for your coding agent, which uses 'rapt mcp'.`,
 	}
 	root.add(
 		approveCmd(),
@@ -59,7 +59,7 @@ func helpCmd(root *command) *command {
 	return &command{
 		name:  "help",
 		args:  "[command...]",
-		short: "Show help for poke or one of its commands",
+		short: "Show help for rapt or one of its commands",
 		run: func(_ context.Context, env Env, args []string) error {
 			c := root
 			for _, name := range args {
@@ -91,11 +91,11 @@ func pathsCmd() *command {
 	return &command{
 		name:  "paths",
 		short: "Print the config and data directories",
-		long: `Print the directories poke uses. They are not created.
+		long: `Print the directories rapt uses. They are not created.
 
-With POKE_HOME set, everything lives under it: $POKE_HOME/config and
-$POKE_HOME/data. Otherwise poke uses $XDG_CONFIG_HOME/poke and
-$XDG_DATA_HOME/poke, defaulting to ~/.config/poke and ~/.local/share/poke,
+With RAPT_HOME set, everything lives under it: $RAPT_HOME/config and
+$RAPT_HOME/data. Otherwise rapt uses $XDG_CONFIG_HOME/rapt and
+$XDG_DATA_HOME/rapt, defaulting to ~/.config/rapt and ~/.local/share/rapt,
 on Linux and macOS alike.`,
 		run: func(_ context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {

@@ -11,11 +11,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/poke/internal/delivery"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/scan"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 // gate is the approve or the deliver screen. It shows data, the exact bytes
@@ -66,7 +66,7 @@ type (
 )
 
 // open opens the deliver screen of thread's answer at seq, or the approve
-// screen of my draft at seq, as 'poke approve' starts: sync, take the lock,
+// screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
 // load the draft, check it has not landed, renumber it, prepare it.
 func (m *Model) open(deliver bool, thread string, seq int) tea.Cmd {
 	ctx, d := m.ctx, m.deps
@@ -116,7 +116,7 @@ func (g *gate) show(dr message.Message) error {
 		g.out, err = g.f.Prepare(n)
 	}
 	g.data, g.flags = g.out.Bytes, scan.Scan(string(g.out.Bytes))
-	g.acked, g.header = make([]bool, len(g.flags)), "poke will sign and push exactly these bytes as "+g.out.Path
+	g.acked, g.header = make([]bool, len(g.flags)), "rapt will sign and push exactly these bytes as "+g.out.Path
 	return err
 }
 
@@ -271,7 +271,7 @@ func (m *Model) discard(g *gate) tea.Cmd {
 }
 
 // confirm sends or delivers g's bytes with the id the user typed, after
-// the terminal check, through the functions 'poke approve' and 'poke
+// the terminal check, through the functions 'rapt approve' and 'rapt
 // deliver' use. A draft someone else's message pushed past comes back
 // renumbered, to be read and confirmed again.
 func (m *Model) confirm(g *gate) tea.Cmd {
@@ -283,7 +283,7 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 			if err == nil {
 				err = delivery.Deliver(func() (*flow.Flow, error) { return d.Open(ctx) }, a, typed, d.Now())
 			}
-			return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: poke: answer for %s from %s is ready — call poke_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
+			return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: rapt: answer for %s from %s is ready — call rapt_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
 		}
 	}
 	// Approve audits each flag acknowledged once the id and draft check out.
@@ -315,7 +315,7 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 	}
 }
 
-// edit suspends the TUI to edit g's draft in $EDITOR as 'poke approve
+// edit suspends the TUI to edit g's draft in $EDITOR as 'rapt approve
 // --edit' does, then shows its new bytes.
 func (m *Model) edit(g *gate) tea.Cmd {
 	ctx, edit, next := m.ctx, m.deps.Edit, &gate{f: g.f, unlock: g.unlock}
@@ -346,7 +346,7 @@ func (execFn) SetStdout(io.Writer) {}
 func (execFn) SetStderr(io.Writer) {}
 
 // lines lays out what the gate shows, w columns wide: its header, then
-// the bytes as 'poke approve' shows them, each scanner flag on its own line
+// the bytes as 'rapt approve' shows them, each scanner flag on its own line
 // after the line it is on. at is each flag's line.
 func (g *gate) lines(w int) (lines []string, at []int) {
 	lines = strings.Split(flow.Printable(g.header), "\n")

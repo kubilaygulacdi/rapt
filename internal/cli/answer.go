@@ -7,17 +7,17 @@ import (
 	"io"
 	"strings"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/harness"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
-// defaultBudget is what one 'poke reply --agent' run may spend, in USD.
+// defaultBudget is what one 'rapt reply --agent' run may spend, in USD.
 const defaultBudget = 0.50
 
-// agentReply is 'poke reply --agent': the responder answers the message of
+// agentReply is 'rapt reply --agent': the responder answers the message of
 // thread an answer replies to, from the tip of its project's mapped branch,
 // and its answer becomes my draft. Nothing is sent.
 func agentReply(ctx context.Context, env Env, thread string, budget float64) error {
@@ -39,9 +39,9 @@ func agentReply(ctx context.Context, env Env, thread string, budget float64) err
 	case err != nil:
 		return err
 	case !ok:
-		return fmt.Errorf("%s is not mapped to a repo on this machine: run 'poke register project' in it", q.To.Project)
+		return fmt.Errorf("%s is not mapped to a repo on this machine: run 'rapt register project' in it", q.To.Project)
 	case l.Branch == "":
-		return fmt.Errorf("%s is mapped to %s with no branch, and the agent answers only from a branch's tip: run 'poke register project' there on the branch to answer from", q.To.Project, l.Path)
+		return fmt.Errorf("%s is mapped to %s with no branch, and the agent answers only from a branch's tip: run 'rapt register project' there on the branch to answer from", q.To.Project, l.Path)
 	}
 	var environ []string
 	if env.Environ != nil {
@@ -74,7 +74,7 @@ func agentReply(ctx context.Context, env Env, thread string, budget float64) err
 		return fmt.Errorf("no draft: %w", err)
 	} else if err != nil {
 		run.Stopped = strings.TrimPrefix(res.Outcome, "failed: ")
-		fmt.Fprintf(env.Stderr, "poke reply: %v\n", err)
+		fmt.Fprintf(env.Stderr, "rapt reply: %v\n", err)
 	}
 	harnessID, version, _ := strings.Cut(res.Harness, " ")
 	run.Agent = message.Agent{Harness: harnessID, Version: version, Model: res.Model}
@@ -90,7 +90,7 @@ func agentReply(ctx context.Context, env Env, thread string, budget float64) err
 	}
 	drafted(env, m)
 	if run.Stopped != "" {
-		return fmt.Errorf("the agent's run stopped (%s), so the draft has no answer: answer each question with 'poke approve --edit %s', or run 'poke reply --agent %s' again", run.Stopped, thread, thread)
+		return fmt.Errorf("the agent's run stopped (%s), so the draft has no answer: answer each question with 'rapt approve --edit %s', or run 'rapt reply --agent %s' again", run.Stopped, thread, thread)
 	}
 	if err := flow.Pending(m); err != nil {
 		fmt.Fprintf(env.Stdout, "%v.\n", err)

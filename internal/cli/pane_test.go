@@ -7,8 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/poke/internal/term"
-	"github.com/kubilaygulacdi/poke/internal/tui/pane"
+	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
 )
 
 func TestPaneArgs(t *testing.T) {
@@ -28,7 +28,7 @@ func TestPaneArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			code, stdout, stderr := run(t, nil, tt.args...)
 			if code != tt.wantCode || !strings.Contains(stdout, tt.wantStdout) || !strings.Contains(stderr, tt.wantStderr) {
-				t.Errorf("poke %v: code %d, stdout %q, stderr %q", tt.args, code, stdout, stderr)
+				t.Errorf("rapt %v: code %d, stdout %q, stderr %q", tt.args, code, stdout, stderr)
 			}
 		})
 	}
@@ -68,6 +68,6 @@ func TestPanePrefixKey(t *testing.T) {
 		t.Error("the child's exit did not quit")
 	}
 	if v := app.View(); !v.AltScreen {
-		t.Error("poke pane does not use the alt screen")
+		t.Error("rapt pane does not use the alt screen")
 	}
 }

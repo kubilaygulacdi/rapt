@@ -13,7 +13,7 @@ import (
 
 const (
 	// sigTag is the .sig file's first line and the payload's domain tag.
-	sigTag = "poke-sig-v1"
+	sigTag = "rapt-sig-v1"
 	// MaxSigSize is the largest .sig file ParseSig accepts. Read at most
 	// MaxSigSize+1 bytes of one to see whether it is too large.
 	MaxSigSize = 1 << 10

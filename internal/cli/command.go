@@ -1,10 +1,10 @@
-// Package cli is poke's command tree.
+// Package cli is rapt's command tree.
 //
 // Each command is a *command built by its own constructor (versionCmd,
 // pathsCmd, …). A command with subcommands and no run func is a group, such
-// as the root; `poke hub init` will be a group "hub" holding a command
+// as the root; `rapt hub init` will be a group "hub" holding a command
 // "init". A command with both runs itself unless its first argument names a
-// subcommand, as `poke audit` and `poke audit verify` do. Flags use the
+// subcommand, as `rapt audit` and `rapt audit verify` do. Flags use the
 // standard library flag package, so -h, -help and --help work everywhere.
 package cli
 
@@ -16,7 +16,7 @@ import (
 	"io"
 	"text/tabwriter"
 
-	"github.com/kubilaygulacdi/poke/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
 // Env is what a command may use of the outside world. Tests pass buffers and
@@ -28,7 +28,7 @@ type Env struct {
 	// Environ is the environment child processes such as git get:
 	// os.Environ in production.
 	Environ func() []string
-	// Stdin is the process's standard input: 'poke mcp' reads the protocol
+	// Stdin is the process's standard input: 'rapt mcp' reads the protocol
 	// from it, and a typed confirmation is read from it only if IsTerminal
 	// (nil: never) reports that it is a terminal. main takes a character
 	// device other than /dev/null for one (the standard library has no
@@ -42,7 +42,7 @@ type Env struct {
 	// Getwd is the working directory: os.Getwd in production. Commands
 	// that work on "the repo you are in" use it.
 	Getwd func() (string, error)
-	// Harness is the agent 'poke reply --agent' runs; nil is Claude Code.
+	// Harness is the agent 'rapt reply --agent' runs; nil is Claude Code.
 	Harness harness.Harness
 }
 
@@ -57,7 +57,7 @@ type command struct {
 	name  string
 	args  string // positional args in the usage line, e.g. "<handle>"
 	short string // one line, shown in the parent's command list
-	long  string // shown by `poke help <command>`; defaults to short
+	long  string // shown by `rapt help <command>`; defaults to short
 
 	// flags, if set, defines the command's flags on fs. Constructors bind
 	// them to variables that run reads.
@@ -90,7 +90,7 @@ func (c *command) lookup(name string) *command {
 	return nil
 }
 
-// path is the full command name, e.g. "poke hub init".
+// path is the full command name, e.g. "rapt hub init".
 func (c *command) path() string {
 	if c.parent == nil {
 		return c.name
@@ -98,7 +98,7 @@ func (c *command) path() string {
 	return c.parent.path() + " " + c.name
 }
 
-// helpPath is how to ask for this command's help, e.g. "poke help hub init".
+// helpPath is how to ask for this command's help, e.g. "rapt help hub init".
 func (c *command) helpPath() string {
 	if c.parent == nil {
 		return c.name + " help"

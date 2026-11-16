@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 )
 
-// rules are poke's mandatory responder rules (docs/design.md §5), appended
+// rules are rapt's mandatory responder rules (docs/design.md §5), appended
 // to the agent's system prompt. A request can add rules, never remove these.
 //
 //go:embed rules.md

@@ -1,4 +1,4 @@
-// Command poke is an agent-to-agent channel for integrations between teammates.
+// Command rapt is an agent-to-agent channel for integrations between teammates.
 package main
 
 import (
@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/kubilaygulacdi/poke/internal/cli"
+	"github.com/kubilaygulacdi/rapt/internal/cli"
 )
 
 func main() {
