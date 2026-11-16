@@ -335,3 +335,46 @@ func TestUIInboxSmoke(t *testing.T) {
 		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
 	}
 }
+
+// TestReview20SmallWindowSeen (review of PR #20): on a 20×5 window the
+// approve screen's box is 18×1 inside, too small for its text, size and
+// SHA-256. It says so and takes no key but Esc: End marks nothing read, a
+// opens no prompt. Back at full size, a still wants the last line read.
+func TestReview20SmallWindowSeen(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\nLAST-LINE.\n", 1))
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "enter")
+	u.until("poke will sign and push exactly these bytes")
+	u.deliver(tea.WindowSizeMsg{Width: 20, Height: 5})
+	u.keys("end", "a", "a")
+	if v := u.box.View().Content; !strings.Contains(v, "window too small for this screen") {
+		t.Fatalf("the screen at 20×5:\n%s", v)
+	}
+	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if v := u.view(); strings.Contains(v, "Type "+thread) || strings.Contains(v, "LAST-LINE") {
+		t.Fatalf("keys at 20×5 scrolled or prompted:\n%s", v)
+	}
+	u.keys("a")
+	u.until("Read to the end first")
+}
+
+// TestReview20OpenAfterEsc (review of PR #20): Ada presses a on her draft,
+// then Esc while it opens, and types to the pane. The screen never takes
+// over, its approve lock is released, and what she types reaches the pane.
+func TestReview20OpenAfterEsc(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "a", "esc") // back to the pane before the screen opens
+	u.settle(3 * time.Second)
+	u.typed("ok")
+	u.keys("enter")
+	u.settle(time.Second)
+	if v := u.view(); !strings.Contains(v, "│ok") || u.box.Gated() {
+		t.Errorf("after Esc, a screen that finished opening took the keys typed for the pane (gated %v):\n%s", u.box.Gated(), v)
+	}
+	r.tm.run("ada", "no\n", exitError, "", `you typed "no"`, "approve", thread)
+}

@@ -166,6 +166,13 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
 	unacked := slices.Index(g.acked, false)
+	if m.w < gateW || m.h < gateH { // nothing counts as read or confirmed here
+		if key == "esc" && g.mode != 'w' && g.mode != 'b' {
+			m.closeGate("", nil)
+			return m.sync()
+		}
+		return nil
+	}
 	switch g.mode {
 	case 'w', 'b':
 		return nil
@@ -326,6 +333,11 @@ func (m *Model) edit(g *gate) tea.Cmd {
 // place, their SHA-256, the flags and a note, the prompt or the keys.
 const footer = 4
 
+// gateW and gateH are the smallest box a gate screen works in: the full
+// SHA-256 line, the footer and 3 lines of text. In a smaller one it shows
+// only that it is too small, and takes no key but Esc.
+const gateW, gateH = len("sha256 ") + 64, footer + 3
+
 type execFn func() error
 
 func (e execFn) Run() error        { return e() }
@@ -361,6 +373,9 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 // size of the bytes, which lines are shown and whether more follow, their
 // SHA-256, the flags and a note, and the prompt or the keys.
 func (g *gate) view(w, h int) string {
+	if w < gateW || h < gateH {
+		return "window too small for this screen (Esc closes it)"
+	}
 	lines, _ := g.lines(w)
 	n, body := len(lines), h-footer
 	g.window(n, body)

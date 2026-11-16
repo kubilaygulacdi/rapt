@@ -135,6 +135,7 @@ type Model struct {
 	invalid bool   // the Invalid group is expanded
 	focused bool   // the model has the input: its selection shows
 	thread  bool   // the selected thread is open, in a narrow box
+	cancel  bool   // the focus left while a gate screen was opening
 	note    string
 	bad     bool // note is an error
 }
@@ -148,14 +149,17 @@ func New(ctx context.Context, d Deps) *Model {
 }
 
 // SetSize sets the size of the model's box.
-func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 20), max(h, 6) }
+func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 1), max(h, 1) }
 
 // Gated reports whether a gate screen is open: it takes every key.
 func (m *Model) Gated() bool { return m.gate != nil }
 
 // Focus says whether the model has the input, as in the workspace's
 // sidebar slot (app.Sidebar).
-func (m *Model) Focus(on bool) { m.focused = on }
+// Losing it while a gate screen opens cancels that screen.
+func (m *Model) Focus(on bool) {
+	m.focused, m.cancel = on, m.cancel || m.opening && !on
+}
 
 // Takeover reports whether a gate screen or an open thread wants the
 // whole window and all input.
@@ -296,7 +300,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case opened:
 		m.opening, m.gate = false, msg.g
-		if msg.g == nil {
+		if msg.g != nil && m.cancel { // never takes over: its lock goes too
+			m.closeGate("Not opened: you left the inbox while it opened. Open it again here.", nil)
+			return m, m.sync()
+		} else if msg.g == nil {
 			m.closeGate(msg.note, msg.err)
 			return m, m.sync()
 		}
@@ -331,7 +338,7 @@ func (m *Model) key(k string) tea.Cmd {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
 		case !m.opening && (r.kind == 'D' && k != "d" || r.kind == 'A' && k != "a"):
-			m.opening, m.note = true, "opening "+r.thread+"…"
+			m.opening, m.cancel, m.note = true, false, "opening "+r.thread+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
 		case k == "enter" && r.thread != "":
 			m.thread = true
