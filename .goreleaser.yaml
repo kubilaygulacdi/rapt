@@ -1,0 +1,41 @@
+# Release archives for install.sh and install.ps1, built by .github/workflows/release.yml on a v* tag.
+# Try it locally with: goreleaser release --snapshot --clean
+version: 2
+
+project_name: rapt
+
+builds:
+  - main: ./cmd/rapt
+    binary: rapt
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    # The same version variables as the Makefile.
+    ldflags:
+      - -s -w
+      - -X github.com/kubilaygulacdi/rapt/internal/version.Version=v{{ .Version }}
+      - -X github.com/kubilaygulacdi/rapt/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/kubilaygulacdi/rapt/internal/version.Date={{ .Date }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  # No version in the names, so the install scripts can use releases/latest/download/.
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+release:
+  # A tag like v0.2.0-rc.1 is a pre-release, which releases/latest skips.
+  prerelease: auto
