@@ -79,7 +79,53 @@ func parse(b []byte) (*object, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return nil, errors.New("there is more after the JSON object")
 	}
-	return o, nil
+	return o, unique(b)
+}
+
+// unique refuses a key twice in any object of b, valid JSON: Claude Code's
+// JSON.parse would take the last value, and poke would read another.
+func unique(b []byte) error {
+	type frame struct {
+		keys map[string]bool // nil in an array
+		key  bool            // the next token is a key
+	}
+	var st []*frame
+	done := func() { // a value ended
+		if n := len(st); n > 0 && st[n-1].keys != nil {
+			st[n-1].key = true
+		}
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return ignoreEOF(err)
+		}
+		switch top := len(st) - 1; {
+		case t == json.Delim('}') || t == json.Delim(']'):
+			st = st[:top]
+			done()
+		case top >= 0 && st[top].key:
+			k, _ := t.(string)
+			if st[top].keys[k] {
+				return fmt.Errorf("key %q is there twice", k)
+			}
+			st[top].keys[k], st[top].key = true, false
+		case t == json.Delim('{'):
+			st = append(st, &frame{keys: map[string]bool{}, key: true})
+		case t == json.Delim('['):
+			st = append(st, &frame{})
+		default:
+			done()
+		}
+	}
+}
+
+func ignoreEOF(err error) error {
+	if err == io.EOF {
+		return nil
+	}
+	return err
 }
 
 func (o *object) raw() json.RawMessage {

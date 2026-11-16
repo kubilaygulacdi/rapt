@@ -85,7 +85,7 @@ func TestEdit(t *testing.T) {
 	if err := edit(o, "env", add("y")); err == nil || !strings.Contains(err.Error(), "not a list of strings") {
 		t.Errorf("a list edit of an object: %v", err)
 	}
-	for _, bad := range []string{`{"a": 1,}`, `{"a": 1} {}`, `{"a": 1, "a": 2}`, `[]`, `{"a": 1`, "// comment\n{}"} {
+	for _, bad := range []string{`{"a": 1,}`, `{"a": 1} {}`, `{"a": 1, "a": 2}`, `{"a": {"b": 1, "b": 2}}`, `{"a": [{"b": 1}, {"c": {"d": 1, "d": 1}}]}`, `[]`, `{"a": 1`, "// comment\n{}"} {
 		if _, err := parse([]byte(bad)); err == nil {
 			t.Errorf("parse(%q) took it", bad)
 		}
