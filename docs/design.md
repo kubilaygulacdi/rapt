@@ -78,7 +78,7 @@ Nothing global changes: not `~/.claude`, not a shell file, not PATH outside the 
 | Keys | Action |
 |---|---|
 | `ctrl+p \|` · `ctrl+p -` | split side by side · top and bottom |
-| `ctrl+p` arrows | move the focus (a click focuses too) |
+| `ctrl+p` arrows | move the focus (a click focuses too, also the inbox) |
 | `ctrl+p z` · `ctrl+p x` | zoom · close the focused pane (y/n) |
 | `ctrl+p c` · `ctrl+p 1..9` | new tab · go to tab |
 | `ctrl+p s` · `ctrl+p ?` | show or hide the sidebar · help |
@@ -87,7 +87,11 @@ Nothing global changes: not `~/.claude`, not a shell file, not PATH outside the 
 | `ctrl+p q` | quit (y/n while commands still run) |
 | `ctrl+p ctrl+p` | send ctrl+p to the pane |
 
-Every other key, paste and mouse event goes to the focused pane only, with mouse coordinates relative to the pane, or, after `ctrl+p i`, keys, paste and the wheel go to the inbox only: its border lights up and the pane's dims, until `Esc` or a click on a pane. When the inbox opens an approve or deliver screen, or a thread, that screen takes the whole area between the bars and all input until it closes: panes keep running unseen, nothing they print, nor their exit, changes it, and `ctrl+p` offers only `q`, after a y/n (quitting releases the approve lock). Input to a command that has stopped reading is dropped, with a warning in the status bar, instead of freezing the UI. A command that exits leaves its pane showing `[exited: status]` until it is closed. A window below 20×5 shows only a message; when the splits would make a pane smaller than 8×3, the focused pane fills the area. The sidebar slot holds an `app.Sidebar`: a Bubble Tea model with `SetSize`, `Focus` and `Takeover`, the inbox; the shell gives it input only while it has the focus or takes over.
+Every other key and paste goes to the focused pane only, or, after `ctrl+p i` or a click on the inbox, to the inbox only: its border lights up and the pane's dims, until `Esc` or a click on a pane. The mouse:
+
+- A click or the wheel focuses the pane or the inbox under it; a click on a tab's title in the title bar goes to that tab.
+- A pane's events go to its program, relative to the pane. The inbox gets its events relative to the area inside its border (0,0 its top-left cell): clicks and the wheel over it, motion over it, and, while it has the focus, the rest of a drag wherever it goes; while it takes over, every event (`app.Sidebar` documents the contract).
+- A left drag selects text where nothing else takes the mouse: over a pane whose program has not turned on mouse reporting, over the inbox and over a takeover screen. It selects cells as a terminal does, highlighted, inside that one box (never its border, another pane or a bar). The release copies the text, each row's trailing spaces trimmed: OSC 52 to the terminal, and the first of `wl-copy`, `xclip -selection clipboard`, `xsel --clipboard` or `pbcopy` on PATH that takes it; the status bar says "copied N chars" for two seconds. A double click copies the word under it. Where the program reports the mouse (claude, vim), the drag goes to it; Shift+drag selects natively in most terminals. When the inbox opens an approve or deliver screen, or a thread, that screen takes the whole area between the bars and all input until it closes: panes keep running unseen, nothing they print, nor their exit, changes it, and `ctrl+p` offers only `q`, after a y/n (quitting releases the approve lock). Input to a command that has stopped reading is dropped, with a warning in the status bar, instead of freezing the UI. A command that exits leaves its pane showing `[exited: status]` until it is closed. A window below 20×5 shows only a message; when the splits would make a pane smaller than 8×3, the focused pane fills the area. The sidebar slot holds an `app.Sidebar`: a Bubble Tea model with `SetSize`, `Focus` and `Takeover`, the inbox; the shell gives it keys and paste only while it has the focus or takes over, and the mouse as above.
 
 ### 2.3 How the requester's agent calls rapt: MCP + skill + CLI
 

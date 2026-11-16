@@ -34,13 +34,19 @@ ctrl+p ?        this help
 ctrl+p q        quit
 ctrl+p ctrl+p   send ctrl+p
 
-Every other key, and the mouse, goes to the focused
-pane, or to the inbox while it has the focus; a click
-focuses a pane. An approve or deliver screen, or a
-thread, takes the window and all input until it
-closes; ctrl+p then offers only q. claude run in a pane
-gets rapt's tools: it can draft requests but never send
-them; you approve in rapt's own screens or 'rapt approve'.`
+Every other key goes to the focused pane, or to the inbox
+while it has the focus. A click focuses a pane or the inbox;
+a click on a tab's title goes to that tab. The mouse goes
+to the program in the pane. Where that program doesn't use
+the mouse, and in the inbox, a drag selects text and the
+release copies it. Where it does (claude, vim), Shift+drag
+selects in most terminals.
+
+An approve or deliver screen, or a thread, takes the window
+and all input until it closes; ctrl+p then offers only q.
+claude run in a pane gets rapt's tools: it can draft
+requests but never send them; you approve in rapt's own
+screens or 'rapt approve'.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
@@ -48,10 +54,19 @@ them; you approve in rapt's own screens or 'rapt approve'.`
 // draws View's content, clipped: the slot, or, while Takeover reports true
 // (a gate screen or a thread is open), the whole area between the bars,
 // panes hidden. It passes Update every message that is not input or a
-// window size, and input (keys, mouse, paste) only while the sidebar has
-// the focus or Takeover is true; then no input reaches a pane. Focus says
-// whether the sidebar has it. The shell keeps the model Update returns if
-// that is still a Sidebar.
+// window size; keys and paste only while the sidebar has the focus or
+// Takeover is true, and then none reach a pane. Focus says whether the
+// sidebar has it. The shell keeps the model Update returns if that is
+// still a Sidebar.
+//
+// Mouse events come relative to that area: 0,0 is its top-left cell, the
+// first of SetSize's w×h. An event off the area (on its border or a bar)
+// keeps its place, so X or Y may be negative or past w-1, h-1. While
+// Takeover is true the sidebar gets every mouse event. Otherwise it gets
+// a click or the wheel over its slot, which focuses it first; motion over
+// its slot; and, while it has the focus, motion and releases anywhere, so
+// a drag that leaves it ends there. A left drag also selects text in the
+// area for copying: act on the click, and let a drag be a drag.
 type Sidebar interface {
 	tea.Model
 	SetSize(w, h int)
@@ -67,6 +82,7 @@ type Config struct {
 	Name    func(dir string) string // a tab's title: the project slug or the dir's name
 	Sidebar Sidebar                 // nil: a placeholder
 	Warn    string                  // shown in the status bar until a key
+	Copy    func(text string)       // puts copied text on the clipboard besides OSC 52; nil: OSC 52 only. Runs off the UI goroutine
 	// NoRules reports whether a pane's foreground processes, argv each
 	// (term.Session.Foreground), run claude without rapt's rules: the pane
 	// is then marked. Checked every pollFor, off the UI goroutine; nil:
@@ -101,8 +117,12 @@ type App struct {
 	ask     string         // a y/n question in the status bar
 	yes     func() tea.Cmd // what y does
 	warn    string
-	held    string // a warning the noRules line covered, until no pane is marked
-	ids     int    // the last tab or pane id given out
+	held    string     // a warning the noRules line covered, until no pane is marked
+	ids     int        // the last tab or pane id given out
+	sel     *selection // a drag selecting text
+	click   clickAt    // the last left press that could select
+	note    string     // "copied N chars", in the status bar for noteFor
+	notes   int        // counts notes, so a note's timer clears only it
 }
 
 // New starts the first tab's first pane.
@@ -222,8 +242,13 @@ func (a *App) poll() tea.Cmd {
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		a.w, a.h = msg.Width, msg.Height
+		a.w, a.h, a.sel = msg.Width, msg.Height, nil
 		a.relayout()
+		return a, nil
+	case noteMsg:
+		if int(msg) == a.notes {
+			a.note = ""
+		}
 		return a, nil
 	case tea.KeyPressMsg:
 		return a, a.key(msg)
@@ -426,47 +451,6 @@ func (a *App) closePane() tea.Cmd {
 	}
 }
 
-// mouse focuses the pane under a click or the wheel, then passes the event
-// to the focused pane relative to it if it is inside the pane. A release is
-// always passed, so a drag ends.
-func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
-	if _, wheel := msg.(tea.MouseWheelMsg); a.help {
-		return nil
-	} else if a.taken || a.inbox && wheel {
-		return a.toSidebar(msg)
-	}
-	t := a.tabs[a.cur]
-	f := layout(t, a.w, a.h, a.side)
-	m := msg.Mouse()
-	switch msg.(type) {
-	case tea.MouseClickMsg, tea.MouseWheelMsg:
-		for n, r := range f.panes {
-			if r.has(m.X, m.Y) && (n != t.focus || a.inbox) {
-				t.focus, a.inbox = n, false
-				a.relayout()
-			}
-		}
-	}
-	if a.inbox {
-		return nil
-	}
-	r := f.panes[t.focus].inner()
-	_, release := msg.(tea.MouseReleaseMsg)
-	if !r.has(m.X, m.Y) && !release {
-		return nil
-	}
-	m.X, m.Y = min(max(m.X-r.x, 0), r.w-1), min(max(m.Y-r.y, 0), r.h-1)
-	switch msg.(type) {
-	case tea.MouseClickMsg:
-		return a.toFocus(tea.MouseClickMsg(m))
-	case tea.MouseReleaseMsg:
-		return a.toFocus(tea.MouseReleaseMsg(m))
-	case tea.MouseWheelMsg:
-		return a.toFocus(tea.MouseWheelMsg(m))
-	}
-	return a.toFocus(tea.MouseMotionMsg(m))
-}
-
 // Close stops every pane's command.
 func (a *App) Close() {
 	var wg sync.WaitGroup
@@ -481,35 +465,41 @@ var (
 	focusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
 	barStyle   = lipgloss.NewStyle().Reverse(true)
 	alertStyle = lipgloss.NewStyle().Reverse(true).Foreground(lipgloss.Color("3"))
+	selStyle   = lipgloss.NewStyle().Reverse(true)
 )
 
-// View draws the frame. Boxes tile the window, so each row is its pieces
-// in x order.
+// View draws the frame, the selection highlighted.
 func (a *App) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
-	t := a.tabs[a.cur]
-	f := layout(t, a.w, a.h, a.side)
-	if f.small {
+	if layout(a.tabs[a.cur], a.w, a.h, a.side).small {
 		v.Content = fmt.Sprintf("rapt ui needs a window of at least %d×%d", minW, minH)
 		return v
 	}
+	rows := a.draw(&v)
+	for y, row := range rows {
+		if x0, x1 := a.sel.span(y); x0 < x1 {
+			rows[y] = ansi.Cut(row, 0, x0) + selStyle.Render(ansi.Strip(ansi.Cut(row, x0, x1))) + ansi.Cut(row, x1, a.w)
+		}
+	}
+	v.Content = strings.Join(rows, "\n")
+	return v
+}
+
+// draw draws the frame's rows and sets v's mouse mode and cursor. Boxes
+// tile the window, so each row is its pieces in x order.
+func (a *App) draw(v *tea.View) []string {
+	t := a.tabs[a.cur]
+	f := layout(t, a.w, a.h, a.side)
 	rows := make([][]piece, a.h)
 	put := func(r rect, lines ...string) {
 		for i, l := range lines {
 			rows[r.y+i] = append(rows[r.y+i], piece{r.x, l})
 		}
 	}
-	tabs := ""
-	for i, t := range a.tabs {
-		if len(a.tabs) > 1 && i == a.cur {
-			tabs += fmt.Sprintf(" [%d %s]", i+1, t.name)
-		} else if len(a.tabs) > 1 {
-			tabs += fmt.Sprintf("  %d %s ", i+1, t.name)
-		}
-	}
-	put(rect{y: 0}, bar(barStyle, " rapt ─ "+t.name+" ", tabs+" ", a.w))
+	left, tabs := a.titleBar()
+	put(rect{y: 0}, bar(barStyle, left, strings.Join(tabs, "")+" ", a.w))
 	put(rect{y: a.h - 1}, a.statusBar(a.side && f.sidebar.w == 0))
 	sideSt := dimStyle
 	if a.inbox {
@@ -542,18 +532,14 @@ func (a *App) View() tea.View {
 		}
 		put(r, titled(r, n.p.title(t.zoom && n == t.focus), st, ts, pv.Content)...)
 	}
-	var b strings.Builder
+	out := make([]string, len(rows))
 	for y, row := range rows {
-		if y > 0 {
-			b.WriteByte('\n')
-		}
 		slices.SortFunc(row, func(p, q piece) int { return p.x - q.x })
 		for _, p := range row {
-			b.WriteString(p.s)
+			out[y] += p.s
 		}
 	}
-	v.Content = b.String()
-	return v
+	return out
 }
 
 type piece struct {
@@ -580,6 +566,8 @@ func (p *tile) title(zoomed bool) string {
 
 func (a *App) statusBar(narrow bool) string {
 	switch {
+	case a.note != "" && a.ask == "" && !a.prefix:
+		return bar(barStyle, " "+a.note, "", a.w)
 	case a.taken && a.prefix:
 		return bar(alertStyle, " ctrl+p: q quit; nothing else while an inbox screen is open", "", a.w)
 	case a.taken && a.ask == "":
