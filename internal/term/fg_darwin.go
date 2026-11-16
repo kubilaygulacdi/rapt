@@ -23,7 +23,9 @@ func members(pgid int) []int {
 
 // proc reads kern.procargs2: argc, the executable's path and its NUL
 // padding, then argc NUL-terminated arguments, then the environment up to
-// an empty string.
+// an empty string. A process that wrote its title over its argv, as node
+// does for process.title, leaves NULs where its arguments were: the
+// environment starts after them.
 func proc(pid int) Proc {
 	b, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil || len(b) < 4 {
@@ -39,7 +41,11 @@ func proc(pid int) Proc {
 	if r, err := filepath.EvalSymlinks(string(exe)); err == nil && filepath.IsAbs(string(exe)) {
 		p.Exe = r
 	}
-	for _, kv := range f[argc:] {
+	env := f[argc:]
+	for len(env) > 0 && env[0] == "" {
+		env = env[1:]
+	}
+	for _, kv := range env {
 		if kv == "" {
 			break
 		}

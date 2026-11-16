@@ -441,16 +441,47 @@ func (c Claude) writable(path string) string {
 	return ""
 }
 
-// within reports whether path is dir or below it.
+// within reports whether path is dir or below it: by name, or because one
+// of path's directories is dir's, which also holds where the names differ
+// in case on a case-insensitive file system, or through a symlink. A
+// relative path compares by name only, not against rapt's own working
+// directory.
 func within(path, dir string) bool {
-	return dir != "" && (path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/"))
+	if dir == "" {
+		return false
+	}
+	if path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/") {
+		return true
+	}
+	if !filepath.IsAbs(path) || !filepath.IsAbs(dir) {
+		return false
+	}
+	d, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for p := path; ; p = filepath.Dir(p) {
+		if st, err := os.Stat(p); err == nil && os.SameFile(st, d) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
 }
 
+// evalOr is p with its symlinks resolved, up to its longest part that
+// exists (macOS's /var is a link to /private/var, also for a file not made
+// yet); p if none of it resolves.
 func evalOr(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+	for d, rest := p, ""; ; d, rest = filepath.Dir(d), filepath.Join(filepath.Base(d), rest) {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if d == filepath.Dir(d) {
+			return p
+		}
 	}
-	return p
 }
 
 // expand is p, a sandbox path in a settings file whose relative paths

@@ -19,11 +19,23 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
+// realTempDir is t.TempDir() with its symlinks resolved, as git and rapt
+// report it: on macOS the temp directory is under /var, a link to
+// /private/var.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // repo makes a git work tree at <tmp>/<name>, with origin remote and one
-// commit on main, and returns its path.
+// commit on main, and returns its real path.
 func repo(t *testing.T, name, remote string) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), name)
+	dir := filepath.Join(realTempDir(t), name)
 	for _, args := range [][]string{{"init", "-q", "-b", "main", dir}, {"-C", dir, "remote", "add", "origin", remote},
 		{"-C", dir, "commit", "-q", "--allow-empty", "-m", "init"}} {
 		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"}, args...)...)
