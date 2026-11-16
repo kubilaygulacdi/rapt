@@ -318,7 +318,8 @@ func TestInstallProject(t *testing.T) {
 func TestStatus(t *testing.T) {
 	c, _ := fakeClaude(t, "user")
 	checks, _ := c.Status()
-	for i, want := range []string{"rapt is not registered at user scope", "0 of rapt's 7 in " + filepath.Join(c.Home, "settings.json"),
+	rules := 6 + len(c.exes()) // its directories and the terminals, read and edit; the binary, also by its real path (macOS: /private/var)
+	for i, want := range []string{"rapt is not registered at user scope", fmt.Sprintf("0 of rapt's %d in %s", rules, filepath.Join(c.Home, "settings.json")),
 		"off: no settings file turns it on; sandbox.filesystem.denyRead lacks rapt's config or data directory; sandbox.filesystem.denyWrite lacks", "SKILL.md is missing"} {
 		if checks[i].OK || !strings.Contains(checks[i].Detail, want) {
 			t.Errorf("check %d: %+v, want %q", i, checks[i], want)

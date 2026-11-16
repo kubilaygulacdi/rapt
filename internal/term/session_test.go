@@ -13,6 +13,18 @@ import (
 	"time"
 )
 
+// TestMain: run under the name claude, the test binary is the program
+// TestForeground runs in the terminal, which waits there until it is
+// killed. A renamed system tool may not run under another name: a multicall
+// coreutils picks the tool by argv[0].
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "claude" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 // crash is x/vt#974: a scroll region past the bottom of the screen, then a
 // reverse index at its top, panics inside the emulator.
 const crash = "\x1b[1;29r\x1b[H\x1bM"
@@ -292,16 +304,16 @@ func TestTryWriteNeverBlocks(t *testing.T) {
 // every process of the job it starts, the shell again after it, and
 // nothing once the session is closed.
 func TestForeground(t *testing.T) {
-	sleep, err := exec.LookPath("sleep")
+	self, err := os.Executable()
 	if err != nil {
-		t.Skip("no sleep")
-	}
-	dir := t.TempDir()
-	claude := filepath.Join(dir, "claude") // a program named claude
-	if err := os.Symlink(sleep, claude); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := filepath.EvalSymlinks(sleep)
+	dir := t.TempDir()
+	claude := filepath.Join(dir, "claude") // a program named claude: this test binary, see TestMain
+	if err := os.Symlink(self, claude); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := filepath.EvalSymlinks(self)
 	if err != nil {
 		t.Fatal(err)
 	}

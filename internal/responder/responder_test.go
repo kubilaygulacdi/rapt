@@ -99,7 +99,7 @@ var sampleRepo = map[string]string{
 	"deploy/id_ed25519":              "key\n",
 	"secrets/api.txt":                "x\n",
 	"services/billing/secrets/k.txt": "x\n",
-	"Docs/Private/notes.md":          "x\n",
+	"docs/Private/notes.md":          "x\n", // not Docs/: on a case-insensitive file system it would take docs/public.md in
 	"docs/public.md":                 "x\n",
 	"link":                           "->/etc/hostname",
 	"src/escape":                     "->../../..",
@@ -483,7 +483,11 @@ func TestRun(t *testing.T) {
 		t.Errorf("the agent saw %q, want %q", h.files, want)
 	}
 	j := h.job
-	if j.SessionID != res.RunID || j.BudgetUSD != 0.5 || j.Rules != rules || !strings.HasPrefix(j.Dir, filepath.Join(o.Paths.Data, "tmp")+"/snapshot-") ||
+	data, err := filepath.EvalSymlinks(o.Paths.Data) // the snapshot's real path (macOS: /private/var)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.SessionID != res.RunID || j.BudgetUSD != 0.5 || j.Rules != rules || !strings.HasPrefix(j.Dir, filepath.Join(data, "tmp")+"/snapshot-") ||
 		!regexp.MustCompile(`(?s)^A teammate .*\n<(untrusted_request_[0-9a-f]{16})>\n`+regexp.QuoteMeta(string(o.Request))+`</untrusted_request_[0-9a-f]{16}>\n`).Match(j.Prompt) || string(j.Schema) != string(schema([]int{1, 2})) {
 		t.Errorf("job = %+v", j)
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ import (
 // reports; uninstall gives the settings back. Flags go before or after
 // claude.
 func TestIntegration(t *testing.T) {
-	bin, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	bin, home, repo := realTempDir(t), realTempDir(t), realTempDir(t) // the binary has one path: 7 deny rules
 	exe := filepath.Join(home, "bin", "rapt")
 	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
 		t.Fatal(err)
@@ -139,9 +140,15 @@ esac`,
 	rapt("", exitOK, "Claude Code, project scope:\n", "", "status")
 
 	// Where the sandbox can't start, install still works, says so in one
-	// line, and status shows the picture and the optional fix.
+	// line, and status shows the picture and the optional fix. On macOS
+	// rapt only looks sandbox-exec up: PATH then holds only the fakes.
 	if err := os.WriteFile(filepath.Join(bin, "bwrap-fails"), nil, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	why, path := "'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied", os.Getenv("PATH")
+	if runtime.GOOS == "darwin" {
+		why = `exec: "sandbox-exec": executable file not found in $PATH`
+		t.Setenv("PATH", bin)
 	}
 	out = rapt("yes\n", exitOK, "Note: sandbox unavailable on this system: reduced protection — see 'rapt integration status'.\n", "", "install", "claude")
 	if !strings.HasSuffix(out, "\nsandbox unavailable on this system: reduced protection — see 'rapt integration status'\n") || strings.Contains(out, "sudo") || strings.Contains(out, "Optional") {
@@ -149,7 +156,7 @@ esac`,
 	}
 	out = rapt("", exitOK, "Not enforced on this system (reduced protection):\n", "", "status")
 	t.Logf("rapt integration status, the sandbox failing:\n%s", out)
-	for _, want := range []string{"  no  rapt ui     it can't run here: 'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied", "\nOptional: stronger protection (rapt works without it)\n"} {
+	for _, want := range []string{"  no  rapt ui     it can't run here: " + why, "\nOptional: stronger protection (rapt works without it)\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status does not say %q", want)
 		}
@@ -162,6 +169,7 @@ esac`,
 		}
 	}
 	os.Remove(filepath.Join(bin, "bwrap-fails"))
+	t.Setenv("PATH", path)
 
 	rapt("", exitError, "", "Nothing was changed", "uninstall", "--scope", "user", "claude")
 	rapt("yes\n", exitOK, "Remove Claude Code's MCP server rapt: claude mcp remove --scope user rapt\n", "", "uninstall", "--scope", "user", "claude")
