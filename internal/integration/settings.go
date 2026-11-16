@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 // Plan is a change to files on this machine, made in steps: Text says it.
@@ -245,10 +244,10 @@ func ignore(err error) error {
 	return err
 }
 
-// backup keeps old, file's bytes when the plan was made, next to it, then
-// writes neu over it (over what a symlink names, in its mode). If file
-// changed since, it writes nothing.
-func backup(file string, old, neu []byte) error {
+// backup keeps old, file's bytes when the plan was made, at bak (0600, in
+// a 0700 directory), then writes neu over file (over what a symlink names,
+// in its mode). If file changed since, it writes nothing.
+func backup(file, bak string, old, neu []byte) error {
 	target := file
 	if t, err := filepath.EvalSymlinks(file); err == nil {
 		target = t
@@ -260,7 +259,7 @@ func backup(file string, old, neu []byte) error {
 	mode := fs.FileMode(0o600)
 	if st, serr := os.Stat(target); err == nil && serr == nil {
 		mode = st.Mode().Perm()
-		err = write(fmt.Sprintf("%s.poke-backup-%s", file, time.Now().UTC().Format("20060102T150405Z")), old, 0o600)
+		err = write(bak, old, 0o600)
 	}
 	if err == nil {
 		err = write(target, neu, mode)

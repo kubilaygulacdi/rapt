@@ -139,17 +139,14 @@ func TestBackup(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := backup(link, []byte("{\"x\": 1}\n"), []byte("{\"y\": 2}\n")); err == nil || !strings.Contains(err.Error(), "it changed since poke read it") {
+	bak := filepath.Join(dir, "config", "backups", "settings.json-1")
+	if err := backup(link, bak, []byte("{\"x\": 1}\n"), []byte("{\"y\": 2}\n")); err == nil || !strings.Contains(err.Error(), "it changed since poke read it") {
 		t.Fatalf("backup over a changed file: %v", err)
 	}
-	if err := backup(link, []byte("{}\n"), []byte("{\"y\": 2}\n")); err != nil {
+	if err := backup(link, bak, []byte("{}\n"), []byte("{\"y\": 2}\n")); err != nil {
 		t.Fatal(err)
 	}
-	baks, _ := filepath.Glob(link + ".poke-backup-*")
-	if len(baks) != 1 {
-		t.Fatalf("backups %v, want one next to %s", baks, link)
-	}
-	for p, want := range map[string]string{real: "{\"y\": 2}\n", baks[0]: "{}\n"} {
+	for p, want := range map[string]string{real: "{\"y\": 2}\n", bak: "{}\n"} {
 		if b, err := os.ReadFile(p); err != nil || string(b) != want {
 			t.Errorf("%s holds %q (%v), want %q", p, b, err, want)
 		}
@@ -158,15 +155,19 @@ func TestBackup(t *testing.T) {
 	if err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("%s is no longer a symlink: %v %v", link, st.Mode(), err)
 	}
-	for p, want := range map[string]os.FileMode{real: 0o640, baks[0]: 0o600} {
-		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != want {
-			t.Errorf("%s: mode %v (%v), want %v", p, st.Mode().Perm(), err, want)
+	for p, want := range map[string]os.FileMode{real: 0o640, bak: 0o600, filepath.Dir(bak): 0o700 | os.ModeDir} {
+		if st, err := os.Stat(p); err != nil || st.Mode() != want {
+			t.Errorf("%s: mode %v (%v), want %v", p, st.Mode(), err, want)
 		}
 	}
-	if err := backup(filepath.Join(dir, "new", "settings.json"), nil, []byte("{}\n")); err != nil {
+	if names, _ := filepath.Glob(filepath.Join(dir, "*")); len(names) != 3 {
+		t.Errorf("backup left files next to the settings: %v", names)
+	}
+	newBak := filepath.Join(dir, "config", "backups", "new")
+	if err := backup(filepath.Join(dir, "new", "settings.json"), newBak, nil, []byte("{}\n")); err != nil {
 		t.Errorf("backup of a new file: %v", err)
 	}
-	if baks, _ := filepath.Glob(filepath.Join(dir, "new", "*.poke-backup-*")); len(baks) != 0 {
-		t.Errorf("a new file got backups %v", baks)
+	if _, err := os.Stat(newBak); !os.IsNotExist(err) {
+		t.Errorf("a new file got a backup: %v", err)
 	}
 }
