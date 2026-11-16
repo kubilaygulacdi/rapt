@@ -128,6 +128,14 @@ esac`,
 		t.Errorf("status where the sandbox works:\n%s", out)
 	}
 	poke("", exitOK, "Claude Code, user scope:\n  ok  MCP server  registered as "+exe+" mcp\n", "", "status", "claude", "--scope", "user")
+	saved, _ := os.ReadFile(settings)
+	if err := os.WriteFile(settings, bytes.Replace(saved, []byte(`"sandbox": {`), []byte(`"sandbox": {"excludedCommands": ["docker *"],`), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	poke("", exitOK, "  ok  sandbox     on and starts, denying reading and writing poke's config and data directories\n                  warning: "+settings+` sets sandbox.excludedCommands to ["docker *"], which runs those commands outside the sandbox`+"\n", "", "status", "--scope", "user")
+	if err := os.WriteFile(settings, saved, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	poke("", exitOK, "Claude Code, project scope:\n", "", "status")
 
 	// Where the sandbox can't start, install still works, says so in one

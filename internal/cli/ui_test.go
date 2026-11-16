@@ -191,7 +191,7 @@ func TestUISettings(t *testing.T) {
 		t.Errorf("with the sandbox unavailable the pane runs %q, want Claude as before", again)
 	}
 	c.Probe = func() error { return nil }
-	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"excludedCommands": ["python3 *"]}}`)
+	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Poke.Config+`"]}}}`)
 	if w := uiWarning(c); !strings.HasPrefix(w, "Claude Code's settings weaken the sandbox here") {
 		t.Errorf("weakening settings warn %q", w)
 	}

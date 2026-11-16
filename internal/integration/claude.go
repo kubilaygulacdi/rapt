@@ -308,7 +308,7 @@ func (c Claude) check() error {
 		}
 	}
 	if why := c.writable(c.Exe); why != "" {
-		return fmt.Errorf("poke is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside any git work tree and temp directory first (go install, or copy it to ~/.local/bin), then run that binary's 'poke integration install claude'", c.Exe, why)
+		return fmt.Errorf("poke is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside this project and any temp directory first (go install, or copy it to ~/.local/bin), then run that binary's 'poke integration install claude'", c.Exe, why)
 	}
 	return c.noLinks(c.Settings(), c.skill())
 }
@@ -343,35 +343,19 @@ func (c Claude) unlinked(path string, f func() error) error {
 	return f()
 }
 
-// writable says why the agent's sandbox may let it write path, "" if
-// nothing says so: a git work tree, a temp directory, the directory or
-// repo the command runs in, or a write the settings grant
-// (sandbox.filesystem.allowWrite, permissions.additionalDirectories, Edit
-// allow rules).
+// writable says why the agent's sandbox may let it write path, "" if not:
+// under the project being installed, its work tree or the working
+// directory, which Claude Code runs in and its sandbox lets it write, or
+// under a temp directory. A binary elsewhere is fine, ~/.local/bin even in
+// a home directory that is a git repo, unless that home is the project.
 func (c Claude) writable(path string) string {
 	real := evalOr(path)
-	for d := filepath.Dir(real); d != filepath.Dir(d); d = filepath.Dir(d) {
-		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			return "inside the git work tree " + d
-		}
-	}
 	var roots [][2]string
-	for _, t := range c.Temp {
-		roots = append(roots, [2]string{t, "in the temp directory " + t})
-	}
 	for _, d := range []string{c.Root, c.Cwd} {
 		roots = append(roots, [2]string{d, "under " + d + ", where Claude Code may run"})
 	}
-	for _, s := range c.settings() {
-		for _, k := range []string{"sandbox.filesystem.allowWrite", "permissions.additionalDirectories", "permissions.allow"} {
-			l, _ := strs(lookup(s.o, k))
-			for _, e := range l {
-				rule, ok := strings.CutPrefix(e, "Edit(")
-				if k != "permissions.allow" || ok && strings.HasSuffix(rule, ")") {
-					roots = append(roots, [2]string{c.expand(strings.TrimSuffix(rule, ")"), s.base, ok), s.file + " lets the agent write " + e})
-				}
-			}
-		}
+	for _, t := range c.Temp {
+		roots = append(roots, [2]string{t, "in the temp directory " + t})
 	}
 	for _, r := range roots {
 		if within(real, r[0]) || within(real, evalOr(r[0])) {
@@ -393,11 +377,10 @@ func evalOr(p string) string {
 	return p
 }
 
-// expand is p, a path in a settings file whose relative paths start at
-// base, as an absolute directory: up to its first pattern character, ~ from
-// HomeDir. A rule's /path starts at base and a bare path at Cwd; a sandbox
-// path's /path is absolute. "" for an empty one.
-func (c Claude) expand(p, base string, rule bool) string {
+// expand is p, a sandbox path in a settings file whose relative paths
+// start at base, as an absolute directory: up to its first pattern
+// character, ~ from HomeDir. "" for an empty one.
+func (c Claude) expand(p, base string) string {
 	switch {
 	case p == "":
 		return ""
@@ -405,11 +388,7 @@ func (c Claude) expand(p, base string, rule bool) string {
 		p = filepath.Join(c.HomeDir, p[2:])
 	case strings.HasPrefix(p, "//"):
 		p = p[1:]
-	case strings.HasPrefix(p, "/") && rule:
-		p = filepath.Join(base, p)
 	case strings.HasPrefix(p, "/"):
-	case rule:
-		p = filepath.Join(c.Cwd, p)
 	default:
 		p = filepath.Join(base, p)
 	}
@@ -780,38 +759,40 @@ func (s server) String() string { return strings.Join(append([]string{s.Command}
 type Check struct {
 	Name, Detail string
 	OK           bool
+	Warn         []string // what weakens it without failing it
 }
 
 // weakens are values of settings that undo or go around poke's sandbox
 // rules: bad reports one, from a settings file whose relative paths start
 // at base. In a poke ui session, Session's value outranks a non-managed
 // file's for a "scalar", and the sandbox, admin-required by Session's
-// allowUnsandboxedCommands false, ignores a "repo" file's.
+// allowUnsandboxedCommands false, ignores a "repo" file's. From a file of
+// the kind warn names, one is only a warning: the user chose it.
 var weakens = []struct {
-	path, does, session string
-	bad                 func(c Claude, base string, v json.RawMessage) bool
+	path, does, session, warn string
+	bad                       func(c Claude, base string, v json.RawMessage) bool
 }{
-	{"sandbox.filesystem.allowRead", "re-opens reading inside poke's directories", "", func(c Claude, base string, v json.RawMessage) bool {
+	{"sandbox.filesystem.allowRead", "re-opens reading inside poke's directories", "", "", func(c Claude, base string, v json.RawMessage) bool {
 		l, err := strs(v)
 		return err != nil || slices.ContainsFunc(l, func(e string) bool {
-			p := c.expand(e, base, false)
+			p := c.expand(e, base)
 			return slices.ContainsFunc([]string{c.Poke.Config, c.Poke.Data}, func(d string) bool { return within(p, d) || within(d, p) })
 		})
 	}},
-	{"sandbox.excludedCommands", "runs those commands outside the sandbox", "repo", func(_ Claude, _ string, v json.RawMessage) bool {
+	{"sandbox.excludedCommands", "runs those commands outside the sandbox", "repo", "user", func(_ Claude, _ string, v json.RawMessage) bool {
 		l, err := strs(v)
 		return err != nil || len(l) > 0
 	}},
-	{"sandbox.filesystem.disabled", "turns filesystem isolation off", "scalar", func(_ Claude, _ string, v json.RawMessage) bool { return string(v) != "false" }},
-	{"sandbox.allowUnsandboxedCommands", "lets a command retry outside the sandbox", "scalar", func(_ Claude, _ string, v json.RawMessage) bool { return string(v) != "false" }},
+	{"sandbox.filesystem.disabled", "turns filesystem isolation off", "scalar", "", func(_ Claude, _ string, v json.RawMessage) bool { return string(v) != "false" }},
+	{"sandbox.allowUnsandboxedCommands", "lets a command retry outside the sandbox", "scalar", "", func(_ Claude, _ string, v json.RawMessage) bool { return string(v) != "false" }},
 }
 
 // weak says what keeps the sandbox from holding poke's rules in Cwd: as the
 // settings files have it, or, for session, in a poke ui pane, with Session
-// above every file but managed settings. ready is Ready's error.
-func (c Claude) weak(session bool, ready error) []string {
+// above every file but managed settings, and what only weakens it, warn.
+// ready is Ready's error.
+func (c Claude) weak(session bool, ready error) (why, warn []string) {
 	on, lists := session, map[string][]string{}
-	var why []string
 	for _, st := range c.settings() {
 		if st.err != nil {
 			why = append(why, fmt.Sprintf("%s can't be read or parsed (%v), so poke can't tell what Claude Code makes of it", st.file, st.err))
@@ -828,7 +809,14 @@ func (c Claude) weak(session bool, ready error) []string {
 		for _, w := range weakens {
 			ignored := session && (w.session == "scalar" && over || w.session == st.kind)
 			if v := lookup(st.o, w.path); v != nil && !ignored && w.bad(c, st.base, v) {
-				why = append(why, fmt.Sprintf("%s sets %s to %s, which %s", st.file, w.path, v, w.does))
+				var one bytes.Buffer
+				json.Compact(&one, v) // v is valid JSON
+				line := fmt.Sprintf("%s sets %s to %s, which %s", st.file, w.path, one.String(), w.does)
+				if w.warn == st.kind {
+					warn = append(warn, line)
+				} else {
+					why = append(why, line)
+				}
 			}
 		}
 		for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
@@ -847,15 +835,16 @@ func (c Claude) weak(session bool, ready error) []string {
 	if ready != nil {
 		why = append(why, "it can't run here: "+ready.Error())
 	}
-	return why
+	return why, warn
 }
 
 // Sandbox says, for a poke ui pane (session) or as installed, what keeps
-// the sandbox from holding poke's rules, and ready, why it can't run on
-// this system: Ready's error.
-func (c Claude) Sandbox(session bool) (why []string, ready error) {
+// the sandbox from holding poke's rules, what only weakens it, and ready,
+// why it can't run on this system: Ready's error.
+func (c Claude) Sandbox(session bool) (why, warn []string, ready error) {
 	ready = c.Ready()
-	return c.weak(session, ready), ready
+	why, warn = c.weak(session, ready)
+	return why, warn, ready
 }
 
 // Status checks poke's install at c's scope (the MCP server, the deny
@@ -893,8 +882,9 @@ func (c Claude) Status() (checks []Check, ready error) {
 	n := len(slices.DeleteFunc(slices.Clone(rules), func(r string) bool { return !slices.Contains(mine, r) }))
 	add("deny rules", n == len(rules), "%d of poke's %d in %s", n, len(rules), c.Settings())
 	ready = c.Ready()
-	why := c.weak(false, ready)
+	why, warn := c.weak(false, ready)
 	add("sandbox", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing poke's config and data directories"))
+	checks[len(checks)-1].Warn = warn
 	cur, err := os.ReadFile(c.skill())
 	ok := err == nil && bytes.Equal(cur, c.skillFile())
 	if ok {
@@ -902,7 +892,8 @@ func (c Claude) Status() (checks []Check, ready error) {
 	} else {
 		add("skill", ok, "%s is missing or is not this poke's skill", c.skill())
 	}
-	why = c.weak(true, ready)
+	why, warn = c.weak(true, ready)
 	add("poke ui", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "each Claude pane gets poke's rules with --settings, and the sandbox starts"))
+	checks[len(checks)-1].Warn = warn
 	return checks, ready
 }

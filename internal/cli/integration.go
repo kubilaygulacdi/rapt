@@ -62,7 +62,7 @@ covers every Claude Code session, through ~/.claude (or $CLAUDE_CONFIG_DIR).
 poke shows the changes, then asks you to type yes on the terminal it runs in
 the foreground of; --dry-run only shows them. The sandbox is used where it
 works and not required, unless --strict. install refuses a poke binary the
-agent could replace, such as one in a repo or a temp directory.`,
+agent could replace: one inside this project or a temp directory.`,
 		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
 			args, err := flagsAfter(verb, args, flags)
@@ -179,6 +179,9 @@ func report(env Env, c integration.Claude, full bool) {
 	fmt.Fprintf(env.Stdout, "Claude Code, %s scope:\n", c.Scope)
 	for _, k := range checks {
 		fmt.Fprintf(env.Stdout, "  %-3s %-11s %s\n", map[bool]string{true: "ok", false: "no"}[k.OK], k.Name, k.Detail)
+		for _, w := range k.Warn {
+			fmt.Fprintf(env.Stdout, "                  warning: %s\n", w)
+		}
 	}
 	switch {
 	case full:

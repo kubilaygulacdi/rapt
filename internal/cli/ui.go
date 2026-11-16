@@ -98,7 +98,7 @@ line in the status bar says so once, and 'poke integration status' explains.
 // panes get less than poke's sandbox; "" when they get all of it. Claude
 // starts either way.
 func uiWarning(c integration.Claude) string {
-	switch why, ready := c.Sandbox(true); {
+	switch why, _, ready := c.Sandbox(true); {
 	case ready != nil:
 		return integration.Unavailable
 	case len(why) > 0:

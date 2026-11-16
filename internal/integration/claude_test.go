@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -533,7 +534,7 @@ func TestSessionStatus(t *testing.T) {
 		"allowRead elsewhere":       {"user", `{"sandbox": {"filesystem": {"allowRead": ["."]}}}`, ""},
 		"managed turns it off":      {"managed", `{"sandbox": {"enabled": false}}`, "managed-settings.json sets sandbox.enabled to false"},
 		"managed retry":             {"managed", `{"sandbox": {"allowUnsandboxedCommands": true}}`, "lets a command retry outside the sandbox"},
-		"user excludes commands":    {"user", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, "runs those commands outside the sandbox"},
+		"user excludes commands":    {"user", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, ""}, // a warning: TestStatusWarning
 		"allowRead into poke's dir": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/poke"]}}}`, "re-opens reading inside poke's directories"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -545,7 +546,7 @@ func TestSessionStatus(t *testing.T) {
 				writeFile(t, filepath.Join(c.Home, "settings.json"), x.settings)
 				os.Remove(c.Settings())
 			}
-			why, ready := c.Sandbox(true)
+			why, _, ready := c.Sandbox(true)
 			if got := strings.Join(why, "; "); ready != nil || x.want == "" && got != "" || !strings.Contains(got, x.want) {
 				t.Errorf("a poke ui pane with %s settings %s: %q (%v), want %q", x.file, x.settings, got, ready, x.want)
 			}
@@ -571,13 +572,15 @@ func TestReviewExeAgentWritable(t *testing.T) {
 			c.Temp = []string{os.TempDir()}
 			return filepath.Join(os.TempDir(), "go-build123", "b001", "exe", "poke")
 		}, "", "in the temp directory " + os.TempDir()},
-		"another git work tree": {func(c *Claude) string {
-			writeFile(t, filepath.Join(c.HomeDir, "src", "poke", ".git"), "")
-			return filepath.Join(c.HomeDir, "src", "poke", "bin", "poke")
-		}, "", "inside the git work tree /"},
-		"sandbox allowWrite":      {func(c *Claude) string { return filepath.Join(c.HomeDir, "bin", "poke") }, `{"sandbox": {"filesystem": {"allowWrite": ["~/bin"]}}}`, `lets the agent write ~/bin`},
-		"an Edit allow rule":      {func(c *Claude) string { return filepath.Join(c.HomeDir, "tools", "poke") }, `{"permissions": {"allow": ["Edit(~/tools/**)"]}}`, `lets the agent write Edit(~/tools/**)`},
-		"an additional directory": {func(c *Claude) string { return filepath.Join(c.HomeDir, "opt", "poke") }, `{"permissions": {"additionalDirectories": ["~/opt"]}}`, `lets the agent write ~/opt`},
+		"the working directory": {func(c *Claude) string {
+			c.Cwd = filepath.Join(c.HomeDir, "work")
+			return filepath.Join(c.Cwd, "poke")
+		}, "", "work, where Claude Code may run"},
+		"the project is $HOME": {func(c *Claude) string {
+			c.Root, c.Cwd = c.HomeDir, c.HomeDir
+			return filepath.Join(c.HomeDir, ".local", "bin", "poke")
+		}, "", "under " + "", // the home, set above
+		},
 		"a link into the repo": {func(c *Claude) string {
 			l := filepath.Join(c.HomeDir, "bin2", "poke")
 			writeFile(t, filepath.Join(c.Root, "poke"), "")
@@ -592,9 +595,25 @@ func TestReviewExeAgentWritable(t *testing.T) {
 			if x.settings != "" {
 				writeFile(t, c.Settings(), x.settings)
 			}
-			refused(t, c, ran, "the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside")
-			refused(t, c, ran, x.want)
+			refused(t, c, ran, "the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install poke outside this project and any temp directory first")
+			refused(t, c, ran, cmp.Or(x.want, "under "+c.HomeDir+", where Claude Code may run"))
 		})
+	}
+
+	// TL decision: elsewhere is fine, ~/.local/bin included where $HOME is
+	// itself a git repo (dotfiles), and paths a settings file lets the
+	// sandbox write don't refuse it either.
+	for name, settings := range map[string]string{"dotfiles $HOME": "", "allowWrite": `{"sandbox": {"filesystem": {"allowWrite": ["~/.local/bin"]}}}`} {
+		c, _ := fakeClaude(t, "user")
+		writeFile(t, filepath.Join(c.HomeDir, ".git", "HEAD"), "ref: refs/heads/main\n")
+		c.Exe = filepath.Join(c.HomeDir, ".local", "bin", "poke")
+		writeFile(t, c.Exe, "")
+		if settings != "" {
+			writeFile(t, c.Settings(), settings)
+		}
+		if _, err := c.Install(); err != nil {
+			t.Errorf("%s: install of ~/.local/bin/poke: %v", name, err)
+		}
 	}
 	c := sandboxedUser(t)
 	o, _ := parse([]byte(readFile(t, c.Settings())))
@@ -730,5 +749,29 @@ func TestReviewUninstallDropsTheirServer(t *testing.T) {
 	apply(t, plan(t, c, false, "Put back your earlier MCP server poke (/opt/poke/bin/poke mcp): claude mcp add-json --scope user poke <its JSON>"))
 	if s, _, err := c.registered(); err != nil || s.Command != "/opt/poke/bin/poke" || s.Env["POKE_HOME"] != "/srv/poke-ada" {
 		t.Errorf("after uninstall the user's own poke server is %+v (%v), want /opt/poke/bin/poke back with its env", s, err)
+	}
+}
+
+// TestStatusWarning (TL decision): a user-level sandbox.excludedCommands is
+// a warning line in status, not a sandbox that fails; a repo's still fails
+// it as installed.
+func TestStatusWarning(t *testing.T) {
+	c := sandboxedUser(t)
+	o, _ := parse([]byte(readFile(t, c.Settings())))
+	edit(o, "sandbox.excludedCommands", func(json.RawMessage) (json.RawMessage, error) { return marshal([]string{"docker *"}), nil })
+	writeFile(t, c.Settings(), string(format(o, nil)))
+	want := c.Settings() + ` sets sandbox.excludedCommands to ["docker *"], which runs those commands outside the sandbox`
+	checks, _ := c.Status()
+	for _, i := range []int{2, 4} {
+		if !checks[i].OK || !slices.Equal(checks[i].Warn, []string{want}) {
+			t.Errorf("%s with the user's excludedCommands: %+v, want ok with the warning %q", checks[i].Name, checks[i], want)
+		}
+	}
+	if why, warn, _ := c.Sandbox(true); len(why) > 0 || len(warn) != 1 {
+		t.Errorf("a poke ui pane: %q, warnings %q", why, warn)
+	}
+	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox": {"excludedCommands": ["python3 *"]}}`)
+	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `settings.json sets sandbox.excludedCommands to ["python3 *"]`) || !checks[4].OK {
+		t.Errorf("a repo's excludedCommands: %+v / %+v", checks[2], checks[4])
 	}
 }
