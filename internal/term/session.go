@@ -10,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/creack/pty"
 )
@@ -195,6 +196,33 @@ func (s *Session) Exit() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.exit
+}
+
+// Foreground is the argv of each process in the foreground process group
+// of the session's terminal: the job the person runs there now, or the
+// shell itself while it waits at its prompt. nil once the session is closed
+// or when the system can't tell. It reads the process table, so call it off
+// the UI goroutine.
+func (s *Session) Foreground() [][]string {
+	rc, err := s.ptmx.SyscallConn() // not Fd, which makes the PTY blocking
+	if err != nil {
+		return nil
+	}
+	var pgid int32
+	if rc.Control(func(fd uintptr) {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCGPGRP, uintptr(unsafe.Pointer(&pgid))); e != 0 {
+			pgid = 0
+		}
+	}) != nil || pgid <= 0 {
+		return nil
+	}
+	var out [][]string
+	for _, pid := range members(int(pgid)) {
+		if a := argv(pid); len(a) > 0 {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // Close hangs up the PTY and stops the child: SIGHUP, then SIGKILL after

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -283,5 +284,49 @@ func TestTryWriteNeverBlocks(t *testing.T) {
 	s.Close()
 	if err := s.TryWrite([]byte("x")); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("TryWrite after Close = %v, want os.ErrClosed", err)
+	}
+}
+
+// TestForeground: the argv of what runs in the terminal's foreground: the
+// shell at its prompt, every process of the job it starts, the shell again
+// after it, and nothing once the session is closed.
+func TestForeground(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	dir := t.TempDir()
+	claude := filepath.Join(dir, "claude") // a program named claude
+	if err := os.Symlink(sleep, claude); err != nil {
+		t.Fatal(err)
+	}
+	s := start(t, Config{Argv: []string{"bash", "--norc", "--noprofile", "-i"}, Env: []string{"PATH=/usr/bin:/bin", "PS1=ready$ ", "HOME=" + dir}})
+	waitScreen(t, s, "ready$")
+	wait := func(what string, ok func([][]string) bool) {
+		t.Helper()
+		var fg [][]string
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if fg = s.Foreground(); ok(fg) {
+				return
+			}
+		}
+		t.Fatalf("never saw %s: %q", what, fg)
+	}
+	has := func(fg [][]string, argv ...string) bool {
+		return slices.ContainsFunc(fg, func(a []string) bool { return slices.Equal(a, argv) })
+	}
+	shell := func(fg [][]string) bool { return len(fg) == 1 && filepath.Base(fg[0][0]) == "bash" }
+	wait("the shell", shell)
+	if _, err := s.Write([]byte(claude + " 30 | cat\r")); err != nil {
+		t.Fatal(err)
+	}
+	wait("the job", func(fg [][]string) bool { return len(fg) == 2 && has(fg, claude, "30") && has(fg, "cat") })
+	if _, err := s.Write([]byte{3}); err != nil { // ctrl+c
+		t.Fatal(err)
+	}
+	wait("the shell again", shell)
+	s.Close()
+	if fg := s.Foreground(); fg != nil {
+		t.Errorf("a closed session's foreground: %q", fg)
 	}
 }

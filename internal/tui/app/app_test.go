@@ -196,3 +196,56 @@ func shows(t *testing.T, n *node, text string) {
 	}
 	t.Fatalf("the pane never showed %q:\n%s", text, ansi.Strip(n.p.m.View().Content))
 }
+
+// TestNoRules (review M1): the panes' foreground is checked with
+// Config.NoRules; a pane whose claude runs without rapt's rules gets a
+// marked title, and the status bar says so once, until that changes.
+func TestNoRules(t *testing.T) {
+	bare := false
+	var seen [][]string
+	a, err := New(Config{
+		Argv: []string{"sleep", "30"}, Env: os.Environ(), Dir: t.TempDir(), Cols: 100, Rows: 30,
+		NoRules: func(fg [][]string) bool { seen = fg; return bare },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	n := a.tabs[0].focus
+	check := func() {
+		t.Helper()
+		_, cmd := a.Update(pollMsg{})
+		if _, next := a.Update(cmd()); next == nil {
+			t.Fatal("no next check")
+		}
+	}
+	view := func() (title, status string) {
+		rows := strings.Split(a.View().Content, "\n")
+		return rows[1], ansi.Strip(rows[len(rows)-1])
+	}
+	marked := func() bool { // the title, in the alert style
+		title, _ := view()
+		return strings.Contains(title, alertStyle.Render(" sleep · claude without rapt's rules "))
+	}
+	check()
+	if _, status := view(); n.p.bare || marked() || strings.Contains(status, "without rapt's rules") || !slices.ContainsFunc(seen, func(a []string) bool { return slices.Equal(a, []string{"sleep", "30"}) }) {
+		t.Fatalf("a pane with rules is marked, or the check saw %q", seen)
+	}
+	bare = true
+	check()
+	if _, status := view(); !marked() || !strings.HasPrefix(status, " "+noRules[:40]) {
+		t.Errorf("not marked: %q", status)
+	}
+	press(a, char('x'))
+	check()
+	if _, status := view(); !marked() || strings.Contains(status, "without rapt's rules") {
+		t.Errorf("the line came back while nothing changed: %q", status)
+	}
+	bare = false
+	check()
+	bare = true
+	check()
+	if _, status := view(); !strings.Contains(status, "without rapt's rules") {
+		t.Errorf("no line after it changed again: %q", status)
+	}
+}

@@ -40,7 +40,9 @@ install, and your Claude settings, shell files and PATH elsewhere are not
 touched. A directory of rapt's goes first on the panes' PATH, and bash,
 zsh and fish (also as rapt ui -- <shell>) put it first again after your
 startup files. A claude inside the repo or a temp directory, which the
-agent could replace, is not used, and the status bar says so. The sandbox is
+agent could replace, is not used, and the status bar says so. A pane whose
+claude runs without rapt's rules anyway (an alias, exec <shell>, a PATH
+hook) says so in its title. The sandbox is
 used where it works; where it can't run, a line in the status bar says so
 once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 <tab>:<pane>, two numbers unique in this workspace.
@@ -101,7 +103,7 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 			a, err := app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
-				Sidebar: box, Warn: warn,
+				Sidebar: box, Warn: warn, NoRules: bareClaude(flags, filepath.Join(sh.dir, "claude")),
 			})
 			if err != nil {
 				return err
@@ -146,6 +148,32 @@ func paneClaude(c integration.Claude, cwd, path string, getenv func(string) stri
 		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
 	}
 	return real, ""
+}
+
+// interpreters run a script named claude: Claude Code from npm, or an
+// agent's own planted where a PATH hook finds it.
+var interpreters = []string{"node", "bun", "deno", "sh", "bash", "dash", "zsh"}
+
+// bareClaude reports whether fg, the argv of a pane's foreground processes,
+// runs claude without rapt's flags: some process is claude and none has
+// them all (the one with them runs the rest in its sandbox). shim, the
+// workspace's own claude script about to exec the real one, has them.
+func bareClaude(flags []string, shim string) func(fg [][]string) bool {
+	return func(fg [][]string) bool {
+		bare := false
+		for _, argv := range fg {
+			named := len(argv) > 0 && filepath.Base(argv[0]) == "claude"
+			script := len(argv) > 1 && slices.Contains(interpreters, filepath.Base(argv[0])) &&
+				(filepath.Base(argv[1]) == "claude" || strings.HasSuffix(argv[1], "/claude-code/cli.js"))
+			switch {
+			case script && argv[1] == shim, (named || script) && !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(argv, f) }):
+				return false
+			case named || script:
+				bare = true
+			}
+		}
+		return bare
+	}
 }
 
 // claudeFlags give a claude this rapt binary's MCP server and settings,
