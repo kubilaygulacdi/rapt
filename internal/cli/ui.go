@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
@@ -107,7 +109,8 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 			a, err := app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
-				Sidebar: box, Warn: warn, NoRules: bareClaude(sh.token, flags, pinned, sh.claude()),
+				Sidebar: box, Warn: warn, Copy: clipboard(env),
+				NoRules: bareClaude(sh.token, flags, pinned, sh.claude()),
 			})
 			if err != nil {
 				return err
@@ -213,6 +216,28 @@ func paneArgv(args []string, shim string) []string {
 		argv[0] = shim
 	}
 	return argv
+}
+
+// clipboard puts text on the system clipboard with the first of wl-copy
+// (Wayland), xclip or xsel (X11) and pbcopy (macOS) on PATH that takes it.
+// rapt ui also writes OSC 52, so none at all is fine.
+func clipboard(env Env) func(string) {
+	return func(text string) {
+		for _, c := range [][]string{{"wl-copy"}, {"xclip", "-selection", "clipboard"}, {"xsel", "--clipboard", "--input"}, {"pbcopy"}} {
+			p := onPath(env.Getenv("PATH"), c[0], func(string) bool { return false })
+			if p == "" {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cmd := exec.CommandContext(ctx, p, c[1:]...)
+			cmd.Stdin, cmd.Env = strings.NewReader(text), env.Environ()
+			err := cmd.Run() // the tool forks to keep serving the clipboard
+			cancel()
+			if err == nil {
+				return
+			}
+		}
+	}
 }
 
 // projectName is the slug of the registered project dir is in, else the

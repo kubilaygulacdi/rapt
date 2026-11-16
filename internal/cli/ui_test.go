@@ -279,3 +279,24 @@ func TestPaneClaude(t *testing.T) {
 		t.Errorf("without claude: %q, %q", real, why)
 	}
 }
+
+// TestClipboard: the first clipboard tool on PATH that takes the text gets
+// it on stdin; one that fails passes it on; none at all is fine.
+func TestClipboard(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	for name, body := range map[string]string{"wl-copy": "exit 1", "xclip": `{ echo "$0 $*"; /bin/cat; } > ` + out, "pbcopy": "echo pbcopy > " + out} {
+		writeTestFile(t, filepath.Join(dir, "bin", name), "#!/bin/sh\n"+body+"\n")
+		if err := os.Chmod(filepath.Join(dir, "bin", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := func(path string) Env {
+		return Env{Getenv: func(k string) string { return map[string]string{"PATH": path}[k] }, Environ: func() []string { return []string{"PATH=" + path} }}
+	}
+	clipboard(env(filepath.Join(dir, "bin")))("two\nlines")
+	if b, err := os.ReadFile(out); err != nil || string(b) != filepath.Join(dir, "bin", "xclip")+" -selection clipboard\ntwo\nlines" {
+		t.Errorf("the tool got %q (%v)", b, err)
+	}
+	clipboard(env(filepath.Join(dir, "none")))("text")
+}

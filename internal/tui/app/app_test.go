@@ -113,12 +113,13 @@ func TestMouseRelative(t *testing.T) {
 	// The right pane's box starts at x 66, y 1 (layout test "side by side"),
 	// so its text at 67, 2: a click at 70, 5 is its cell 3, 3 (SGR 4;4).
 	a.Update(tea.MouseClickMsg{X: 70, Y: 5, Button: tea.MouseLeft})
-	a.Update(tea.MouseClickMsg{X: 3, Y: 5, Button: tea.MouseLeft}) // the sidebar
-	a.Update(tea.MouseReleaseMsg{X: 3, Y: 5, Button: tea.MouseLeft})
-	if a.tabs[0].focus != r {
+	// A release reaches the pane wherever it is, clamped to the pane's
+	// cells: on the status bar, below the sidebar, is its cell 1, 26.
+	a.Update(tea.MouseReleaseMsg{X: 3, Y: 29, Button: tea.MouseLeft})
+	if a.tabs[0].focus != r || a.inbox {
 		t.Fatal("a click did not focus the pane under it")
 	}
-	received(t, r, "1b 5b 3c 30 3b 34 3b 34 4d 1b 5b 3c 30 3b 31 3b 34 6d")
+	received(t, r, "1b 5b 3c 30 3b 34 3b 34 4d 1b 5b 3c 30 3b 31 3b 32 36 6d")
 	received(t, l, "")
 }
 

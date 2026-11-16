@@ -147,22 +147,26 @@ func sweep(base string, uid int) {
 	}
 }
 
-// realClaude is the first executable claude in path's absolute directories
-// that is not a rapt shim; "" if there is none.
+// realClaude is the first claude on path that is not a rapt shim.
 func realClaude(path string) string {
-	for _, d := range filepath.SplitList(path) {
-		p := filepath.Join(d, "claude")
-		if st, err := os.Stat(p); err != nil || !filepath.IsAbs(d) || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
-			continue
-		}
+	return onPath(path, "claude", func(p string) bool {
 		f, err := os.Open(p)
 		if err != nil {
-			continue
+			return true
 		}
+		defer f.Close()
 		head := make([]byte, len(shimMark))
 		_, _ = io.ReadFull(f, head)
-		f.Close()
-		if string(head) != shimMark {
+		return string(head) == shimMark
+	})
+}
+
+// onPath is the first executable file name in path's absolute directories
+// that skip does not refuse; "" if there is none.
+func onPath(path, name string, skip func(string) bool) string {
+	for _, d := range filepath.SplitList(path) {
+		p := filepath.Join(d, name)
+		if st, err := os.Stat(p); err == nil && filepath.IsAbs(d) && st.Mode().IsRegular() && st.Mode()&0o111 != 0 && !skip(p) {
 			return p
 		}
 	}
