@@ -41,7 +41,7 @@ const (
 
 // LoadPolicy reads the policy of repo at commit (HEAD if ""), from git, so
 // it is the one the snapshot of that commit holds. The caller passes the
-// tip of the project's mapped branch (LocalProject.Branch), never a commit a
+// tip of the project's mapped branch (BranchTip), never a commit a
 // requester names: an older commit could carry a weaker policy. A missing file adds
 // nothing. One that is not a regular file (a symlink or a submodule), is
 // larger than its cap, or holds control characters, bidi or zero-width
@@ -71,6 +71,19 @@ func LoadPolicy(ctx context.Context, repo, commit string, env []string) (Policy,
 		return Policy{}, fmt.Errorf("project policy at %.12s: %w", p.Commit, err)
 	}
 	return p, nil
+}
+
+// BranchTip returns the full id of the commit repo's local branch
+// refs/heads/<branch> points at, looked up by its exact name: never a tag
+// or another ref of that name, which rev-parse falls back to when the
+// branch is missing. Pass the id it returns, never the branch's name.
+func BranchTip(ctx context.Context, repo, branch string, env []string) (string, error) {
+	out, err := git(ctx, Opts{Repo: repo, Env: env}, "show-ref", "--verify", "--hash", "refs/heads/"+branch).Output()
+	sha := strings.TrimSpace(string(out))
+	if err != nil || branch == "" || !shaRe.MatchString(sha) {
+		return "", fmt.Errorf("%s has no local branch %.100q: check it out, or map the project to an existing local branch with 'poke register project'", repo, branch)
+	}
+	return sha, nil
 }
 
 // policyFile returns the text of the file at name in commit, "" if there is

@@ -285,6 +285,9 @@ func (f *Flow) Edit(m message.Message, edited []byte) (message.Message, error) {
 	if !ok {
 		return m, errors.New("the front matter, between the --- lines, is poke's: change only the text below it; the draft is unchanged")
 	}
+	if err := copiedNote(m.Body, string(body)); err != nil {
+		return m, err
+	}
 	m.Body = string(body)
 	if err := numbered(&m); err != nil {
 		return m, err

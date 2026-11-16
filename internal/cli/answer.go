@@ -47,9 +47,13 @@ func agentReply(ctx context.Context, env Env, thread string, budget float64) err
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	// The snapshot and its policy are the branch tip's, resolved once here:
-	// never HEAD, never a commit the request names.
-	pol, err := responder.LoadPolicy(ctx, l.Path, "refs/heads/"+l.Branch, environ)
+	// The snapshot and its policy are the branch tip's, resolved exactly
+	// and once here: never HEAD, a tag, or a commit the request names.
+	tip, err := responder.BranchTip(ctx, l.Path, l.Branch, environ)
+	if err != nil {
+		return fmt.Errorf("%s: %w", q.To.Project, err)
+	}
+	pol, err := responder.LoadPolicy(ctx, l.Path, tip, environ)
 	req, rerr := message.Render(q)
 	if err = errors.Join(err, rerr); err != nil {
 		return err

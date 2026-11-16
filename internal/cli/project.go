@@ -143,6 +143,11 @@ func saveMapping(ctx context.Context, env Env, p config.Paths, slug, top string)
 		return err
 	}
 	fmt.Fprintf(env.Stdout, "Mapped %s to %s (branch %q) in %s; this file stays on this machine.\n", slug, top, branch, responder.ProjectsFile(p))
+	if env.Environ != nil {
+		if _, err := responder.BranchTip(ctx, top, branch, env.Environ()); err != nil {
+			fmt.Fprintf(env.Stderr, "poke register project: warning: 'poke reply --agent' answers only from a local branch's tip, and %v\n", err)
+		}
+	}
 	return nil
 }
 

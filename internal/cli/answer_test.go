@@ -256,9 +256,10 @@ func TestReplyAgentNeedsHuman(t *testing.T) {
 	_, stdout, _ := pokeAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
 	wantAll(t, "stdout", stdout, "left for you: A2. Run 'poke approve --edit "+thread+"'")
 	wantAll(t, "the draft", draftOf(t, tm, "bora", thread), "\nanswers: { Q1: answered, Q2: not_found }\n",
-		"\n**A2.** [needs_human] Which fields may leave core-api is the owners' call.\n  Sources: src/refunds/model.go:3@", "\nTODO(poke) A2: replace this line")
+		"\n**A2.** [needs_human]\nTODO(poke) A2: the agent's note: Which fields may leave core-api is the owners' call.\nTODO(poke) A2: the agent's sources: src/refunds/model.go:3@",
+		"\nTODO(poke) A2: change [needs_human] to [by_human] and write your own answer after it")
 
-	refusal := "poke approve: the draft may not be sent yet: the answer is not finished: left for you: A2. Run 'poke approve --edit " + thread + "': write your answer on each TODO(poke) line and change [needs_human] to [by_human], or to [not_found]; then remove every TODO(poke) line"
+	refusal := "poke approve: the draft may not be sent yet: the answer is not finished: left for you: A2. Run 'poke approve --edit " + thread + "': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) line"
 	dir := t.TempDir()
 	status, both := filepath.Join(dir, "status"), filepath.Join(dir, "both")
 	writeRepo(t, dir, map[string]string{
@@ -299,7 +300,7 @@ func TestReplyAgentStopped(t *testing.T) {
 	wantAll(t, "stderr", stderr, "the agent's run stopped (the agent's run ended with error_max_budget_usd), so the draft has no answer: answer each question with 'poke approve --edit "+thread+"'")
 	draft := draftOf(t, tm, "bora", thread)
 	wantAll(t, "the draft", draft, "\nanswers: { Q1: not_found, Q2: not_found }\n", "\nTODO(poke): the agent's run stopped (the agent's run ended with error_max_budget_usd) and gave no answer.",
-		"\n**A1.** [needs_human] The agent gave no answer.\n", "\n**A2.** [needs_human] The agent gave no answer.\n")
+		"\n**A1.** [needs_human]\nTODO(poke) A1: the agent gave no answer.\n", "\n**A2.** [needs_human]\nTODO(poke) A2: the agent gave no answer.\n")
 	if strings.Contains(draft, "agent: {") || strings.Contains(draft, "transcript_sha256") {
 		t.Errorf("a draft the agent wrote nothing of names it:\n%s", draft)
 	}
@@ -380,6 +381,84 @@ func TestApproveScannerFlags(t *testing.T) {
 	}
 	if err != nil || len(acked) != 3 || !regexp.MustCompile(`^secret-assignment line \d+$`).MatchString(acked[2]) || !strings.HasPrefix(es[len(es)-3].Detail, "scanner flags acknowledged: 3, list sha256 ") {
 		t.Errorf("flag.acknowledged entries %q (%v), approval %q", acked, err, es[len(es)-3].Detail)
+	}
+}
+
+// TestReviewSnapshotTagNamedLikeBranch: the mapping says branch "main",
+// but the clone has no local main (as after 'git clone --branch dev').
+// "refs/heads/main" would then resolve, by git's rules, to the tag
+// refs/tags/refs/heads/main, which anyone who can push a tag controls,
+// pointing at an old commit. The branch is looked up exactly, so nothing
+// is drafted, and register project warns about such a mapping.
+func TestReviewSnapshotTagNamedLikeBranch(t *testing.T) {
+	tm, core, tip, ask := agentTeam(t)
+	thread := ask(reqBody)
+	gitDo(t, core, "checkout", "-q", "main")
+	writeRepo(t, core, map[string]string{"ops/legacy.txt": "staging password: example-only\n"})
+	gitDo(t, core, "add", ".")
+	gitDo(t, core, "commit", "-q", "-m", "legacy")
+	old := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
+	gitDo(t, core, "rm", "-q", "ops/legacy.txt")
+	gitDo(t, core, "commit", "-q", "-m", "drop legacy")
+	gitDo(t, core, "checkout", "-q", "elsewhere")
+	gitDo(t, core, "branch", "-q", "-D", "main")
+	gitDo(t, core, "tag", "refs/heads/main", old)
+
+	ran := false
+	agent := &fakeAgent{status: "success", output: fmt.Sprintf(answered, "answered", "id and state."), during: func(string) { ran = true }}
+	code, _, stderr := pokeAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
+	t.Logf("tip of main at register %s, tag commit %s\nstderr:\n%s", tip[:12], old[:12], stderr)
+	if code != exitError || ran || draftOf(t, tm, "bora", thread) != "" ||
+		!strings.Contains(stderr, "core-api: "+core+` has no local branch "main": check it out, or map the project to an existing local branch`) {
+		t.Errorf("with no local main, reply --agent ran (%v) or drafted from the tag at %s: code %d, stderr %s", ran, old[:12], code, stderr)
+	}
+
+	// origin/HEAD names a branch this clone does not have: register warns.
+	gitDo(t, core, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
+	_, stdout, stderr := runIn(t, tm.homes["bora"], core, nil, "register", "project", "--allow", "ada,bora")
+	if !strings.Contains(stdout, `(branch "dev")`) || !strings.Contains(stderr, "warning: 'poke reply --agent' answers only from a local branch's tip, and "+core+` has no local branch "dev"`) {
+		t.Errorf("register project in a clone without the default branch: stdout %q, stderr %q", stdout, stderr)
+	}
+}
+
+// TestReviewNeedsHumanTextSentAsByHuman: an owner who follows poke's
+// TODO(poke) lines mechanically (marks the answer [by_human] and turns the
+// TODO lines into text, or copies the agent's note or poke's placeholder
+// after [by_human]) never sends text they did not write as their answer.
+func TestReviewNeedsHumanTextSentAsByHuman(t *testing.T) {
+	const note = "Before I answer: model.go also has the internal hold reason codes; may I list them for Ada?"
+	const tail = ` "$1" >"$1.new" && mv "$1.new" "$1"` + "\n"
+	follow := `#!/bin/sh
+sed -e '/^TODO(poke): /d' -e 's/^TODO(poke) A\([0-9]*\): .*/Answer \1, written by Bora./' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]/\1 [by_human]/'` + tail
+	copyNote := `#!/bin/sh
+sed -e '/^TODO(poke)/d' -e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] ` + note + `/'` + tail
+	copyPlaceholder := `#!/bin/sh
+sed -e '/^TODO(poke)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_human] The agent gave no answer./'` + tail
+	for _, tt := range []struct {
+		name, editor string
+		agent        *fakeAgent
+		why          string // approve's refusal
+	}{
+		{"agent note", follow, &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, "left for you: A2."},
+		{"stopped placeholder", follow, &fakeAgent{status: "error_max_budget_usd"}, "left for you: A1, A2."},
+		{"note copied", copyNote, &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}, "A2's [by_human] answer is the agent's note to you, not your answer"},
+		{"placeholder copied", copyPlaceholder, &fakeAgent{status: "error_max_budget_usd"}, "left for you: A1, A2."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tm, _, _, ask := agentTeam(t)
+			thread := ask(reqBody)
+			pokeAs(tm, "bora", tt.agent, nil, nil, "reply", "--agent", thread)
+			dir := t.TempDir()
+			editor := filepath.Join(dir, "editor")
+			writeRepo(t, dir, map[string]string{"editor": tt.editor})
+			code, stdout, stderr := pokeAs(tm, "bora", nil, typed(thread), map[string]string{"EDITOR": editor}, "approve", "--edit", thread)
+			if code == exitOK {
+				t.Fatalf("approve sent text Bora never wrote as her answer:\n%s", sent(t, tm, stdout))
+			}
+			if !strings.Contains(stderr, tt.why) || strings.Contains(hubFiles(t, tm), "002-answer") {
+				t.Errorf("approve: code %d, stderr %q, want %q", code, stderr, tt.why)
+			}
+		})
 	}
 }
 
