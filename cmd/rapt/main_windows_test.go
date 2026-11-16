@@ -16,13 +16,13 @@ func privateConsole(t *testing.T) (in, out *os.File) {
 		k := windows.NewLazySystemDLL("kernel32.dll")
 		k.NewProc("FreeConsole").Call()
 		if r, _, err := k.NewProc("AllocConsole").Call(); r == 0 {
-			t.Skip("no console:", err)
+			t.Fatal("make a console:", err)
 		}
 	}
 	open := func(name string) *os.File {
 		f, err := os.OpenFile(name, os.O_RDWR, 0)
 		if err != nil {
-			t.Skip("no console:", err)
+			t.Fatal("open the console:", err)
 		}
 		t.Cleanup(func() { f.Close() })
 		return f

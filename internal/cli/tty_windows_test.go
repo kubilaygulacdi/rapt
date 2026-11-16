@@ -20,20 +20,21 @@ var kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 // privateConsole gives the test process a console of its own and returns
 // it as a terminal of two files, CONIN$ and CONOUT$: the test binaries of
 // packages run in parallel would share one. Run in a terminal, with stdout
-// on the console, it uses that one.
+// on the console, it uses that one. Without a console it fails, not skips:
+// CI runs without -v, where a skip would go unseen.
 func privateConsole(t *testing.T) split {
 	t.Helper()
 	var mode uint32
 	if windows.GetConsoleMode(windows.Handle(os.Stdout.Fd()), &mode) != nil {
 		kernel32.NewProc("FreeConsole").Call()
 		if r, _, err := kernel32.NewProc("AllocConsole").Call(); r == 0 {
-			t.Skip("no console:", err)
+			t.Fatal("make a console:", err)
 		}
 	}
 	open := func(name string) *os.File {
 		f, err := os.OpenFile(name, os.O_RDWR, 0)
 		if err != nil {
-			t.Skip("no console:", err)
+			t.Fatal("open the console:", err)
 		}
 		return f
 	}
