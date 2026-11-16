@@ -553,3 +553,49 @@ func TestMCPFollowupStatus(t *testing.T) {
 	notShown(out, "UNDELIVERED-3", "INVALID-4", "field list")
 	callTool(t, ada, "poke_draft_followup", followup, true, "no draft was made: the latest answer in thread "+thread+", at seq 3, has not been delivered to you")
 }
+
+// TestReviewFollowupRepliesToUndelivered (review of PR #22):
+// poke_draft_followup checked the delivery on one read of the hub's local
+// tip and let flow.Followup pick in_reply_to from a second. A sync in
+// between (poke ui's inbox, another poke command, the agent's own parallel
+// poke_status) made the draft reply to an answer never delivered. Here the
+// sync runs inside Ref, which the tool calls between the two reads: the
+// tool now refuses, and no draft is made.
+func TestReviewFollowupRepliesToUndelivered(t *testing.T) {
+	tm, thread, blob, core := reviewThread(t)
+	tm.run("ada", thread+"\n", exitOK, "Delivered seq 2 of "+thread, "", "deliver", thread)
+	home := tm.homes["ada"]
+	env := Env{
+		Getenv: func(k string) string { return map[string]string{"POKE_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+	}
+	s := pokemcp.New(pokemcp.Deps{
+		Open: func(ctx context.Context) (*flow.Flow, error) { return openFlow(ctx, env) },
+		Ref: func(ctx context.Context) (message.Ref, error) {
+			head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
+			answerBy(t, tm, "bora", blob, 3, message.Ref{Project: "core-api", Commit: head}, strings.Replace(ansBody, "In advance()", "In UNDELIVERED-3()", 1))
+			_, err := openFlow(ctx, env) // a concurrent sync of the same hub checkout
+			return message.Ref{}, err
+		},
+		Delivered: delivery.Dir(filepath.Join(home, "data")),
+		Now:       func() time.Time { return time.Now().UTC().Truncate(time.Second) },
+	})
+	st, ct := sdk.NewInMemoryTransports()
+	ss, err := s.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "agent", Version: "test"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	callTool(t, cs, "poke_draft_followup", map[string]any{"thread": thread, "why": "A2 found no field list.", "questions": []string{"Which refund fields exist?"}},
+		true, "no draft was made: the latest answer in thread "+thread+" is no longer the one checked")
+	if ds, err := drafts.New(filepath.Join(home, "data", "drafts"), nil).List(); len(ds) > 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("drafts %+v (%v) after a refused follow-up", ds, err)
+	}
+}

@@ -226,10 +226,11 @@ func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a follo
 		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread)), nil, nil
 }
 
-// followup drafts a follow-up in a thread of mine through flow.Followup,
-// the path 'poke followup' takes, but only once the answer it replies to,
-// the thread's latest, was delivered to me byte for byte: the agent
-// follows up only on what it could read.
+// followup drafts a follow-up in a thread of mine, as 'poke followup'
+// does, but only once the answer it replies to, the thread's latest, was
+// delivered to me byte for byte: the agent follows up only on what it could
+// read. flow.FollowupTo checks, on the read that drafts it, that the answer
+// it replies to is the one checked here.
 func (d Deps) followup(ctx context.Context, a followupArgs) (message.Message, error) {
 	if !message.ValidThreadID(a.Thread) {
 		return message.Message{}, fmt.Errorf("%.20q is not a thread id like T-7f3k9q", a.Thread)
@@ -269,7 +270,7 @@ func (d Deps) followup(ctx context.Context, a followupArgs) (message.Message, er
 	if err = cmp.Or(c.err, err); err != nil {
 		return message.Message{}, err
 	}
-	return f.Followup(a.Thread, b.String(), ref, d.Now())
+	return f.FollowupTo(a.Thread, last.Msg.ID, b.String(), ref, d.Now())
 }
 
 type statusArgs struct {
