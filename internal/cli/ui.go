@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
@@ -37,7 +38,9 @@ same. A new pane runs your $SHELL (else /bin/sh); rapt ui -- <cmd> runs
 sandbox for that process only (--mcp-config and --settings): nothing to
 install, and your Claude settings, shell files and PATH elsewhere are not
 touched. A directory of rapt's goes first on the panes' PATH, and bash,
-zsh and fish put it first again after your startup files. The sandbox is
+zsh and fish (also as rapt ui -- <shell>) put it first again after your
+startup files. A claude inside the repo or a temp directory, which the
+agent could replace, is not used, and the status bar says so. The sandbox is
 used where it works; where it can't run, a line in the status bar says so
 once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 <tab>:<pane>, two numbers unique in this workspace.
@@ -74,17 +77,20 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 			}
 			defer term.Close()
 			settings, warn := "", ""
-			if c, err := claudeAt(ctx, env, "project", cwd); err != nil {
+			c, err := claudeAt(ctx, env, "project", cwd)
+			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
 				settings, warn = c.Session(), uiWarning(c)
 			}
+			real, why := paneClaude(c, env.Getenv("PATH"))
+			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
 			flags := claudeFlags(exe, settings)
-			sh, err := newShim(p.Data, env.Getenv("PATH"), flags)
+			sh, err := newShim(p.Data, os.Getuid(), real, flags)
 			if err != nil {
 				return err
 			}
@@ -120,6 +126,17 @@ func uiWarning(c integration.Claude) string {
 		return integration.Weakened
 	}
 	return ""
+}
+
+// paneClaude is the claude the panes' shim runs: the first on path, unless
+// the agent could replace it there (in the repo, the working directory or a
+// temp directory); then none, and why is the line that says so.
+func paneClaude(c integration.Claude, path string) (real, why string) {
+	real = realClaude(path)
+	if w := c.Writable(real); real != "" && w != "" {
+		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
+	}
+	return real, ""
 }
 
 // claudeFlags give a claude this rapt binary's MCP server and settings,

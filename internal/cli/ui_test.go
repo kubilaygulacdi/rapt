@@ -232,3 +232,31 @@ func TestBareRapt(t *testing.T) {
 		})
 	}
 }
+
+// TestPaneClaude (review L4): the panes' shim runs no claude the agent
+// could replace, one in the repo or a temp directory, and says why.
+func TestPaneClaude(t *testing.T) {
+	tmp := t.TempDir()
+	repo, temp, home := filepath.Join(tmp, "repo"), filepath.Join(tmp, "tmp"), filepath.Join(tmp, "home")
+	c := integration.Claude{Root: repo, Cwd: filepath.Join(repo, "web"), Temp: []string{temp}}
+	tests := []struct {
+		name, dir string
+		ok        bool
+	}{
+		{"installed", filepath.Join(home, ".local", "bin"), true},
+		{"in the repo", filepath.Join(repo, "node_modules", ".bin"), false},
+		{"in a temp directory", filepath.Join(temp, "x"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := fakeClaude(t, tt.dir, "claude")
+			real, why := paneClaude(c, tt.dir+":/usr/bin")
+			if tt.ok && (real != p || why != "") || !tt.ok && (real != "" || !strings.Contains(why, p) || !strings.Contains(why, "could replace it")) {
+				t.Errorf("paneClaude: %q, %q", real, why)
+			}
+		})
+	}
+	if real, why := paneClaude(c, filepath.Join(tmp, "none")); real != "" || why != "" {
+		t.Errorf("without claude: %q, %q", real, why)
+	}
+}
