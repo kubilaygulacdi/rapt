@@ -109,6 +109,7 @@ func TestOneWayOut(t *testing.T) {
 				}
 				switch {
 				case want[name] == nil, hubOnly[name] && dir != "internal/hub", inboxOnly[name] && dir != "internal/tui/inbox":
+				case gateWant[name] != nil: // gateUses counts these, in the inbox only
 				default:
 					got[name] = append(got[name], at)
 				}
