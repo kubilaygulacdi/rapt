@@ -37,6 +37,7 @@ func newRoot() *command {
 		helpCmd(root),
 		hubCmd(),
 		inboxCmd(),
+		integrationCmd(),
 		mcpCmd(),
 		noteCmd(),
 		paneCmd(),

@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -10,10 +11,13 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kubilaygulacdi/poke/internal/config"
+	"github.com/kubilaygulacdi/poke/internal/integration"
 )
 
 func TestPaneArgv(t *testing.T) {
-	const exe = "/opt/poke/bin/poke"
+	const exe, settings = "/opt/poke/bin/poke", `{"sandbox":{"enabled":true}}`
 	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
 	missing := func(string) (string, error) { return "", errors.New("not found") }
 	shell := func(k string) string { return map[string]string{"SHELL": "/bin/zsh"}[k] }
@@ -26,16 +30,16 @@ func TestPaneArgv(t *testing.T) {
 		lookPath func(string) (string, error)
 		want     []string
 	}{
-		{"claude by default", nil, shell, onPath, []string{"claude", mcp}},
+		{"claude by default", nil, shell, onPath, []string{"claude", mcp, "--settings=" + settings}},
 		{"shell without claude", nil, shell, missing, []string{"/bin/zsh"}},
 		{"sh without SHELL", nil, none, missing, []string{"/bin/sh"}},
 		{"another command", []string{"bash", "-l"}, shell, onPath, []string{"bash", "-l"}},
 		{"claude with args", []string{"/usr/local/bin/claude", "--model", "x", "hi"}, shell, onPath,
-			[]string{"/usr/local/bin/claude", mcp, "--model", "x", "hi"}},
+			[]string{"/usr/local/bin/claude", mcp, "--settings=" + settings, "--model", "x", "hi"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := paneArgv(tt.args, tt.getenv, tt.lookPath, exe); !slices.Equal(got, tt.want) {
+			if got := paneArgv(tt.args, tt.getenv, tt.lookPath, exe, settings); !slices.Equal(got, tt.want) {
 				t.Errorf("argv %q, want %q", got, tt.want)
 			}
 		})
@@ -100,7 +104,7 @@ func TestUISmoke(t *testing.T) {
 	// sh reports poke's exit status: tmux's #{pane_dead_status} sometimes
 	// misses it.
 	tmux("new-session", "-d", "-s", "ui", "-x", "100", "-y", "24", "sh", "-c", `"$@"; echo "poke exited $?"; exec sleep 60`,
-		"sh", "env", "PS1=$ ", "POKE_HOME="+dir, bin, "ui", "--cwd", dir, "--", "bash", "--norc", "--noprofile")
+		"sh", "env", "PS1=$ ", "HOME="+dir, "POKE_HOME="+dir, bin, "ui", "--cwd", dir, "--", "bash", "--norc", "--noprofile")
 	keys := func(k ...string) { tmux(append([]string{"send-keys", "-t", "ui"}, k...)...) }
 	// wait polls the screen until ok, and returns it.
 	wait := func(what string, ok func(lines []string) bool) []string {
@@ -147,4 +151,58 @@ func TestUISmoke(t *testing.T) {
 	wait("the quit question", func(l []string) bool { return strings.Contains(l[len(l)-1], "quit and stop 2") })
 	keys("y")
 	wait("poke exit 0", func(l []string) bool { return slices.Contains(l, "poke exited 0") })
+}
+
+// TestUISettings (integration-003, -004): each Claude pane gets poke's rules
+// with --settings, parsed back here, and starts even where the sandbox
+// can't run; the status bar then says so in one line.
+func TestUISettings(t *testing.T) {
+	dir := t.TempDir()
+	c := integration.Claude{Scope: "project", Home: filepath.Join(dir, ".claude"), HomeDir: dir, Root: dir, Cwd: dir, GOOS: "linux",
+		Poke: config.Paths{Config: filepath.Join(dir, "config"), Data: filepath.Join(dir, "data")}, Exe: "/opt/poke/bin/poke",
+		Look: func(string) error { return nil }, Probe: func() error { return nil }}
+	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
+	argv := paneArgv(nil, func(string) string { return "" }, onPath, c.Exe, c.Session())
+	i := slices.IndexFunc(argv, func(a string) bool { return strings.HasPrefix(a, "--settings=") })
+	var s struct {
+		Permissions struct{ Deny []string }
+		Sandbox     struct {
+			Enabled, AllowUnsandboxedCommands, FailIfUnavailable *bool
+			Filesystem                                           struct{ DenyRead, DenyWrite []string }
+		}
+	}
+	if i < 0 || json.Unmarshal([]byte(strings.TrimPrefix(argv[i], "--settings=")), &s) != nil {
+		t.Fatalf("argv %q has no --settings JSON", argv)
+	}
+	sb := s.Sandbox
+	if argv[0] != "claude" || sb.Enabled == nil || !*sb.Enabled || sb.AllowUnsandboxedCommands == nil || *sb.AllowUnsandboxedCommands || sb.FailIfUnavailable != nil ||
+		!slices.Contains(s.Permissions.Deny, "Read(/"+c.Poke.Config+"/**)") || !slices.Contains(s.Permissions.Deny, "Edit(/"+c.Exe+")") ||
+		!slices.Equal(sb.Filesystem.DenyRead, []string{c.Poke.Config, c.Poke.Data}) || !slices.Contains(sb.Filesystem.DenyWrite, c.Exe) {
+		t.Errorf("--settings: %+v", s)
+	}
+	if w := uiWarning(c); w != "" {
+		t.Errorf("a working sandbox warns %q", w)
+	}
+	c.Probe = func() error { return errors.New("bwrap: setting up uid map: Permission denied") }
+	if w := uiWarning(c); w != "sandbox unavailable on this system: reduced protection — see 'poke integration status'" {
+		t.Errorf("a failed probe warns %q", w)
+	}
+	if again := paneArgv(nil, func(string) string { return "" }, onPath, c.Exe, c.Session()); !slices.Equal(again, argv) {
+		t.Errorf("with the sandbox unavailable the pane runs %q, want Claude as before", again)
+	}
+	c.Probe = func() error { return nil }
+	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Poke.Config+`"]}}}`)
+	if w := uiWarning(c); w != "poke's rules don't fully hold here: reduced protection — see 'poke integration status'" {
+		t.Errorf("weakening settings warn %q", w)
+	}
+}
+
+func writeTestFile(t *testing.T, p, s string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -33,7 +33,8 @@ draft a request or a follow-up on this machine, poke_status shows your
 threads' states without any message's text, and poke_read reads the answers
 you delivered to the agent. No tool sends, approves or delivers: you do that
 with 'poke approve' and 'poke deliver', in your own terminal. 'poke --skill'
-prints the agent's guide.`,
+prints the agent's guide; 'poke integration install claude' registers this
+server for Claude Code.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err

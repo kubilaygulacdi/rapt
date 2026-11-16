@@ -29,6 +29,27 @@ make build
 
 `make check` runs `gofmt`, `go vet` and the tests with the race detector, like CI does.
 
+## Quick start
+
+```sh
+install -m 0755 bin/poke ~/.local/bin/poke   # outside the repo, where your agent can't replace it
+poke register user --handle ada --name Ada
+poke hub init <git-url-or-path>     # or join a teammate's: poke hub join --admin-fingerprint <fp> <git-url>
+poke ui                              # the workspace: Claude panes with poke's tools and rules, nothing to install
+```
+
+`poke ui` gives each Claude pane poke's MCP tools and keeps the agent out of poke's own files (your signing key among them) for that session, with Claude Code's deny rules and its sandbox. It writes no settings file. The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, poke still works, says so in one line, and `poke integration status` explains what that means and shows an optional fix for your system.
+
+To use poke from Claude outside `poke ui`, install it for the repo you are in (`--scope user` for every Claude Code session):
+
+```sh
+poke integration install --dry-run claude   # shows what it would change
+poke integration install claude             # MCP server, skill, deny rules and sandbox settings
+poke integration status
+```
+
+`install` merges only its own entries into your settings, after you type `yes`, and `poke integration uninstall claude` removes exactly them.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

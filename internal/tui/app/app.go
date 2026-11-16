@@ -65,6 +65,7 @@ type Config struct {
 	Env     []string                // the panes' environment
 	Name    func(dir string) string // a tab's title: the project slug or the dir's name
 	Sidebar Sidebar                 // nil: a placeholder
+	Warn    string                  // shown in the status bar until a key
 	// Cols and Rows are the window size the first pane starts at.
 	Cols, Rows int
 }
@@ -96,7 +97,7 @@ type App struct {
 
 // New starts the first tab's first pane.
 func New(c Config) (*App, error) {
-	a := &App{cfg: c, sidebar: c.Sidebar, w: c.Cols, h: c.Rows, side: true}
+	a := &App{cfg: c, sidebar: c.Sidebar, w: c.Cols, h: c.Rows, side: true, warn: c.Warn}
 	if a.sidebar == nil {
 		a.sidebar = placeholder{}
 	}
