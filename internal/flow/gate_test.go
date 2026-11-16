@@ -22,25 +22,31 @@ import (
 // Add (which refuses threads/) and AddMessage, and what add builds on, commit
 // and a "push" git call, only by add. No package imports reflect
 // (MethodByName("AddMessage")) or uses go:linkname. In internal/tui/inbox,
-// confirm, which sends what the gate's typed holds, is used only in the
-// "enter" case of gateKey; typed is set only by the key and paste handlers,
-// gateKey and gateMsg, which only Update calls; and nothing anywhere takes
-// the address of a typed. Any new use fails, even a method value.
+// confirm, which sends the gate's bytes, is used only in the "y" case of
+// gateKey, the key handler, which only Update calls. What lets that y count,
+// the confirm line ('c' as a gate's mode), its query's number (fence) and
+// the count of the terminal's answers, is set only in gateMsg, which only
+// Update calls, on the drain's end and on the terminal's answer; nothing
+// takes their address, and only gateMsg sends the query
+// (RequestPrimaryDeviceAttributes). Any new use fails, even a method value.
 func TestOneWayOut(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string][]string{
-		"AddMessage": {"internal/flow.Approve"},
-		"Approve":    {"internal/cli.approveCmd", "internal/tui/inbox.confirm"},
-		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
-		"commit":     {"internal/hub.add"},
-		`"push"`:     {"internal/hub.add"},
-		"confirm":    {"internal/tui/inbox.gateKey (enter)"},
-		"typed=":     {"internal/tui/inbox.gateMsg", "internal/tui/inbox.gateKey"},
-		"gateKey":    {"internal/tui/inbox.Update"},
-		"gateMsg":    {"internal/tui/inbox.Update"},
+		"AddMessage":                     {"internal/flow.Approve"},
+		"Approve":                        {"internal/cli.approveCmd", "internal/tui/inbox.confirm"},
+		"add":                            {"internal/hub.Add", "internal/hub.AddMessage"},
+		"commit":                         {"internal/hub.add"},
+		`"push"`:                         {"internal/hub.add"},
+		"confirm":                        {"internal/tui/inbox.gateKey (y)"},
+		"gateKey":                        {"internal/tui/inbox.Update"},
+		"gateMsg":                        {"internal/tui/inbox.Update"},
+		"mode='c'":                       {"internal/tui/inbox.gateMsg"},
+		"fence=":                         {"internal/tui/inbox.gateMsg"},
+		"answers=":                       {"internal/tui/inbox.gateMsg"},
+		"RequestPrimaryDeviceAttributes": {"internal/tui/inbox.gateMsg"},
 	}
 	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
-	inboxOnly := map[string]bool{"confirm": true, "typed=": true, "gateKey": true, "gateMsg": true}
+	inboxOnly := map[string]bool{"confirm": true, "gateKey": true, "gateMsg": true}
 	got := map[string][]string{}
 	var banned []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -73,10 +79,10 @@ func TestOneWayOut(t *testing.T) {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
 				where = dir + "." + fn.Name.Name
 			}
-			var enter []ast.Node // the "enter" cases
+			var yes []ast.Node // the "y" cases
 			ast.Inspect(decl, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CaseClause); ok && slices.ContainsFunc(c.List, func(e ast.Expr) bool { l, ok := e.(*ast.BasicLit); return ok && l.Value == `"enter"` }) {
-					enter = append(enter, c)
+				if c, ok := n.(*ast.CaseClause); ok && slices.ContainsFunc(c.List, func(e ast.Expr) bool { l, ok := e.(*ast.BasicLit); return ok && l.Value == `"y"` }) {
+					yes = append(yes, c)
 				}
 				return true
 			})
@@ -84,21 +90,21 @@ func TestOneWayOut(t *testing.T) {
 				name, at := "", where
 				if sel, ok := n.(*ast.SelectorExpr); ok {
 					name = sel.Sel.Name
-					if name == "confirm" && slices.ContainsFunc(enter, func(c ast.Node) bool { return c.Pos() <= sel.Pos() && sel.End() <= c.End() }) {
-						at += " (enter)"
+					if name == "confirm" && slices.ContainsFunc(yes, func(c ast.Node) bool { return c.Pos() <= sel.Pos() && sel.End() <= c.End() }) {
+						at += " (y)"
 					}
 				} else if lit, ok := n.(*ast.BasicLit); ok && lit.Value == `"push"` {
 					name = lit.Value
-				} else if as, ok := n.(*ast.AssignStmt); ok && slices.ContainsFunc(as.Lhs, func(e ast.Expr) bool { s, ok := e.(*ast.SelectorExpr); return ok && s.Sel.Name == "typed" }) {
-					name = "typed="
-				} else if u, ok := n.(*ast.UnaryExpr); ok && u.Op == token.AND {
-					if s, ok := u.X.(*ast.SelectorExpr); ok && s.Sel.Name == "typed" {
-						banned = append(banned, where+" takes the address of typed")
+				} else if u, ok := n.(*ast.UnaryExpr); ok && u.Op == token.AND && slices.Contains(gateState, field(u.X)) {
+					banned = append(banned, where+" takes the address of "+field(u.X))
+				}
+				for _, set := range sets(n) {
+					if dir == "internal/tui/inbox" && !slices.Contains(got[set], at) { // each function once
+						got[set] = append(got[set], at)
 					}
 				}
 				switch {
 				case want[name] == nil, hubOnly[name] && dir != "internal/hub", inboxOnly[name] && dir != "internal/tui/inbox":
-				case name == "typed=" && slices.Contains(got[name], at): // each function once
 				default:
 					got[name] = append(got[name], at)
 				}
@@ -118,6 +124,46 @@ func TestOneWayOut(t *testing.T) {
 	for _, b := range banned {
 		t.Errorf("%s; the gate allows neither", b)
 	}
+}
+
+// gateState is what lets a y on an inbox gate's confirm line count.
+var gateState = []string{"mode", "fence", "answers"}
+
+// field is the field e selects, or "".
+func field(e ast.Expr) string {
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		return s.Sel.Name
+	}
+	return ""
+}
+
+// sets names what n sets of gateState: "fence=" and "answers=" for any
+// assignment, increment or composite literal field, "mode='c'" for 'c'.
+func sets(n ast.Node) (out []string) {
+	set := func(name string, v ast.Expr) {
+		if l, ok := v.(*ast.BasicLit); name == "fence" || name == "answers" {
+			out = append(out, name+"=")
+		} else if name == "mode" && (v == nil || ok && l.Value == "'c'") {
+			out = append(out, "mode='c'")
+		}
+	}
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		for i, l := range n.Lhs {
+			var v ast.Expr // nil: not paired, so it may be 'c'
+			if len(n.Rhs) == len(n.Lhs) {
+				v = n.Rhs[i]
+			}
+			set(field(l), v)
+		}
+	case *ast.IncDecStmt:
+		set(field(n.X), nil)
+	case *ast.KeyValueExpr:
+		if k, ok := n.Key.(*ast.Ident); ok {
+			set(k.Name, n.Value)
+		}
+	}
+	return out
 }
 
 func cmpSkip(err error) error {
@@ -260,11 +306,13 @@ func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) e
 	}
 }
 
-// TestOrig17Guards (review of PR #17): the guards allow Approve and
-// Deliver in inbox.confirm, which sends whatever the gate's typed holds.
-// Each bypass, a new caller that fills typed itself, feeds the key handler
-// keys of its own, or writes typed through a pointer, must fail both
-// TestOneWayOut and TestMarkOnlyInDeliver.
+// TestOrig17Guards (reviews of PR #17 and of the one-key confirm): the
+// guards allow Approve and Deliver in inbox.confirm, which sends the gate's
+// bytes. Each bypass, a new caller of confirm, of the key handler with a y
+// of its own, a confirm line shown without the drain, an answer counted
+// before the terminal gave it, through a pointer too, or a second query
+// whose answer could stand in for the fence's, must fail both TestOneWayOut
+// and TestMarkOnlyInDeliver.
 func TestOrig17Guards(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil || testing.Short() {
@@ -274,40 +322,42 @@ func TestOrig17Guards(t *testing.T) {
 
 import tea "charm.land/bubbletea/v2"
 
-// autoSend confirms the open gate as if its thread id had been typed.
-func (m *Model) autoSend() tea.Cmd {
-	g := m.gate
-	g.typed = g.out.Msg.Thread
-	if g.deliver {
-		g.typed = g.ans.Msg.Thread
-	}
-	return m.confirm(g)
-}
+// autoSend confirms the open gate.
+func (m *Model) autoSend() tea.Cmd { return m.confirm(m.gate) }
 `, "synthetic keys": `package inbox
 
 import tea "charm.land/bubbletea/v2"
 
-// autoSend types the thread id and Enter through the key handler itself.
-func (m *Model) autoSend() tea.Cmd {
-	g := m.gate
-	id := g.out.Msg.Thread
-	if g.deliver {
-		id = g.ans.Msg.Thread
-	}
-	g.mode = 't'
-	for _, r := range id {
-		m.gateKey(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	return m.gateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-}
+// autoSend presses y through the key handler itself.
+func (m *Model) autoSend() tea.Cmd { return m.gateKey(tea.KeyPressMsg{Code: 'y', Text: "y"}) }
+`, "confirm line without the drain": `package inbox
+
+// ask shows the confirm line at once: the fence is the last one answered.
+func (m *Model) ask() { m.gate.mode = 'c' }
+`, "fence already answered": `package inbox
+
+// ask lets a y typed ahead count.
+func (m *Model) ask() { m.gate.fence = 0 }
+`, "answer counted early": `package inbox
+
+// ask counts the answer before the terminal gives it.
+func (m *Model) ask() { m.answers++ }
 `, "write through a pointer": `package inbox
 
-// prefill puts the thread id at the prompt; the next Enter sends.
-func (m *Model) prefill() {
-	g := m.gate
-	p := &g.typed
-	*p, g.mode = g.out.Msg.Thread, 't'
+// ask counts the answer before the terminal gives it.
+func (m *Model) ask() {
+	p := &m.answers
+	*p = m.queries
 }
+`, "a second query": `package inbox
+
+import (
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// probe asks the terminal too; its answer counts for a gate's fence.
+func (m *Model) probe() tea.Cmd { return tea.Raw(ansi.RequestPrimaryDeviceAttributes) }
 `}
 	for name, bypass := range bypasses {
 		t.Run(name, func(t *testing.T) {

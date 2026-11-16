@@ -15,6 +15,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
@@ -68,7 +69,8 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 	return u
 }
 
-// send gives the model msgs, and what the commands it returns produce.
+// send gives the model msgs, and what the commands it returns produce. The
+// terminal answers each query a gate sends with its confirm line (DA1).
 func (u *tui) send(msgs ...tea.Msg) {
 	for len(msgs) > 0 {
 		msg := msgs[0]
@@ -77,6 +79,8 @@ func (u *tui) send(msgs ...tea.Msg) {
 			for _, c := range b {
 				msgs = append(msgs, c())
 			}
+		} else if r, ok := msg.(tea.RawMsg); ok && r.Msg == ansi.RequestPrimaryDeviceAttributes {
+			msgs = append(msgs, uv.PrimaryDeviceAttributesEvent{62, 22})
 		} else if msg != nil {
 			if _, cmd := u.m.Update(msg); cmd != nil {
 				msgs = append(msgs, cmd())
@@ -179,12 +183,13 @@ var sizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+
 
 // TestTUIApprove: Ada drafts a request with a scanner flag. Her inbox lists
 // it under Needs me; the approve screen shows its exact bytes and the flag
-// inline, refuses to ask for the id until the flag is acknowledged, sends
-// nothing on a wrong id, and sends exactly the bytes it showed on the right
-// one, auditing the acknowledgement with the approval.
+// inline, shows no confirm line until the flag is acknowledged, sends
+// nothing on Enter, Esc or n there, and sends exactly the bytes it showed
+// on y, auditing the acknowledgement with the approval.
 func TestTUIApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(flagged)
+	ask := "Send " + thread + " to core-api? y / n"
 	u := newTUI(t, r.tm, "ada")
 	u.want("NEEDS ME (1)", "approve "+thread+" request 1 → core-api", "INBOX (0)", "OUTBOX (0)", "synced 12:00:00")
 
@@ -193,9 +198,9 @@ func TestTUIApprove(t *testing.T) {
 	u.keys("enter")
 	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
-	u.keys("a")
+	u.keys("a", "y")
 	u.want("Acknowledge every flag first")
-	u.not("Type " + thread)
+	u.not(ask)
 	u.m.SetSize(160, 12) // the flag is off screen: space goes to it first
 	u.keys("space")
 	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
@@ -204,39 +209,45 @@ func TestTUIApprove(t *testing.T) {
 	u.want("1 of 1 scanner flags acknowledged", "⚑ [x] pii email")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 
-	// What is typed while the drain runs is dropped: it never confirms.
+	// A y typed while the drain runs, or before the terminal answered the
+	// query sent with the confirm line, is dropped: it never confirms.
 	_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	u.typed(thread)
-	u.keys("enter", "q")
-	u.send(drain())
-	u.want("Type " + thread + " to sign and send it, esc to stop: █")
-	if u.drains != 1 {
-		t.Errorf("%d drains before the prompt, want 1", u.drains)
+	u.keys("y", "enter", "q")
+	u.not(ask)
+	_, fence := u.m.Update(drain())
+	u.want("Send " + thread + " to core-api? …")
+	u.keys("y", "n", "enter")
+	u.want("Send "+thread+" to core-api? …", "Nothing was sent: that y came before this question showed. Press y again.")
+	u.send(fence())
+	u.want(ask)
+	if files := hubFiles(t, r.tm); u.drains != 1 || strings.Contains(files, "threads/") {
+		t.Fatalf("%d drains before the confirm line, want 1; the hub:\n%s", u.drains, files)
 	}
 
 	// The terminal check runs again before sending.
 	u.noTTY = true
-	u.typed(thread)
-	u.keys("enter")
+	u.keys("y")
 	u.want("reads your confirmation only on the terminal it runs in the foreground of")
 	u.noTTY = false
 	u.pick("approve " + thread)
 	u.keys("enter", "space", "a")
 
-	// A wrong id sends nothing, and keeps the draft.
-	u.typed("T-zzzzzz")
-	u.keys("enter")
-	u.want(`you typed "T-zzzzzz", not ` + thread + ": nothing was sent and the draft is kept")
+	// Enter, Esc and n stop the confirm line: nothing is sent, the screen
+	// and the draft stay.
+	for _, k := range []string{"enter", "esc", "n"} {
+		u.want(ask)
+		u.keys(k)
+		u.not(ask)
+		u.want("rapt will sign and push exactly these bytes", "a approve · e edit")
+		u.keys("a")
+	}
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
-		t.Fatalf("a wrong id sent:\n%s", files)
+		t.Fatalf("a stopped confirm line sent:\n%s", files)
 	}
 
-	// The right id sends the bytes shown.
-	u.pick("approve " + thread)
-	u.keys("enter", "space", "a")
+	// y sends the bytes shown.
 	shown := u.view()
-	u.typed(thread)
-	u.keys("enter")
+	u.keys("y")
 	m := regexp.MustCompile(`Sent (\S+) \(hub commit`).FindStringSubmatch(u.view())
 	if m == nil {
 		t.Fatalf("not sent:\n%s", u.view())
@@ -278,8 +289,8 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 }
 
 // TestTUIRenumber: Bora's note takes seq 2 while Ada's approve screen
-// shows hers there. Her typed id sends nothing; the screen shows her note
-// moved to seq 3, and only the id typed again sends it.
+// shows hers there. Her y sends nothing; the screen shows her note moved to
+// seq 3, and only a and y again send it.
 func TestTUIRenumber(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
@@ -290,19 +301,17 @@ func TestTUIRenumber(t *testing.T) {
 	u.want("seq: 2\n")
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
-	u.keys("a")
-	u.typed(thread)
-	u.keys("enter")
+	u.keys("a", "y")
 	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "seq: 3\n", "a approve · e edit")
-	u.not("Type "+thread, "Sent ")
-	u.keys("a")
-	u.typed(thread)
-	u.keys("enter")
+	u.not("? y / n", "Sent ")
+	u.keys("y")
+	u.not("Sent ")
+	u.keys("a", "y")
 	u.want("/003-note.v1.md (hub commit")
 }
 
-// TestTUIDeliver: Bora's answer waits under Ada's Needs me. A wrong id
-// delivers nothing; the right one lets her agent read it with rapt_read.
+// TestTUIDeliver: Bora's answer waits under Ada's Needs me. d then n
+// delivers nothing; d then y lets her agent read it with rapt_read.
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
@@ -311,15 +320,12 @@ func TestTUIDeliver(t *testing.T) {
 	u.keys("enter")
 	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	u.keys("d")
-	u.typed("T-zzzzzz")
-	u.keys("enter")
-	u.want(`you typed "T-zzzzzz", not ` + thread + ": nothing was delivered")
+	u.want("Deliver " + thread + " answer 2 from bora to your agent? y / n")
+	u.keys("n")
+	u.not("? y / n")
 	cs := mcpSession(t, tm, "ada")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
-	u.pick("deliver " + thread)
-	u.keys("enter", "d")
-	u.typed(thread)
-	u.keys("enter")
+	u.keys("d", "y")
 	u.want("Delivered seq 2 of "+thread, "NEEDS ME (0)")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
 }
@@ -385,8 +391,8 @@ func TestTUISmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "Space")
 	wait("⚑ [x] pii email")
 	run("send-keys", "-t", "rapt", "End", "a")
-	wait("Type " + thread)
-	run("send-keys", "-t", "rapt", thread, "Enter")
+	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? y / n"))
+	run("send-keys", "-t", "rapt", "y")
 	wait("Sent threads/")
 	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")

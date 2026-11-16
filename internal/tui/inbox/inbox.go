@@ -136,6 +136,8 @@ type Model struct {
 	focused bool   // the model has the input: its selection shows
 	thread  bool   // the selected thread is open, in a narrow box
 	cancel  bool   // the focus left while a gate screen was opening
+	queries int    // the terminal queries (DA1) gates sent, each with a confirm line
+	answers int    // the terminal's answers to them so far, in order
 	note    string
 	bad     bool // note is an error
 }
@@ -366,7 +368,7 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 
 func (m *Model) View() tea.View {
 	if m.gate != nil {
-		return tea.NewView(m.gate.view(m.w, m.h))
+		return tea.NewView(m.gate.view(m.w, m.h, m.answers >= m.gate.fence))
 	}
 	rows, side := m.rows(), min(max(m.w*2/5, 20), 48)
 	if m.w-side <= 20 {

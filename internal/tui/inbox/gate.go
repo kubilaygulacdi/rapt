@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
@@ -21,10 +23,11 @@ import (
 // gate is the approve or the deliver screen. It shows data, the exact bytes
 // of one flow.Prepare (approve) or one delivery.Pick (deliver), held here
 // until the screen closes: nothing else changes them. Their size and
-// SHA-256 stay on screen. Only the typed thread id, then Enter, sends or
-// delivers them, and only once their last line has been on screen and every
-// scanner flag is acknowledged. A Cmd never changes a gate: what it returns
-// replaces it.
+// SHA-256 stay on screen. Only y on the confirm line sends or delivers
+// them, and only once their last line has been on screen, every scanner
+// flag is acknowledged, and the terminal has answered the query sent with
+// that line (fence). A Cmd never changes a gate: what it returns replaces
+// it.
 type gate struct {
 	deliver bool
 	f       *flow.Flow
@@ -38,10 +41,10 @@ type gate struct {
 	sel     int    // the selected flag
 	top     int    // the first line shown
 	seen    bool   // the last line has been on screen
-	mode    byte   // 0 reading, 'y' asking y/n, 'w' draining, 't' typing, 'b' busy
-	ask     byte   // 'A' (y/n: acknowledge all) or 'r' (typing: discard)
+	mode    byte   // 0 reading, 'y' acknowledge all? y/n, 'w' draining, 'c' the confirm line, 't' typing discard, 'b' busy
 	gen     int    // the drain in progress
-	typed   string // the id, or the word discard, typed so far
+	fence   int    // the number of the terminal query sent with the confirm line
+	typed   string // the word discard, typed so far
 	note    string
 }
 
@@ -146,8 +149,16 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		case msg.err != nil:
 			m.closeGate("", msg.err)
 		default:
-			g.mode, g.typed, g.ask = 't', "", 0
+			// The confirm line goes out with a query (DA1) the terminal
+			// answers after every byte it sent before, and after it has the
+			// line: a key read before that answer was typed ahead, even one
+			// Bubble Tea read before the drain and handed over after it.
+			m.queries++
+			g.mode, g.fence = 'c', m.queries
+			return tea.Raw(ansi.RequestPrimaryDeviceAttributes)
 		}
+	case uv.PrimaryDeviceAttributesEvent:
+		m.answers++
 	case result:
 		switch {
 		case g == nil || msg.g != g:
@@ -162,7 +173,8 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 }
 
 // gateKey handles a key on the gate screen. Keys typed while it drains
-// or works are dropped.
+// or works, and on the confirm line before the terminal answered its
+// query, are dropped.
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
 	unacked := slices.Index(g.acked, false)
@@ -181,18 +193,33 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
 		}
 		return nil
+	case 'c': // y sends; any other key stops, but before the answer only esc
+		answered := m.answers >= g.fence
+		switch key {
+		case "y":
+			if !answered {
+				g.note = "Nothing was sent: that y came before this question showed. Press y again."
+				return nil
+			}
+			g.mode = 'b'
+			return m.confirm(g)
+		default:
+			if answered || key == "esc" {
+				g.mode = 0
+			}
+		}
+		return nil
 	case 't':
 		switch key {
 		case "esc":
 			g.mode, g.typed = 0, ""
 		case "enter":
-			if g.ask == 'r' && strings.TrimSpace(g.typed) != "discard" {
+			if strings.TrimSpace(g.typed) != "discard" {
 				g.mode, g.typed, g.note = 0, "", "Nothing was discarded: type the word discard to discard the draft."
 				return nil
-			} else if g.mode = 'b'; g.ask == 'r' {
-				return m.discard(g)
 			}
-			return m.confirm(g)
+			g.mode = 'b'
+			return m.discard(g)
 		case "backspace":
 			if r := []rune(g.typed); len(r) > 0 {
 				g.typed = string(r[:len(r)-1])
@@ -223,11 +250,11 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		g.top = at[g.sel] - (m.h-footer)/2
 	case "A":
 		if unacked >= 0 {
-			g.mode, g.ask = 'y', 'A'
+			g.mode = 'y'
 		}
 	case "r":
 		if !g.deliver {
-			g.mode, g.ask, g.typed = 't', 'r', ""
+			g.mode, g.typed = 't', ""
 		}
 	case "e":
 		if !g.deliver {
@@ -245,8 +272,8 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 			g.window(len(lines), m.h-footer)
 			return nil
 		}
-		// Discard what was typed ahead before the prompt shows.
-		g.mode, g.gen = 'w', g.gen+1
+		// Discard what was typed ahead before the confirm line shows.
+		g.mode, g.gen, g.note = 'w', g.gen+1, ""
 		gen, drain := g.gen, m.deps.Drain
 		return func() tea.Msg { return drained{g, gen, drain()} }
 	}
@@ -270,23 +297,25 @@ func (m *Model) discard(g *gate) tea.Cmd {
 	}
 }
 
-// confirm sends or delivers g's bytes with the id the user typed, after
-// the terminal check, through the functions 'rapt approve' and 'rapt
-// deliver' use. A draft someone else's message pushed past comes back
-// renumbered, to be read and confirmed again.
+// confirm sends or delivers g's bytes, after the terminal check, through
+// the functions 'rapt approve' and 'rapt deliver' use. Here y on the
+// confirm line is the human's confirmation, so they get g's own thread id:
+// the typed id is the CLI's, where an agent may share the terminal. A
+// draft someone else's message pushed past comes back renumbered, to be
+// read and confirmed again.
 func (m *Model) confirm(g *gate) tea.Cmd {
-	ctx, d, typed := m.ctx, m.deps, strings.TrimSpace(g.typed)
+	ctx, d := m.ctx, m.deps
 	if g.deliver {
 		a := g.ans
 		return func() tea.Msg {
 			err := d.Check()
 			if err == nil {
-				err = delivery.Deliver(func() (*flow.Flow, error) { return d.Open(ctx) }, a, typed, d.Now())
+				err = delivery.Deliver(func() (*flow.Flow, error) { return d.Open(ctx) }, a, a.Msg.Thread, d.Now())
 			}
 			return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: rapt: answer for %s from %s is ready — call rapt_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
 		}
 	}
-	// Approve audits each flag acknowledged once the id and draft check out.
+	// Approve audits each flag acknowledged once the draft checks out.
 	o := g.out
 	for _, fl := range g.flags {
 		o.Acked = append(o.Acked, fmt.Sprintf("%s line %d", fl.Rule, fl.Line))
@@ -295,7 +324,7 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 		if err := d.Check(); err != nil {
 			return result{g: g, err: err}
 		}
-		sent, commit, err := g.f.Approve(ctx, o, typed)
+		sent, commit, err := g.f.Approve(ctx, o, o.Msg.Thread)
 		if sent {
 			note := fmt.Sprintf("Sent %s (hub commit %s).", o.Path, cmp.Or(commit, "unknown"))
 			if err != nil {
@@ -371,8 +400,9 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 
 // view is the gate screen, w by h: the lines from top, then, pinned, the
 // size of the bytes, which lines are shown and whether more follow, their
-// SHA-256, the flags and a note, and the prompt or the keys.
-func (g *gate) view(w, h int) string {
+// SHA-256, the flags and a note, and the prompt or the keys. The confirm
+// line offers y / n only once the terminal answered its query.
+func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
 	}
@@ -384,20 +414,18 @@ func (g *gate) view(w, h int) string {
 	if g.top+body < n {
 		size += red.Styled(" · more below: pgdn, end")
 	}
-	thread, verb, key := g.out.Msg.Thread, "sign and send it", "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
+	ask, key := fmt.Sprintf("Send %s to %s? ", g.out.Msg.Thread, g.out.Msg.To.Project), "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
 	if g.deliver {
-		thread, verb, key = g.ans.Msg.Thread, "deliver them", "d deliver"
+		ask, key = fmt.Sprintf("Deliver %s answer %d from %s to your agent? ", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From), "d deliver"
 	}
+	ask += map[bool]string{false: "…", true: "y / n"}[answered]
 	status := fmt.Sprintf("%d of %d scanner flags acknowledged", len(g.acked)-strings.Count(fmt.Sprint(g.acked), "false"), len(g.flags))
 	if g.deliver {
 		status = "untrusted data from " + g.ans.Msg.From
 	}
-	prompt := map[byte]string{0: key + " · ↑↓ pgup pgdn scroll · q back", 'w': "…", 'b': "…",
-		't': "Type " + thread + " to " + verb + ", esc to stop: " + one(g.typed) + "█",
+	prompt := map[byte]string{0: key + " · ↑↓ pgup pgdn scroll · q back", 'w': "…", 'b': "…", 'c': one(ask),
+		't': "Type discard to delete this draft, esc to stop: " + one(g.typed) + "█",
 		'y': "Acknowledge every flag without reading each? y/n"}[g.mode]
-	if g.mode == 't' && g.ask == 'r' {
-		prompt = "Type discard to delete this draft, esc to stop: " + one(g.typed) + "█"
-	}
 	if g.note != "" {
 		status += " · " + one(g.note)
 	}

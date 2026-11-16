@@ -15,6 +15,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
@@ -70,6 +71,10 @@ func (u *ui) deliver(msg tea.Msg) {
 	case tea.BatchMsg:
 		for _, c := range msg {
 			u.run(c)
+		}
+	case tea.RawMsg: // the terminal answers a gate's query (DA1)
+		if msg.Msg == ansi.RequestPrimaryDeviceAttributes {
+			u.run(func() tea.Msg { return uv.PrimaryDeviceAttributesEvent{62, 22} })
 		}
 	default:
 		_, cmd := u.a.Update(msg)
@@ -243,7 +248,7 @@ func TestUITerminalCheck(t *testing.T) {
 }
 
 // TestUIGateInput: while the approve screen is open, typed keys and a
-// paste go to its prompt only, never to the pane.
+// paste go to its prompt (here discard's) only, never to the pane.
 func TestUIGateInput(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
@@ -251,7 +256,7 @@ func TestUIGateInput(t *testing.T) {
 	u.until("approve " + thread)
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
-	u.keys("end", "a")
+	u.keys("r")
 	u.until("esc to stop: █")
 	u.typed("T-xy")
 	u.deliver(tea.PasteMsg{Content: "zw"})
@@ -275,9 +280,8 @@ func TestUIApprove(t *testing.T) {
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
 	u.keys("end", "a")
-	shown := u.until("Type " + thread + " to sign and send it")
-	u.typed(thread)
-	u.keys("enter")
+	shown := u.until("Send " + thread + " to core-api? y / n")
+	u.keys("y")
 	u.until("· Sent")
 	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-request.v1.md`).FindString(hubFiles(t, r.tm)))
 	if s := uiSizeRe.FindStringSubmatch(shown); s == nil || s[1] != fmt.Sprint(len(blob)) || s[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
@@ -286,7 +290,7 @@ func TestUIApprove(t *testing.T) {
 }
 
 // TestUIInboxSmoke runs 'rapt ui -- bash' in tmux with a joined hub and
-// one draft: ctrl+p i, a on the draft, read to the end, type the id.
+// one draft: ctrl+p i, a on the draft, read to the end, a, y.
 func TestUIInboxSmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil || testing.Short() {
@@ -324,8 +328,8 @@ func TestUIInboxSmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "a")
 	t.Logf("approve screen:\n%s", wait("rapt will sign and push exactly these bytes"))
 	run("send-keys", "-t", "rapt", "End", "a")
-	wait("Type " + thread)
-	run("send-keys", "-t", "rapt", thread, "Enter")
+	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? y / n"))
+	run("send-keys", "-t", "rapt", "y")
 	t.Logf("sent:\n%s", wait("· Sent"))
 	run("send-keys", "-t", "rapt", "C-p", "q")
 	wait("quit and stop 1")
@@ -353,7 +357,7 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 		t.Fatalf("the screen at 20×5:\n%s", v)
 	}
 	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
-	if v := u.view(); strings.Contains(v, "Type "+thread) || strings.Contains(v, "LAST-LINE") {
+	if v := u.view(); strings.Contains(v, "? y / n") || strings.Contains(v, "LAST-LINE") {
 		t.Fatalf("keys at 20×5 scrolled or prompted:\n%s", v)
 	}
 	u.keys("a")
