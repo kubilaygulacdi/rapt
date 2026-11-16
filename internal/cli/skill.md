@@ -6,7 +6,12 @@ approves every answer. You reach poke through its MCP server, `poke mcp`:
 
 - `poke_directory()`: the hub's members, and the projects you may poke.
 - `poke_draft_request(...)`: draft a request. It stays on this machine.
+- `poke_status(thread?)`: your threads' states, open questions, and which
+  answers arrived and which your human delivered to you. It never shows
+  the text of a message.
 - `poke_read(thread, seq?)`: read the answers your human delivered to you.
+- `poke_draft_followup(thread, why, questions, extra_rules?)`: draft a
+  follow-up, once your human delivered the thread's latest answer to you.
 
 No tool sends, approves or delivers. Your human does that, in their own
 terminal.
@@ -27,10 +32,16 @@ terminal.
    in their own terminal. They read the exact text, may edit it, and send it.
    Do not run `poke approve` yourself: it refuses any process that is not the
    foreground job of the human's terminal, and that is the point.
-5. When the answer arrives, your human reads it and runs
-   `poke deliver <thread>`. Then they ask you to call `poke_read("<thread>")`.
-6. Build from the answer. If questions are still open, tell your human what
-   you still need and why, referring to the answer numbers (A1, A2, …).
+5. `poke_status` tells you when an answer has arrived. Your human reads it
+   and runs `poke deliver <thread>`; then they ask you to call
+   `poke_read("<thread>")`. Until then you can't read it, and that is the
+   point: they read it first.
+6. Build from the answer. If questions are still open, or the answer raises
+   new ones, draft a follow-up with `poke_draft_followup`: `why` names the
+   answers it builds on (A1, A2, …), and `questions` are one line each,
+   without numbers; poke numbers them on from the thread's last question.
+   You can follow up only on the latest answer, once it was delivered to
+   you. Your human approves and sends it, as in step 4.
 
 ## Phrasing questions
 

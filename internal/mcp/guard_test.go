@@ -20,7 +20,7 @@ import (
 )
 
 // The MCP side of the gate, in the source, as allow-lists (reviews of PR
-// #11): the server drafts through flow.Ask and reads; it never signs,
+// #11): the server drafts through flow.Ask and flow.Followup and reads; it never signs,
 // sends, approves, delivers, replies, edits a draft, writes a file, runs a
 // program or opens a connection. The package is type-checked:
 //   - it may import only allowedImports, with no dot import;
@@ -41,7 +41,7 @@ var (
 		"github.com/kubilaygulacdi/poke/internal/delivery", "github.com/kubilaygulacdi/poke/internal/flow",
 		"github.com/kubilaygulacdi/poke/internal/message", "github.com/kubilaygulacdi/poke/internal/version"}
 	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Of", "message.ValidSlug", "message.ValidThreadID",
-		"flow.Flow.Ask", "registry.Registry.CanPoke", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
+		"flow.Flow.Ask", "flow.Flow.Followup", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanPoke", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",
 		"Name", "Version", "Instructions", "Annotations", "Description", "ReadOnlyHint", "Text"}
