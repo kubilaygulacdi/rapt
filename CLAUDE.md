@@ -8,6 +8,7 @@ Status: design done (`docs/design.md`); implementation in Go is starting, core f
 - poke is a generic open-source project under Apache-2.0. The repo stays private until the first usable version (after slice 11), then goes public. `poke` is a working name.
 - Write everything as if it were already public. No company names, work-project names, hosts, IPs or personal paths in code, docs, tests, fixtures, branch names, commits or PRs. Use generic examples (Ada/Bora, `checkout-web`/`core-api`, `example.com`).
 - Users bring their own hub repo on any git host; nothing is hosted for them.
+- Installing and setting up poke must stay easy for anyone: it must work right after install with no extra system packages or system changes, one command per step, no hand-editing of config files. Optional hardening is detected and explained with exact copy-paste commands, never required. poke never runs sudo itself.
 
 ## How we work
 - The owner talks to the TL (a Claude session). The TL opens one agent per task in its own git worktree and gives it a brief.

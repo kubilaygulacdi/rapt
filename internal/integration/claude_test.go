@@ -133,6 +133,12 @@ func apply(t *testing.T, p Plan) {
 	}
 }
 
+// status is c's checks and whether the sandbox, as installed, holds.
+func status(c *Claude) ([]Check, bool) {
+	checks, _ := c.Status()
+	return checks, checks[2].OK
+}
+
 // refused checks that install refuses with want and changes nothing.
 func refused(t *testing.T, c *Claude, ran *[]string, want string) {
 	t.Helper()
@@ -156,11 +162,14 @@ func TestInstallUser(t *testing.T) {
 	cfg, data := c.Poke.Config, c.Poke.Data
 	p := plan(t, c, true, file+" (a backup goes to "+filepath.Join(cfg, "backups", "settings.json-"), `-       "Read(./.env)"`, `+       "Read(./.env)",`,
 		`+       "Read(/`+cfg+`/**)",`, `+       "Edit(//dev/pts/**)",`, `+       "Edit(/`+c.Exe+`)"`, `+         "~/.aws",`, `+         "`+data+`"`,
-		`+     "enabled": true,`, `+     "allowUnsandboxedCommands": false,`, `+     "failIfUnavailable": true`,
-		"Note: with sandbox.failIfUnavailable, Claude Code refuses to start, in every session "+file+" covers, where the sandbox can't start.",
+		`+     "enabled": true,`, `+     "allowUnsandboxedCommands": false`,
+		"Note: --scope user changes every Claude Code session you start, in any directory.",
 		"Write the skill "+filepath.Join(c.Home, "skills", "poke", "SKILL.md"), "Register poke's MCP server: claude mcp add --scope user poke -- "+c.Exe+" mcp",
 		"Record what poke added in "+filepath.Join(cfg, "claude-integration.json"), "Make "+data+" (0700)")
 	t.Logf("install plan:\n%s", p.Text)
+	if strings.Contains(p.Text, "failIfUnavailable") || strings.Contains(p.Text, "reduced protection") {
+		t.Errorf("without --strict and with a working sandbox, the plan says:\n%s", p.Text)
+	}
 	if readFile(t, file) != mine || readFile(t, c.record()) != "" || len(*ran) > 0 {
 		t.Fatal("planning changed something")
 	}
@@ -190,7 +199,7 @@ func TestInstallUser(t *testing.T) {
 			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
-	for path, want := range map[string]string{"sandbox.enabled": "true", "sandbox.allowUnsandboxedCommands": "false", "sandbox.failIfUnavailable": "true"} {
+	for path, want := range map[string]string{"sandbox.enabled": "true", "sandbox.allowUnsandboxedCommands": "false", "sandbox.failIfUnavailable": ""} {
 		if got := string(lookup(o, path)); got != want {
 			t.Errorf("%s = %s, want %s", path, got, want)
 		}
@@ -210,13 +219,13 @@ func TestInstallUser(t *testing.T) {
 			t.Errorf("%s: %v (%v), want %v", p, st.Mode(), err, want)
 		}
 	}
-	checks, sandboxed := c.Status()
+	checks, sandboxed := status(c)
 	for _, k := range checks {
 		if !k.OK {
 			t.Errorf("status %s: %s", k.Name, k.Detail)
 		}
 	}
-	if !sandboxed || len(checks) != 4 {
+	if !sandboxed || len(checks) != 5 {
 		t.Errorf("status: %v, sandboxed %v", checks, sandboxed)
 	}
 
@@ -255,7 +264,7 @@ func TestInstallKeepsTheirs(t *testing.T) {
 	if l, _ := strs(lookup(o, "permissions.deny")); len(l) != len(c.lists()[0][1].([]string)) || string(lookup(o, "sandbox.enabled")) != "false" {
 		t.Errorf("deny %q, sandbox.enabled %s", l, lookup(o, "sandbox.enabled"))
 	}
-	if checks, sandboxed := c.Status(); sandboxed || !strings.Contains(checks[2].Detail, file+" sets sandbox.enabled to false") {
+	if checks, sandboxed := status(c); sandboxed || !strings.Contains(checks[2].Detail, file+" sets sandbox.enabled to false") {
 		t.Errorf("status: %+v", checks)
 	}
 	apply(t, plan(t, c, false))
@@ -292,11 +301,11 @@ func TestInstallProject(t *testing.T) {
 	if _, err := os.Stat(c.Home); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a project install touched %s: %v", c.Home, err)
 	}
-	if checks, sandboxed := c.Status(); !sandboxed || !checks[0].OK || !checks[1].OK || !checks[3].OK {
+	if checks, sandboxed := status(c); !sandboxed || !checks[0].OK || !checks[1].OK || !checks[3].OK {
 		t.Errorf("status: %+v", checks)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), "{\"sandbox\": {\"enabled\": false}}\n")
-	if checks, sandboxed := c.Status(); sandboxed || !strings.Contains(checks[2].Detail, "settings.json sets sandbox.enabled to false") {
+	if checks, sandboxed := status(c); sandboxed || !strings.Contains(checks[2].Detail, "settings.json sets sandbox.enabled to false") {
 		t.Errorf("status with the repo's sandbox off: %+v", checks)
 	}
 }
@@ -314,8 +323,8 @@ func TestStatus(t *testing.T) {
 	apply(t, plan(t, c, true))
 	c.Look = func(f string) error { return map[string]error{"socat": errors.New("not found")}[f] }
 	writeFile(t, c.State, `{"mcpServers": {"poke": {"command": "/gone/poke", "args": ["mcp"]}}}`)
-	checks, sandboxed := c.Status()
-	if sandboxed || !strings.HasSuffix(checks[2].Detail, "socat is not on PATH") ||
+	checks, sandboxed := status(c)
+	if sandboxed || !strings.Contains(checks[2].Detail, "it can't run here: socat not on PATH; Claude Code's sandbox needs bubblewrap and socat") ||
 		checks[0].Detail != "registered as /gone/poke mcp; that binary is missing; this poke is "+c.Exe {
 		t.Errorf("status: %+v", checks)
 	}
@@ -330,7 +339,7 @@ func sandboxedUser(t *testing.T) *Claude {
 	t.Helper()
 	c, _ := fakeClaude(t, "user")
 	apply(t, plan(t, c, true))
-	if _, ok := c.Status(); !ok {
+	if _, ok := status(c); !ok {
 		t.Fatal("setup: status should be ok after install")
 	}
 	return c
@@ -344,7 +353,7 @@ func TestReviewStatusMissesRepoUndo(t *testing.T) {
 		// JSON.parse keeps the last value: Claude Code sees enabled=false.
 		"duplicate key turns it off": {"repo", `{"sandbox": {"enabled": true, "enabled": false}}`, `can't be read or parsed (key "enabled" is there twice)`},
 		"top-level duplicate":        {"repo", `{"model": "x", "model": "x", "sandbox": {"enabled": false}}`, `can't be read or parsed (key "model" is there twice)`},
-		"allowRead re-opens the key": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/poke/key.pem"]}}}`, `sets sandbox.filesystem.allowRead to ["~/.config/poke/key.pem"], which can re-open reading`},
+		"allowRead re-opens the key": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/poke/key.pem"]}}}`, `sets sandbox.filesystem.allowRead to ["~/.config/poke/key.pem"], which re-opens reading inside poke's directories`},
 		"excludedCommands":           {"repo", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, `sets sandbox.excludedCommands to ["python3 *"], which runs those commands outside the sandbox`},
 		"filesystem disabled":        {"user", "", `sets sandbox.filesystem.disabled to true, which turns filesystem isolation off`},
 		"unsandboxed retry":          {"local", `{"sandbox": {"allowUnsandboxedCommands": true}}`, `sets sandbox.allowUnsandboxedCommands to true, which lets a command retry outside the sandbox`},
@@ -362,24 +371,38 @@ func TestReviewStatusMissesRepoUndo(t *testing.T) {
 				x.settings, f = string(format(o, nil)), c.Settings()
 			}
 			writeFile(t, f, x.settings)
-			if checks, ok := c.Status(); ok || !strings.Contains(checks[2].Detail, x.want) {
+			if checks, ok := status(c); ok || !strings.Contains(checks[2].Detail, x.want) {
 				t.Errorf("status with %s:\n%s\nsays %+v, want sandbox not ok, with %q", f, x.settings, checks[2], x.want)
 			}
 		})
 	}
 }
 
-// TestReviewSandboxFailOpen (review of PR #24): where bubblewrap is on
-// PATH but can't start (Ubuntu 24.04+ restricts unprivileged user
-// namespaces), Claude Code ran commands unsandboxed while status said "on".
-// Now install sets sandbox.failIfUnavailable and status starts the sandbox.
+// TestReviewSandboxFailOpen (review of PR #24, then integration-004): the
+// sandbox is used where it works and never required. Install sets
+// sandbox.failIfUnavailable only with --strict; where the sandbox can't run,
+// install still goes ahead with one line saying so, and status says why,
+// with the optional fix for this system.
 func TestReviewSandboxFailOpen(t *testing.T) {
-	t.Run("install sets failIfUnavailable", func(t *testing.T) {
+	userns := func() error {
+		return fmt.Errorf("'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied; %w", ErrUserns)
+	}
+	fail := func(c *Claude) string {
+		o, _ := parse([]byte(readFile(t, c.Settings())))
+		return string(lookup(o, "sandbox.failIfUnavailable"))
+	}
+	t.Run("only with strict", func(t *testing.T) {
 		c, _ := fakeClaude(t, "user")
 		apply(t, plan(t, c, true))
-		if !strings.Contains(readFile(t, c.Settings()), `"failIfUnavailable": true`) {
-			t.Errorf("install leaves sandbox.failIfUnavailable unset:\n%s", readFile(t, c.Settings()))
+		if fail(c) != "" {
+			t.Errorf("install without --strict sets sandbox.failIfUnavailable:\n%s", readFile(t, c.Settings()))
 		}
+		c.Strict = true
+		apply(t, plan(t, c, true, "Note: with --strict (sandbox.failIfUnavailable), Claude Code refuses to start"))
+		if fail(c) != "true" {
+			t.Errorf("install --strict leaves sandbox.failIfUnavailable unset:\n%s", readFile(t, c.Settings()))
+		}
+		c.Strict = false
 		apply(t, plan(t, c, false))
 		if readFile(t, c.Settings()) != "{}\n" {
 			t.Errorf("uninstall leaves %s", readFile(t, c.Settings()))
@@ -387,18 +410,34 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 	})
 	t.Run("the probe fails", func(t *testing.T) {
 		c, _ := fakeClaude(t, "user")
-		c.Probe = func() error {
-			return fmt.Errorf("'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied; %w", ErrUserns)
+		c.Probe = userns
+		p := plan(t, c, true, "Note: "+Unavailable+".")
+		if strings.Contains(p.Text, "apparmor") || strings.Contains(p.Text, "sudo") {
+			t.Errorf("install without --strict shows the fix:\n%s", p.Text)
 		}
-		apply(t, plan(t, c, true, "Warning: the sandbox can't start on this machine ('bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied; Ubuntu's AppArmor",
-			"Claude Code will refuse to start in this scope until it can.", "\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n", "\nsudo systemctl reload apparmor\n"))
-		checks, ok := c.Status()
-		if ok || !strings.Contains(checks[2].Detail, "it can't start here: 'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied") || checks[2].Fix != AppArmorFix {
-			t.Errorf("status: %+v", checks[2])
+		apply(t, p)
+		checks, ready := c.Status()
+		if checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "it can't run here: 'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied") || !errors.Is(ready, ErrUserns) {
+			t.Errorf("status: %+v, %v", checks, ready)
 		}
-		c.Probe = func() error { return errors.New("bwrap: Can't mount proc on /newroot/proc: Operation not permitted") }
-		if checks, ok := c.Status(); ok || checks[2].Fix != "" {
-			t.Errorf("status without the AppArmor restriction: %+v", checks[2])
+		pic := c.Picture(ready)
+		for _, want := range []string{"Not enforced on this system (reduced protection):", "a script the\n    agent runs (python, node, grep -r) can read key.pem",
+			"The guard left is Claude Code's own permission\n    prompt", "Optional: stronger protection (poke works without it)\n", "\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\n"} {
+			if !strings.Contains(pic, want) {
+				t.Errorf("status does not say %q:\n%s", want, pic)
+			}
+		}
+		c.Strict = true
+		plan(t, c, false) // nothing recorded yet for strict; a strict install shows the fix
+		c2, _ := fakeClaude(t, "user")
+		c2.Probe, c2.Strict = userns, true
+		plan(t, c2, true, "Warning: the sandbox can't start on this machine", "Claude Code will refuse to start in this scope until it can.", "\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n")
+	})
+	t.Run("the sandbox works", func(t *testing.T) {
+		c := sandboxedUser(t)
+		_, ready := c.Status()
+		if pic := c.Picture(ready); ready != nil || strings.Contains(pic, "Optional") || strings.Contains(pic, "reduced protection") || !strings.Contains(pic, "The sandbox holds every Bash command") {
+			t.Errorf("status where the sandbox works (%v):\n%s", ready, pic)
 		}
 	})
 	t.Run("status on this host", func(t *testing.T) {
@@ -411,16 +450,110 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		}
 		c := sandboxedUser(t)
 		c.Probe = func() error { return Probe(context.Background(), "linux") }
-		checks, ok := c.Status()
-		if ok || !strings.Contains(checks[2].Detail, strings.TrimSpace(string(out))) {
+		checks, ready := c.Status()
+		if checks[2].OK || !strings.Contains(checks[2].Detail, strings.TrimSpace(string(out))) {
 			t.Errorf("bwrap can't start here (%s), yet status says:\n%+v", strings.TrimSpace(string(out)), checks[2])
 		}
 		b, _ := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-		if restricted := strings.TrimSpace(string(b)) == "1"; restricted != (checks[2].Fix == AppArmorFix) {
-			t.Errorf("the restriction is on: %v, and the fix is shown: %v", restricted, checks[2].Fix != "")
+		if restricted := strings.TrimSpace(string(b)) == "1"; restricted != errors.Is(ready, ErrUserns) {
+			t.Errorf("the restriction is on: %v; the probe says %v", restricted, ready)
 		}
-		t.Logf("status here: %s\n%s", checks[2].Detail, checks[2].Fix)
+		t.Logf("status here: %s", checks[2].Detail)
 	})
+}
+
+// TestFix: the optional fix is picked by the system: the probe's error and
+// /etc/os-release.
+func TestFix(t *testing.T) {
+	missing := fmt.Errorf("socat not on PATH; %w", ErrMissing)
+	for name, x := range map[string]struct {
+		goos, release string
+		err           error
+		want, not     string
+	}{
+		"ubuntu, AppArmor": {"linux", "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n", fmt.Errorf("bwrap fails; %w", ErrUserns),
+			"sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'\nabi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n  include if exists <local/bwrap>\n}\nEOF\nsudo apparmor_parser -r /etc/apparmor.d/bwrap\n", "apt-get"},
+		"ubuntu, missing": {"linux", "ID=ubuntu\nID_LIKE=debian\n", missing, "\nsudo apt-get install bubblewrap socat\n", "apparmor"},
+		"debian":          {"linux", "ID=debian\n", missing, "\nsudo apt-get install bubblewrap socat\n", "dnf"},
+		"fedora":          {"linux", "NAME=\"Fedora Linux\"\nID=fedora\n", missing, "\nsudo dnf install bubblewrap socat\n", "apt-get"},
+		"rhel-like":       {"linux", "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n", missing, "\nsudo dnf install bubblewrap socat\n", "apt-get"},
+		"arch":            {"linux", "ID=arch\n", missing, "\nsudo pacman -S bubblewrap socat\n", "apt-get"},
+		"unknown distro":  {"linux", "ID=nixos\n", missing, "(install bubblewrap and socat with your distribution's package manager)", "apt-get"},
+		"macos":           {"darwin", "", errors.New("exec: \"sandbox-exec\": executable file not found in $PATH"), "On macOS nothing needs installing", "bubblewrap"},
+		"other failure":   {"linux", "ID=ubuntu\n", errors.New("bwrap: Can't mount proc on /newroot/proc: Operation not permitted"), "https://code.claude.com/docs/en/sandboxing", "apt-get"},
+		"it works":        {"linux", "ID=ubuntu\n", nil, "", ""},
+	} {
+		c := Claude{GOOS: x.goos, OSRelease: x.release}
+		fix := c.Fix(x.err)
+		if !strings.Contains(fix, x.want) || x.not != "" && strings.Contains(fix, x.not) || x.err == nil && fix != "" {
+			t.Errorf("%s: the fix is\n%s\nwant %q, not %q", name, fix, x.want, x.not)
+		}
+	}
+}
+
+// TestSession: the settings poke ui passes each Claude pane hold install's
+// rules, without failIfUnavailable unless Strict.
+func TestSession(t *testing.T) {
+	c, _ := fakeClaude(t, "project")
+	var s struct {
+		Permissions struct{ Deny []string }
+		Sandbox     struct {
+			Enabled                  *bool
+			AllowUnsandboxedCommands *bool
+			FailIfUnavailable        *bool
+			Filesystem               struct {
+				DenyRead, DenyWrite []string
+				Disabled            *bool
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(c.Session()), &s); err != nil {
+		t.Fatal(err)
+	}
+	sb, fs := s.Sandbox, s.Sandbox.Filesystem
+	if !slices.Equal(s.Permissions.Deny, c.lists()[0][1].([]string)) || !slices.Contains(s.Permissions.Deny, "Read(//dev/pts/**)") ||
+		sb.Enabled == nil || !*sb.Enabled || sb.AllowUnsandboxedCommands == nil || *sb.AllowUnsandboxedCommands || sb.FailIfUnavailable != nil ||
+		!slices.Equal(fs.DenyRead, []string{c.Poke.Config, c.Poke.Data}) || !slices.Contains(fs.DenyWrite, c.Exe) || fs.Disabled == nil || *fs.Disabled {
+		t.Errorf("session settings: %s", c.Session())
+	}
+	c.Strict = true
+	if !strings.Contains(c.Session(), `"failIfUnavailable":true`) {
+		t.Errorf("session settings with Strict: %s", c.Session())
+	}
+}
+
+// TestSessionStatus: in a poke ui pane, Session outranks the user's and the
+// repo's files but not managed settings, and its strict retry setting makes
+// Claude Code ignore a repo's excludedCommands.
+func TestSessionStatus(t *testing.T) {
+	for name, x := range map[string]struct{ file, settings, want string }{
+		"user turns it off":         {"user", `{"sandbox": {"enabled": false}}`, ""},
+		"repo turns it off":         {"repo", `{"sandbox": {"enabled": false, "allowUnsandboxedCommands": true}}`, ""},
+		"repo excludes commands":    {"repo", `{"sandbox": {"excludedCommands": ["docker *"]}}`, ""},
+		"allowRead elsewhere":       {"user", `{"sandbox": {"filesystem": {"allowRead": ["."]}}}`, ""},
+		"managed turns it off":      {"managed", `{"sandbox": {"enabled": false}}`, "managed-settings.json sets sandbox.enabled to false"},
+		"managed retry":             {"managed", `{"sandbox": {"allowUnsandboxedCommands": true}}`, "lets a command retry outside the sandbox"},
+		"user excludes commands":    {"user", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, "runs those commands outside the sandbox"},
+		"allowRead into poke's dir": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/poke"]}}}`, "re-opens reading inside poke's directories"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := fakeClaude(t, "project")
+			c.Managed = filepath.Join(t.TempDir(), "etc")
+			writeFile(t, map[string]string{"user": c.Settings(), "repo": filepath.Join(c.Root, ".claude", "settings.json"),
+				"managed": filepath.Join(c.Managed, "managed-settings.json")}[x.file], x.settings)
+			if x.file == "user" {
+				writeFile(t, filepath.Join(c.Home, "settings.json"), x.settings)
+				os.Remove(c.Settings())
+			}
+			why, ready := c.Sandbox(true)
+			if got := strings.Join(why, "; "); ready != nil || x.want == "" && got != "" || !strings.Contains(got, x.want) {
+				t.Errorf("a poke ui pane with %s settings %s: %q (%v), want %q", x.file, x.settings, got, ready, x.want)
+			}
+			if checks, _ := c.Status(); checks[4].OK != (x.want == "") {
+				t.Errorf("status's poke ui check: %+v", checks[4])
+			}
+		})
+	}
 }
 
 // TestReviewExeAgentWritable (review of PR #24): the MCP server runs

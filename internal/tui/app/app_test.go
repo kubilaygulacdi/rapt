@@ -134,3 +134,29 @@ func TestStatus(t *testing.T) {
 		t.Errorf("an exited pane shows no status:\n%s", v)
 	}
 }
+
+// TestWarnOnce (integration-004): Config.Warn, poke ui's one line about the
+// sandbox, shows in the status bar at start; the first key clears it, and
+// nothing brings it back for the session.
+func TestWarnOnce(t *testing.T) {
+	const warn = "sandbox unavailable on this system: reduced protection — see 'poke integration status'"
+	a, err := New(Config{
+		Argv: []string{"sh", "-c", `stty raw -echo && exec "$0"`, os.Args[0]},
+		Env:  append(os.Environ(), "POKE_TEST_HEXECHO=ready\r\n"),
+		Dir:  t.TempDir(), Cols: 140, Rows: 30, Warn: warn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	received(t, a.tabs[0].focus, "")
+	if !strings.Contains(ansi.Strip(a.View().Content), warn) {
+		t.Fatalf("no warning at start:\n%s", ansi.Strip(a.View().Content))
+	}
+	press(a, char('a'))
+	a.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	press(a, ctrlP, char('z'), ctrlP, char('z'))
+	if v := ansi.Strip(a.View().Content); strings.Contains(v, "sandbox unavailable") {
+		t.Errorf("the warning came back:\n%s", v)
+	}
+}

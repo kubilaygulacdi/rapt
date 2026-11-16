@@ -1,10 +1,11 @@
 // Package integration sets poke up in the coding agent's harness, Claude
-// Code (docs/design.md §2.3, §5): it registers 'poke mcp', installs the
-// skill, and writes deny rules and sandbox settings so the agent can't
-// read or write poke's config and data directories, its binary or other
-// terminals. It merges only its own entries into a settings file, records
-// them in poke's config directory, and so removes exactly them on
-// uninstall.
+// Code (docs/design.md §2.3, §5): it gives a poke ui pane poke's rules for
+// that session, and install registers 'poke mcp', installs the skill and
+// writes the same rules into a settings file, so the agent can't read or
+// write poke's config and data directories, its binary or other terminals.
+// The sandbox is used where it works and never required. Install merges
+// only its own entries, records them in poke's config directory, and so
+// removes exactly them on uninstall.
 package integration
 
 import (
@@ -28,74 +29,34 @@ import (
 
 // Claude is poke's install into Claude Code at one scope.
 type Claude struct {
-	Scope   string       // "user", or "project": the repo at Root, in files that stay on this machine
-	Home    string       // Claude Code's user directory: $CLAUDE_CONFIG_DIR, else ~/.claude
-	HomeDir string       // $HOME, for ~ in settings
-	State   string       // Claude Code's own file, which holds its MCP servers: ~/.claude.json
-	Managed string       // the directory of managed-settings.json; "" for none
-	Root    string       // the repo the command runs in: Cwd's git work tree, else Cwd
-	Cwd     string       // the directory the command runs in
-	Poke    config.Paths // what the agent must not reach
-	Exe     string       // this poke binary
-	Skill   string       // the text of 'poke --skill'
-	GOOS    string
-	Temp    []string                                                    // temp directories, which the agent's sandbox may write
-	Replace bool                                                        // replace a poke MCP server poke did not register
-	Run     func(ctx context.Context, dir string, args ...string) error // runs claude
-	Git     func(args ...string) (string, error)                        // runs git in Root
-	Look    func(file string) error                                     // finds a program on PATH
-	Probe   func() error                                                // starts the sandbox, as Probe does
+	Scope     string       // "user", or "project": the repo at Root, in files that stay on this machine
+	Home      string       // Claude Code's user directory: $CLAUDE_CONFIG_DIR, else ~/.claude
+	HomeDir   string       // $HOME, for ~ in settings
+	State     string       // Claude Code's own file, which holds its MCP servers: ~/.claude.json
+	Managed   string       // the directory of managed-settings.json; "" for none
+	Root      string       // the repo the command runs in: Cwd's git work tree, else Cwd
+	Cwd       string       // the directory the command runs in
+	Poke      config.Paths // what the agent must not reach
+	Exe       string       // this poke binary
+	Skill     string       // the text of 'poke --skill'
+	GOOS      string
+	OSRelease string                                                      // /etc/os-release, which picks the fix for this system
+	Temp      []string                                                    // temp directories, which the agent's sandbox may write
+	Replace   bool                                                        // replace a poke MCP server poke did not register
+	Strict    bool                                                        // set sandbox.failIfUnavailable: no Claude Code without the sandbox
+	Run       func(ctx context.Context, dir string, args ...string) error // runs claude
+	Git       func(args ...string) (string, error)                        // runs git in Root
+	Look      func(file string) error                                     // finds a program on PATH
+	Probe     func() error                                                // starts the sandbox, as Probe does
 }
-
-// Limits is what Claude Code does not enforce, said by install and status.
-const Limits = `What these rules do not enforce:
-  - Without the sandbox, deny rules stop Claude Code's file tools (Grep and Glob
-    on a best-effort basis) and the file commands it recognizes in Bash (cat,
-    head, tail, sed, tee, redirections), not a script or a command that reads
-    files without naming them (python, node, grep -r): only the sandbox does.
-  - The sandbox covers Bash commands and what they start, not MCP servers or
-    hooks; commands you type at Claude's '!' prompt run outside it.
-  - The sandbox can fail to start even with bubblewrap on PATH: the kernel or
-    AppArmor can block it. poke sets sandbox.failIfUnavailable, so Claude Code
-    then refuses to start instead of running commands unsandboxed, and status
-    starts the sandbox to check.
-  - Claude Code's docs don't say how its sandbox treats terminal devices:
-    poke writes rules for them but does not count on them.
-  - Managed settings, a repo's .claude/settings.json and your own later edits
-    can turn the sandbox off or open holes in it: 'poke integration status'
-    checks the files Claude Code reads in the directory it runs in.
-`
 
 // ErrUserns marks a failed sandbox probe where Ubuntu's AppArmor
 // restriction on unprivileged user namespaces is on.
 var ErrUserns = errors.New("Ubuntu's AppArmor restriction on user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1) stops bubblewrap")
 
-// AppArmorFix is what Claude Code's docs say to do about ErrUserns
-// (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile for
-// bubblewrap" and "Ubuntu's AppArmor restriction stops bubblewrap"), for
-// the person to run: poke never runs sudo.
-const AppArmorFix = `To let bubblewrap start, Claude Code's docs (https://code.claude.com/docs/en/sandboxing,
-"Add an AppArmor profile for bubblewrap") say to add this profile for /usr/bin/bwrap.
-Run it yourself in a shell; poke never runs sudo:
-
-sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
-abi <abi/4.0>,
-include <tunables/global>
-
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-  include if exists <local/bwrap>
-}
-EOF
-sudo systemctl reload apparmor
-
-If 'which bwrap' is not /usr/bin/bwrap, they say to lift the restriction instead,
-for every program until you reboot:
-
-sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-Then restart Claude Code.
-`
+// ErrMissing marks a sandbox that can't run because a program it needs is
+// not installed.
+var ErrMissing = errors.New("Claude Code's sandbox needs bubblewrap and socat")
 
 // Probe starts the sandbox Claude Code uses on goos: on Linux bubblewrap
 // with the root bound read-only, on macOS it finds sandbox-exec. The error
@@ -119,6 +80,128 @@ func Probe(ctx context.Context, goos string) error {
 		return err
 	}
 	return fmt.Errorf("Claude Code has no sandbox on %s", goos)
+}
+
+// Ready says why the sandbox can't run on this system, nil if it can: on
+// Linux bubblewrap and socat on PATH and bubblewrap starting, on macOS
+// sandbox-exec there.
+func (c Claude) Ready() error {
+	var missing []string
+	for _, p := range []string{"bwrap", "socat"} {
+		if c.GOOS == "linux" && c.Look(p) != nil {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%s not on PATH; %w", strings.Join(missing, " and "), ErrMissing)
+	}
+	return c.Probe()
+}
+
+// Unavailable is the one line said where the sandbox can't run.
+const Unavailable = "sandbox unavailable on this system: reduced protection — see 'poke integration status'"
+
+// apparmorFix is Claude Code's AppArmor profile for /usr/bin/bwrap
+// (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile for
+// bubblewrap"), loaded with apparmor_parser -r as Ubuntu's AppArmor docs
+// load a profile.
+const apparmorFix = `Ubuntu's AppArmor restriction on user namespaces keeps bubblewrap, which Claude
+Code's sandbox uses, from starting. To allow it for /usr/bin/bwrap, run these
+yourself in a shell (poke never runs sudo). The profile is the one Claude Code's
+docs give (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile
+for bubblewrap"); apparmor_parser -r loads it, as Ubuntu's AppArmor docs show
+(https://ubuntu.com/server/docs/how-to/security/apparmor/):
+
+sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+
+If 'which bwrap' is not /usr/bin/bwrap, Claude Code's docs say to lift the
+restriction instead, for every program until you reboot:
+
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+`
+
+// Fix is the copy-paste fix, for this system, for ready, Ready's error;
+// "" if there is none to give. It is optional, and poke never runs it.
+func (c Claude) Fix(ready error) string {
+	recheck := "Then check again: poke integration status\n"
+	switch {
+	case ready == nil:
+		return ""
+	case c.GOOS == "darwin":
+		return "On macOS nothing needs installing: Claude Code's sandbox uses Seatbelt (sandbox-exec), which is part of\nthe system. Here it failed: " + ready.Error() + ".\n"
+	case errors.Is(ready, ErrUserns):
+		return apparmorFix + recheck
+	case !errors.Is(ready, ErrMissing):
+		return "Claude Code's docs list what else stops the sandbox: https://code.claude.com/docs/en/sandboxing\n"
+	}
+	line := "(install bubblewrap and socat with your distribution's package manager)"
+	var ids []string
+	for l := range strings.Lines(c.OSRelease) {
+		if k, v, _ := strings.Cut(strings.TrimSpace(l), "="); k == "ID" || k == "ID_LIKE" {
+			ids = append(ids, strings.Fields(strings.Trim(v, `"'`))...)
+		}
+	}
+	is := func(names ...string) bool {
+		return slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(names, id) })
+	}
+	switch {
+	case is("debian", "ubuntu"):
+		line = "sudo apt-get install bubblewrap socat"
+	case is("fedora", "rhel", "centos"):
+		line = "sudo dnf install bubblewrap socat"
+	case is("arch"):
+		line = "sudo pacman -S bubblewrap socat"
+	}
+	return "Claude Code's sandbox needs bubblewrap and socat (https://code.claude.com/docs/en/sandboxing,\n\"Set up Linux and WSL2\"). Install them yourself (poke never runs sudo):\n\n" + line + "\n\n" + recheck
+}
+
+// Picture says what holds poke's rules on this system and what doesn't,
+// with ready, Ready's error, and then the optional fix.
+func (c Claude) Picture(ready error) string {
+	var b strings.Builder
+	b.WriteString(`Enforced on this system:
+  - Claude Code's deny rules keep its file tools (Read, Edit, Write; Grep and
+    Glob on a best-effort basis) and the file commands it recognizes in Bash
+    (cat, head, tail, sed, tee, redirections) out of poke's directories and
+    off its binary, with the sandbox or without it.
+`)
+	if ready == nil {
+		b.WriteString(`  - The sandbox holds every Bash command and what it starts to the same rules
+    at the OS level: in each poke ui pane, and where install turned it on.
+Not enforced:
+`)
+	} else {
+		b.WriteString(`Not enforced on this system (reduced protection):
+  - The sandbox can't run here, so Bash commands run unsandboxed: a script the
+    agent runs (python, node, grep -r) can read key.pem and poke's data, and
+    write a delivery record. The guard left is Claude Code's own permission
+    prompt: in its default mode it asks before running a command you haven't
+    allowed. Allow rules, "don't ask again" answers and modes that skip the
+    prompt take that guard away.
+`)
+	}
+	b.WriteString(`  - MCP servers, hooks and the commands you type at Claude's '!' prompt run
+    outside the sandbox.
+  - Claude Code's docs don't say how its sandbox treats terminal devices: poke
+    writes rules for them but does not count on them.
+  - Managed settings, and outside poke ui a repo's .claude/settings.json or your
+    own edits, can turn the sandbox off or open holes in it: the checks above
+    read the files Claude Code reads here.
+`)
+	if fix := c.Fix(ready); fix != "" {
+		b.WriteString("Optional: stronger protection (poke works without it)\n" + fix)
+	}
+	return b.String()
 }
 
 // Added is what install added to one settings file, the skill, the MCP
@@ -189,9 +272,32 @@ func (c Claude) lists() [][2]any {
 }
 
 // scalars are what poke sets where a settings file has no value: the
-// sandbox on, without its unsandboxed retry, and refusing to start rather
-// than run commands unsandboxed.
+// sandbox on, without its unsandboxed retry, and, only when Strict,
+// refusing to start rather than run commands unsandboxed.
 var scalars = [][2]any{{"sandbox.enabled", true}, {"sandbox.allowUnsandboxedCommands", false}, {"sandbox.failIfUnavailable", true}}
+
+func (c Claude) sets(path string) bool { return path != "sandbox.failIfUnavailable" || c.Strict }
+
+// Session is the settings JSON 'poke ui' gives each Claude pane with
+// --settings: install's rules, for that session only, above the user's and
+// the repo's settings files and below managed settings, with filesystem
+// isolation kept on.
+func (c Claude) Session() string {
+	o, _ := parse(nil)
+	set := func(path string, v any) {
+		edit(o, path, func(json.RawMessage) (json.RawMessage, error) { return marshal(v), nil })
+	}
+	for _, l := range c.lists() {
+		set(l[0].(string), l[1])
+	}
+	for _, s := range scalars {
+		if c.sets(s[0].(string)) {
+			set(s[0].(string), s[1])
+		}
+	}
+	set("sandbox.filesystem.disabled", false)
+	return string(o.raw())
+}
 
 // check refuses an install that would deny the wrong paths, register a
 // binary the agent could replace, or write through a repo's symlinks.
@@ -243,10 +349,7 @@ func (c Claude) unlinked(path string, f func() error) error {
 // (sandbox.filesystem.allowWrite, permissions.additionalDirectories, Edit
 // allow rules).
 func (c Claude) writable(path string) string {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		real = path
-	}
+	real := evalOr(path)
 	for d := filepath.Dir(real); d != filepath.Dir(d); d = filepath.Dir(d) {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
 			return "inside the git work tree " + d
@@ -271,13 +374,16 @@ func (c Claude) writable(path string) string {
 		}
 	}
 	for _, r := range roots {
-		for _, d := range []string{r[0], evalOr(r[0])} {
-			if d != "" && (real == d || strings.HasPrefix(real, strings.TrimSuffix(d, "/")+"/")) {
-				return r[1]
-			}
+		if within(real, r[0]) || within(real, evalOr(r[0])) {
+			return r[1]
 		}
 	}
 	return ""
+}
+
+// within reports whether path is dir or below it.
+func within(path, dir string) bool {
+	return dir != "" && (path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/"))
 }
 
 func evalOr(p string) string {
@@ -314,28 +420,29 @@ func (c Claude) expand(p, base string, rule bool) string {
 }
 
 // setting is a settings file Claude Code reads: its object, or why it
-// can't be read, and the directory its relative paths start at.
+// can't be read, the directory its relative paths start at, and its kind:
+// managed, user or repo.
 type setting struct {
-	file, base string
-	o          *object
-	err        error
+	file, base, kind string
+	o                *object
+	err              error
 }
 
 // settings are the files Claude Code reads for a session in Cwd that
 // exist: managed settings, the user's, and the shared and local ones of
 // Root and of Cwd.
 func (c Claude) settings() []setting {
-	var srcs [][2]string
+	var srcs [][3]string
 	if c.Managed != "" {
 		drop, _ := filepath.Glob(filepath.Join(c.Managed, "managed-settings.d", "*.json"))
 		for _, f := range append([]string{filepath.Join(c.Managed, "managed-settings.json")}, drop...) {
-			srcs = append(srcs, [2]string{f, c.Managed})
+			srcs = append(srcs, [3]string{f, c.Managed, "managed"})
 		}
 	}
-	srcs = append(srcs, [2]string{filepath.Join(c.Home, "settings.json"), c.Home})
+	srcs = append(srcs, [3]string{filepath.Join(c.Home, "settings.json"), c.Home, "user"})
 	for _, d := range slices.Compact([]string{c.Root, c.Cwd}) {
 		if d != "" {
-			srcs = append(srcs, [2]string{filepath.Join(d, ".claude", "settings.json"), d}, [2]string{filepath.Join(d, ".claude", "settings.local.json"), d})
+			srcs = append(srcs, [3]string{filepath.Join(d, ".claude", "settings.json"), d, "repo"}, [3]string{filepath.Join(d, ".claude", "settings.local.json"), d, "repo"})
 		}
 	}
 	var out []setting
@@ -348,7 +455,7 @@ func (c Claude) settings() []setting {
 		if o == nil {
 			o, _ = parse(nil)
 		}
-		out = append(out, setting{s[0], s[1], o, cmp.Or(err, perr)})
+		out = append(out, setting{s[0], s[1], s[2], o, cmp.Or(err, perr)})
 	}
 	return out
 }
@@ -357,12 +464,13 @@ func (c Claude) settings() []setting {
 // skill, the MCP registration and, in a project, git's exclude file lack.
 // It refuses what check refuses, a settings file it can't parse, a skill
 // named poke that is not poke's, and, without Replace, a poke MCP server
-// poke did not register.
+// poke did not register. Where the sandbox can't run it says so and goes
+// on, unless Strict.
 func (c Claude) Install() (Plan, error) {
 	if err := c.check(); err != nil {
 		return Plan{}, err
 	}
-	probe := c.Probe()
+	ready := c.Ready()
 	return c.plan(func(o *object, a *Added, p *Plan) error {
 		for _, l := range c.lists() {
 			path, want := l[0].(string), l[1].([]string)
@@ -382,6 +490,9 @@ func (c Claude) Install() (Plan, error) {
 		}
 		for _, s := range scalars {
 			path, v := s[0].(string), marshal(s[1])
+			if !c.sets(path) {
+				continue
+			}
 			edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {
 				if raw == nil && !slices.Contains(a.Set, path) {
 					a.Set = append(a.Set, path)
@@ -394,12 +505,17 @@ func (c Claude) Install() (Plan, error) {
 				return raw, nil
 			})
 		}
-		p.Text += "Note: with sandbox.failIfUnavailable, Claude Code refuses to start, in every session " + c.Settings() + " covers, where the sandbox can't start.\n"
-		if probe != nil {
-			p.Text += fmt.Sprintf("Warning: the sandbox can't start on this machine (%v). Once this is written, Claude Code will refuse to start in this scope until it can.\n", probe)
-			if errors.Is(probe, ErrUserns) {
-				p.Text += AppArmorFix
+		if c.user() {
+			p.Text += "Note: --scope user changes every Claude Code session you start, in any directory.\n"
+		}
+		switch {
+		case c.Strict:
+			p.Text += "Note: with --strict (sandbox.failIfUnavailable), Claude Code refuses to start, in every session " + c.Settings() + " covers, where the sandbox can't start.\n"
+			if ready != nil {
+				p.Text += fmt.Sprintf("Warning: the sandbox can't start on this machine (%v). Once this is written, Claude Code will refuse to start in this scope until it can.\n%s", ready, c.Fix(ready))
 			}
+		case ready != nil:
+			p.Text += "Note: " + Unavailable + ".\n"
 		}
 		want := c.skillFile()
 		switch cur, err := os.ReadFile(c.skill()); {
@@ -660,33 +776,92 @@ func (c Claude) registered() (server, json.RawMessage, error) {
 
 func (s server) String() string { return strings.Join(append([]string{s.Command}, s.Args...), " ") }
 
-// Check is one line of Status, and the fix to print after it, if any.
+// Check is one line of Status.
 type Check struct {
 	Name, Detail string
 	OK           bool
-	Fix          string
 }
 
 // weakens are values of settings that undo or go around poke's sandbox
-// rules: bad reports one.
+// rules: bad reports one, from a settings file whose relative paths start
+// at base. In a poke ui session, Session's value outranks a non-managed
+// file's for a "scalar", and the sandbox, admin-required by Session's
+// allowUnsandboxedCommands false, ignores a "repo" file's.
 var weakens = []struct {
-	path, does string
-	bad        func(json.RawMessage) bool
+	path, does, session string
+	bad                 func(c Claude, base string, v json.RawMessage) bool
 }{
-	{"sandbox.filesystem.allowRead", "can re-open reading inside poke's directories", nonEmpty},
-	{"sandbox.excludedCommands", "runs those commands outside the sandbox", nonEmpty},
-	{"sandbox.filesystem.disabled", "turns filesystem isolation off", func(v json.RawMessage) bool { return string(v) != "false" }},
-	{"sandbox.allowUnsandboxedCommands", "lets a command retry outside the sandbox", func(v json.RawMessage) bool { return string(v) != "false" }},
+	{"sandbox.filesystem.allowRead", "re-opens reading inside poke's directories", "", func(c Claude, base string, v json.RawMessage) bool {
+		l, err := strs(v)
+		return err != nil || slices.ContainsFunc(l, func(e string) bool {
+			p := c.expand(e, base, false)
+			return slices.ContainsFunc([]string{c.Poke.Config, c.Poke.Data}, func(d string) bool { return within(p, d) || within(d, p) })
+		})
+	}},
+	{"sandbox.excludedCommands", "runs those commands outside the sandbox", "repo", func(_ Claude, _ string, v json.RawMessage) bool {
+		l, err := strs(v)
+		return err != nil || len(l) > 0
+	}},
+	{"sandbox.filesystem.disabled", "turns filesystem isolation off", "scalar", func(_ Claude, _ string, v json.RawMessage) bool { return string(v) != "false" }},
+	{"sandbox.allowUnsandboxedCommands", "lets a command retry outside the sandbox", "scalar", func(_ Claude, _ string, v json.RawMessage) bool { return string(v) != "false" }},
 }
 
-func nonEmpty(v json.RawMessage) bool { l, err := strs(v); return err != nil || len(l) > 0 }
+// weak says what keeps the sandbox from holding poke's rules in Cwd: as the
+// settings files have it, or, for session, in a poke ui pane, with Session
+// above every file but managed settings. ready is Ready's error.
+func (c Claude) weak(session bool, ready error) []string {
+	on, lists := session, map[string][]string{}
+	var why []string
+	for _, st := range c.settings() {
+		if st.err != nil {
+			why = append(why, fmt.Sprintf("%s can't be read or parsed (%v), so poke can't tell what Claude Code makes of it", st.file, st.err))
+			continue
+		}
+		over := session && st.kind != "managed" // Session's value outranks this file's
+		switch v := string(lookup(st.o, "sandbox.enabled")); {
+		case v == "true":
+			on = true
+		case v == "" || over:
+		default:
+			why = append(why, st.file+" sets sandbox.enabled to "+v)
+		}
+		for _, w := range weakens {
+			ignored := session && (w.session == "scalar" && over || w.session == st.kind)
+			if v := lookup(st.o, w.path); v != nil && !ignored && w.bad(c, st.base, v) {
+				why = append(why, fmt.Sprintf("%s sets %s to %s, which %s", st.file, w.path, v, w.does))
+			}
+		}
+		for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
+			l, _ := strs(lookup(st.o, path))
+			lists[path] = append(lists[path], l...)
+		}
+	}
+	if !on {
+		why = append(why, "off: no settings file turns it on")
+	}
+	for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
+		if !session && (!slices.Contains(lists[path], c.Poke.Config) || !slices.Contains(lists[path], c.Poke.Data)) {
+			why = append(why, path+" lacks poke's config or data directory")
+		}
+	}
+	if ready != nil {
+		why = append(why, "it can't run here: "+ready.Error())
+	}
+	return why
+}
 
-// Status checks poke's install at c's scope, and whether the sandbox
-// Claude Code runs with in Cwd holds: turned on in a settings file it
-// reads and off in none, every one of those files parsed, none weakening
-// it, denying poke's directories, socat found on Linux, and the sandbox
-// started by Probe.
-func (c Claude) Status() (checks []Check, sandboxed bool) {
+// Sandbox says, for a poke ui pane (session) or as installed, what keeps
+// the sandbox from holding poke's rules, and ready, why it can't run on
+// this system: Ready's error.
+func (c Claude) Sandbox(session bool) (why []string, ready error) {
+	ready = c.Ready()
+	return c.weak(session, ready), ready
+}
+
+// Status checks poke's install at c's scope (the MCP server, the deny
+// rules, the sandbox as installed, the skill) and a poke ui pane's
+// sandbox, and returns ready, Ready's error.
+func (c Claude) Status() (checks []Check, ready error) {
 	add := func(name string, ok bool, f string, args ...any) {
 		checks = append(checks, Check{Name: name, Detail: fmt.Sprintf(f, args...), OK: ok})
 	}
@@ -708,57 +883,18 @@ func (c Claude) Status() (checks []Check, sandboxed bool) {
 		}
 		add("MCP server", len(why) == 0, "registered as %s", strings.Join(append([]string{s.String()}, why...), "; "))
 	}
-	on, mine, lists := false, []string{}, map[string][]string{}
-	var why []string
+	var mine []string
 	for _, st := range c.settings() {
-		if st.err != nil {
-			why = append(why, fmt.Sprintf("%s can't be read or parsed (%v), so poke can't tell what Claude Code makes of it", st.file, st.err))
-			continue
-		}
-		switch v := string(lookup(st.o, "sandbox.enabled")); v {
-		case "true":
-			on = true
-		case "":
-		default:
-			why = append(why, st.file+" sets sandbox.enabled to "+v)
-		}
-		for _, w := range weakens {
-			if v := lookup(st.o, w.path); v != nil && w.bad(v) {
-				why = append(why, fmt.Sprintf("%s sets %s to %s, which %s", st.file, w.path, v, w.does))
-			}
-		}
-		for _, path := range []string{"permissions.deny", "sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
-			l, _ := strs(lookup(st.o, path))
-			lists[path] = append(lists[path], l...)
-			if st.file == c.Settings() && path == "permissions.deny" {
-				mine = l
-			}
+		if st.file == c.Settings() {
+			mine, _ = strs(lookup(st.o, "permissions.deny"))
 		}
 	}
 	rules := c.lists()[0][1].([]string)
 	n := len(slices.DeleteFunc(slices.Clone(rules), func(r string) bool { return !slices.Contains(mine, r) }))
 	add("deny rules", n == len(rules), "%d of poke's %d in %s", n, len(rules), c.Settings())
-	if !on {
-		why = append(why, "off: no settings file turns it on")
-	}
-	for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
-		if !slices.Contains(lists[path], c.Poke.Config) || !slices.Contains(lists[path], c.Poke.Data) {
-			why = append(why, path+" lacks poke's config or data directory")
-		}
-	}
-	if c.GOOS == "linux" && c.Look("socat") != nil {
-		why = append(why, "socat is not on PATH")
-	}
-	fix := ""
-	if err := c.Probe(); err != nil {
-		why = append(why, "it can't start here: "+err.Error())
-		if errors.Is(err, ErrUserns) {
-			fix = AppArmorFix
-		}
-	}
-	sandboxed = len(why) == 0
-	add("sandbox", sandboxed, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing poke's config and data directories"))
-	checks[len(checks)-1].Fix = fix
+	ready = c.Ready()
+	why := c.weak(false, ready)
+	add("sandbox", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing poke's config and data directories"))
 	cur, err := os.ReadFile(c.skill())
 	ok := err == nil && bytes.Equal(cur, c.skillFile())
 	if ok {
@@ -766,5 +902,7 @@ func (c Claude) Status() (checks []Check, sandboxed bool) {
 	} else {
 		add("skill", ok, "%s is missing or is not this poke's skill", c.skill())
 	}
-	return checks, sandboxed
+	why = c.weak(true, ready)
+	add("poke ui", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "each Claude pane gets poke's rules with --settings, and the sandbox starts"))
+	return checks, ready
 }

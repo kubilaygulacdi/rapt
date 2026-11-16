@@ -32,15 +32,23 @@ make build
 ## Quick start
 
 ```sh
-install -m 0755 bin/poke ~/.local/bin/poke   # outside the repo: install refuses a binary your agent could replace
+install -m 0755 bin/poke ~/.local/bin/poke   # outside the repo, where your agent can't replace it
 poke register user --handle ada --name Ada
 poke hub init <git-url-or-path>     # or join a teammate's: poke hub join --admin-fingerprint <fp> <git-url>
-poke integration install --dry-run claude   # shows what it would change in Claude Code
-poke integration install claude             # MCP server, skill, deny rules and sandbox
+poke ui                              # the workspace: Claude panes with poke's tools and rules, nothing to install
+```
+
+`poke ui` gives each Claude pane poke's MCP tools and keeps the agent out of poke's own files (your signing key among them) for that session, with Claude Code's deny rules and its sandbox. It writes no settings file. The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, poke still works, says so in one line, and `poke integration status` explains what that means and shows an optional fix for your system.
+
+To use poke from Claude outside `poke ui`, install it for the repo you are in (`--scope user` for every Claude Code session):
+
+```sh
+poke integration install --dry-run claude   # shows what it would change
+poke integration install claude             # MCP server, skill, deny rules and sandbox settings
 poke integration status
 ```
 
-`install` registers poke's MCP server and skill for Claude Code and keeps your agent out of poke's own files (your signing key among them) with deny rules and Claude Code's sandbox. It merges only its own entries into your settings, after you type `yes`, and `poke integration uninstall claude` removes exactly them. It also turns on `sandbox.failIfUnavailable`, so Claude Code refuses to start where its sandbox can't; `status` starts the sandbox to check, and on Ubuntu, where AppArmor blocks bubblewrap by default, prints the fix from Claude Code's docs. `status` also says what Claude Code does not enforce.
+`install` merges only its own entries into your settings, after you type `yes`, and `poke integration uninstall claude` removes exactly them.
 
 ## License
 
