@@ -224,11 +224,11 @@ func (l *Log) openLocked() (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	for range 10 {
-		f, err := os.OpenFile(l.path, os.O_RDWR|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+		f, err := os.OpenFile(l.path, os.O_RDWR|os.O_APPEND|os.O_CREATE|safefs.NoFollow|syscall.O_NONBLOCK, 0o600)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open audit log: %w", err)
 		}
-		st, err := lockRegular(f, syscall.LOCK_EX)
+		st, err := lockRegular(f, safefs.LockEx)
 		if err == nil && testHookLocked != nil {
 			testHookLocked()
 		}
@@ -316,7 +316,7 @@ func tail(f *os.File, size int64) (*Entry, string, error) {
 // log is empty. If the chain is broken the error is Breaks, and the entries
 // are all lines that parse, before and after the breaks.
 func (l *Log) Read() ([]Entry, error) {
-	f, err := os.OpenFile(l.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(l.path, os.O_RDONLY|safefs.NoFollow|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -327,7 +327,7 @@ func (l *Log) Read() ([]Entry, error) {
 	if err := l.checkDir(); err != nil {
 		return nil, err
 	}
-	if _, err := lockRegular(f, syscall.LOCK_SH); err != nil {
+	if _, err := lockRegular(f, safefs.LockSh); err != nil {
 		return nil, err
 	}
 	return read(f)

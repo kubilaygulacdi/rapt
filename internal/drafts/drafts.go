@@ -224,12 +224,12 @@ func (s *Store) locked(op string, create bool, fn func() error) error {
 		if err := checkDir(s.dir); err != nil {
 			return err
 		}
-		f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+		f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_RDWR|os.O_CREATE|safefs.NoFollow|syscall.O_NONBLOCK, 0o600)
 		if err != nil {
 			return err
 		}
 		defer f.Close() // releases the lock
-		if err := safefs.Lock(f, syscall.LOCK_EX); err != nil {
+		if err := safefs.Lock(f, safefs.LockEx); err != nil {
 			return err
 		}
 		return fn()
@@ -332,7 +332,7 @@ func writeTemp(dir string, data []byte) (string, error) {
 // defence in depth, it opens with O_NOFOLLOW and O_NONBLOCK, so a symlink or
 // a FIFO in the directory can neither redirect nor hang it.
 func readFile(name string) ([]byte, error) {
-	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(name, os.O_RDONLY|safefs.NoFollow|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

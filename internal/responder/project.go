@@ -152,7 +152,7 @@ func (l LocalProject) ok() bool {
 // plain branch names. No file is no projects.
 func LoadProjects(p config.Paths) (map[string]LocalProject, error) {
 	name, m := ProjectsFile(p), map[string]LocalProject{}
-	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(name, os.O_RDONLY|safefs.NoFollow|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return m, nil
 	} else if err != nil {

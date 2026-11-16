@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
@@ -228,7 +227,7 @@ func createTranscript(p string) (*os.File, error) {
 			return nil, fmt.Errorf("transcript directory: %w", err)
 		}
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|safefs.NoFollow, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("create transcript: %w", err)
 	}

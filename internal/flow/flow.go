@@ -33,6 +33,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // Flow is one person's view of the hub, synced by the caller.
@@ -280,11 +281,11 @@ func (f *Flow) Lock(thread string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	l, err := os.OpenFile(filepath.Join(dir, thread+".lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	l, err := os.OpenFile(filepath.Join(dir, thread+".lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := safefs.Lock(l, safefs.LockEx|safefs.LockNB); err != nil {
 		l.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			err = fmt.Errorf("another approve of %s is running; if you did not start it, something else is trying to send this draft. Nothing was sent", thread)

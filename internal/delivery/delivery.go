@@ -104,7 +104,7 @@ func Of(dir, thread string) ([]Record, error) {
 
 // read reads a small regular file, never through a symlink or from a FIFO.
 func read(n string) ([]byte, error) {
-	f, err := os.OpenFile(n, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(n, os.O_RDONLY|safefs.NoFollow|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

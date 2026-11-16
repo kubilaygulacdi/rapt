@@ -17,13 +17,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 const sentinel = "SENTINEL-FILE-CONTENT" // only inside files of the test repo
@@ -222,11 +222,11 @@ func TestStaleSnapshots(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return f, syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
+		return f, safefs.Lock(f, how|safefs.LockNB)
 	}
 
 	// While another run is live, nothing is removed: the old snapshot may be its.
-	live, err := lockFile(syscall.LOCK_SH)
+	live, err := lockFile(safefs.LockSh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,13 +249,13 @@ func TestStaleSnapshots(t *testing.T) {
 		t.Errorf("after the sweep tmp holds %v", listFiles(t, tmp))
 	}
 	// A run holds the lock until release, so no sweep can take its snapshot.
-	f, err := lockFile(syscall.LOCK_EX)
+	f, err := lockFile(safefs.LockEx)
 	if err == nil {
 		t.Error("the lock could be taken exclusively during a run")
 	}
 	f.Close()
 	release()
-	if f, err := lockFile(syscall.LOCK_EX); err != nil {
+	if f, err := lockFile(safefs.LockEx); err != nil {
 		t.Errorf("release kept the lock: %v", err)
 	} else {
 		f.Close()
