@@ -1,4 +1,4 @@
-// Package term is poke's pane engine: a child process on a PTY whose output
+// Package term is rapt's pane engine: a child process on a PTY whose output
 // feeds a VT emulator, and the encoding of keys, mouse and paste into the
 // bytes the child expects.
 //

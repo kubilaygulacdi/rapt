@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"text/tabwriter"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 )
 
 func teamCmd() *command {
@@ -55,7 +55,7 @@ terminal also works. A version that replaces the teammate's current key needs
 			}
 			pending := p.Pending()
 			if len(pending) == 0 {
-				return fmt.Errorf("%.40q has no people card version pending above its current one (see 'poke team list')", args[0])
+				return fmt.Errorf("%.40q has no people card version pending above its current one (see 'rapt team list')", args[0])
 			}
 			fmt.Fprintf(env.Stdout, "People card versions of %s:\n", p.Handle)
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)

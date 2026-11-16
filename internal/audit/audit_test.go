@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 const (
@@ -327,11 +327,11 @@ func TestAppendAfterBreak(t *testing.T) {
 
 // TestAppendChild is the child process of TestConcurrentAppends.
 func TestAppendChild(t *testing.T) {
-	path := os.Getenv("POKE_AUDIT_CHILD_LOG")
+	path := os.Getenv("RAPT_AUDIT_CHILD_LOG")
 	if path == "" {
 		t.Skip("child process of TestConcurrentAppends")
 	}
-	appendMany(t, New(path), os.Getenv("POKE_AUDIT_CHILD_ID"))
+	appendMany(t, New(path), os.Getenv("RAPT_AUDIT_CHILD_ID"))
 }
 
 const perWriter = 25
@@ -354,7 +354,7 @@ func TestConcurrentAppends(t *testing.T) {
 	var cmds []*exec.Cmd
 	for p := range procs {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAppendChild$", "-test.count=1")
-		cmd.Env = append(os.Environ(), "POKE_AUDIT_CHILD_LOG="+path, fmt.Sprintf("POKE_AUDIT_CHILD_ID=proc%d", p))
+		cmd.Env = append(os.Environ(), "RAPT_AUDIT_CHILD_LOG="+path, fmt.Sprintf("RAPT_AUDIT_CHILD_ID=proc%d", p))
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Start(); err != nil {

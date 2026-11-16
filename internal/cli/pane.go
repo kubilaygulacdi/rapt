@@ -10,8 +10,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
 
-	"github.com/kubilaygulacdi/poke/internal/term"
-	"github.com/kubilaygulacdi/poke/internal/tui/pane"
+	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
 )
 
 func paneCmd() *command {
@@ -20,7 +20,7 @@ func paneCmd() *command {
 		name:  "pane",
 		args:  "-- <cmd> [args...]",
 		short: "Run a command in a full-window pane (workspace preview)",
-		long: `Run a command in one full-window pane, e.g. poke pane -- claude. This is a
+		long: `Run a command in one full-window pane, e.g. rapt pane -- claude. This is a
 preview of the pane engine under the coming workspace (splits, tabs, agent
 badges). Every key goes to the command except the prefix ctrl+p:
 
@@ -35,7 +35,7 @@ uses the mouse. Hold shift to select text with the mouse.`,
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) == 0 {
-				return usageError{"no command given, e.g. poke pane -- bash"}
+				return usageError{"no command given, e.g. rapt pane -- bash"}
 			}
 			in, ok := env.Stdin.(*os.File)
 			if !ok || env.IsTerminal == nil || !env.IsTerminal() {
@@ -70,11 +70,11 @@ uses the mouse. Hold shift to select text with the mouse.`,
 	}
 }
 
-// paneApp is poke pane's whole UI: one pane and the prefix key.
+// paneApp is rapt pane's whole UI: one pane and the prefix key.
 type paneApp struct {
 	s      *term.Session
 	p      *pane.Model
-	prefix bool // ctrl+p was pressed; the next key is a poke command
+	prefix bool // ctrl+p was pressed; the next key is a rapt command
 	exited bool
 }
 

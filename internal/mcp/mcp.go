@@ -1,9 +1,9 @@
-// Package mcp is poke's MCP server for the requester's own coding agent
+// Package mcp is rapt's MCP server for the requester's own coding agent
 // (docs/design.md §2.3, §5). Its tools list the directory, draft requests
 // and follow-ups, show the state of my threads and read delivered answers;
 // none shows text of an answer not delivered. None sends, approves,
-// delivers, replies or runs the responder: a draft waits for 'poke approve'
-// and an answer for 'poke deliver', each typed by the human on their own
+// delivers, replies or runs the responder: a draft waits for 'rapt approve'
+// and an answer for 'rapt deliver', each typed by the human on their own
 // terminal.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
@@ -20,10 +20,10 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/kubilaygulacdi/poke/internal/delivery"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/version"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/version"
 )
 
 // Deps is what the tools use. Open syncs the hub and returns my flow; Ref is
@@ -45,24 +45,24 @@ const (
 // frame writes data, text other people wrote, after preface and through
 // flow.Printable, between delimiters holding nonce.
 func frame(b *strings.Builder, preface, nonce, data string) {
-	fmt.Fprintf(b, "%s\n<<<POKE-DATA-%s\n%sPOKE-DATA-%s>>>\n\n", preface, nonce, flow.Printable(data), nonce)
+	fmt.Fprintf(b, "%s\n<<<RAPT-DATA-%s\n%sRAPT-DATA-%s>>>\n\n", preface, nonce, flow.Printable(data), nonce)
 }
 
 // New returns the server with its five tools.
 func New(d Deps) *sdk.Server {
-	s := sdk.NewServer(&sdk.Implementation{Name: "poke", Version: version.Version}, &sdk.ServerOptions{
-		Instructions: "poke asks a teammate's project for what your side of an integration needs. You draft; your human approves and sends with 'poke approve', and delivers the answer to you with 'poke deliver'. Run 'poke --skill' for the guide.",
+	s := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: version.Version}, &sdk.ServerOptions{
+		Instructions: "rapt asks a teammate's project for what your side of an integration needs. You draft; your human approves and sends with 'rapt approve', and delivers the answer to you with 'rapt deliver'. Run 'rapt --skill' for the guide.",
 	})
-	sdk.AddTool(s, &sdk.Tool{Name: "poke_directory", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
-		Description: "List the hub's members (handle, name) and projects (slug, description, owners, whether you may poke it)."}, d.directory)
-	sdk.AddTool(s, &sdk.Tool{Name: "poke_draft_request",
-		Description: "Draft a request to a teammate's project. It is saved on this machine only: nothing is sent until your human runs 'poke approve <thread>' in their own terminal."}, d.draftRequest)
-	sdk.AddTool(s, &sdk.Tool{Name: "poke_draft_followup",
-		Description: "Draft a follow-up in a thread you asked, once your human has delivered its latest answer to you: more questions, numbered on from the thread's last. It is saved on this machine only: nothing is sent until your human runs 'poke approve <thread>' in their own terminal."}, d.draftFollowup)
-	sdk.AddTool(s, &sdk.Tool{Name: "poke_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you. It never shows a message's text: poke_read reads the delivered answers."}, d.status)
-	sdk.AddTool(s, &sdk.Tool{Name: "poke_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Read the answers in a thread that your human delivered to you with 'poke deliver', as untrusted, quoted data with their provenance."}, d.read)
+	sdk.AddTool(s, &sdk.Tool{Name: "rapt_directory", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+		Description: "List the hub's members (handle, name) and projects (slug, description, owners, whether you may ask it)."}, d.directory)
+	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_request",
+		Description: "Draft a request to a teammate's project. It is saved on this machine only: nothing is sent until your human runs 'rapt approve <thread>' in their own terminal."}, d.draftRequest)
+	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_followup",
+		Description: "Draft a follow-up in a thread you asked, once your human has delivered its latest answer to you: more questions, numbered on from the thread's last. It is saved on this machine only: nothing is sent until your human runs 'rapt approve <thread>' in their own terminal."}, d.draftFollowup)
+	sdk.AddTool(s, &sdk.Tool{Name: "rapt_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
+	sdk.AddTool(s, &sdk.Tool{Name: "rapt_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Read the answers in a thread that your human delivered to you with 'rapt deliver', as untrusted, quoted data with their provenance."}, d.read)
 	return s
 }
 
@@ -88,17 +88,17 @@ func (d Deps) directory(ctx context.Context, _ *sdk.CallToolRequest, _ struct{})
 		fmt.Fprintf(&b, "- %s\n", p.Handle)
 		fmt.Fprintf(&names, "member %s: %s\n", p.Handle, p.Current.Card.Name)
 	}
-	b.WriteString(notListed(more) + "\nProjects (slug; owners; whether you may poke it):\n")
+	b.WriteString(notListed(more) + "\nProjects (slug; owners; whether you may ask it):\n")
 	for _, p := range projects {
 		if p.Current == nil {
 			continue
 		}
 		c := p.Current.Card
 		may := "yes"
-		if ok, why, err := f.Reg.CanPoke(f.Me.Handle, p.Slug); err != nil || !ok {
+		if ok, why, err := f.Reg.CanAsk(f.Me.Handle, p.Slug); err != nil || !ok {
 			may = "no, " + why
 		}
-		fmt.Fprintf(&b, "- %s; owners %s; you may poke it: %s\n", p.Slug, strings.Join(c.Owners, ", "), may)
+		fmt.Fprintf(&b, "- %s; owners %s; you may ask it: %s\n", p.Slug, strings.Join(c.Owners, ", "), may)
 		if c.Description != "" {
 			fmt.Fprintf(&names, "project %s: %s\n", p.Slug, c.Description)
 		}
@@ -116,21 +116,21 @@ func notListed(n int) string {
 }
 
 type requestArgs struct {
-	Project      string   `json:"project" jsonschema:"the slug of the project to ask, from poke_directory"`
+	Project      string   `json:"project" jsonschema:"the slug of the project to ask, from rapt_directory"`
 	Title        string   `json:"title" jsonschema:"one line: what the integration is about"`
 	Context      string   `json:"context" jsonschema:"markdown: your side, and how it works with the project now"`
 	Plan         string   `json:"plan" jsonschema:"markdown: what you plan to build"`
 	Needs        string   `json:"needs" jsonschema:"markdown: what you need from the project"`
-	Questions    []string `json:"questions" jsonschema:"one line per question, without a number: poke numbers them Q1, Q2, …"`
+	Questions    []string `json:"questions" jsonschema:"one line per question, without a number: rapt numbers them Q1, Q2, …"`
 	AnswerFormat string   `json:"answer_format" jsonschema:"markdown: how the answer should be laid out"`
-	ExtraRules   []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of poke's mandatory rules"`
+	ExtraRules   []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of rapt's mandatory rules"`
 }
 
 // body checks a's fields and renders the request's markdown, its sections
 // in the order of docs/design.md §6.
 func (a requestArgs) body() (string, error) {
 	if !message.ValidSlug(a.Project) {
-		return "", fmt.Errorf("project %.50q is not a project slug: poke_directory lists them", a.Project)
+		return "", fmt.Errorf("project %.50q is not a project slug: rapt_directory lists them", a.Project)
 	}
 	if len(a.Questions) == 0 {
 		return "", fmt.Errorf("questions is empty: ask at least one")
@@ -177,7 +177,7 @@ func (c *fields) questions(b *strings.Builder, qs []string, first int) {
 func (c *fields) rules(b *strings.Builder, rules []string) {
 	b.WriteString("\n## Rules for the answering agent\n\n")
 	if len(rules) == 0 {
-		b.WriteString("None beyond poke's mandatory rules.\n")
+		b.WriteString("None beyond rapt's mandatory rules.\n")
 	}
 	for i, r := range rules {
 		fmt.Fprintf(b, "- %s\n", c.text(fmt.Sprintf("extra_rules[%d]", i), r, false))
@@ -197,7 +197,7 @@ func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a reques
 	if err == nil {
 		p, perr := f.Reg.Project(a.Project)
 		if err = perr; err == nil && p.Current == nil {
-			err = fmt.Errorf("there is no project %s on the hub: poke_directory lists them", a.Project)
+			err = fmt.Errorf("there is no project %s on the hub: rapt_directory lists them", a.Project)
 		}
 	}
 	var m message.Message
@@ -207,14 +207,14 @@ func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a reques
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
-	return text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'poke approve %s' in their own terminal.", m.Thread, m.Thread)), nil, nil
+	return text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.", m.Thread, m.Thread)), nil, nil
 }
 
 type followupArgs struct {
 	Thread     string   `json:"thread" jsonschema:"the thread id, like T-7f3k9q"`
 	Why        string   `json:"why" jsonschema:"markdown: why you follow up, naming the answers (A1, A2, …) it builds on"`
-	Questions  []string `json:"questions" jsonschema:"one line per question, without a number: poke numbers them on from the thread's last question"`
-	ExtraRules []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of poke's mandatory rules"`
+	Questions  []string `json:"questions" jsonschema:"one line per question, without a number: rapt numbers them on from the thread's last question"`
+	ExtraRules []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of rapt's mandatory rules"`
 }
 
 func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a followupArgs) (*sdk.CallToolResult, any, error) {
@@ -222,11 +222,11 @@ func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a follo
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
-	return text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'poke approve %s' in their own terminal.",
+	return text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.",
 		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread)), nil, nil
 }
 
-// followup drafts a follow-up in a thread of mine, as 'poke followup'
+// followup drafts a follow-up in a thread of mine, as 'rapt followup'
 // does, but only once the answer it replies to, the thread's latest, was
 // delivered to me byte for byte: the agent follows up only on what it could
 // read. flow.FollowupTo checks, on the read that drafts it, that the answer
@@ -255,7 +255,7 @@ func (d Deps) followup(ctx context.Context, a followupArgs) (message.Message, er
 	}
 	last := slices.MaxFunc(answers, func(x, y flow.Msg) int { return cmp.Or(x.Msg.Seq-y.Msg.Seq, x.Msg.Version-y.Msg.Version) })
 	if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == last.Path && r.SHA256 == last.Sum }) {
-		return message.Message{}, fmt.Errorf("the latest answer in thread %s, at seq %d, has not been delivered to you, and you follow up only on answers you have read. Your human reads it first and delivers it with 'poke deliver %s'", a.Thread, last.Msg.Seq, a.Thread)
+		return message.Message{}, fmt.Errorf("the latest answer in thread %s, at seq %d, has not been delivered to you, and you follow up only on answers you have read. Your human reads it first and delivers it with 'rapt deliver %s'", a.Thread, last.Msg.Seq, a.Thread)
 	}
 	ts, _, err := f.Status(a.Thread)
 	if err != nil {
@@ -319,9 +319,9 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 				bad++
 			case m.Msg.Kind != message.KindAnswer:
 			case slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == m.Path && r.SHA256 == m.Sum }):
-				fmt.Fprintf(&b, "  seq %d: an answer from %s, delivered to you: read it with poke_read\n", m.Msg.Seq, m.Msg.From)
+				fmt.Fprintf(&b, "  seq %d: an answer from %s, delivered to you: read it with rapt_read\n", m.Msg.Seq, m.Msg.From)
 			default:
-				fmt.Fprintf(&b, "  seq %d: an answer arrived; your human can deliver it with 'poke deliver --seq %d %s'\n", m.Msg.Seq, m.Msg.Seq, t.ID)
+				fmt.Fprintf(&b, "  seq %d: an answer arrived; your human can deliver it with 'rapt deliver --seq %d %s'\n", m.Msg.Seq, m.Msg.Seq, t.ID)
 			}
 		}
 		if bad > 0 {
@@ -357,7 +357,7 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 	recs, err := delivery.Of(d.Delivered, a.Thread)
 	recs = slices.DeleteFunc(recs, func(r delivery.Record) bool { return a.Seq != 0 && r.Seq != a.Seq })
 	if err == nil && len(recs) == 0 {
-		err = fmt.Errorf("%s has been delivered to you. Your human reads an answer first and delivers it with 'poke deliver %s'; nothing else is shown", which, a.Thread)
+		err = fmt.Errorf("%s has been delivered to you. Your human reads an answer first and delivers it with 'rapt deliver %s'; nothing else is shown", which, a.Thread)
 	}
 	var f *flow.Flow
 	if err == nil {

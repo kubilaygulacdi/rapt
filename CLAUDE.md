@@ -1,14 +1,14 @@
-# poke
+# rapt
 
-poke is an agent-to-agent channel for integrations between people on the same team or company. A person registers themselves and their repo (`poke register user`, `poke register project`). When my side of an integration needs something from a teammate's side, I "poke" them: my agent asks, their agent answers from their own repo, any question it can't answer goes to the teammate in the poke terminal UI, and only after the teammate approves does the answer come back to my agent as context.
+rapt (Repo Agent Proxy for Teammates: "Borrow your teammate's agent.") is an agent-to-agent channel for integrations between people on the same team or company. A person registers themselves and their repo (`rapt register user`, `rapt register project`). When my side of an integration needs something from a teammate's side, my agent asks, their agent answers from their own repo, any question it can't answer goes to the teammate in the rapt terminal UI, and only after the teammate approves does the answer come back to my agent as context.
 
 Status: design done (`docs/design.md`); implementation in Go is starting, core flow first (slices 1–11), then the pane workspace.
 
 ## Open source
-- poke is a generic open-source project under Apache-2.0. The repo stays private until the first usable version (after slice 11), then goes public. `poke` is a working name.
+- rapt is a generic open-source project under Apache-2.0. The repo stays private until the first usable version (after slice 11), then goes public.
 - Write everything as if it were already public. No company names, work-project names, hosts, IPs or personal paths in code, docs, tests, fixtures, branch names, commits or PRs. Use generic examples (Ada/Bora, `checkout-web`/`core-api`, `example.com`).
 - Users bring their own hub repo on any git host; nothing is hosted for them.
-- Installing and setting up poke must stay easy for anyone: it must work right after install with no extra system packages or system changes, one command per step, no hand-editing of config files. Optional hardening is detected and explained with exact copy-paste commands, never required. poke never runs sudo itself.
+- Installing and setting up rapt must stay easy for anyone: it must work right after install with no extra system packages or system changes, one command per step, no hand-editing of config files. Optional hardening is detected and explained with exact copy-paste commands, never required. rapt never runs sudo itself.
 
 ## How we work
 - The owner talks to the TL (a Claude session). The TL opens one agent per task in its own git worktree and gives it a brief.
@@ -24,11 +24,11 @@ Status: design done (`docs/design.md`); implementation in Go is starting, core f
 - The repo is on the owner's personal GitHub account. Run `gh` as that account: `GH_TOKEN=$(gh auth token -u kubilaygulacdi) gh pr create --base dev …`. Never `gh auth switch`.
 
 ## Code
-- Go 1.27 (`go.mod`), module `github.com/kubilaygulacdi/poke`. Linux and macOS only.
-- Layout: `cmd/poke` holds only `main`; everything else lives in `internal/` (`cli` the command tree, `config` path resolution, `version` build info, `message` the message format, `identity` keys and signatures, `hub` the git transport, `registry` people and project cards, `harness` the agent CLI adapter, `responder` the read-only responder with the repo policy and the local project mapping, `flow` ask/reply drafts, the approval gate and the checked inbox, `drafts` and `audit` local state, `delivery` the answers delivered to my agent, `mcp` the MCP server for the requester's agent, `integration` the install into Claude Code: settings merge, deny and sandbox rules, MCP and skill registration, `safefs` shared file-system checks, `scan` the secret and PII scanner, `term` the pane engine: PTY session, VT emulator, key encoding, `tui/pane` the Bubble Tea pane component, `tui/app` the workspace shell of `poke ui`: layout, tabs, splits, keymap and the sidebar slot, `tui/inbox` the inbox TUI: sidebar, thread view, approve and deliver screens). Add a package when a slice needs it, not before.
+- Go 1.27 (`go.mod`), module `github.com/kubilaygulacdi/rapt`. Linux and macOS only.
+- Layout: `cmd/rapt` holds only `main`; everything else lives in `internal/` (`cli` the command tree, `config` path resolution, `version` build info, `message` the message format, `identity` keys and signatures, `hub` the git transport, `registry` people and project cards, `harness` the agent CLI adapter, `responder` the read-only responder with the repo policy and the local project mapping, `flow` ask/reply drafts, the approval gate and the checked inbox, `drafts` and `audit` local state, `delivery` the answers delivered to my agent, `mcp` the MCP server for the requester's agent, `integration` the install into Claude Code: settings merge, deny and sandbox rules, MCP and skill registration, `safefs` shared file-system checks, `scan` the secret and PII scanner, `term` the pane engine: PTY session, VT emulator, key encoding, `tui/pane` the Bubble Tea pane component, `tui/app` the workspace shell of `rapt ui`: layout, tabs, splits, keymap and the sidebar slot, `tui/inbox` the inbox TUI: sidebar, thread view, approve and deliver screens). Add a package when a slice needs it, not before.
 - CLI: stdlib `flag` plus the small command tree in `internal/cli`, one constructor per command. Commands use `Env` (stdout, stderr, getenv, environ, stdin, is-terminal, getwd), never the real process state, so tests can fake it. Exit 0 ok, 1 error, 2 usage.
 - Run `make check` (gofmt, `go vet`, `go test -race`) before every PR; CI runs the same on Linux and macOS.
-- Tests are table-driven and sit next to the code. They never touch the real home: use `t.TempDir()` or `POKE_HOME`.
+- Tests are table-driven and sit next to the code. They never touch the real home: use `t.TempDir()` or `RAPT_HOME`.
 - Wrap errors with `%w` and say what failed (`fmt.Errorf("read hub.json: %w", err)`).
 - No new dependencies without asking the TL.
 - Resolving paths creates nothing; whoever writes first creates directories 0700 and files 0600.

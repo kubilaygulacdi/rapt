@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 const hubID = "0123456789abcdefghij"
@@ -96,7 +96,7 @@ func newID(t *testing.T, handle string) identity.Identity {
 // pin a joiner makes of it.
 func genesis(t *testing.T, admin identity.Identity) (*fakeHub, hub.Pin) {
 	t.Helper()
-	in := hub.Info{Poke: 1, ID: hubID, Name: "Team", Created: created,
+	in := hub.Info{Rapt: 1, ID: hubID, Name: "Team", Created: created,
 		Admins: []hub.Admin{{Handle: admin.Handle, PublicKey: admin.PublicKey().String()}}}
 	b := in.Marshal()
 	files, err := Genesis(admin, in)
@@ -147,7 +147,7 @@ func signAs(t *testing.T, f *fakeHub, id identity.Identity, path string, p ident
 // linked to v<n-1> as it is on f, unsigned. It returns the path.
 func card(t *testing.T, f *fakeHub, handle string, key identity.PublicKey, n int, edit func(*Card)) string {
 	t.Helper()
-	c := Card{Poke: 1, Handle: handle, Name: "Some One", PublicKey: key.String(), Version: n, Created: created}
+	c := Card{Rapt: 1, Handle: handle, Name: "Some One", PublicKey: key.String(), Version: n, Created: created}
 	if n > 1 {
 		h := sum(f.files[cardPath(handle, n-1)])
 		c.Prev = &h
@@ -189,7 +189,7 @@ func TestValidity(t *testing.T) {
 			signAs(t, f, ada, p, C)
 		}
 	}
-	canonical := hub.EncodeJSON(Card{Poke: 1, Handle: "bora", Name: "Bora", PublicKey: bora.PublicKey().String(), Version: 1, Created: created})
+	canonical := hub.EncodeJSON(Card{Rapt: 1, Handle: "bora", Name: "Bora", PublicKey: bora.PublicKey().String(), Version: 1, Created: created})
 	none := identity.PublicKey{}
 	for _, c := range []struct {
 		name    string
@@ -231,7 +231,7 @@ func TestValidity(t *testing.T) {
 		}, none, 0, Invalid, "author signature"},
 		{"card for another handle", bad(func(c *Card) { c.Handle = "carol" }), none, 0, Invalid, "field"},
 		{"version not its file's", bad(func(c *Card) { c.Version = 2 }), none, 0, Invalid, "field"},
-		{"format 2", bad(func(c *Card) { c.Poke = 2 }), none, 0, Invalid, "field"},
+		{"format 2", bad(func(c *Card) { c.Rapt = 2 }), none, 0, Invalid, "field"},
 		{"no created", bad(func(c *Card) { c.Created = time.Time{} }), none, 0, Invalid, "field"},
 		{"created not in UTC", bad(func(c *Card) { c.Created = created.In(time.FixedZone("", 3600)) }), none, 0, Invalid, "field"},
 		{"escape in name", bad(func(c *Card) { c.Name = "Bo\x1b[2Jra" }), none, 0, Invalid, "field"},

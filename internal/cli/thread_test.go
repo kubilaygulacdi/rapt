@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 const fupBody = `# Follow-up: refund webhook
@@ -82,7 +82,7 @@ func TestThreadLife(t *testing.T) {
 	status := func(name string, args ...string) string {
 		t.Helper()
 		out := r.tm.run(name, "", exitOK, "", "", append([]string{"status"}, args...)...)
-		t.Logf("%s: poke status %s\n%s", name, strings.Join(args, " "), out)
+		t.Logf("%s: rapt status %s\n%s", name, strings.Join(args, " "), out)
 		return out
 	}
 	send := func(name, thread, want string) {
@@ -262,7 +262,7 @@ func TestRenumber(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, stderr := runWith(r.tm, "ada", thread+"\n"+thread+"\n", map[string]string{"PAGER": pager}, "approve", thread)
-	t.Logf("ada: poke approve %s (pasted %s twice)\n%s", thread, thread, out)
+	t.Logf("ada: rapt approve %s (pasted %s twice)\n%s", thread, thread, out)
 	first, second, _ := strings.Cut(out, "Your draft moved from seq 3 to seq 4")
 	if code != exitError || !strings.Contains(first, "seq: 3\n") || !strings.Contains(first, "/003-note.v1.md is taken: someone else wrote seq 3 of the thread first") ||
 		!strings.Contains(second, "\n"+flow.Gutter+"seq: 4\n") || !strings.Contains(second, "Type "+thread+" to sign and send it") || !strings.Contains(stderr, `you typed ""`) {
@@ -279,7 +279,7 @@ func TestRenumber(t *testing.T) {
 	}
 }
 
-// staged commits files in a clone of remote, as a hub writer outside poke,
+// staged commits files in a clone of remote, as a hub writer outside rapt,
 // without pushing them, and returns the clone.
 func staged(t *testing.T, remote string, files map[string][]byte) string {
 	t.Helper()
@@ -405,7 +405,7 @@ func TestRequestVersionTakesID(t *testing.T) {
 }
 
 // TestStatusGoesOn: a thread that can't be read is listed invalid in
-// 'poke status', and the other threads are still shown. Carol's thread to
+// 'rapt status', and the other threads are still shown. Carol's thread to
 // core-api gets 100,001 junk files in its home folder, more than a hub
 // folder may hold, and Ada a request of her own under the same id in a
 // later folder: the thread stays unreadable, never Ada's.
@@ -429,7 +429,7 @@ func TestStatusGoesOn(t *testing.T) {
 }
 
 // wide adds n junk files under dir on the hub's main, as a hub pusher
-// outside poke can.
+// outside rapt can.
 func wide(t *testing.T, remote, dir string, n int) {
 	t.Helper()
 	w := t.TempDir()
@@ -481,7 +481,7 @@ func TestBadYearFolder(t *testing.T) {
 }
 
 // TestDeepJunk (re-check of PR #12): 420 nested folders of 200-character
-// names in a junk thread folder: poke never reads below
+// names in a junk thread folder: rapt never reads below
 // threads/<year>/<thread>, so inbox and show go on for everyone.
 func TestDeepJunk(t *testing.T) {
 	r := newReview(t)
@@ -599,7 +599,7 @@ func TestJunkYearsFastThread(t *testing.T) {
 	}
 }
 
-// fatPush has a hub pusher outside poke add, on main, 4,200 folders with
+// fatPush has a hub pusher outside rapt add, on main, 4,200 folders with
 // 4,000-character names (16 MiB of names, almost nothing to push) to each
 // of the year folders years, keeping what they hold; with flood, also
 // 4,200 such year folders right under threads/.
@@ -654,7 +654,7 @@ func fatPush(t *testing.T, remote string, years []string, flood bool) {
 // 16 MiB of names is read on its own budget: inbox and status list it
 // invalid and show the real thread, and show, reply and approve work. Then
 // 4,200 such year folders right under threads/ make threads/ itself too
-// large to read: poke then checks all 10,000 four-digit years, and nothing
+// large to read: rapt then checks all 10,000 four-digit years, and nothing
 // changes.
 func TestFatYear(t *testing.T) {
 	r := newReview(t)

@@ -21,16 +21,16 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 const (
 	branch     = "main"                     // the hub's one branch
 	tipRef     = "refs/remotes/origin/main" // the hub's main, last fetched and checked
-	incoming   = "refs/poke/incoming"       // a fetch lands here until it is checked
+	incoming   = "refs/rapt/incoming"       // a fetch lands here until it is checked
 	maxPushes  = 5                          // push attempts per Add
 	gitTimeout = 2 * time.Minute
 )
@@ -38,7 +38,7 @@ const (
 // gitConfig goes on every git command. The user's own config stays in force
 // (SSH, credential helpers, proxies), but nothing may run code, sign or
 // recurse: no hooks, no gpg, no submodules, no ext:: transport. Auto gc
-// runs inside the command, under poke's lock, never detached. Every fetched
+// runs inside the command, under rapt's lock, never detached. Every fetched
 // object is checked, and malformed tree names (.git, ., .., a/b, empty) are
 // errors, not warnings: read-tree would fold such a tree into another.
 var gitConfig = []string{
@@ -59,24 +59,24 @@ var gitConfig = []string{
 }
 
 // The most a git command may print, and the most entries List returns, so
-// a hostile hub can't make poke hold hundreds of MB. Tests lower them.
+// a hostile hub can't make rapt hold hundreds of MB. Tests lower them.
 var (
 	maxOutput  = 16 << 20
 	maxEntries = 100_000
 )
 
 // repoEnv would point git at another repository or change how it reads one,
-// as when poke runs from a git hook: what `git rev-parse --local-env-vars`
+// as when rapt runs from a git hook: what `git rev-parse --local-env-vars`
 // lists, plus GIT_NAMESPACE. It is dropped from git's environment.
 var repoEnv = []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
 	"GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
 	"GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
 	"GIT_SHALLOW_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
 
-// Opts says whose poke home this is and how git runs.
+// Opts says whose rapt home this is and how git runs.
 type Opts struct {
 	Paths  config.Paths
-	Handle string   // commits are by "<handle> <handle@users.poke.invalid>"
+	Handle string   // commits are by "<handle> <handle@users.rapt.invalid>"
 	Env    []string // git's environment: os.Environ() in production
 }
 
@@ -96,7 +96,7 @@ var _ Transport = (*Git)(nil)
 
 func configFile(p config.Paths) string { return filepath.Join(p.Config, "hub.json") }
 
-// Open returns the hub this poke home is in, or ErrNotJoined.
+// Open returns the hub this rapt home is in, or ErrNotJoined.
 func Open(o Opts) (*Git, error) {
 	if err := identity.ValidHandle(o.Handle); err != nil {
 		return nil, err
@@ -120,7 +120,7 @@ func Open(o Opts) (*Git, error) {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
 	if err := g.cfg.Pin.check(); err != nil {
-		return nil, fmt.Errorf("%s: %w (a poke home that joined before hubs were signed must join again)", name, err)
+		return nil, fmt.Errorf("%s: %w (a rapt home that joined before hubs were signed must join again)", name, err)
 	}
 	return g, nil
 }
@@ -135,7 +135,7 @@ type Setup func(g *Git, in Info, signer Admin) (map[string][]byte, error)
 // with id, the caller (o.Handle), as its one admin, and joins it. A local path that
 // doesn't exist becomes a bare repository. name defaults to the repo's.
 // The first commit holds hub.json, signed by id, and the files setup
-// returns. The poke home pins that hub.json.
+// returns. The rapt home pins that hub.json.
 func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, setup Setup) (g *Git, err error) {
 	if g, err = start(o, url); err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, s
 		name = defaultName(g.cfg.URL)
 	}
 	admin := Admin{Handle: id.Handle, PublicKey: id.PublicKey().String()}
-	info := Info{Poke: 1, ID: strings.ToLower(rand.Text()), Name: name, Created: now(), Admins: []Admin{admin}}
+	info := Info{Rapt: 1, ID: strings.ToLower(rand.Text()), Name: name, Created: now(), Admins: []Admin{admin}}
 	if err := info.check(); err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, s
 	if refs, err := g.git(ctx, "ls-remote", g.cfg.URL); err != nil {
 		return nil, err
 	} else if refs != "" {
-		return nil, fmt.Errorf("%s has commits: a new hub needs an empty repo (to use an existing hub, run poke hub join)", Redact(g.cfg.URL))
+		return nil, fmt.Errorf("%s has commits: a new hub needs an empty repo (to use an existing hub, run rapt hub join)", Redact(g.cfg.URL))
 	}
 	files, more := map[string][]byte{}, map[string][]byte(nil)
 	if more, err = setup(g, info, admin); err != nil {
@@ -187,7 +187,7 @@ func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, s
 
 // Join fetches the hub at url and verifies hub.json and its signature
 // (VerifyInfo). setup, which must confirm the hub with the user, then
-// decides: if it fails, Join stores nothing. Otherwise the poke home pins
+// decides: if it fails, Join stores nothing. Otherwise the rapt home pins
 // hub.json, publishes setup's files and saves the hub as its one hub.
 func Join(ctx context.Context, o Opts, url string, setup Setup) (g *Git, err error) {
 	if g, err = start(o, url); err != nil {
@@ -203,7 +203,7 @@ func Join(ctx context.Context, o Opts, url string, setup Setup) (g *Git, err err
 	b, err := g.Read(InfoFile)
 	sig, serr := g.Read(InfoFile + ".sig")
 	if err = errors.Join(err, serr); err != nil {
-		return nil, fmt.Errorf("not a signed poke hub: %w", err)
+		return nil, fmt.Errorf("not a signed rapt hub: %w", err)
 	}
 	info, signer, err := VerifyInfo(b, sig)
 	if err != nil {
@@ -223,10 +223,10 @@ func Join(ctx context.Context, o Opts, url string, setup Setup) (g *Git, err err
 	return g, nil
 }
 
-// start checks that this poke home has no hub yet and that url is usable.
+// start checks that this rapt home has no hub yet and that url is usable.
 func start(o Opts, url string) (*Git, error) {
 	if old, err := Open(o); err == nil {
-		return nil, fmt.Errorf("%w at %s: poke keeps one hub per poke home (set POKE_HOME for another)", ErrJoined, Redact(old.cfg.URL))
+		return nil, fmt.Errorf("%w at %s: rapt keeps one hub per rapt home (set RAPT_HOME for another)", ErrJoined, Redact(old.cfg.URL))
 	} else if !errors.Is(err, ErrNotJoined) {
 		return nil, err
 	}
@@ -234,7 +234,7 @@ func start(o Opts, url string) (*Git, error) {
 		return nil, fmt.Errorf("invalid hub url %q", Redact(url))
 	}
 	if hasCredential(url) {
-		return nil, fmt.Errorf("hub url %s carries a password or token, and poke stores no git secrets: use a git credential helper or SSH", Redact(url))
+		return nil, fmt.Errorf("hub url %s carries a password or token, and rapt stores no git secrets: use a git credential helper or SSH", Redact(url))
 	}
 	if isLocal(url) {
 		abs, err := filepath.Abs(url)
@@ -418,7 +418,7 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 // One it has with the same content is done already, as when an earlier
 // push landed but its reply was lost; if all are, commit returns "".
 func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, msg string) (string, error) {
-	index := filepath.Join(g.repo, "poke-index")
+	index := filepath.Join(g.repo, "rapt-index")
 	os.Remove(index)
 	defer os.Remove(index)
 	env := []string{"GIT_INDEX_FILE=" + index}
@@ -494,7 +494,7 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 
 // fetch fetches the hub's main and makes it the local tip, unless it breaks
 // the hub's append-only rule: it must descend from the old tip, and keep
-// every file the old tip has unchanged. Once the poke home has pinned
+// every file the old tip has unchanged. Once the rapt home has pinned
 // hub.json, the new tip's must also match the pin. Such a tip is never
 // adopted.
 func (g *Git) fetch(ctx context.Context) error {
@@ -527,7 +527,7 @@ func (g *Git) fetch(ctx context.Context) error {
 		}
 	}
 	// One chain: a merge could bring in a side branch whose files a walk of
-	// the history lists before older ones (FirstAdded). poke's own commits
+	// the history lists before older ones (FirstAdded). rapt's own commits
 	// have one parent.
 	rng := tip
 	if old != "" {
@@ -536,7 +536,7 @@ func (g *Git) fetch(ctx context.Context) error {
 	if out, err := g.git(ctx, "rev-list", "--min-parents=2", "-n", "1", rng); err != nil {
 		return err
 	} else if merge := strings.TrimSpace(out); merge != "" {
-		return historyError(fmt.Sprintf("hub history has a merge commit %.12s; a poke hub is written only by poke", merge))
+		return historyError(fmt.Sprintf("hub history has a merge commit %.12s; a rapt hub is written only by rapt", merge))
 	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
@@ -822,11 +822,11 @@ func (g *Git) tip(ctx context.Context) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// lock takes poke's lock on the repo. While poke holds it, no other poke git
+// lock takes rapt's lock on the repo. While rapt holds it, no other rapt git
 // command runs on the repo, and auto gc never runs detached, so a git lock
 // file in the repo is stale, left by a killed git: lock removes them.
 func (g *Git) lock(ctx context.Context) (unlock func(), err error) {
-	f, err := os.OpenFile(filepath.Join(g.repo, "poke.flock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(filepath.Join(g.repo, "rapt.flock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("lock hub repo: %w", err)
 	}
@@ -884,8 +884,8 @@ func (g *Git) gitTo(ctx context.Context, dir string, stdin []byte, extra []strin
 		k, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(repoEnv, k)
 	}), append([]string{"GIT_DIR=" + dir, "GIT_TERMINAL_PROMPT=0",
-		"GIT_AUTHOR_NAME=" + h, "GIT_AUTHOR_EMAIL=" + h + "@users.poke.invalid",
-		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.poke.invalid"}, extra...)...)
+		"GIT_AUTHOR_NAME=" + h, "GIT_AUTHOR_EMAIL=" + h + "@users.rapt.invalid",
+		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.rapt.invalid"}, extra...)...)
 	stderr := &capped{max: 64 << 10, drop: true}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()

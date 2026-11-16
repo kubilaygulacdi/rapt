@@ -12,14 +12,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/term"
 )
 
-// With POKE_TEST_HEXECHO set, the test binary is the child: it prints the
+// With RAPT_TEST_HEXECHO set, the test binary is the child: it prints the
 // variable's value (mode switches, then "ready"), then every byte it reads
 // as hex.
 func TestMain(m *testing.M) {
-	if setup, ok := os.LookupEnv("POKE_TEST_HEXECHO"); ok {
+	if setup, ok := os.LookupEnv("RAPT_TEST_HEXECHO"); ok {
 		fmt.Print(setup)
 		buf := make([]byte, 1024)
 		for {
@@ -39,7 +39,7 @@ func hexEcho(t *testing.T, setup string, cols, rows int) (*Model, *term.Session)
 	t.Helper()
 	s, err := term.Start(term.Config{
 		Argv: []string{"sh", "-c", `stty raw -echo && exec "$0"`, os.Args[0]},
-		Env:  append(os.Environ(), "POKE_TEST_HEXECHO="+setup+"ready\r\n"),
+		Env:  append(os.Environ(), "RAPT_TEST_HEXECHO="+setup+"ready\r\n"),
 		Cols: cols, Rows: rows,
 	})
 	if err != nil {

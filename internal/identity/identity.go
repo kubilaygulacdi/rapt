@@ -1,11 +1,11 @@
-// Package identity is the local user's poke identity: a handle, a display
+// Package identity is the local user's rapt identity: a handle, a display
 // name and an ed25519 signing key. It signs and verifies hub files.
 //
 // File formats, the signed payload and the .sig layout are specified in
 // docs/design.md §4.1. The rules this package keeps:
 //   - the private key never appears in output, logs or errors;
 //   - an existing file, above all the key, is never overwritten, and nothing
-//     poke didn't create is ever chmod-ed;
+//     rapt didn't create is ever chmod-ed;
 //   - like ssh, it refuses a key file that isn't the user's own or that
 //     group or others can access, and an identity directory they can write;
 //   - parsers accept exactly one encoding of each value and fail closed.
@@ -29,8 +29,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 const (
@@ -82,7 +82,7 @@ func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
 		return Identity{}, false, fmt.Errorf("check %s: %w", infoFile, err)
 	}
 	// MkdirAll leaves an existing directory alone; checkDir then refuses it
-	// if it is loose. poke never chmods a directory it didn't create.
+	// if it is loose. rapt never chmods a directory it didn't create.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Identity{}, false, fmt.Errorf("create identity directory: %w", err)
 	}

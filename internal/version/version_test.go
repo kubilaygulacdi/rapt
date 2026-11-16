@@ -11,12 +11,12 @@ func TestString(t *testing.T) {
 		{
 			name:    "dev defaults",
 			version: "dev", commit: "unknown", date: "unknown",
-			want: "poke dev (commit unknown, built unknown)",
+			want: "rapt dev (commit unknown, built unknown)",
 		},
 		{
 			name:    "release build",
 			version: "v0.1.0", commit: "4d5e6f7", date: "2026-11-11T10:00:00Z",
-			want: "poke v0.1.0 (commit 4d5e6f7, built 2026-11-11T10:00:00Z)",
+			want: "rapt v0.1.0 (commit 4d5e6f7, built 2026-11-11T10:00:00Z)",
 		},
 	}
 	for _, tt := range tests {

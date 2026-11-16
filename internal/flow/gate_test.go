@@ -150,7 +150,7 @@ import (
 	"context"
 	"reflect"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
 )
 
 func send(ctx context.Context, g *hub.Git, files map[string][]byte) {
@@ -212,10 +212,10 @@ import (
 	"context"
 	_ "unsafe"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
 )
 
-//go:linkname add github.com/kubilaygulacdi/poke/internal/hub.(*Git).add
+//go:linkname add github.com/kubilaygulacdi/rapt/internal/hub.(*Git).add
 func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) error
 `},
 	}

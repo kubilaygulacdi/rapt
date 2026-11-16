@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 // members makes each of ids a member: its card proposed and approved by
@@ -31,7 +31,7 @@ func members(t *testing.T, f *fakeHub, pin hub.Pin, admin identity.Identity, ids
 // countersigned by admin unless they are nil. It returns the path.
 func pcard(t *testing.T, f *fakeHub, slug string, n int, author, admin *identity.Identity, edit func(*ProjectCard)) string {
 	t.Helper()
-	c := ProjectCard{Poke: 1, Slug: slug, Description: "Payments and refunds", Owners: []string{"bora"},
+	c := ProjectCard{Rapt: 1, Slug: slug, Description: "Payments and refunds", Owners: []string{"bora"},
 		Remote: "https://example.com/team/" + slug, Version: n, Created: created}
 	if n > 1 {
 		h := sum(f.files[vpath("projects/"+slug, n-1)])
@@ -133,7 +133,7 @@ func TestProjectValidity(t *testing.T) {
 		{"v1 with prev", bad(func(c *ProjectCard) { h := sum(nil); c.Prev = &h }), 0, nil, Invalid, "prev"},
 		{"another slug", bad(func(c *ProjectCard) { c.Slug = "web" }), 0, nil, Invalid, "field"},
 		{"version not its file's", bad(func(c *ProjectCard) { c.Version = 2 }), 0, nil, Invalid, "field"},
-		{"format 2", bad(func(c *ProjectCard) { c.Poke = 2 }), 0, nil, Invalid, "field"},
+		{"format 2", bad(func(c *ProjectCard) { c.Rapt = 2 }), 0, nil, Invalid, "field"},
 		{"created not in UTC", bad(func(c *ProjectCard) { c.Created = created.In(time.FixedZone("", 3600)) }), 0, nil, Invalid, "field"},
 		{"no owners", bad(owners()), 0, nil, Invalid, "field"},
 		{"owners unsorted", bad(owners("carol", "bora")), 0, nil, Invalid, "field"},
@@ -149,7 +149,7 @@ func TestProjectValidity(t *testing.T) {
 		{"description too long", bad(func(c *ProjectCard) { c.Description = strings.Repeat("x", MaxDescription+1) }), 0, nil, Invalid, "field"},
 		{"newline in remote", bad(func(c *ProjectCard) { c.Remote = "https://example.com/x\nok" }), 0, nil, Invalid, "field"},
 		{"allow in another case", func(t *testing.T, f *fakeHub) {
-			raw := strings.Replace(string(hub.EncodeJSON(ProjectCard{Poke: 1, Slug: "core-api", Owners: []string{"bora"}, Version: 1, Created: created})), `"team"`, `"Team"`, 1)
+			raw := strings.Replace(string(hub.EncodeJSON(ProjectCard{Rapt: 1, Slug: "core-api", Owners: []string{"bora"}, Version: 1, Created: created})), `"team"`, `"Team"`, 1)
 			put(t, f, map[string][]byte{"projects/core-api/v1.json": []byte(raw)}, nil)
 			signAs(t, f, bora, "projects/core-api/v1.json", A)
 			signAs(t, f, ada, "projects/core-api/v1.json", C)
@@ -300,7 +300,7 @@ func TestProjectHubContent(t *testing.T) {
 	}
 }
 
-func TestCanPoke(t *testing.T) {
+func TestCanAsk(t *testing.T) {
 	ada, bora, carol, dan := newID(t, "ada"), newID(t, "bora"), newID(t, "carol"), newID(t, "dan")
 	f, pin := genesis(t, ada)
 	members(t, f, pin, ada, bora, carol)
@@ -328,18 +328,18 @@ func TestCanPoke(t *testing.T) {
 		{"ada", "nope", false, "no current card"},
 		{"ada", "Core-API", false, "no current card"},
 	} {
-		ok, reason, err := r.CanPoke(c.sender, c.slug)
+		ok, reason, err := r.CanAsk(c.sender, c.slug)
 		if ok != c.want || err != nil || !strings.Contains(reason, c.reason) || ok && reason != "" {
-			t.Errorf("CanPoke(%s, %s) = %v, %q, %v; want %v, %q", c.sender, c.slug, ok, reason, err, c.want, c.reason)
+			t.Errorf("CanAsk(%s, %s) = %v, %q, %v; want %v, %q", c.sender, c.slug, ok, reason, err, c.want, c.reason)
 		}
 	}
 	f.failAt = "projects/"
-	if ok, _, err := load(t, f, pin).CanPoke("ada", "core-api"); ok || !errors.Is(err, errIO) {
-		t.Errorf("CanPoke with the hub unreadable = %v, %v; want false and the error", ok, err)
+	if ok, _, err := load(t, f, pin).CanAsk("ada", "core-api"); ok || !errors.Is(err, errIO) {
+		t.Errorf("CanAsk with the hub unreadable = %v, %v; want false and the error", ok, err)
 	}
 }
 
-// flood gives dir more entries than poke reads, as a hostile hub writer can.
+// flood gives dir more entries than rapt reads, as a hostile hub writer can.
 func flood(t *testing.T, f *fakeHub, dir string) {
 	t.Helper()
 	files := map[string][]byte{}
@@ -361,7 +361,7 @@ func rotate(t *testing.T, f *fakeHub, pin hub.Pin, admin, id identity.Identity) 
 }
 
 // walk checks slug's card as r sees it: the current version (0: none),
-// what can poke it, and the statuses of all its versions.
+// who can ask it, and the statuses of all its versions.
 func walk(t *testing.T, f *fakeHub, pin hub.Pin, slug string, current int, statuses ...Status) Project {
 	t.Helper()
 	p := project(t, load(t, f, pin), slug)
@@ -389,8 +389,8 @@ func TestProjectFloodNoRollback(t *testing.T) {
 	pcard(t, f, "core-api", 2, &bora, nil, func(c *ProjectCard) { c.Owners, c.Allow = []string{"bora", "cem"}, Allow{"bora", "cem"} })
 	flood(t, f, "people/cem")
 	walk(t, f, pin, "core-api", 2, Approved, Approved)
-	if ok, _, err := load(t, f, pin).CanPoke("mallory", "core-api"); ok || err != nil {
-		t.Errorf("after flooding a co-owner, CanPoke(mallory) = %v, %v", ok, err)
+	if ok, _, err := load(t, f, pin).CanAsk("mallory", "core-api"); ok || err != nil {
+		t.Errorf("after flooding a co-owner, CanAsk(mallory) = %v, %v", ok, err)
 	}
 }
 
@@ -415,8 +415,8 @@ func TestProjectRotationNoTakeover(t *testing.T) {
 	}
 	walk(t, f, pin, "web", 0, Invalid) // a claim signed with an old key: nothing to stop, a skip
 	for _, h := range []string{"bora", "mallory"} {
-		if ok, reason, _ := load(t, f, pin).CanPoke(h, "core-api"); ok || !strings.Contains(reason, "no current card") {
-			t.Errorf("CanPoke(%s) on a stopped card = %v, %q", h, ok, reason)
+		if ok, reason, _ := load(t, f, pin).CanAsk(h, "core-api"); ok || !strings.Contains(reason, "no current card") {
+			t.Errorf("CanAsk(%s) on a stopped card = %v, %q", h, ok, reason)
 		}
 	}
 
@@ -461,7 +461,7 @@ func TestProjectJunkNeverCurrent(t *testing.T) {
 	f, pin := genesis(t, ada)
 	members(t, f, pin, ada, bora, cem)
 	pcard(t, f, "core-api", 1, &bora, &ada, owners("bora", "cem"))
-	put(t, f, map[string][]byte{"projects/core-api/v2.json": []byte(`{"poke": 1, "slug": "core-api"}`)}, nil)
+	put(t, f, map[string][]byte{"projects/core-api/v2.json": []byte(`{"rapt": 1, "slug": "core-api"}`)}, nil)
 	signAs(t, f, bora, "projects/core-api/v2.json", A)
 	signAs(t, f, ada, "projects/core-api/v2.json", C)
 	walk(t, f, pin, "core-api", 1, Approved, Invalid)

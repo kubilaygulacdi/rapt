@@ -1,4 +1,4 @@
-// Package audit is poke's local audit log: an append-only, hash-chained JSON
+// Package audit is rapt's local audit log: an append-only, hash-chained JSON
 // Lines file at <data>/audit.jsonl. Each entry carries the hash of the entry
 // before it, and Verify reports every line where that chain breaks.
 // docs/design.md §5.1 specifies the format.
@@ -34,9 +34,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // Event names what happened.
@@ -138,7 +138,7 @@ func (bs Breaks) Error() string {
 		}
 		fmt.Fprintf(&b, "\n  line %d [%s]: %s", x.Line, tag, x.Reason)
 	}
-	b.WriteString("\n[marked]: poke found the line invalid when appending and restarted the chain after it; a crash or tampering, it can't tell which" +
+	b.WriteString("\n[marked]: rapt found the line invalid when appending and restarted the chain after it; a crash or tampering, it can't tell which" +
 		"\n[unexplained]: no restart marker follows; found only by reading the whole file")
 	return b.String()
 }

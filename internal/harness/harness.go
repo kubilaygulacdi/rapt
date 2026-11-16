@@ -1,6 +1,6 @@
-// Package harness runs the coding agents poke drives. An adapter knows one
+// Package harness runs the coding agents rapt drives. An adapter knows one
 // agent CLI: how to check that it is new enough, the argv that locks it
-// down, and how to read its event stream into poke Events. docs/design.md
+// down, and how to read its event stream into rapt Events. docs/design.md
 // §2.5 and §2.6 describe the responder run.
 package harness
 
@@ -33,7 +33,7 @@ type Harness interface {
 type ResponderJob struct {
 	Dir       string        // the snapshot: the working directory, and the only one the file tools may read
 	Prompt    []byte        // the request, already wrapped as untrusted data; goes on stdin
-	Rules     string        // poke's mandatory rules, appended to the system prompt
+	Rules     string        // rapt's mandatory rules, appended to the system prompt
 	Schema    []byte        // the JSON schema the answer must match
 	SessionID string        // a UUID
 	BudgetUSD float64       // the most the run may spend

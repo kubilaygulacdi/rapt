@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // AgentAnswer is one of the responder's validated answers: a
@@ -39,7 +39,7 @@ type AgentRun struct {
 // first: Prepare refuses it, and the drafting commands save it anyway.
 var ErrPending = errors.New("the answer is not finished")
 
-// noAnswer is what AnswerBody says, on a TODO(poke) line, for each question
+// noAnswer is what AnswerBody says, on a TODO(rapt) line, for each question
 // of a run that stopped.
 const noAnswer = "the agent gave no answer."
 
@@ -48,14 +48,14 @@ var (
 	// that is [needs_human], and one that is [by_human] with no answer of
 	// the human's after it.
 	statusRe = regexp.MustCompile(`(?m)^\*\*A([0-9]+)\.\*\* \[(needs_human|by_human)\](.*)$`)
-	// todoRe finds a TODO(poke) mark anywhere in a line, as joining lines
+	// todoRe finds a TODO(rapt) mark anywhere in a line, as joining lines
 	// (vim's J) leaves one.
-	todoRe = regexp.MustCompile(`TODO\(poke\)(?: A([0-9]+))?`)
+	todoRe = regexp.MustCompile(`TODO\(rapt\)(?: A([0-9]+))?`)
 )
 
 // Pending reports, wrapping ErrPending, what is left to do in m if it is an
-// answer with a needs_human status, a TODO(poke) mark anywhere, or a
-// [by_human] line with no answer of the human's (empty, or what poke wrote
+// answer with a needs_human status, a TODO(rapt) mark anywhere, or a
+// [by_human] line with no answer of the human's (empty, or what rapt wrote
 // for a run that stopped): which A-numbers, and how. Such an answer can't
 // be sent.
 func Pending(m message.Message) error {
@@ -86,7 +86,7 @@ func Pending(m message.Message) error {
 	for _, q := range left {
 		what = append(what, fmt.Sprint("A", q))
 	}
-	return fmt.Errorf("%w: left for you: %s. Run 'poke approve --edit %s': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(poke) mark", ErrPending, cmp.Or(strings.Join(what, ", "), "a TODO(poke) line"), m.Thread)
+	return fmt.Errorf("%w: left for you: %s. Run 'rapt approve --edit %s': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(rapt) mark", ErrPending, cmp.Or(strings.Join(what, ", "), "a TODO(rapt) line"), m.Thread)
 }
 
 // minNote is the shortest note, in letters and digits, noteIn looks for:
@@ -162,7 +162,7 @@ func (f *Flow) noteIn(m message.Message) error {
 	body := alnum(m.Body)
 	for _, n := range notes {
 		if k := alnum(n.Note); utf8.RuneCountInString(k) >= minNote && strings.Contains(body, k) {
-			return fmt.Errorf("%w: the text holds the agent's note to you on A%d: write your own answer; the agent's notes never go out. Run 'poke approve --edit %s'", ErrPending, n.A, m.Thread)
+			return fmt.Errorf("%w: the text holds the agent's note to you on A%d: write your own answer; the agent's notes never go out. Run 'rapt approve --edit %s'", ErrPending, n.A, m.Thread)
 		}
 	}
 	return err
@@ -208,13 +208,13 @@ func (f *Flow) AgentReply(q message.Message, r AgentRun, now time.Time) (message
 // It is deterministic, and of the agent's output it copies only each
 // answer's text and sources. Every line of an answer's text after its
 // first is indented four spaces and loses trailing blanks, so no text of
-// the agent's starts a line poke reads (an **A<n>.** status, a "## "
-// section, a TODO(poke) line), nor, in Markdown, a heading or a paragraph
+// the agent's starts a line rapt reads (an **A<n>.** status, a "## "
+// section, a TODO(rapt) line), nor, in Markdown, a heading or a paragraph
 // of its own. A needs_human answer is its **A<n>.** [needs_human] line
-// with no text: the agent's note and sources go on TODO(poke) lines, with
+// with no text: the agent's note and sources go on TODO(rapt) lines, with
 // how to answer, so none of it can go out as the human's answer. With
 // stopped, why the run gave no answer, every question is needs_human,
-// after a TODO(poke) line that says why.
+// after a TODO(rapt) line that says why.
 func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped string) string {
 	short := commit[:min(7, len(commit))]
 	if stopped != "" {
@@ -234,18 +234,18 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 			at = append(at, s+"@"+short)
 		}
 		if a.Status == "needs_human" {
-			// Only TODO(poke) lines, which approve refuses, carry the
+			// Only TODO(rapt) lines, which approve refuses, carry the
 			// agent's text: the human writes the answer.
 			fmt.Fprintf(&ans, "**%s.** [needs_human]\n", n)
 			if note := strings.Join(strings.Fields(a.Answer), " "); note != "" {
-				fmt.Fprintf(&ans, "TODO(poke) %s: the agent's note: %s\n", n, note)
+				fmt.Fprintf(&ans, "TODO(rapt) %s: the agent's note: %s\n", n, note)
 			} else {
-				fmt.Fprintf(&ans, "TODO(poke) %s: %s\n", n, noAnswer)
+				fmt.Fprintf(&ans, "TODO(rapt) %s: %s\n", n, noAnswer)
 			}
 			if len(at) > 0 {
-				fmt.Fprintf(&ans, "TODO(poke) %s: the agent's sources: %s\n", n, strings.Join(at, ", "))
+				fmt.Fprintf(&ans, "TODO(rapt) %s: the agent's sources: %s\n", n, strings.Join(at, ", "))
 			}
-			fmt.Fprintf(&ans, "TODO(poke) %s: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add %s to Still open; then delete these TODO(poke) lines.\n\n", n, a.ID)
+			fmt.Fprintf(&ans, "TODO(rapt) %s: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add %s to Still open; then delete these TODO(rapt) lines.\n\n", n, a.ID)
 			continue
 		}
 		text := strings.Split(strings.TrimSpace(a.Answer), "\n")
@@ -286,7 +286,7 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 	}
 	fmt.Fprintf(&b, "# Answers to %s of %s\n\n", qRange(q.Questions), q.Thread)
 	if stopped != "" {
-		fmt.Fprintf(&b, "TODO(poke): the agent's run stopped (%s) and gave no answer. Answer each question yourself, or discard this draft and run 'poke reply --agent %s' again.\n\n", stopped, q.Thread)
+		fmt.Fprintf(&b, "TODO(rapt): the agent's run stopped (%s) and gave no answer. Answer each question yourself, or discard this draft and run 'rapt reply --agent %s' again.\n\n", stopped, q.Thread)
 	}
 	fmt.Fprintf(&b, "## Sources used\n\nEach at commit %s.\n\n%s\n## Read first\n\n%s\n## Answers\n\n%s## Still open\n\n%s\n",
 		short, cmp.Or(srcs.String(), "None.\n"), cmp.Or(read.String(), "None.\n"), ans.String(), cmp.Or(strings.Join(open, ", "), "None."))

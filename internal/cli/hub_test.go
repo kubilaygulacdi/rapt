@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
 )
 
-// fakeTTY is a terminal in tests: what is typed is read, and what poke
+// fakeTTY is a terminal in tests: what is typed is read, and what rapt
 // writes goes to w.
 type fakeTTY struct {
 	io.Reader
@@ -24,7 +24,7 @@ type fakeTTY struct {
 
 func (fakeTTY) Close() error { return nil }
 
-// runHome runs poke as the person whose POKE_HOME is home, with a plain git
+// runHome runs rapt as the person whose RAPT_HOME is home, with a plain git
 // config and no terminal.
 func runHome(t *testing.T, home string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
@@ -44,7 +44,7 @@ func runIn(t *testing.T, home, wd string, typed io.Reader, args ...string) (code
 	code = Run(context.Background(), args, Env{
 		Stdout: &out,
 		Stderr: &errOut,
-		Getenv: func(k string) string { return map[string]string{"POKE_HOME": home}[k] },
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
@@ -77,17 +77,17 @@ func TestHubCommands(t *testing.T) {
 		t.Helper()
 		code, stdout, stderr := runHome(t, home, args...)
 		if code != wantCode || !strings.Contains(stdout, wantOut) || !strings.Contains(stderr, wantErr) {
-			t.Fatalf("poke %s: code %d, stdout %q, stderr %q; want code %d, stdout with %q, stderr with %q",
+			t.Fatalf("rapt %s: code %d, stdout %q, stderr %q; want code %d, stdout with %q, stderr with %q",
 				strings.Join(args, " "), code, stdout, stderr, wantCode, wantOut, wantErr)
 		}
 		return stdout
 	}
 
-	expect(ada, exitError, "", "no identity yet: run 'poke register user", "hub", "init", remote)
+	expect(ada, exitError, "", "no identity yet: run 'rapt register user", "hub", "init", remote)
 	expect(ada, exitError, "", "no identity yet", "hub", "status")
 	expect(ada, exitOK, "", "", "register", "user", "--handle", "ada", "--name", "Ada")
 	expect(bora, exitOK, "", "", "register", "user", "--handle", "bora", "--name", "Bora")
-	expect(ada, exitError, "", "not in a hub yet: run 'poke hub init", "hub", "status")
+	expect(ada, exitError, "", "not in a hub yet: run 'rapt hub init", "hub", "status")
 	expect(ada, exitError, "", "not in a hub yet", "hub", "sync")
 	expect(ada, exitUsage, "", "want one argument", "hub", "init")
 

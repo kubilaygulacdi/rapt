@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 // TestGenesis: init writes hub.json listing the admin's key, signed with

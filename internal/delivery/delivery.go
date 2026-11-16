@@ -1,6 +1,6 @@
 // Package delivery records the answers a requester delivered to their own
-// coding agent (docs/design.md §1 step 10, §5). Only 'poke deliver' marks
-// one, after its human typed the thread id on their terminal. poke_read, the
+// coding agent (docs/design.md §1 step 10, §5). Only 'rapt deliver' marks
+// one, after its human typed the thread id on their terminal. rapt_read, the
 // MCP tool, shows the agent only answers marked here, and only while each is
 // still a valid answer of theirs on the hub, byte for byte as delivered.
 package delivery
@@ -21,10 +21,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // Record is one delivered answer, kept as <dir>/<thread>-<seq>.json (0600).
@@ -139,7 +139,7 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 	req, answers, err := Answers(f, thread)
 	answers = slices.DeleteFunc(answers, func(m flow.Msg) bool { return seq != 0 && m.Msg.Seq != seq })
 	if at := strings.TrimSuffix(fmt.Sprintf(" at seq %d", seq), " at seq 0"); err == nil && len(answers) == 0 {
-		err = fmt.Errorf("thread %s has no valid answer to your request%s; 'poke show %s' lists its messages. Nothing was delivered", thread, at, thread)
+		err = fmt.Errorf("thread %s has no valid answer to your request%s; 'rapt show %s' lists its messages. Nothing was delivered", thread, at, thread)
 	}
 	if err == nil {
 		a = slices.MaxFunc(answers, func(x, y flow.Msg) int { return cmp.Or(x.Msg.Seq-y.Msg.Seq, x.Msg.Version-y.Msg.Version) })
@@ -158,7 +158,7 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 			open = append(open, fmt.Sprintf("Q%d", q))
 		}
 	}
-	header = fmt.Sprintf("The answer %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s\npoke will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
+	header = fmt.Sprintf("The answer %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s\nrapt will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
 		a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"))
 	return a, raw, header, nil
 }

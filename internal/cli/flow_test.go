@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 const reqBody = `# Refund webhook: checkout-web and core-api
@@ -107,9 +107,9 @@ func TestFlow(t *testing.T) {
 	tm.run("carol", "", exitError, "", "carol is not on project core-api's allow list", "ask", "--file", req, "core-api")
 	tm.run("ada", "", exitError, "", "line 18 holds U+202E, which a terminal does not show as written", "ask", "--file", file("bidi.md", strings.Replace(reqBody, "polls", "polls\u202e", 1)), "core-api")
 	out := tm.run("ada", "", exitOK, "Drafted the request in thread T-", "", "ask", "--file", req, "core-api")
-	t.Logf("ada: poke ask --file req.md core-api\n%s", out)
+	t.Logf("ada: rapt ask --file req.md core-api\n%s", out)
 	thread := threadRe.FindString(out)
-	check(t, "ask stdout", out, "Nothing was sent; review it with 'poke approve "+thread+"'.\n")
+	check(t, "ask stdout", out, "Nothing was sent; review it with 'rapt approve "+thread+"'.\n")
 	noThreads := func() {
 		t.Helper()
 		if files := hubFiles(t, tm); strings.Contains(files, "threads/") {
@@ -118,13 +118,13 @@ func TestFlow(t *testing.T) {
 	}
 	noThreads()
 
-	// The gate: no terminal, no --yes, the front matter is poke's, and
+	// The gate: no terminal, no --yes, the front matter is rapt's, and
 	// anything but the thread id stops it.
-	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'poke approve "+thread+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", thread)
+	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'rapt approve "+thread+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", thread)
 	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", thread)
 	clobber, addQ3 := file("clobber", "#!/bin/sh\necho hi >\"$1\"\n"), file("add-q3", "#!/bin/sh\necho '**Q3.** Is the refund job retried?' >>\"$1\"\n")
 	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
-	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is poke's")
+	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is rapt's")
 	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--edit", thread)
 	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
 		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
@@ -134,7 +134,7 @@ func TestFlow(t *testing.T) {
 
 	// Typing the thread id sends exactly the bytes shown.
 	out = tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	t.Logf("ada: poke approve %s (typed %s)\n%s", thread, thread, out)
+	t.Logf("ada: rapt approve %s (typed %s)\n%s", thread, thread, out)
 	shown := sent(t, tm, out)
 	tm.run("ada", thread+"\n", exitError, "", "you have 0 drafts in thread "+thread, "approve", thread)
 	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
@@ -145,15 +145,15 @@ func TestFlow(t *testing.T) {
 
 	// Bora sees the request, answers it and sends the answer the same way.
 	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
-	t.Logf("bora: poke inbox\n%s", out)
+	t.Logf("bora: rapt inbox\n%s", out)
 	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.run("ada", "", exitError, "", "core-api is not mapped to a repo on this machine", "reply", "--file", ans, thread)
 	tm.run("bora", "", exitError, "", "thread T-zzzzzz has no valid request on the hub", "reply", "--file", ans, "T-zzzzzz")
 	out = tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
-	t.Logf("bora: poke reply --file ans.md %s\n%s", thread, out)
+	t.Logf("bora: rapt reply --file ans.md %s\n%s", thread, out)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
-	t.Logf("bora: poke approve %s (typed %s)\n%s", thread, thread, out)
+	t.Logf("bora: rapt approve %s (typed %s)\n%s", thread, thread, out)
 	sent(t, tm, out)
 	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
 	entries, _ = audit.New(filepath.Join(tm.homes["bora"], "data", "audit.jsonl")).Read()
@@ -163,7 +163,7 @@ func TestFlow(t *testing.T) {
 
 	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
 	out = tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
-	t.Logf("ada: poke inbox\n%s", out)
+	t.Logf("ada: rapt inbox\n%s", out)
 	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
 	for _, name := range []string{"ada", "bora"} {
 		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread)
@@ -214,7 +214,7 @@ func TestFlow(t *testing.T) {
 			check(t, name+"'s inbox", out, "  "+p+": "+why+"\n")
 		}
 	}
-	t.Logf("bora: poke inbox, after the forgeries\n%s", out)
+	t.Logf("bora: rapt inbox, after the forgeries\n%s", out)
 	check(t, "bora's inbox", out, "Requests to your projects (1):\n  "+byAda.Thread+"  request from ada")
 	tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread, "", "inbox")
 	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
@@ -244,14 +244,14 @@ func sent(t *testing.T, tm *team, out string) string {
 	return blob
 }
 
-// runWith runs poke as name on a terminal where typed is typed, with env
-// on top of POKE_HOME.
+// runWith runs rapt as name on a terminal where typed is typed, with env
+// on top of RAPT_HOME.
 func runWith(tm *team, name, typed string, env map[string]string, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	code := Run(context.Background(), args, Env{
 		Stdout: &out, Stderr: &errOut,
 		Getenv: func(k string) string {
-			if k == "POKE_HOME" {
+			if k == "RAPT_HOME" {
 				return tm.homes[name]
 			}
 			return env[k]

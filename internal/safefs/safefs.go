@@ -1,4 +1,4 @@
-// Package safefs holds the file-system checks poke makes before it trusts a
+// Package safefs holds the file-system checks rapt makes before it trusts a
 // private file or directory, and the small helpers its packages share to
 // write them. Callers pass the uid that must own things (os.Getuid() in
 // production), so tests can pretend to be another user.
@@ -48,7 +48,7 @@ func CheckDir(dir string, uid int, mask fs.FileMode, follow bool) error {
 	case err != nil:
 		return err
 	case st.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("%s is a symlink; poke does not follow it", dir)
+		return fmt.Errorf("%s is a symlink; rapt does not follow it", dir)
 	case !st.IsDir():
 		return fmt.Errorf("%s is not a directory", dir)
 	}

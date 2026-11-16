@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
 const sentinel = "SENTINEL-FILE-CONTENT" // only inside files of the test repo
@@ -795,7 +795,7 @@ func TestEscapeMentions(t *testing.T) {
 }
 
 // TestRunFramesRequest checks the per-run tag: a request may hold any
-// closing tag, even one shaped like poke's, and still cannot leave the frame.
+// closing tag, even one shaped like rapt's, and still cannot leave the frame.
 func TestRunFramesRequest(t *testing.T) {
 	var prompts []string
 	for range 2 {
@@ -884,7 +884,7 @@ func TestSnapshotRefusesGitLayouts(t *testing.T) {
 	}
 
 	// Trees git add cannot make. git archive itself refuses .git and .GIT;
-	// these get past it, so poke's own checks must stop them.
+	// these get past it, so rapt's own checks must stop them.
 	repo := newRepo(t, map[string]string{"ok.txt": "x\n"})
 	blob := strings.Fields(commitTreeEntry(t, repo))[2]
 	inner := strings.TrimSpace(gitOut(t, repo, "100644 blob "+blob+"\tconfig\n", "mktree"))

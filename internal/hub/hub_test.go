@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 func TestCheckPath(t *testing.T) {
@@ -46,7 +46,7 @@ func TestPathTakenError(t *testing.T) {
 // testInfo is a valid hub.json listing ada, with ada's identity.
 func testInfo(t *testing.T) (Info, identity.Identity) {
 	ada := testID(t, "ada")
-	return Info{Poke: 1, ID: "0123456789abcdefghij", Name: "Team", Created: time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC),
+	return Info{Rapt: 1, ID: "0123456789abcdefghij", Name: "Team", Created: time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC),
 		Admins: []Admin{{Handle: "ada", PublicKey: ada.PublicKey().String()}}}, ada
 }
 
@@ -57,7 +57,7 @@ func TestParseInfo(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, valid) {
 		t.Fatalf("round trip: %+v, %v", got, err)
 	}
-	want := "{\n  \"poke\": 1,\n  \"id\": \"0123456789abcdefghij\",\n  \"name\": \"Team\",\n  \"created\": \"2026-11-11T10:00:00Z\",\n" +
+	want := "{\n  \"rapt\": 1,\n  \"id\": \"0123456789abcdefghij\",\n  \"name\": \"Team\",\n  \"created\": \"2026-11-11T10:00:00Z\",\n" +
 		"  \"admins\": [\n    {\n      \"handle\": \"ada\",\n      \"public_key\": \"" + ada.PublicKey().String() + "\"\n    }\n  ]\n}\n"
 	if string(b) != want {
 		t.Errorf("Marshal =\n%s\nwant\n%s", b, want)
@@ -82,7 +82,7 @@ func TestParseInfo(t *testing.T) {
 		"other spacing":    string(compact),
 		"escaped letter":   edit(`"Team"`, `"T\u0065am"`),
 		"no final newline": strings.TrimSuffix(string(b), "\n"),
-		"version 2":        edit(`"poke": 1`, `"poke": 2`),
+		"version 2":        edit(`"rapt": 1`, `"rapt": 2`),
 		"bad id":           edit("0123456789abcdefghij", "0123456789ABCDEFGHIJ"),
 		"created +00:00":   edit("10:00:00Z", "10:00:00+00:00"),
 		"created not UTC":  with(func(in *Info) { in.Created = in.Created.In(time.FixedZone("", 3600)) }),

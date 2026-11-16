@@ -16,11 +16,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/integration"
-	"github.com/kubilaygulacdi/poke/internal/responder"
-	"github.com/kubilaygulacdi/poke/internal/tui/app"
-	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/tui/app"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
 func uiCmd() *command {
@@ -29,13 +29,13 @@ func uiCmd() *command {
 		name:  "ui",
 		args:  "[-- <cmd> [args...]]",
 		short: "Open the workspace: tabs of split panes running Claude",
-		long: `Open poke's full-screen workspace: a sidebar with your inbox, then tabs of
+		long: `Open rapt's full-screen workspace: a sidebar with your inbox, then tabs of
 split panes, one tab per project. A new pane runs claude, or $SHELL when
-claude is not on PATH; poke ui -- <cmd> runs <cmd> instead. Claude gets
-poke's MCP tools and poke's deny rules and sandbox for that process only
+claude is not on PATH; rapt ui -- <cmd> runs <cmd> instead. Claude gets
+rapt's MCP tools and rapt's deny rules and sandbox for that process only
 (--mcp-config and --settings): nothing to install, and your Claude settings
 are not touched. The sandbox is used where it works; where it can't run, a
-line in the status bar says so once, and 'poke integration status' explains.
+line in the status bar says so once, and 'rapt integration status' explains.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -54,13 +54,13 @@ line in the status bar says so once, and 'poke integration status' explains.
 			}
 			exe, err := os.Executable()
 			if err != nil {
-				return fmt.Errorf("find the poke binary: %w", err)
+				return fmt.Errorf("find the rapt binary: %w", err)
 			}
 			rows, cols, err := pty.Getsize(in)
 			if err != nil {
 				cols, rows = 80, 24
 			}
-			// The inbox in the sidebar is the one 'poke inbox --tui' runs,
+			// The inbox in the sidebar is the one 'rapt inbox --tui' runs,
 			// with its gate on the terminal this process is the foreground
 			// job of.
 			term, err := terminal(env, "ui", "the inbox", "", "Nothing was sent")
@@ -70,7 +70,7 @@ line in the status bar says so once, and 'poke integration status' explains.
 			defer term.Close()
 			settings, warn := "", ""
 			if c, err := claudeAt(ctx, env, "project", cwd); err != nil {
-				warn = fmt.Sprintf("poke's rules for Claude could not be set (%v): reduced protection", err)
+				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
 				settings, warn = c.Session(), uiWarning(c)
 			}
@@ -94,8 +94,8 @@ line in the status bar says so once, and 'poke integration status' explains.
 	}
 }
 
-// uiWarning is the one line 'poke ui' shows once, at start, when its Claude
-// panes get less than poke's rules and sandbox (status's poke ui check);
+// uiWarning is the one line 'rapt ui' shows once, at start, when its Claude
+// panes get less than rapt's rules and sandbox (status's rapt ui check);
 // "" when they get all of it. Claude starts either way.
 func uiWarning(c integration.Claude) string {
 	switch why, _, ready := c.Sandbox(true); {
@@ -108,8 +108,8 @@ func uiWarning(c integration.Claude) string {
 }
 
 // paneArgv is what a new pane runs: args, or claude, or $SHELL when claude
-// is not on PATH. claude gets this poke binary's MCP server and settings,
-// poke's rules (integration.Claude.Session), inline, for that process only.
+// is not on PATH. claude gets this rapt binary's MCP server and settings,
+// rapt's rules (integration.Claude.Session), inline, for that process only.
 // The --flag=value form keeps the variadic flag from taking claude's later
 // arguments as more configs.
 func paneArgv(args []string, getenv func(string) string, lookPath func(string) (string, error), exe, settings string) []string {
@@ -127,7 +127,7 @@ func paneArgv(args []string, getenv func(string) string, lookPath func(string) (
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
-	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"poke": {exe, []string{"mcp"}}}})
+	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp"}}}})
 	if settings != "" {
 		argv = slices.Insert(argv, 1, "--settings="+settings)
 	}

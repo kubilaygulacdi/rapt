@@ -11,9 +11,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 func auditCmd() *command {
@@ -21,13 +21,13 @@ func auditCmd() *command {
 	c := &command{
 		name:  "audit",
 		short: "Print the local audit log",
-		long: `Print the local audit log, oldest first: what poke did on this machine, such
+		long: `Print the local audit log, oldest first: what rapt did on this machine, such
 as drafts saved, messages approved and pushed, answers delivered. The log is
-audit.jsonl in the data directory (see 'poke paths'). It holds ids, paths,
+audit.jsonl in the data directory (see 'rapt paths'). It holds ids, paths,
 hashes and short details, never message text.
 
 Each entry carries the hash of the entry before it. If that chain is broken,
-this prints what it can read and fails; 'poke audit verify' checks the chain.`,
+this prints what it can read and fails; 'rapt audit verify' checks the chain.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&thread, "thread", "", "show only the entries of this thread, e.g. T-7f3k9q")
 		},
@@ -65,7 +65,7 @@ func auditVerifyCmd() *command {
 		long: `Check every line of the audit log and the hash chain that links them. Exit 0
 if the chain is intact. Otherwise exit 1 and list every bad line and why: a
 line edited, deleted, reordered or inserted, or cut off by a crash. A break
-is "marked" when poke found the line invalid as it appended after it, and
+is "marked" when rapt found the line invalid as it appended after it, and
 restarted the chain there: a crash, or tampering; it can't tell which.
 
 The chain catches accidents and naive edits only. Its hash has no key, so

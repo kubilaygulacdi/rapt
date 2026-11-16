@@ -22,7 +22,7 @@ import (
 	"unicode"
 )
 
-// MinClaudeVersion is the oldest Claude Code poke runs a responder on: the
+// MinClaudeVersion is the oldest Claude Code rapt runs a responder on: the
 // version whose flags docs/design.md §2.5 was checked against.
 const MinClaudeVersion = "2.1.322"
 
@@ -30,7 +30,7 @@ const MinClaudeVersion = "2.1.322"
 // how Claude Code returns the --json-schema answer.
 var readOnlyTools = []string{"Read", "Grep", "Glob", "StructuredOutput"}
 
-// Caps on what poke reads from claude, so a runaway stream cannot exhaust
+// Caps on what rapt reads from claude, so a runaway stream cannot exhaust
 // memory. A tool result holding a large file is one long line. Tests lower
 // them.
 var (
@@ -95,7 +95,7 @@ func (c *Claude) Detect(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("claude --version printed %.40q, not a version", out)
 	}
 	if min, _ := parseVersion(MinClaudeVersion); slices.Compare(have[:], min[:]) < 0 {
-		return "", fmt.Errorf("claude %s is older than %s, the oldest poke runs a responder on", v, MinClaudeVersion)
+		return "", fmt.Errorf("claude %s is older than %s, the oldest rapt runs a responder on", v, MinClaudeVersion)
 	}
 	help, err := c.output(ctx, "--help")
 	if err != nil {
@@ -257,7 +257,7 @@ func parse(r io.Reader, dir, flags string, emit func(Event) error) error {
 	return nil
 }
 
-// streamLine holds the stream-json fields poke reads from the init,
+// streamLine holds the stream-json fields rapt reads from the init,
 // assistant and result events.
 type streamLine struct {
 	Type       string             `json:"type"`
@@ -347,7 +347,7 @@ func checkInit(s streamLine, dir string) error {
 	case s.Tools == nil || s.MCPServers == nil:
 		return errors.New("claude's init event lacks its tools or MCP servers, so the lock-down cannot be checked")
 	case !slices.Contains(*s.Tools, "Read"):
-		return errors.New("claude started without the Read tool, so its tool list is not the one poke checks")
+		return errors.New("claude started without the Read tool, so its tool list is not the one rapt checks")
 	case len(*s.MCPServers) > 0:
 		return errors.New("claude started with MCP servers; refusing")
 	case s.Permission != "dontAsk":

@@ -252,7 +252,7 @@ func TestStartErrors(t *testing.T) {
 	if _, err := Start(Config{}); err == nil {
 		t.Error("Start with no command succeeded")
 	}
-	if _, err := Start(Config{Argv: []string{"poke-no-such-command"}, Env: os.Environ()}); err == nil {
+	if _, err := Start(Config{Argv: []string{"rapt-no-such-command"}, Env: os.Environ()}); err == nil {
 		t.Error("Start of a missing command succeeded")
 	}
 }

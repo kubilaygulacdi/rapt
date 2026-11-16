@@ -14,19 +14,19 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // Policy is what a project's repo adds to the responder's lock-down, in two
-// optional files committed under .poke/:
+// optional files committed under .rapt/:
 //   - deny: deny globs on top of DefaultDeny, one per line, in .gitignore
 //     syntax; blank lines and lines starting with # are skipped. A "!"
 //     line is refused: a project can deny more, never less.
 //   - rules.md: extra rules for the answering agent, plain text, appended
-//     after poke's mandatory rules and marked as the project's.
+//     after rapt's mandatory rules and marked as the project's.
 type Policy struct {
 	Commit string   // the full id of the commit both were read from: pass it as Opts.Commit
 	Deny   []string // for Opts.Deny
@@ -54,15 +54,15 @@ func LoadPolicy(ctx context.Context, repo, commit string, env []string) (Policy,
 	if p.Commit, err = resolve(ctx, o); err != nil {
 		return Policy{}, err
 	}
-	deny, err := policyFile(ctx, o, p.Commit, ".poke/deny", MaxDenyFile)
+	deny, err := policyFile(ctx, o, p.Commit, ".rapt/deny", MaxDenyFile)
 	if err == nil {
-		p.Rules, err = policyFile(ctx, o, p.Commit, ".poke/rules.md", MaxRules)
+		p.Rules, err = policyFile(ctx, o, p.Commit, ".rapt/rules.md", MaxRules)
 	}
 	for line := range strings.Lines(deny) {
 		switch g := strings.TrimSpace(line); {
 		case g == "" || strings.HasPrefix(g, "#"):
 		case strings.HasPrefix(g, "!"):
-			err = errors.Join(err, fmt.Errorf(".poke/deny: %.80q: a project can deny more paths, never fewer", g))
+			err = errors.Join(err, fmt.Errorf(".rapt/deny: %.80q: a project can deny more paths, never fewer", g))
 		default:
 			p.Deny = append(p.Deny, g)
 		}
@@ -81,7 +81,7 @@ func BranchTip(ctx context.Context, repo, branch string, env []string) (string, 
 	out, err := git(ctx, Opts{Repo: repo, Env: env}, "show-ref", "--verify", "--hash", "refs/heads/"+branch).Output()
 	sha := strings.TrimSpace(string(out))
 	if err != nil || branch == "" || !shaRe.MatchString(sha) {
-		return "", fmt.Errorf("%s has no local branch %.100q: check it out, or map the project to an existing local branch with 'poke register project'", repo, branch)
+		return "", fmt.Errorf("%s has no local branch %.100q: check it out, or map the project to an existing local branch with 'rapt register project'", repo, branch)
 	}
 	return sha, nil
 }
@@ -118,12 +118,12 @@ func checkText(name, s string) error {
 
 // projectRules is the system prompt's part for a project's rules r, framed
 // between <tag> and </tag>. Run picks a random tag per run, so the rules
-// can't close the frame; poke's rules say they rank below them.
+// can't close the frame; rapt's rules say they rank below them.
 func projectRules(r, tag string) string {
 	if strings.TrimSpace(r) == "" {
 		return ""
 	}
-	return fmt.Sprintf("\nThe project's owners committed the rules between the %[1]s tags below in the repository, in .poke/rules.md.\n\n"+
+	return fmt.Sprintf("\nThe project's owners committed the rules between the %[1]s tags below in the repository, in .rapt/rules.md.\n\n"+
 		"<%[1]s>\n%[2]s\n</%[1]s>\n", tag, strings.TrimSpace(r))
 }
 
@@ -180,7 +180,7 @@ func LoadProjects(p config.Paths) (map[string]LocalProject, error) {
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s (change it only with 'poke register project'): %w", name, err)
+		return nil, fmt.Errorf("read %s (change it only with 'rapt register project'): %w", name, err)
 	}
 	return m, nil
 }

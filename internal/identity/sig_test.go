@@ -25,15 +25,15 @@ func target(path string, p Purpose) Target { return Target{Hub: testHub, Path: p
 const (
 	katPublicKey   = "ed25519:iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
 	katFingerprint = "SHA256:1yerdYGl38rVrSvIKIX2boNcpF/nEicWmQzZdqy5mF0"
-	katPayload     = "0000000b706f6b652d7369672d76310000001030313233343536373839616263646566" +
+	katPayload     = "0000000b726170742d7369672d76310000001030313233343536373839616263646566" +
 		"00000006617574686f72000000036164610000000f70656f706c652f6164612e6a736f6e" +
 		"00000020ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
-	katAuthorSig = "poke-sig-v1\npurpose: author\nsigner: ada\n" +
+	katAuthorSig = "rapt-sig-v1\npurpose: author\nsigner: ada\n" +
 		"key: SHA256:1yerdYGl38rVrSvIKIX2boNcpF/nEicWmQzZdqy5mF0\n" +
-		"sig: PhF2Fpfm1pmduhLdpdKYh8ywGjpkS9ozYB+rvyClKY/rKbZZDHA4xvi8S2nvBYpUt7fYSN04RLWGL7Se8cP5Cg==\n"
-	katCounterSig = "poke-sig-v1\npurpose: countersign\nsigner: bora\n" +
+		"sig: Bo5jtT39l+1H6j4xIknJdoou4Rj7lm2bQ0i1uJFSTfnrT6CvAm/OP75SvHMCwf2PTH0HLSC62UppKiQnU31ZAw==\n"
+	katCounterSig = "rapt-sig-v1\npurpose: countersign\nsigner: bora\n" +
 		"key: SHA256:2LrOlG8gXMZ0uDnPwr6l8FmUEfws6gfmF2qcGktJ/bM\n" +
-		"sig: Y7q1mz0htS+yCEXHUkCDTKKs6fLjga/68T7WGIPiKPUKJK7LBCkT0n4mo/rQhl5N2AD5Vkl1qIh1dFji+nY6CQ==\n"
+		"sig: x+/Zg8yKnl0rtPyACeap+D0bTt44s2U11YR68jeWKO8N5RPWNFh6rEAOxgZSqhEBaU+8kbHsAYUWtaRQcXcKBA==\n"
 )
 
 func TestKnownAnswers(t *testing.T) {
@@ -97,7 +97,7 @@ func TestVerifyTamper(t *testing.T) {
 	pub := id.PublicKey()
 	const path = "threads/2026/T-7f3k/001-request.v1.md"
 	tg := target(path, Author)
-	content := []byte("---\npoke: 1\n---\n# Refund webhook\n")
+	content := []byte("---\nrapt: 1\n---\n# Refund webhook\n")
 	good, err := id.Sign(tg, content)
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +137,8 @@ func TestVerifyTamper(t *testing.T) {
 		{"dot-dot path", pub, "ada", withPath("threads/../" + path), content, good},
 		{"absolute path", pub, "ada", withPath("/" + path), content, good},
 		{"other domain tag", pub, "ada", tg, content, resign("other-proto-v1", tg, "ada")},
-		{"next version tag", pub, "ada", tg, content, resign("poke-sig-v2", tg, "ada")},
-		{"tag line changed", pub, "ada", tg, content, replace("poke-sig-v1", "poke-sig-v2")},
+		{"next version tag", pub, "ada", tg, content, resign("rapt-sig-v2", tg, "ada")},
+		{"tag line changed", pub, "ada", tg, content, replace("rapt-sig-v1", "rapt-sig-v2")},
 		{"purpose line changed", pub, "ada", target(path, Countersign), content, replace("purpose: author", "purpose: countersign")},
 		{"signer line changed", pub, "bora", tg, content, replace("signer: ada", "signer: bora")},
 		{"signer not the expected one", pub, "ada-old", tg, content, good},
@@ -320,7 +320,7 @@ func FuzzParseSig(f *testing.F) {
 	f.Add([]byte(katAuthorSig))
 	f.Add([]byte(katCounterSig))
 	f.Add([]byte(""))
-	f.Add([]byte("poke-sig-v1\npurpose: \nsigner: \nkey: \nsig: \n"))
+	f.Add([]byte("rapt-sig-v1\npurpose: \nsigner: \nkey: \nsig: \n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		s, err := ParseSig(b)
 		if err != nil {

@@ -16,11 +16,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/registry"
-	"github.com/kubilaygulacdi/poke/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
 func registerProjectCmd() *command {
@@ -33,7 +33,7 @@ func registerProjectCmd() *command {
 the hub, and map the project to this repo in projects.json in the config
 directory, which is never published. Only members can register projects.
 
-A new project's card is pending until an admin approves it with 'poke project
+A new project's card is pending until an admin approves it with 'rapt project
 approve'. Run again in the repo to change the card: as an owner, your new
 version needs no approval. Flags you leave out keep the values of the last
 card in use (or of your pending claim); a project with versions on the hub
@@ -42,7 +42,7 @@ repo's origin and published for display only, without any user or token.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&slug, "slug", "", "the project's slug; defaults to the repo directory's name")
 			fs.Var(&desc, "description", "one line saying what the project is")
-			fs.Var(&allow, "allow", "who may poke it: team, or handles as h1,h2")
+			fs.Var(&allow, "allow", "who may ask it: team, or handles as h1,h2")
 			fs.Var(&owners, "owners", "the owners' handles, as h1,h2; you by default")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
@@ -61,7 +61,7 @@ repo's origin and published for display only, without any user or token.`,
 			}
 			top, err := repoGit(ctx, env, wd, "rev-parse", "--show-toplevel")
 			if err != nil || !filepath.IsAbs(top) {
-				return fmt.Errorf("%s is not in a git work tree: run 'poke register project' inside the project's repo", wd)
+				return fmt.Errorf("%s is not in a git work tree: run 'rapt register project' inside the project's repo", wd)
 			}
 			if slug == "" {
 				slug = filepath.Base(top)
@@ -121,7 +121,7 @@ repo's origin and published for display only, without any user or token.`,
 			case path == "":
 				fmt.Fprintf(env.Stdout, "The card of %s on the hub already says this; nothing was published.\n", slug)
 			case p.Current == nil:
-				fmt.Fprintf(env.Stdout, "Proposed %s (%s). It is pending until an admin approves it with\n'poke project approve %s'; give them your fingerprint, %s.\n", path, card, slug, id.PublicKey().Fingerprint())
+				fmt.Fprintf(env.Stdout, "Proposed %s (%s). It is pending until an admin approves it with\n'rapt project approve %s'; give them your fingerprint, %s.\n", path, card, slug, id.PublicKey().Fingerprint())
 			default:
 				fmt.Fprintf(env.Stdout, "Published %s (%s); it is valid now, since you own the project.\n", path, card)
 			}
@@ -145,7 +145,7 @@ func saveMapping(ctx context.Context, env Env, p config.Paths, slug, top string)
 	fmt.Fprintf(env.Stdout, "Mapped %s to %s (branch %q) in %s; this file stays on this machine.\n", slug, top, branch, responder.ProjectsFile(p))
 	if env.Environ != nil {
 		if _, err := responder.BranchTip(ctx, top, branch, env.Environ()); err != nil {
-			fmt.Fprintf(env.Stderr, "poke register project: warning: 'poke reply --agent' answers only from a local branch's tip, and %v\n", err)
+			fmt.Fprintf(env.Stderr, "rapt register project: warning: 'rapt reply --agent' answers only from a local branch's tip, and %v\n", err)
 		}
 	}
 	return nil
@@ -195,7 +195,7 @@ valid card, its owners change it without approval.`,
 			}
 			pending := p.Pending()
 			if len(pending) == 0 {
-				return fmt.Errorf("%.50q has no project card version pending (see 'poke project list')", args[0])
+				return fmt.Errorf("%.50q has no project card version pending (see 'rapt project list')", args[0])
 			}
 			fmt.Fprintf(env.Stdout, "Pending card versions of %s:\n", p.Slug)
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
@@ -287,14 +287,14 @@ or invalid versions above it.`,
 }
 
 // printChanges shows what each pending version changes from b, the last
-// card in use, so an admin sees a claim that widens who owns or may poke
+// card in use, so an admin sees a claim that widens who owns or may ask
 // the project.
 func printChanges(w io.Writer, b *registry.ProjectVersion, pending []*registry.ProjectVersion) {
 	if b == nil {
 		fmt.Fprintln(w, "No card was in use before: each is a first claim.")
 		return
 	}
-	fmt.Fprintf(w, "Changes from v%d, the last card in use (! widens who owns or may poke it):\n", b.N)
+	fmt.Fprintf(w, "Changes from v%d, the last card in use (! widens who owns or may ask it):\n", b.N)
 	for _, v := range pending {
 		lines, head := changes(b.Card, v.Card), fmt.Sprintf("  v%d  ", v.N)
 		if len(lines) == 0 {
@@ -308,7 +308,7 @@ func printChanges(w io.Writer, b *registry.ProjectVersion, pending []*registry.P
 }
 
 // changes lists what c changes from b; a line that widens who owns or may
-// poke the project starts with "!".
+// ask the project starts with "!".
 func changes(b, c registry.ProjectCard) []string {
 	minus := func(x, y []string) []string {
 		return slices.DeleteFunc(slices.Clone(x), func(h string) bool { return slices.Contains(y, h) })

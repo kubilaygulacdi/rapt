@@ -16,18 +16,18 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/integration"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
 func integrationCmd() *command {
 	c := &command{
 		name:  "integration",
-		short: "Set poke up in Claude Code: its MCP server, the skill, and rules that keep the agent out of poke's files",
-		long: `Set poke up in Claude Code. 'install claude' registers this binary's MCP
-server ('poke mcp'), installs the skill ('poke --skill') and merges into
+		short: "Set rapt up in Claude Code: its MCP server, the skill, and rules that keep the agent out of rapt's files",
+		long: `Set rapt up in Claude Code. 'install claude' registers this binary's MCP
+server ('rapt mcp'), installs the skill ('rapt --skill') and merges into
 Claude Code's settings deny rules and sandbox settings, so the coding agent
-can't read or write poke's config and data directories ('poke paths'),
+can't read or write rapt's config and data directories ('rapt paths'),
 which hold your signing key, or other terminals. It shows the change as a
 diff and asks you to type yes; it never touches other settings, keeps a
 backup, and records what it added, which 'uninstall claude' removes.
@@ -45,29 +45,29 @@ func changeCmd(verb string) *command {
 		fs.StringVar(&scope, "scope", cmp.Or(scope, "project"), "`project` (this repo) or user (every Claude Code session)")
 		fs.BoolVar(&dry, "dry-run", dry, "show the changes and change nothing")
 		if verb == "install" {
-			fs.BoolVar(&replace, "replace", replace, "replace an MCP server named poke that poke did not register; uninstall puts it back")
+			fs.BoolVar(&replace, "replace", replace, "replace an MCP server named rapt that rapt did not register; uninstall puts it back")
 			fs.BoolVar(&strict, "strict", strict, "make Claude Code refuse to start where its sandbox can't (sandbox.failIfUnavailable)")
 		}
 	}
 	return &command{
 		name:  verb,
 		args:  "claude",
-		short: map[string]string{"install": "Set poke up in Claude Code", "uninstall": "Remove what install added to Claude Code"}[verb],
-		long: `Needed only to use poke from Claude outside 'poke ui', which gives its own
-Claude panes poke's rules with no install. --scope project (the default)
+		short: map[string]string{"install": "Set rapt up in Claude Code", "uninstall": "Remove what install added to Claude Code"}[verb],
+		long: `Needed only to use rapt from Claude outside 'rapt ui', which gives its own
+Claude panes rapt's rules with no install. --scope project (the default)
 covers this repo only, in .claude/settings.local.json, .claude/skills and
-Claude Code's local MCP scope, which stay on this machine (poke adds them to
+Claude Code's local MCP scope, which stay on this machine (rapt adds them to
 the clone's .git/info/exclude if git doesn't ignore them); --scope user
 covers every Claude Code session, through ~/.claude (or $CLAUDE_CONFIG_DIR).
-poke shows the changes, then asks you to type yes on the terminal it runs in
+rapt shows the changes, then asks you to type yes on the terminal it runs in
 the foreground of; --dry-run only shows them. The sandbox is used where it
-works and not required, unless --strict. install refuses a poke binary the
+works and not required, unless --strict. install refuses a rapt binary the
 agent could replace: one inside this project or a temp directory.`,
 		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
 			args, err := flagsAfter(verb, args, flags)
 			if err == nil && (len(args) != 1 || args[0] != "claude") {
-				err = usageError{"want one argument, claude: poke integration " + verb + " [flags] claude"}
+				err = usageError{"want one argument, claude: rapt integration " + verb + " [flags] claude"}
 			}
 			var c integration.Claude
 			if err == nil {
@@ -83,7 +83,7 @@ agent could replace: one inside this project or a temp directory.`,
 			if err != nil {
 				return err
 			}
-			what := fmt.Sprintf("poke's %s for Claude Code, %s scope", verb, scope)
+			what := fmt.Sprintf("rapt's %s for Claude Code, %s scope", verb, scope)
 			switch {
 			case p.Empty():
 				fmt.Fprintf(env.Stdout, "Nothing to change in %s.\n", what)
@@ -106,7 +106,7 @@ agent could replace: one inside this project or a temp directory.`,
 	}
 }
 
-// flagsAfter parses the flags after the harness, as in 'poke integration
+// flagsAfter parses the flags after the harness, as in 'rapt integration
 // install claude --dry-run', into what flags binds; the command tree
 // stops at the first argument.
 func flagsAfter(name string, args []string, flags func(*flag.FlagSet)) ([]string, error) {
@@ -148,11 +148,11 @@ func integrationStatusCmd() *command {
 	return &command{
 		name:  "status",
 		args:  "[claude]",
-		short: "Say what protects poke's files from Claude Code on this system, and what doesn't",
-		long: `Check poke's install into Claude Code at --scope (the MCP server, the deny
-rules, the sandbox, the skill) and the rules a 'poke ui' pane gets, then say
+		short: "Say what protects rapt's files from Claude Code on this system, and what doesn't",
+		long: `Check rapt's install into Claude Code at --scope (the MCP server, the deny
+rules, the sandbox, the skill) and the rules a 'rapt ui' pane gets, then say
 plainly what is enforced on this system and what isn't. Where the sandbox
-can't run, it shows the optional fix for this system: poke works without it.`,
+can't run, it shows the optional fix for this system: rapt works without it.`,
 		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
 			args, err := flagsAfter("status", args, flags)
@@ -191,14 +191,14 @@ func report(env Env, c integration.Claude, full bool) {
 	}
 }
 
-// executable and tempDirs are the binary poke runs as and the temp
+// executable and tempDirs are the binary rapt runs as and the temp
 // directories a sandboxed agent may write; tests set them.
 var (
 	executable = os.Executable
 	tempDirs   = func() []string { return slices.Compact([]string{os.TempDir(), "/tmp", "/var/tmp"}) }
 )
 
-// claudeAt is poke's install into Claude Code at scope, run in dir (the
+// claudeAt is rapt's install into Claude Code at scope, run in dir (the
 // working directory if dir is ""), for its git work tree or dir.
 func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Claude, error) {
 	if scope != "user" && scope != "project" {
@@ -229,12 +229,12 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 	}
 	exe, err := executable()
 	if err != nil {
-		return integration.Claude{}, fmt.Errorf("find the poke binary: %w", err)
+		return integration.Claude{}, fmt.Errorf("find the rapt binary: %w", err)
 	}
 	managed := map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode"}[runtime.GOOS]
 	release, _ := os.ReadFile("/etc/os-release")
 	return integration.Claude{Scope: scope, Home: home, HomeDir: env.Getenv("HOME"), State: state, Managed: managed, Root: root, Cwd: dir,
-		Poke: p, Exe: exe, Skill: skill, GOOS: runtime.GOOS, OSRelease: string(release), Temp: tempDirs(),
+		Rapt: p, Exe: exe, Skill: skill, GOOS: runtime.GOOS, OSRelease: string(release), Temp: tempDirs(),
 		Look:  func(f string) error { _, err := exec.LookPath(f); return err },
 		Probe: func() error { return integration.Probe(ctx, runtime.GOOS) },
 		Git:   func(args ...string) (string, error) { return repoGit(ctx, env, root, args...) },

@@ -17,14 +17,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
-// tui is a person's inbox model with the deps 'poke inbox --tui' gives it,
+// tui is a person's inbox model with the deps 'rapt inbox --tui' gives it,
 // driven as Bubble Tea drives it but one message at a time. Its clock is
 // fake and never ticks by itself; opens counts the syncs.
 type tui struct {
@@ -43,7 +43,7 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 	home := tm.homes[name]
 	env := Env{
 		Stdout: io.Discard, Stderr: io.Discard,
-		Getenv: func(k string) string { return map[string]string{"POKE_HOME": home}[k] },
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
@@ -191,7 +191,7 @@ func TestTUIApprove(t *testing.T) {
 	// Unacknowledged flags block approval.
 	u.pick("approve " + thread)
 	u.keys("enter")
-	u.want("poke will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
+	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
 	u.keys("a")
 	u.want("Acknowledge every flag first")
@@ -302,26 +302,26 @@ func TestTUIRenumber(t *testing.T) {
 }
 
 // TestTUIDeliver: Bora's answer waits under Ada's Needs me. A wrong id
-// delivers nothing; the right one lets her agent read it with poke_read.
+// delivers nothing; the right one lets her agent read it with rapt_read.
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
 	u.want("NEEDS ME (1)", "deliver "+thread+" answer 2 from bora", "OUTBOX (1)", thread+" partly_answered → core-api")
 	u.pick("deliver " + thread)
 	u.keys("enter")
-	u.want("The answer threads/", "/002-answer.v1.md", "poke will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
+	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	u.keys("d")
 	u.typed("T-zzzzzz")
 	u.keys("enter")
 	u.want(`you typed "T-zzzzzz", not ` + thread + ": nothing was delivered")
 	cs := mcpSession(t, tm, "ada")
-	callTool(t, cs, "poke_read", map[string]any{"thread": thread}, true, "")
+	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.pick("deliver " + thread)
 	u.keys("enter", "d")
 	u.typed(thread)
 	u.keys("enter")
 	u.want("Delivered seq 2 of "+thread, "NEEDS ME (0)")
-	callTool(t, cs, "poke_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
+	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
 }
 
 // TestTUIInvalid: an answer Carol, not an owner, signed is listed under
@@ -344,16 +344,16 @@ func TestTUIInvalid(t *testing.T) {
 	}
 }
 
-// TestTUISmoke runs 'poke inbox --tui' in tmux: Ada sends a flagged draft
+// TestTUISmoke runs 'rapt inbox --tui' in tmux: Ada sends a flagged draft
 // from the approve screen.
 func TestTUISmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil || testing.Short() {
 		t.Skip("needs tmux, and not -short")
 	}
-	bin := filepath.Join(t.TempDir(), "poke")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/poke").CombinedOutput(); err != nil {
-		t.Fatalf("build poke: %v\n%s", err, out)
+	bin := filepath.Join(t.TempDir(), "rapt")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rapt").CombinedOutput(); err != nil {
+		t.Fatalf("build rapt: %v\n%s", err, out)
 	}
 	r := newReview(t)
 	thread := r.ask(flagged)
@@ -363,13 +363,13 @@ func TestTUISmoke(t *testing.T) {
 		return string(out)
 	}
 	home := r.tm.homes["ada"]
-	run("new-session", "-d", "-x", "120", "-y", "40", "-s", "poke", fmt.Sprintf("env -i PATH=%q HOME=%q POKE_HOME=%q TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null %q inbox --tui; echo EXIT=$?; sleep 30", os.Getenv("PATH"), home, home, bin))
+	run("new-session", "-d", "-x", "120", "-y", "40", "-s", "rapt", fmt.Sprintf("env -i PATH=%q HOME=%q RAPT_HOME=%q TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null %q inbox --tui; echo EXIT=$?; sleep 30", os.Getenv("PATH"), home, home, bin))
 	t.Cleanup(func() { run("kill-server") })
 	wait := func(want string) string {
 		t.Helper()
 		var screen string
 		for range 300 {
-			if screen = run("capture-pane", "-p", "-t", "poke"); strings.Contains(screen, want) {
+			if screen = run("capture-pane", "-p", "-t", "rapt"); strings.Contains(screen, want) {
 				return screen
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -378,17 +378,17 @@ func TestTUISmoke(t *testing.T) {
 		return ""
 	}
 	t.Logf("sidebar:\n%s", wait("NEEDS ME (1)"))
-	run("send-keys", "-t", "poke", "Enter")
+	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("approve screen:\n%s", wait("more below: pgdn, end"))
-	run("send-keys", "-t", "poke", "Space") // to the flag, off screen
+	run("send-keys", "-t", "rapt", "Space") // to the flag, off screen
 	wait("⚑ [ ] pii email")
-	run("send-keys", "-t", "poke", "Space")
+	run("send-keys", "-t", "rapt", "Space")
 	wait("⚑ [x] pii email")
-	run("send-keys", "-t", "poke", "End", "a")
+	run("send-keys", "-t", "rapt", "End", "a")
 	wait("Type " + thread)
-	run("send-keys", "-t", "poke", thread, "Enter")
+	run("send-keys", "-t", "rapt", thread, "Enter")
 	wait("Sent threads/")
-	run("send-keys", "-t", "poke", "q")
+	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")
 	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
 		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))

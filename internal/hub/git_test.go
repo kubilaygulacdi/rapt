@@ -16,8 +16,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 var ctx = context.Background()
@@ -29,8 +29,8 @@ func needGit(t *testing.T) {
 	}
 }
 
-// person is one teammate: a poke home of their own, with a git setup hostile
-// to poke that poke must override: hooks that fail (the hub's receive-pack
+// person is one teammate: a rapt home of their own, with a git setup hostile
+// to rapt that rapt must override: hooks that fail (the hub's receive-pack
 // reads them too), CRLF conversion, signing, recursion, an LFS-style filter
 // that marks <home>/filtered when it runs, fsck off and its name checks
 // ignored, and variables pointing git at another repository.
@@ -123,7 +123,7 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(gitRaw(t, dir, args...))
 }
 
-// push has a hub writer, outside poke, commit what stage puts into the index
+// push has a hub writer, outside rapt, commit what stage puts into the index
 // of a plain clone, and push it as an ordinary fast-forward.
 func push(t *testing.T, remote string, stage func(dir string)) {
 	t.Helper()
@@ -235,13 +235,13 @@ func TestInitJoin(t *testing.T) {
 		t.Errorf("hub ids: ada %q (%v), bora %q", ada.ID(), err, bora.ID())
 	}
 	info, err := bora.Info()
-	if err != nil || info.Poke != 1 || info.Name != "team" || (len(info.Admins) != 1 || info.Admins[0].Handle != "ada") || info.Created.IsZero() {
+	if err != nil || info.Rapt != 1 || info.Name != "team" || (len(info.Admins) != 1 || info.Admins[0].Handle != "ada") || info.Created.IsZero() {
 		t.Errorf("bora's hub.json: %+v, %v", info, err)
 	}
 	if b, err := bora.Read("hub.json"); err != nil || string(b) != blob(t, remote, "hub.json") {
 		t.Errorf("bora's hub.json = %q, %v", b, err)
 	}
-	if got := gitOut(t, remote, "log", "--format=%an <%ae>|%cn <%ce>|%s", "main"); got != "ada <ada@users.poke.invalid>|ada <ada@users.poke.invalid>|hub: init" {
+	if got := gitOut(t, remote, "log", "--format=%an <%ae>|%cn <%ce>|%s", "main"); got != "ada <ada@users.rapt.invalid>|ada <ada@users.rapt.invalid>|hub: init" {
 		t.Errorf("hub log = %q", got)
 	}
 	checkHistory(t, remote, 1, ada, bora)
@@ -437,7 +437,7 @@ func TestReadDuringAdd(t *testing.T) {
 }
 
 // TestHostileAttributes: a hub writer's .gitattributes can't change a byte
-// that poke reads or writes, nor make git run the user's filter.
+// that rapt reads or writes, nor make git run the user's filter.
 func TestHostileAttributes(t *testing.T) {
 	for _, attr := range []string{"* text eol=crlf", "* working-tree-encoding=UTF-16", "* filter=lfs", "* ident"} {
 		t.Run(attr, func(t *testing.T) {
@@ -645,7 +645,7 @@ func TestMergeRefused(t *testing.T) {
 	gitOut(t, dir, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "carol")
 	gitOut(t, dir, "push", "-q", "origin", "HEAD:main")
 
-	want := "hub history has a merge commit " + gitOut(t, remote, "rev-parse", "--short=12", "main") + "; a poke hub is written only by poke"
+	want := "hub history has a merge commit " + gitOut(t, remote, "rev-parse", "--short=12", "main") + "; a rapt hub is written only by rapt"
 	for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx)} {
 		if !errors.Is(err, ErrHistory) || err.Error() != want {
 			t.Errorf("Sync after a merge = %v, want %q", err, want)
@@ -801,7 +801,7 @@ func TestLocalHubNoAutoGC(t *testing.T) {
 	n := packs()
 	add(t, ada, "threads/x.md")
 	if n != 2 || packs() != n {
-		t.Errorf("hub packs: %d before poke's push, %d after; gc ran", n, packs())
+		t.Errorf("hub packs: %d before rapt's push, %d after; gc ran", n, packs())
 	}
 }
 
@@ -823,7 +823,7 @@ func TestLocalHubHooks(t *testing.T) {
 	}
 	add(t, ada, "threads/a.md")
 	if _, err := os.Stat(mark); err == nil {
-		t.Error("a hook of the hub repo ran during poke's push")
+		t.Error("a hook of the hub repo ran during rapt's push")
 	}
 }
 
@@ -831,7 +831,7 @@ func TestLocalHubHooks(t *testing.T) {
 func TestStaleLocks(t *testing.T) {
 	remote, ada, bora := newHub(t)
 	add(t, ada, "threads/a.md")
-	locks := []string{"refs/remotes/origin/main.lock", "refs/poke/incoming.lock", "packed-refs.lock", "HEAD.lock", "config.lock"}
+	locks := []string{"refs/remotes/origin/main.lock", "refs/rapt/incoming.lock", "packed-refs.lock", "HEAD.lock", "config.lock"}
 	for _, l := range locks {
 		writeFile(t, filepath.Join(bora.repo, l), "", 0o600)
 	}

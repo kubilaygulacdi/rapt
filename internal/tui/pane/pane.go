@@ -15,7 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/term"
 )
 
 // wheelLines is how far one wheel notch scrolls.

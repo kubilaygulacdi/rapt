@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/registry"
-	"github.com/kubilaygulacdi/poke/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
 // repo makes a git work tree at <tmp>/<name>, with origin remote and one
@@ -37,7 +37,7 @@ func repo(t *testing.T, name, remote string) string {
 
 // TestProjectFlow is the two-person flow on a local bare hub: Ada is the
 // admin, Bora registers core-api from her repo, Ada approves it by Bora's
-// fingerprint, and then Ada sees Bora as its owner and may poke it.
+// fingerprint, and then Ada sees Bora as its owner and may ask it.
 func TestProjectFlow(t *testing.T) {
 	tm := newTeam(t, "ada", "bora")
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
@@ -58,7 +58,7 @@ func TestProjectFlow(t *testing.T) {
 
 	mapping := filepath.Join(tm.homes["bora"], "config", "projects.json")
 	out := tm.run("bora", "", exitOK, "", "", "register", "project", "--description", "Payments and refunds API")
-	check(t, "register stdout", out, "Proposed projects/core-api/v1.json (owners bora, allow team). It is pending until an admin approves it with\n'poke project approve core-api'; give them your fingerprint, "+tm.fp("bora")+".\n")
+	check(t, "register stdout", out, "Proposed projects/core-api/v1.json (owners bora, allow team). It is pending until an admin approves it with\n'rapt project approve core-api'; give them your fingerprint, "+tm.fp("bora")+".\n")
 	check(t, "register stdout", out, "Mapped core-api to "+core+` (branch "main") in `+mapping+"; this file stays on this machine.\n")
 	tm.run("bora", "", exitOK, "already says this; nothing was published", "", "register", "project")
 	m, err := responder.LoadProjects(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")})
@@ -85,8 +85,8 @@ func TestProjectFlow(t *testing.T) {
 	if got := row(t, out, "core-api", "approved"); !slices.Equal(got[:5], []string{"core-api", "approved", "v1", "bora", "team"}) {
 		t.Errorf("core-api's row = %q", got)
 	}
-	if ok, reason, err := tm.registry("ada").CanPoke("ada", "core-api"); !ok || err != nil {
-		t.Errorf("CanPoke(ada, core-api) = %v, %q, %v", ok, reason, err)
+	if ok, reason, err := tm.registry("ada").CanAsk("ada", "core-api"); !ok || err != nil {
+		t.Errorf("CanAsk(ada, core-api) = %v, %q, %v", ok, reason, err)
 	}
 
 	// An owner's change needs no approval.
@@ -95,8 +95,8 @@ func TestProjectFlow(t *testing.T) {
 	if got := row(t, out, "core-api", "approved"); !slices.Equal(got[:5], []string{"core-api", "approved", "v2", "bora", "bora"}) {
 		t.Errorf("core-api's row = %q", got)
 	}
-	if ok, reason, _ := tm.registry("ada").CanPoke("ada", "core-api"); ok || !strings.Contains(reason, "allow list") {
-		t.Errorf("CanPoke(ada, core-api) after allow bora = %v, %q", ok, reason)
+	if ok, reason, _ := tm.registry("ada").CanAsk("ada", "core-api"); ok || !strings.Contains(reason, "allow list") {
+		t.Errorf("CanAsk(ada, core-api) after allow bora = %v, %q", ok, reason)
 	}
 
 	// Bora's key rotation: her v1 claim no longer counts, so no card is in
@@ -187,7 +187,7 @@ func TestProjectReclaimFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	prev := fmt.Sprintf("%x", sha256.Sum256(v1))
-	b := hub.EncodeJSON(registry.ProjectCard{Poke: 1, Slug: "core-api", Owners: []string{"bora", "mallory"}, Version: 2, Created: time.Now().UTC().Truncate(time.Second), Prev: &prev})
+	b := hub.EncodeJSON(registry.ProjectCard{Rapt: 1, Slug: "core-api", Owners: []string{"bora", "mallory"}, Version: 2, Created: time.Now().UTC().Truncate(time.Second), Prev: &prev})
 	fakeCem, _, err := identity.Create(filepath.Join(t.TempDir(), "identity"), "cem", "Cem")
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestProjectReclaimFlow(t *testing.T) {
 	tm.run("bora", "", exitOK, "Proposed projects/core-api/v3.json (owners bora,cem, allow bora,cem).", "", "register", "project")
 	tm.run("bora", "", exitOK, "Proposed projects/core-api/v4.json (owners bora,mallory, allow team).", "", "register", "project", "--owners", "bora,mallory", "--allow", "team")
 	out = tm.run("ada", "", exitUsage, "", "several versions are pending", "project", "approve", "core-api")
-	check(t, "approve stdout", out, "Changes from v1, the last card in use (! widens who owns or may poke it):\n"+
+	check(t, "approve stdout", out, "Changes from v1, the last card in use (! widens who owns or may ask it):\n"+
 		"  v3    no change\n"+
 		"  v4  ! owners: adds mallory, removes cem\n"+
 		"      ! allow: bora,cem -> team\n")
@@ -223,15 +223,15 @@ func TestProjectReclaimFlow(t *testing.T) {
 		t.Errorf("approve v5 stdout:\n%s", out)
 	}
 	r := tm.registry("ada")
-	if ok, _, _ := r.CanPoke("mallory", "core-api"); ok {
-		t.Error("mallory may poke core-api after the re-claim")
+	if ok, _, _ := r.CanAsk("mallory", "core-api"); ok {
+		t.Error("mallory may ask core-api after the re-claim")
 	}
 	if p, _ := r.Project("core-api"); p.Current == nil || !slices.Equal(p.Current.Card.Owners, []string{"bora", "cem"}) {
 		t.Errorf("current after the re-claim: %+v", p.Current)
 	}
 }
 
-// hubRead reads a hub file as name's poke home sees it.
+// hubRead reads a hub file as name's rapt home sees it.
 func hubRead(tm *team, name, path string) ([]byte, error) {
 	home := tm.homes[name]
 	g, err := hub.Open(hub.Opts{Paths: config.Paths{Config: filepath.Join(home, "config"), Data: filepath.Join(home, "data")},

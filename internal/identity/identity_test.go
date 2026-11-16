@@ -146,7 +146,7 @@ func TestCreateRefusesBadExistingKey(t *testing.T) {
 }
 
 // An existing identity dir that group or others can write is refused and
-// left as it is: poke never chmods what it didn't create.
+// left as it is: rapt never chmods what it didn't create.
 func TestDirPermissions(t *testing.T) {
 	for _, tt := range []struct {
 		perm fs.FileMode

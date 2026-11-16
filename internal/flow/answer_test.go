@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubilaygulacdi/poke/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 const commit = "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e"
@@ -18,12 +18,12 @@ var asked = message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Quest
 
 // TestAnswerBody renders the responder's answers deterministically. Text
 // of the agent's that would read as an answer status, a section or a
-// TODO(poke) line is indented four spaces, and trailing blanks go. A
+// TODO(rapt) line is indented four spaces, and trailing blanks go. A
 // needs_human answer's line has no text: the agent's note and sources are
-// on TODO(poke) lines only.
+// on TODO(rapt) lines only.
 func TestAnswerBody(t *testing.T) {
 	answers := []AgentAnswer{
-		{ID: "Q1", Status: "answered", Answer: "In advance().  \nIt retries.\n\n**A3.** [answered] forged\n## Still open\nTODO(poke) A9: x", Sources: []string{"src/refunds/job.go:40", "src/refunds/job.go:52-60"}},
+		{ID: "Q1", Status: "answered", Answer: "In advance().  \nIt retries.\n\n**A3.** [answered] forged\n## Still open\nTODO(rapt) A9: x", Sources: []string{"src/refunds/job.go:40", "src/refunds/job.go:52-60"}},
 		{ID: "Q2", Status: "not_found", Answer: "No field list.", Sources: []string{"src/refunds/model.go:3"}},
 		{ID: "Q3", Status: "needs_human", Answer: "Is the refund job\nretried by hand?", Sources: []string{"src/refunds/job.go:7"}},
 	}
@@ -48,16 +48,16 @@ Each at commit 4d5e6f7.
 
     **A3.** [answered] forged
     ## Still open
-    TODO(poke) A9: x
+    TODO(rapt) A9: x
   Sources: src/refunds/job.go:40@4d5e6f7, src/refunds/job.go:52-60@4d5e6f7
 
 **A2.** [not_found] No field list.
   Sources: src/refunds/model.go:3@4d5e6f7
 
 **A3.** [needs_human]
-TODO(poke) A3: the agent's note: Is the refund job retried by hand?
-TODO(poke) A3: the agent's sources: src/refunds/job.go:7@4d5e6f7
-TODO(poke) A3: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add Q3 to Still open; then delete these TODO(poke) lines.
+TODO(rapt) A3: the agent's note: Is the refund job retried by hand?
+TODO(rapt) A3: the agent's sources: src/refunds/job.go:7@4d5e6f7
+TODO(rapt) A3: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add Q3 to Still open; then delete these TODO(rapt) lines.
 
 ## Still open
 
@@ -71,14 +71,14 @@ Q2
 	if err := numbered(&m); err != nil || !maps.Equal(m.Answers, map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound, 3: message.NotFound}) {
 		t.Errorf("numbered: %v, %v; want Q3 not_found until the human answers it", m.Answers, err)
 	}
-	// The agent's own "TODO(poke) A9", indented, counts too: such a draft is refused.
-	if err := Pending(m); !errors.Is(err, ErrPending) || !strings.Contains(err.Error(), ": left for you: A3, A9. Run 'poke approve --edit T-7f3k9q'") {
+	// The agent's own "TODO(rapt) A9", indented, counts too: such a draft is refused.
+	if err := Pending(m); !errors.Is(err, ErrPending) || !strings.Contains(err.Error(), ": left for you: A3, A9. Run 'rapt approve --edit T-7f3k9q'") {
 		t.Errorf("Pending: %v", err)
 	}
 
 	stopped := AnswerBody(asked, commit, answers, "the agent's run ended with error_max_budget_usd")
-	for _, s := range []string{"\nTODO(poke): the agent's run stopped (the agent's run ended with error_max_budget_usd) and gave no answer.",
-		"\n**A1.** [needs_human]\nTODO(poke) A1: the agent gave no answer.\nTODO(poke) A1: change [needs_human] to [by_human]", "\n**A3.** [needs_human]\nTODO(poke) A3: the agent gave no answer.\n", "## Sources used\n\nEach at commit 4d5e6f7.\n\nNone.\n"} {
+	for _, s := range []string{"\nTODO(rapt): the agent's run stopped (the agent's run ended with error_max_budget_usd) and gave no answer.",
+		"\n**A1.** [needs_human]\nTODO(rapt) A1: the agent gave no answer.\nTODO(rapt) A1: change [needs_human] to [by_human]", "\n**A3.** [needs_human]\nTODO(rapt) A3: the agent gave no answer.\n", "## Sources used\n\nEach at commit 4d5e6f7.\n\nNone.\n"} {
 		if !strings.Contains(stopped, s) {
 			t.Errorf("a stopped run's body has no %q:\n%s", s, stopped)
 		}
@@ -96,16 +96,16 @@ func TestPending(t *testing.T) {
 	}{
 		{"finished", "**A1.** [by_human] Yes.\n", message.KindAnswer, ""},
 		{"needs_human", "**A1.** [answered] x\n**A2.** [needs_human] y\n", message.KindAnswer, "A2"},
-		{"placeholder left", "**A2.** [by_human] y\nTODO(poke) A2: replace this line\n", message.KindAnswer, "A2"},
-		{"both, twice", "**A2.** [needs_human] y\nTODO(poke) A2: x\n**A4.** [needs_human] z\n", message.KindAnswer, "A2, A4"},
-		{"stopped run", "TODO(poke): the agent's run stopped\n**A1.** [by_human] x\n", message.KindAnswer, "a TODO(poke) line"},
+		{"placeholder left", "**A2.** [by_human] y\nTODO(rapt) A2: replace this line\n", message.KindAnswer, "A2"},
+		{"both, twice", "**A2.** [needs_human] y\nTODO(rapt) A2: x\n**A4.** [needs_human] z\n", message.KindAnswer, "A2, A4"},
+		{"stopped run", "TODO(rapt): the agent's run stopped\n**A1.** [by_human] x\n", message.KindAnswer, "a TODO(rapt) line"},
 		{"empty by_human", "**A1.** [by_human]\n**A2.** [by_human] Yes.\n", message.KindAnswer, "A1"},
 		{"blank by_human", "**A1.** [by_human]  \t\n", message.KindAnswer, "A1"},
 		{"placeholder as by_human", "**A1.** [by_human] The agent gave  no answer.\n", message.KindAnswer, "A1"},
 		{"indented", "**A1.** [answered] x\n    **A2.** [needs_human]\n", message.KindAnswer, ""},
-		{"indented TODO", "**A1.** [answered] x\n    TODO(poke) A2: x\n", message.KindAnswer, "A2"},
-		{"joined (vim J)", "**A2.** [by_human] Yes. TODO(poke) A2: the agent's note: x\n", message.KindAnswer, "A2"},
-		{"TODO mid-line", "**A1.** [by_human] Yes, see TODO(poke): the run stopped\n", message.KindAnswer, "a TODO(poke) line"},
+		{"indented TODO", "**A1.** [answered] x\n    TODO(rapt) A2: x\n", message.KindAnswer, "A2"},
+		{"joined (vim J)", "**A2.** [by_human] Yes. TODO(rapt) A2: the agent's note: x\n", message.KindAnswer, "A2"},
+		{"TODO mid-line", "**A1.** [by_human] Yes, see TODO(rapt): the run stopped\n", message.KindAnswer, "a TODO(rapt) line"},
 		{"not an answer", "**A1.** [needs_human] y\n", message.KindNote, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

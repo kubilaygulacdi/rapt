@@ -12,10 +12,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 )
 
 func hubCmd() *command {
@@ -33,9 +33,9 @@ func hubInitCmd() *command {
 		long: `Make an empty git repo your team's hub, with you as its first admin.
 
 The repo must have no commits. A local path that doesn't exist becomes a bare
-repo, which is enough to try poke alone or with two POKE_HOMEs. poke keeps a
-bare copy of the hub in the data directory (see 'poke paths'), writes
-hub.json and pushes it. A poke home is in one hub at a time. The URL must not
+repo, which is enough to try rapt alone or with two RAPT_HOMEs. rapt keeps a
+bare copy of the hub in the data directory (see 'rapt paths'), writes
+hub.json and pushes it. A rapt home is in one hub at a time. The URL must not
 carry a password or token: use a git credential helper or SSH.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&name, "name", "", "the team's name for the hub (default: the repo's name)")
@@ -58,7 +58,7 @@ carry a password or token: use a git credential helper or SSH.`,
 			if err := printHub(ctx, env.Stdout, g); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(env.Stdout, "\nGive teammates your fingerprint by a channel they already trust (in person,\na call). They join with:\n  poke hub join --admin-fingerprint %s %s\n",
+			_, err = fmt.Fprintf(env.Stdout, "\nGive teammates your fingerprint by a channel they already trust (in person,\na call). They join with:\n  rapt hub join --admin-fingerprint %s %s\n",
 				id.PublicKey().Fingerprint(), hub.Redact(g.Config().URL))
 			return err
 		},
@@ -72,13 +72,13 @@ func hubJoinCmd() *command {
 		args:  "<git-url|path>",
 		short: "Join your team's hub",
 		long: `Join your team's hub: fetch it into a bare repo in the data directory (see
-'poke paths') and check hub.json's signature. poke shows the hub's admins and
+'rapt paths') and check hub.json's signature. rapt shows the hub's admins and
 trusts it only once you confirm the fingerprint of the admin who signed
 hub.json, which that admin gives you by a channel you already trust: with
 --admin-fingerprint, or by typing it (at least its last 8 characters) on a
-terminal. Then poke pins hub.json and its admins and publishes your people
+terminal. Then rapt pins hub.json and its admins and publishes your people
 card, pending until an admin approves it. Unconfirmed, nothing is stored. A
-poke home is in one hub at a time.`,
+rapt home is in one hub at a time.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&fp, "admin-fingerprint", "", "the fingerprint, SHA256:..., of the admin who signed hub.json, as they gave it to you")
 		},
@@ -115,7 +115,7 @@ poke home is in one hub at a time.`,
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(env.Stdout, "Joined the hub. An admin approves your people card with 'poke team approve %s';\n'poke team list' shows its status.\n", id.Handle)
+			fmt.Fprintf(env.Stdout, "Joined the hub. An admin approves your people card with 'rapt team approve %s';\n'rapt team list' shows its status.\n", id.Handle)
 			return printHub(ctx, env.Stdout, g)
 		},
 	}
@@ -154,7 +154,7 @@ func confirm(env Env, name, given, want, who string, flagOnly bool) error {
 func hubStatusCmd() *command {
 	return &command{
 		name:  "status",
-		short: "Show the hub this poke home is in",
+		short: "Show the hub this rapt home is in",
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -214,7 +214,7 @@ func hubOpts(env Env) (hub.Opts, identity.Identity, error) {
 	}
 	id, err := identity.Load(identity.Dir(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return hub.Opts{}, id, errors.New("no identity yet: run 'poke register user --handle <handle> --name <name>' first")
+		return hub.Opts{}, id, errors.New("no identity yet: run 'rapt register user --handle <handle> --name <name>' first")
 	} else if err != nil {
 		return hub.Opts{}, id, fmt.Errorf("load identity: %w", err)
 	}
@@ -232,7 +232,7 @@ func openHub(env Env) (*hub.Git, error) {
 	}
 	g, err := hub.Open(o)
 	if errors.Is(err, hub.ErrNotJoined) {
-		return nil, fmt.Errorf("%w yet: run 'poke hub init <git-url|path>' to start one, or 'poke hub join <git-url|path>'", err)
+		return nil, fmt.Errorf("%w yet: run 'rapt hub init <git-url|path>' to start one, or 'rapt hub join <git-url|path>'", err)
 	}
 	return g, err
 }

@@ -40,7 +40,7 @@ func (p *Plan) step(text string, s func(context.Context) error) {
 }
 
 // object is a JSON object that keeps its keys' order and the bytes of its
-// values, so a settings file poke merges into changes only where poke
+// values, so a settings file rapt merges into changes only where rapt
 // changes it.
 type object struct {
 	keys []string
@@ -83,7 +83,7 @@ func parse(b []byte) (*object, error) {
 }
 
 // unique refuses a key twice in any object of b, valid JSON: Claude Code's
-// JSON.parse would take the last value, and poke would read another.
+// JSON.parse would take the last value, and rapt would read another.
 func unique(b []byte) error {
 	type frame struct {
 		keys map[string]bool // nil in an array
@@ -300,7 +300,7 @@ func backup(file, bak string, old, neu []byte) error {
 	}
 	now, err := os.ReadFile(target)
 	if err = ignore(err); err == nil && !bytes.Equal(now, old) {
-		err = errors.New("it changed since poke read it; run the command again")
+		err = errors.New("it changed since rapt read it; run the command again")
 	}
 	mode := fs.FileMode(0o600)
 	if st, serr := os.Stat(target); err == nil && serr == nil {
@@ -322,7 +322,7 @@ func write(path string, b []byte, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".poke-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".rapt-*")
 	if err != nil {
 		return err
 	}

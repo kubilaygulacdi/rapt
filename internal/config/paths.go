@@ -1,4 +1,4 @@
-// Package config resolves where poke keeps its files.
+// Package config resolves where rapt keeps its files.
 package config
 
 import (
@@ -6,29 +6,29 @@ import (
 	"path/filepath"
 )
 
-// Paths are the directories poke keeps its files in.
+// Paths are the directories rapt keeps its files in.
 type Paths struct {
 	Config string // identity, project mappings, settings
 	Data   string // drafts, transcripts, audit log, hub checkout
 }
 
-// Resolve works out poke's directories from the environment, the same way on
+// Resolve works out rapt's directories from the environment, the same way on
 // Linux and macOS:
 //
-//   - POKE_HOME set: $POKE_HOME/config and $POKE_HOME/data. Tests and a
+//   - RAPT_HOME set: $RAPT_HOME/config and $RAPT_HOME/data. Tests and a
 //     two-person setup on one machine use this.
-//   - otherwise: $XDG_CONFIG_HOME/poke and $XDG_DATA_HOME/poke, falling back
-//     to ~/.config/poke and ~/.local/share/poke.
+//   - otherwise: $XDG_CONFIG_HOME/rapt and $XDG_DATA_HOME/rapt, falling back
+//     to ~/.config/rapt and ~/.local/share/rapt.
 //
 // Empty variables count as unset. Relative XDG values are ignored, as the XDG
-// Base Directory spec requires; a relative POKE_HOME is an error.
+// Base Directory spec requires; a relative RAPT_HOME is an error.
 //
 // Resolve creates nothing. Whoever writes first creates the directory, 0700.
 // getenv is os.Getenv in production; tests pass a fake.
 func Resolve(getenv func(string) string) (Paths, error) {
-	if home := getenv("POKE_HOME"); home != "" {
+	if home := getenv("RAPT_HOME"); home != "" {
 		if !filepath.IsAbs(home) {
-			return Paths{}, fmt.Errorf("POKE_HOME must be an absolute path, got %q", home)
+			return Paths{}, fmt.Errorf("RAPT_HOME must be an absolute path, got %q", home)
 		}
 		return Paths{
 			Config: filepath.Join(home, "config"),
@@ -45,8 +45,8 @@ func Resolve(getenv func(string) string) (Paths, error) {
 		return Paths{}, err
 	}
 	return Paths{
-		Config: filepath.Join(configBase, "poke"),
-		Data:   filepath.Join(dataBase, "poke"),
+		Config: filepath.Join(configBase, "rapt"),
+		Data:   filepath.Join(dataBase, "rapt"),
 	}, nil
 }
 
@@ -57,7 +57,7 @@ func xdgDir(getenv func(string) string, key, fallback string) (string, error) {
 	}
 	home := getenv("HOME")
 	if !filepath.IsAbs(home) {
-		return "", fmt.Errorf("cannot find the home directory: HOME is not set or not absolute (set %s or POKE_HOME instead)", key)
+		return "", fmt.Errorf("cannot find the home directory: HOME is not set or not absolute (set %s or RAPT_HOME instead)", key)
 	}
 	return filepath.Join(home, fallback), nil
 }

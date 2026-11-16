@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// envKeep and envKeepPrefixes are the variables claude gets from poke's own
+// envKeep and envKeepPrefixes are the variables claude gets from rapt's own
 // environment: what it needs to run, to reach the network through a proxy,
 // and to authenticate to the model, as Claude Code documents them. Anything
 // else could change how it behaves (NODE_OPTIONS, GIT_*, CLAUDE_CONFIG_DIR,
@@ -24,7 +24,7 @@ var (
 	envKeepPrefixes = []string{"LC_", "ANTHROPIC_", "AWS_", "GOOGLE_", "CLOUDSDK_", "VERTEX_REGION_"}
 )
 
-// pokeEnv are the variables poke sets for claude; env adds two more. No
+// raptEnv are the variables rapt sets for claude; env adds two more. No
 // kept variable can clash with them.
 //
 //   - Git must ignore a bare repository it was not pointed at, so committed
@@ -36,7 +36,7 @@ var (
 //     XDG_CONFIG_HOME at (see gitConfig).
 //   - Claude Code runs no git status or git log for its system prompt, and
 //     attaches no file a prompt @-mentions.
-var pokeEnv = []string{
+var raptEnv = []string{
 	"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit",
 	"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1", "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1",
 }
@@ -48,7 +48,7 @@ const gitConfig = "[safe]\n\tbareRepository = explicit\n"
 
 // env returns claude's environment for a run in dir with gitConfig in
 // xdg/git/config (both "" for Detect): the kept variables of c.Env, or of
-// os.Environ() if c.Env is nil, then pokeEnv, GIT_CEILING_DIRECTORIES and
+// os.Environ() if c.Env is nil, then raptEnv, GIT_CEILING_DIRECTORIES and
 // XDG_CONFIG_HOME.
 func (c *Claude) env(dir, xdg string) []string {
 	src := c.Env
@@ -62,7 +62,7 @@ func (c *Claude) env(dir, xdg string) []string {
 			out = append(out, kv)
 		}
 	}
-	out = append(out, pokeEnv...)
+	out = append(out, raptEnv...)
 	if dir != "" {
 		out = append(out, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
 	}
@@ -75,7 +75,7 @@ func (c *Claude) env(dir, xdg string) []string {
 // writeGitConfig creates a private temp directory holding gitConfig as
 // git/config, for XDG_CONFIG_HOME, and returns it. The caller removes it.
 func writeGitConfig() (string, error) {
-	dir, err := os.MkdirTemp("", "poke-git-")
+	dir, err := os.MkdirTemp("", "rapt-git-")
 	if err != nil {
 		return "", fmt.Errorf("create git config: %w", err)
 	}

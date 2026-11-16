@@ -24,11 +24,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/harness"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // MaxBudgetUSD bounds a run's budget, against a typo.
@@ -42,7 +42,7 @@ type Opts struct {
 	Commit    string              // the revision to answer from; HEAD if empty
 	Request   []byte              // the request or follow-up file, as received
 	Deny      []string            // deny globs on top of DefaultDeny: Policy.Deny
-	Rules     string              // the project's rules, appended after poke's: Policy.Rules
+	Rules     string              // the project's rules, appended after rapt's: Policy.Rules
 	BudgetUSD float64             // the most the run may spend
 	Timeout   time.Duration       // the most the agent may take; harness.DefaultTimeout if zero
 	Env       []string            // git's environment: os.Environ() in production

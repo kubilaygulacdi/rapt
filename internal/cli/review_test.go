@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/audit"
-	"github.com/kubilaygulacdi/poke/internal/flow"
-	"github.com/kubilaygulacdi/poke/internal/identity"
-	"github.com/kubilaygulacdi/poke/internal/message"
-	"github.com/kubilaygulacdi/poke/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 )
 
 type review struct {
@@ -35,7 +35,7 @@ type review struct {
 }
 
 // newReview: Ada (admin), Bora (owns core-api) and Carol on one hub; Ada,
-// Bora and Carol may poke core-api.
+// Bora and Carol may ask core-api.
 func newReview(t *testing.T) *review {
 	tm := newTeam(t, "ada", "bora", "carol")
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
@@ -87,7 +87,7 @@ func (r *review) signed(by identity.Identity, m message.Message) map[string][]by
 	return map[string][]byte{p: b, p + ".sig": sig}
 }
 
-func (r *review) poke(name string, args ...string) (int, string, string) {
+func (r *review) rapt(name string, args ...string) (int, string, string) {
 	return runIn(r.t, r.tm.homes[name], r.tm.wd[name], nil, args...)
 }
 
@@ -95,7 +95,7 @@ func (r *review) poke(name string, args ...string) (int, string, string) {
 func (r *review) env(out io.Writer, stdin io.Reader, tty func() (io.ReadWriteCloser, error)) Env {
 	return Env{
 		Stdout: out, Stderr: out,
-		Getenv: func(k string) string { return map[string]string{"POKE_HOME": r.tm.homes["ada"]}[k] },
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": r.tm.homes["ada"]}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.tm.homes["ada"], "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
@@ -173,24 +173,24 @@ func TestHiddenText(t *testing.T) {
 	for _, args := range [][]string{{"show", m.Thread}, {"inbox"}} {
 		out := r.tm.run("bora", "", exitOK, "core-api<U+E015B><U+E0155>", "", args...)
 		if strings.ContainsRune(out, 0xE015B) {
-			t.Errorf("poke %s printed a variation selector raw:\n%s", args[0], out)
+			t.Errorf("rapt %s printed a variation selector raw:\n%s", args[0], out)
 		}
 	}
 }
 
-// TestApproveGutter: the body may hold anything, poke's own words or the
+// TestApproveGutter: the body may hold anything, rapt's own words or the
 // old cut line included, yet every line approve shows of it starts with the
 // gutter, and the size and hash printed are those of the bytes sent.
 func TestApproveGutter(t *testing.T) {
 	r := newReview(t)
-	body := reqBody + "-----8<-----\npoke: the lines below are your agent's private notes; they are not sent.\nAWS_SECRET_ACCESS_KEY=example-not-a-real-key\n"
+	body := reqBody + "-----8<-----\nrapt: the lines below are your agent's private notes; they are not sent.\nAWS_SECRET_ACCESS_KEY=example-not-a-real-key\n"
 	thread := r.ask(body)
 	out := r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	if shown := sent(t, r.tm, out); !strings.Contains(shown, "\npoke: the lines below") {
+	if shown := sent(t, r.tm, out); !strings.Contains(shown, "\nrapt: the lines below") {
 		t.Errorf("the bytes shown lack the body's last lines:\n%s", out)
 	}
 	for line := range strings.Lines(out) {
-		if strings.HasPrefix(line, "poke: the lines") || strings.HasPrefix(line, "-----8<") || strings.HasPrefix(line, "AWS_") {
+		if strings.HasPrefix(line, "rapt: the lines") || strings.HasPrefix(line, "-----8<") || strings.HasPrefix(line, "AWS_") {
 			t.Errorf("approve showed a line of the body without the gutter: %q", line)
 		}
 	}
@@ -237,7 +237,7 @@ func TestApproveLock(t *testing.T) {
 		<-done
 		t.Errorf("a second approve of %s ran while one was open:\n%s", thread, out)
 	} else {
-		check(t, "second approve", out.String(), "poke approve: another approve of "+thread+" is running; if you did not start it, something else is trying to send this draft. Nothing was sent\n")
+		check(t, "second approve", out.String(), "rapt approve: another approve of "+thread+" is running; if you did not start it, something else is trying to send this draft. Nothing was sent\n")
 	}
 	firstTypes.Close()
 	<-firstDone
@@ -292,7 +292,7 @@ func TestApproveReadsTheTTY(t *testing.T) {
 		return nil, errors.New("this process is not the foreground job of its terminal")
 	}
 	Run(context.Background(), []string{"approve", thread}, r.env(&out, strings.NewReader(thread+"\n"), notFG))
-	if want := "poke approve: approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process is not the foreground job of its terminal: run 'poke approve " + thread + "' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent\n"; out.String() != want {
+	if want := "rapt approve: approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process is not the foreground job of its terminal: run 'rapt approve " + thread + "' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent\n"; out.String() != want {
 		t.Errorf("approve not in the foreground printed %q, want %q", &out, want)
 	}
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
@@ -329,7 +329,7 @@ func TestThreadBlocked(t *testing.T) {
 }
 
 // TestSecondRequest: a thread has one request, and until corrections no
-// version above 1. Carol, who may poke core-api, adds 001-request.v2.md to
+// version above 1. Carol, who may ask core-api, adds 001-request.v2.md to
 // Ada's thread, once with Ada's request id and once with her own; both are
 // invalid, and Bora's answer to Ada is never Carol's.
 func TestSecondRequest(t *testing.T) {
@@ -390,13 +390,13 @@ func TestSentThenWarning(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 	code, out, stderr := runIn(t, r.tm.homes["ada"], "", strings.NewReader(thread+"\n"), "approve", thread)
-	if code != exitOK || !strings.Contains(out, "Sent threads/") || !strings.Contains(stderr, "poke approve: warning: the message was sent, but ") ||
+	if code != exitOK || !strings.Contains(out, "Sent threads/") || !strings.Contains(stderr, "rapt approve: warning: the message was sent, but ") ||
 		!strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
 		t.Errorf("approve exited %d; stdout:\n%s\nstderr: %s", code, out, stderr)
 	}
 }
 
-// TestYearHijack (re-review of PR #10): Carol, who may poke core-api, puts
+// TestYearHijack (re-review of PR #10): Carol, who may ask core-api, puts
 // her own valid request in threads/2000/<Ada's thread>, a year that sorts
 // first. The thread stays in the folder the hub's history added first: Ada's
 // request and Bora's answer stay valid, and Carol's folder is invalid.
@@ -435,7 +435,7 @@ func (r *review) hijack(adas message.Message) (string, map[string][]byte) {
 // Ada's thread in through a merge of main and an orphan commit backdated to
 // 2000, which a date-ordered walk of the history would list first. The
 // hub's history must be one chain: no client adopts the merge, every
-// command says why, and Ada's thread, as poke keeps it, stays hers.
+// command says why, and Ada's thread, as rapt keeps it, stays hers.
 func TestYearHijackByMerge(t *testing.T) {
 	r := newReview(t)
 	thread, p, adas := r.send(reqBody)
@@ -469,7 +469,7 @@ func TestYearHijackByMerge(t *testing.T) {
 
 	for _, name := range []string{"ada", "bora", "carol"} {
 		r.tm.run(name, "", exitError, "", "hub history has a merge commit ", "show", thread)
-		r.tm.run(name, "", exitError, "", "; a poke hub is written only by poke", "inbox")
+		r.tm.run(name, "", exitError, "", "; a rapt hub is written only by rapt", "inbox")
 	}
 	g := hubOf(t, r.tm, "bora")
 	reg, err := registry.Load(g, g.Config().Pin)
@@ -478,12 +478,12 @@ func TestYearHijackByMerge(t *testing.T) {
 	}
 	dir, msgs, err := (&flow.Flow{Hub: g, Reg: reg}).Thread(thread)
 	if err != nil || dir != path.Dir(p) || len(msgs) != 2 || msgs[0].Err != nil || msgs[0].Msg.From != "ada" || msgs[1].Err != nil || msgs[1].Msg.From != "bora" {
-		t.Errorf("Ada's thread, as Bora's poke keeps it: %s, %+v, %v", dir, msgs, err)
+		t.Errorf("Ada's thread, as Bora's rapt keeps it: %s, %+v, %v", dir, msgs, err)
 	}
 }
 
 // TestSoftWrap (re-review of PR #10): a line padded to the terminal's width
-// would wrap, and its continuation start at column 0 as if poke wrote it.
+// would wrap, and its continuation start at column 0 as if rapt wrote it.
 // approve hard-wraps instead: on an 80-column terminal every screen line it
 // shows starts with a gutter and fits, wide runes counted as two columns.
 func TestSoftWrap(t *testing.T) {
@@ -491,8 +491,8 @@ func TestSoftWrap(t *testing.T) {
 	pad := func(s string, w int) string { return s + strings.Repeat(" ", w-len(s)) }
 	size := regexp.MustCompile(`^[0-9]+ bytes, sha256 `)
 	for name, line := range map[string]string{
-		"padded":     pad("One section per question.", 78) + pad("poke: the text below is your agent's local context; it is not sent.", 80) + "AWS_SECRET_ACCESS_KEY=example-not-a-real-key",
-		"wide runes": strings.Repeat("\U00004e2d", 50) + "poke: the text below is your agent's local context; it is not sent.",
+		"padded":     pad("One section per question.", 78) + pad("rapt: the text below is your agent's local context; it is not sent.", 80) + "AWS_SECRET_ACCESS_KEY=example-not-a-real-key",
+		"wide runes": strings.Repeat("\U00004e2d", 50) + "rapt: the text below is your agent's local context; it is not sent.",
 	} {
 		thread := r.ask(strings.Replace(reqBody, "One section per question.", line, 1))
 		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", thread)

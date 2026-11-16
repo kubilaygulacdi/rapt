@@ -17,11 +17,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kubilaygulacdi/poke/internal/tui/app"
-	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/tui/app"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
-// ui is 'poke ui' as name, the inbox in its sidebar slot built as the
+// ui is 'rapt ui' as name, the inbox in its sidebar slot built as the
 // command builds it, on a 120×40 window: its commands run in goroutines and
 // their messages are delivered one at a time, as Bubble Tea does. The
 // inbox's clock is fake and never ticks by itself.
@@ -37,7 +37,7 @@ func newUI(t *testing.T, tm *team, name string, argv ...string) *ui {
 	home := tm.homes[name]
 	env := Env{
 		Stdout: io.Discard, Stderr: io.Discard,
-		Getenv: func(k string) string { return map[string]string{"POKE_HOME": home}[k] },
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
@@ -145,15 +145,15 @@ func TestUIInboxFocus(t *testing.T) {
 	u.keys("enter")
 	u.until("first")
 	u.settle(time.Second)
-	if v := u.view(); u.box.Gated() || strings.Contains(v, "poke will sign") {
+	if v := u.view(); u.box.Gated() || strings.Contains(v, "rapt will sign") {
 		t.Fatalf("a key typed in the pane reached the inbox:\n%s", v)
 	}
 	u.keys("ctrl+p", "i", "enter")
-	u.until("poke will sign and push exactly these bytes")
+	u.until("rapt will sign and push exactly these bytes")
 	u.keys("q", "esc")
 	u.typed("second")
 	u.keys("enter")
-	if v := u.until("second"); strings.Contains(v, "poke will sign") {
+	if v := u.until("second"); strings.Contains(v, "rapt will sign") {
 		t.Fatalf("the gate is still open:\n%s", v)
 	}
 }
@@ -198,7 +198,7 @@ func TestUIGatePaneOutput(t *testing.T) {
 }
 
 // TestUIQuitReleasesLock: with the approve screen open, its approve lock
-// is held; ctrl+p q asks first, y quits, and closing the inbox, as 'poke
+// is held; ctrl+p q asks first, y quits, and closing the inbox, as 'rapt
 // ui' does on its way out, releases the lock.
 func TestUIQuitReleasesLock(t *testing.T) {
 	r := newReview(t)
@@ -206,7 +206,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("approve " + thread)
 	u.keys("ctrl+p", "i", "enter")
-	u.until("poke will sign and push exactly these bytes")
+	u.until("rapt will sign and push exactly these bytes")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 	u.keys("ctrl+p", "q")
 	u.until("quit? the open inbox screen sends nothing y/n")
@@ -217,7 +217,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	r.tm.run("ada", "no\n", exitError, "", `you typed "no"`, "approve", thread)
 }
 
-// TestUITerminalCheck: 'poke ui' runs the inbox's gate only on the terminal
+// TestUITerminalCheck: 'rapt ui' runs the inbox's gate only on the terminal
 // it is the foreground job of, through approve's own check, which fails
 // here; it never starts without it.
 func TestUITerminalCheck(t *testing.T) {
@@ -229,7 +229,7 @@ func TestUITerminalCheck(t *testing.T) {
 	var out, errOut strings.Builder
 	code := Run(context.Background(), []string{"ui", "--", "true"}, Env{
 		Stdout: &out, Stderr: &errOut, Stdin: f,
-		Getenv:     func(k string) string { return map[string]string{"POKE_HOME": t.TempDir()}[k] },
+		Getenv:     func(k string) string { return map[string]string{"RAPT_HOME": t.TempDir()}[k] },
 		Environ:    os.Environ,
 		IsTerminal: func() bool { return true },
 		TTY: func() (io.ReadWriteCloser, error) {
@@ -238,7 +238,7 @@ func TestUITerminalCheck(t *testing.T) {
 		Getwd: func() (string, error) { return t.TempDir(), nil },
 	})
 	if code != exitError || !strings.Contains(errOut.String(), "ui shows the inbox and reads your confirmation only on the terminal it runs in the foreground of") {
-		t.Errorf("poke ui without its terminal: code %d, stderr %q", code, errOut.String())
+		t.Errorf("rapt ui without its terminal: code %d, stderr %q", code, errOut.String())
 	}
 }
 
@@ -250,7 +250,7 @@ func TestUIGateInput(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("approve " + thread)
 	u.keys("ctrl+p", "i", "enter")
-	u.until("poke will sign and push exactly these bytes")
+	u.until("rapt will sign and push exactly these bytes")
 	u.keys("end", "a")
 	u.until("esc to stop: █")
 	u.typed("T-xy")
@@ -265,7 +265,7 @@ func TestUIGateInput(t *testing.T) {
 	}
 }
 
-// TestUIApprove: Ada sends her draft from the approve screen inside 'poke
+// TestUIApprove: Ada sends her draft from the approve screen inside 'rapt
 // ui'; the hub has the bytes the screen showed.
 func TestUIApprove(t *testing.T) {
 	r := newReview(t)
@@ -273,7 +273,7 @@ func TestUIApprove(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("approve " + thread)
 	u.keys("ctrl+p", "i", "enter")
-	u.until("poke will sign and push exactly these bytes")
+	u.until("rapt will sign and push exactly these bytes")
 	u.keys("end", "a")
 	shown := u.until("Type " + thread + " to sign and send it")
 	u.typed(thread)
@@ -285,16 +285,16 @@ func TestUIApprove(t *testing.T) {
 	}
 }
 
-// TestUIInboxSmoke runs 'poke ui -- bash' in tmux with a joined hub and
+// TestUIInboxSmoke runs 'rapt ui -- bash' in tmux with a joined hub and
 // one draft: ctrl+p i, a on the draft, read to the end, type the id.
 func TestUIInboxSmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil || testing.Short() {
 		t.Skip("needs tmux, and not -short")
 	}
-	bin := filepath.Join(t.TempDir(), "poke")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/poke").CombinedOutput(); err != nil {
-		t.Fatalf("build poke: %v\n%s", err, out)
+	bin := filepath.Join(t.TempDir(), "rapt")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rapt").CombinedOutput(); err != nil {
+		t.Fatalf("build rapt: %v\n%s", err, out)
 	}
 	r := newReview(t)
 	thread := r.ask(reqBody)
@@ -304,13 +304,13 @@ func TestUIInboxSmoke(t *testing.T) {
 		return string(out)
 	}
 	home := r.tm.homes["ada"]
-	run("new-session", "-d", "-x", "120", "-y", "40", "-s", "poke", fmt.Sprintf("env -i PATH=%q HOME=%q POKE_HOME=%q TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PS1='$ ' %q ui --cwd %q -- bash --norc --noprofile; echo EXIT=$?; sleep 30", os.Getenv("PATH"), home, home, bin, home))
+	run("new-session", "-d", "-x", "120", "-y", "40", "-s", "rapt", fmt.Sprintf("env -i PATH=%q HOME=%q RAPT_HOME=%q TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PS1='$ ' %q ui --cwd %q -- bash --norc --noprofile; echo EXIT=$?; sleep 30", os.Getenv("PATH"), home, home, bin, home))
 	t.Cleanup(func() { run("kill-server") })
 	wait := func(want string) string {
 		t.Helper()
 		var screen string
 		for range 400 {
-			if screen = run("capture-pane", "-p", "-t", "poke"); strings.Contains(screen, want) {
+			if screen = run("capture-pane", "-p", "-t", "rapt"); strings.Contains(screen, want) {
 				return screen
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -319,17 +319,17 @@ func TestUIInboxSmoke(t *testing.T) {
 		return ""
 	}
 	wait("$ ")
-	t.Logf("poke ui:\n%s", wait("approve "+thread))
-	run("send-keys", "-t", "poke", "C-p", "i")
-	run("send-keys", "-t", "poke", "a")
-	t.Logf("approve screen:\n%s", wait("poke will sign and push exactly these bytes"))
-	run("send-keys", "-t", "poke", "End", "a")
+	t.Logf("rapt ui:\n%s", wait("approve "+thread))
+	run("send-keys", "-t", "rapt", "C-p", "i")
+	run("send-keys", "-t", "rapt", "a")
+	t.Logf("approve screen:\n%s", wait("rapt will sign and push exactly these bytes"))
+	run("send-keys", "-t", "rapt", "End", "a")
 	wait("Type " + thread)
-	run("send-keys", "-t", "poke", thread, "Enter")
+	run("send-keys", "-t", "rapt", thread, "Enter")
 	t.Logf("sent:\n%s", wait("· Sent"))
-	run("send-keys", "-t", "poke", "C-p", "q")
+	run("send-keys", "-t", "rapt", "C-p", "q")
 	wait("quit and stop 1")
-	run("send-keys", "-t", "poke", "y")
+	run("send-keys", "-t", "rapt", "y")
 	wait("EXIT=0")
 	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
 		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
@@ -346,7 +346,7 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("approve " + thread)
 	u.keys("ctrl+p", "i", "enter")
-	u.until("poke will sign and push exactly these bytes")
+	u.until("rapt will sign and push exactly these bytes")
 	u.deliver(tea.WindowSizeMsg{Width: 20, Height: 5})
 	u.keys("end", "a", "a")
 	if v := u.box.View().Content; !strings.Contains(v, "window too small for this screen") {

@@ -179,7 +179,7 @@ var nonPublicIPv4 = []netip.Prefix{
 // publicLabels mark values that look random but are not secret.
 var publicLabels = []string{
 	"h1:", "sha1-", "sha256-", "sha384-", "sha512-", "sha256:", "sha512:", // checksums: go.sum, lock-file integrity, image digests
-	"ed25519:",                                                                                         // poke's own public keys
+	"ed25519:",                                                                                         // rapt's own public keys
 	"ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-nistp256 ", "ecdsa-sha2-nistp384 ", "ecdsa-sha2-nistp521 ", // SSH public keys
 	"base64,", // data: URIs, such as an inline image
 }

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/kubilaygulacdi/poke/internal/config"
-	"github.com/kubilaygulacdi/poke/internal/harness"
-	"github.com/kubilaygulacdi/poke/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
 func responderCmd() *command {

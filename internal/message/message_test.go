@@ -240,12 +240,12 @@ func TestParseRejects(t *testing.T) {
 		// size and framing
 		{"over the size cap", req + strings.Repeat("x", MaxSize), "over the 262144-byte limit"},
 		{"no front matter", "# Refund webhook\n", "no front matter"},
-		{"front matter not closed", "---\npoke: 1\n", "no front matter"},
+		{"front matter not closed", "---\nrapt: 1\n", "no front matter"},
 		{"YAML syntax error", swap(t, req, "seq: 1", "seq: [1"), "front matter:"},
 		// unknown things
-		{"unknown field", swap(t, req, "poke: 1\n", "poke: 1\ncolor: blue\n"), "color"},
-		{"unknown schema version", swap(t, req, "poke: 1", "poke: 2"), "poke: 2 is not supported"},
-		{"missing schema version", swap(t, req, "poke: 1\n", ""), "poke: 0 is not supported"},
+		{"unknown field", swap(t, req, "rapt: 1\n", "rapt: 1\ncolor: blue\n"), "color"},
+		{"unknown schema version", swap(t, req, "rapt: 1", "rapt: 2"), "rapt: 2 is not supported"},
+		{"missing schema version", swap(t, req, "rapt: 1\n", ""), "rapt: 0 is not supported"},
 		{"unknown kind", swap(t, req, "kind: request", "kind: question"), `unknown kind "question"`},
 		{"duplicate key", swap(t, req, "kind: request\n", "kind: request\nkind: request\n"), "already defined"},
 		// ids
@@ -334,7 +334,7 @@ func FuzzParse(f *testing.F) {
 		f.Add(data)
 	}
 	f.Add([]byte("---\n---\n"))
-	f.Add([]byte("---\npoke: 1\nfrom: &a [*a, *a]\n---\nx\n"))
+	f.Add([]byte("---\nrapt: 1\nfrom: &a [*a, *a]\n---\nx\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		m, err := Parse(data)
 		if err != nil {

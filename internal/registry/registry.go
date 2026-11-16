@@ -1,5 +1,5 @@
 // Package registry is the hub's list of people and projects: who is a
-// member, with which key, who is an admin, and who owns and may poke each
+// member, with which key, who is an admin, and who owns and may ask each
 // project (docs/design.md §4.2, §4.3). It reads the hub only through
 // hub.Transport and trusts only the pinned admin keys (hub.Pin). People
 // cards and project cards share one machinery: versioned, append-only card
@@ -10,7 +10,7 @@
 // <file>.sig.d/<admin>.sig. Each version is judged on its own. Version n
 // is valid when:
 //   - it is a canonical card of at most MaxCardSize bytes whose handle is
-//     its directory and whose version is n, with poke 1, created in UTC, a
+//     its directory and whose version is n, with rapt 1, created in UTC, a
 //     valid name and a valid key;
 //   - for an admin's handle, its key is that admin's pinned key;
 //   - prev links it to the file one version below: null for v1, otherwise
@@ -43,11 +43,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/hub"
-	"github.com/kubilaygulacdi/poke/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
-// Caps, so a hostile hub can't make poke work for long.
+// Caps, so a hostile hub can't make rapt work for long.
 const (
 	MaxCardSize    = 4 << 10 // bytes in one card; a larger one is invalid
 	MaxPersonFiles = 256     // entries in a card directory (people/<handle>/, projects/<slug>/); more and it is flooded
@@ -57,7 +57,7 @@ const (
 
 // Card is one version of a person's people card.
 type Card struct {
-	Poke      int       `json:"poke"`       // format version, 1
+	Rapt      int       `json:"rapt"`       // format version, 1
 	Handle    string    `json:"handle"`     // must be the directory's name
 	Name      string    `json:"name"`       // display name, identity.ValidName
 	PublicKey string    `json:"public_key"` // identity.PublicKey text form
@@ -291,8 +291,8 @@ func (r *Registry) version(handle string, n int) (*Version, error) {
 	switch {
 	case why != "":
 		v.Reason = why
-	case c.Poke != 1 || c.Handle != handle || c.Version != n || c.Created.IsZero() || c.Created.Location() != time.UTC || identity.ValidName(c.Name) != nil:
-		v.Reason = "a field is wrong: poke, handle, version, created or name"
+	case c.Rapt != 1 || c.Handle != handle || c.Version != n || c.Created.IsZero() || c.Created.Location() != time.UTC || identity.ValidName(c.Name) != nil:
+		v.Reason = "a field is wrong: rapt, handle, version, created or name"
 	default:
 		var kerr error
 		if v.Key, kerr = identity.ParsePublicKey(c.PublicKey); kerr != nil {
@@ -426,7 +426,7 @@ func propose[C any](r *Registry, ctx context.Context, dir string, state func() (
 		if err != nil {
 			return "", err
 		} else if vs.Flooded {
-			return "", fmt.Errorf("%s has more than %d entries, so poke reads none of them: ask an admin", dir, MaxPersonFiles)
+			return "", fmt.Errorf("%s has more than %d entries, so rapt reads none of them: ask an admin", dir, MaxPersonFiles)
 		} else if done {
 			return "", nil
 		}
@@ -475,7 +475,7 @@ func countersign[C any](r *Registry, admin identity.Identity, name string, vs ve
 // and id's author signature, plus, with self, id's own countersignature.
 // prev is v<n-1>'s bytes (ignored for v1).
 func newCard(id identity.Identity, hubID string, n int, prev []byte, created time.Time, self bool) (map[string][]byte, error) {
-	c := Card{Poke: 1, Handle: id.Handle, Name: id.Name, PublicKey: id.PublicKey().String(), Version: n, Created: created}
+	c := Card{Rapt: 1, Handle: id.Handle, Name: id.Name, PublicKey: id.PublicKey().String(), Version: n, Created: created}
 	if n > 1 {
 		h := sum(prev)
 		c.Prev = &h

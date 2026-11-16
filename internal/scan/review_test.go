@@ -18,7 +18,7 @@ import (
 )
 
 func hexFixture() string { // single-case: only a secret name can flag it
-	d := sha256.Sum256([]byte("poke review fixture"))
+	d := sha256.Sum256([]byte("rapt review fixture"))
 	return hex.EncodeToString(d[:])
 }
 

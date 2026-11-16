@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kubilaygulacdi/poke/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // DefaultDeny are the paths no snapshot holds, whatever a project's policy
