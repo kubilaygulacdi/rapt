@@ -22,8 +22,9 @@ import (
 // $EDITOR run with e, or a background job on the terminal) counts for
 // nothing: the next line still waits for its own query's answer, so a y
 // read before that sends nothing. A late answer to a line that was stopped
-// counts for that line, not the next. A gate opened again after an answer
-// was lost is not stuck.
+// counts for that line, not the next. A query unanswered for a while is
+// lost only once its line is gone (a slow terminal keeps its line waiting),
+// so a gate opened again after an answer was lost is not stuck.
 func TestReview28StrayAnswer(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
@@ -65,15 +66,57 @@ func TestReview28StrayAnswer(t *testing.T) {
 
 	u.keys("n")
 	line()
+	wait := u.lost[len(u.lost)-1]
+	u.send(wait(clock)) // its line still waits: a slow terminal
+	if u.keys("y"); sent() {
+		t.Fatal("the query of a line still waiting counted as lost")
+	}
+	u.want(ask + "…")
 	u.keys("esc", "q") // its answer is lost
 	u.pick("approve " + thread)
 	u.keys("enter")
 	line()
+	u.send(wait(clock)) // its line gone: lost
+	if u.keys("y"); sent() {
+		t.Fatal("a lost query counted for the next line")
+	}
 	u.send(answer)
 	u.want(ask + "y / n")
 	if u.keys("y"); !sent() {
 		t.Fatalf("a gate opened again stays without its answer:\n%s", u.view())
 	}
+}
+
+// TestReview28LateAnswerAcrossGates (re-check of #28): gate A's query is
+// outstanding when A closes; gate B opens and sends its own. A's late
+// answer counts for A, so a y read before B's answer sends nothing.
+func TestReview28LateAnswerAcrossGates(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	ask := "Send " + thread + " to core-api? "
+	u := newTUI(t, r.tm, "ada")
+	query := func() {
+		t.Helper()
+		u.pick("approve " + thread)
+		u.keys("enter")
+		_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		_, after := u.m.Update(drain())
+		_, query := u.m.Update(after())
+		if q, ok := query().(tea.RawMsg); !ok || q.Msg != ansi.RequestPrimaryDeviceAttributes {
+			t.Fatalf("no query after the confirm line: %v", q)
+		}
+	}
+	query()
+	u.keys("esc", "q")
+	query()
+	u.send(uv.PrimaryDeviceAttributesEvent{62, 22}) // A's, late
+	u.want(ask + "…")
+	if _, cmd := u.m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd != nil {
+		t.Fatal("A's late answer let a y read before B's own answer send")
+	}
+	u.send(uv.PrimaryDeviceAttributesEvent{62, 22})
+	u.keys("y")
+	u.want("Sent threads/")
 }
 
 // TestReview28QueryAfterLine: 'rapt inbox --tui' as Bubble Tea runs it.

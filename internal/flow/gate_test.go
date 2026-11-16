@@ -27,7 +27,8 @@ import (
 // confirm, which sends the gate's bytes, is used only in the "y" case of
 // gateKey, the key handler, which only Update calls, and nothing in the
 // package builds a key press (KeyPressMsg is named only by Update and
-// gateKey) or calls Update. What lets that y count is set only in gateMsg,
+// gateKey) or a mouse event (no mouse message type is named), or calls
+// Update. What lets that y count is set only in gateMsg,
 // which only Update calls: the confirm line (a gate's mode set to
 // confirming; any other mode is set only to a literal, and the literal 'c'
 // appears only where confirming is declared), its query's number (fence),
@@ -144,6 +145,9 @@ var gateWant = map[string][]string{
 	"&":               nil,
 	"DA1":             {"internal/tui/inbox.gateMsg"},
 	"KeyPressMsg":     {"internal/tui/inbox.gateKey", "internal/tui/inbox.Update"},
+	"MouseMsg":        nil, // the mouse types, named only where Update takes them
+	"click":           nil,
+	"wheel":           nil,
 	"Update":          nil,
 }
 
@@ -151,8 +155,9 @@ var gateWant = map[string][]string{
 // on: "fence=", "queries=" or "answers=" for any write to them;
 // "mode=confirming", or "mode=?" for a mode that is neither confirming nor
 // a literal other than 'c'; "'c'" for a literal of that value; "&" for the
-// address of one of them; "DA1" for the query by name or as bytes; and
-// "KeyPressMsg" and "Update" by name.
+// address of one of them; "DA1" for the query by name or as bytes;
+// "KeyPressMsg", "Update", "click" and "wheel" by name; and "MouseMsg" for
+// any of the mouse message types by name.
 func gateUses(n ast.Node) (out []string) {
 	set := func(name string, v ast.Expr) {
 		switch c := charOf(v); {
@@ -195,8 +200,10 @@ func gateUses(n ast.Node) (out []string) {
 		switch n.Sel.Name {
 		case "RequestPrimaryDeviceAttributes", "PrimaryDeviceAttributes", "DA1":
 			out = append(out, "DA1")
-		case "KeyPressMsg", "Update":
+		case "KeyPressMsg", "Update", "click", "wheel":
 			out = append(out, n.Sel.Name)
+		case "MouseClickMsg", "MouseReleaseMsg", "MouseMotionMsg", "MouseWheelMsg", "MouseMsg":
+			out = append(out, "MouseMsg")
 		}
 	}
 	return out

@@ -27,7 +27,8 @@ import (
 
 // tui is a person's inbox model with the deps 'rapt inbox --tui' gives it,
 // driven as Bubble Tea drives it but one message at a time. Its clock is
-// fake and never ticks by itself; opens counts the syncs.
+// fake and never ticks by itself; opens counts the syncs, and lost holds
+// each wait for a query's answer, to end by hand.
 type tui struct {
 	t      *testing.T
 	m      *inbox.Model
@@ -35,6 +36,7 @@ type tui struct {
 	opens  int
 	drains int
 	noTTY  bool // the terminal check fails
+	lost   []func(time.Time) tea.Msg
 }
 
 var clock = time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
@@ -61,7 +63,12 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 	d.Open = func(ctx context.Context) (*flow.Flow, error) { u.opens++; return open(ctx) }
 	drain := d.Drain
 	d.Drain = func() error { u.drains++; return drain() }
-	d.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
+		if d != inbox.Every {
+			u.lost = append(u.lost, f)
+		}
+		return nil
+	}
 	u.now, d.Now = clock, func() time.Time { return u.now }
 	u.m = inbox.New(context.Background(), d)
 	u.m.SetSize(160, 400)

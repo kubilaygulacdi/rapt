@@ -59,12 +59,18 @@ const confirming = 'c'
 // written the line, unless writing to the terminal is held up that long.
 const queryAfter = 100 * time.Millisecond
 
+// lostAfter is how long a query may go unanswered before it counts as lost
+// (its answer read by an $EDITOR run meanwhile), once its line is gone.
+const lostAfter = 2 * time.Second
+
 type (
 	// asked is the time to send the query of g's confirm line, gen.
 	asked struct {
 		g   *gate
 		gen int
 	}
+	// lost is lostAfter after query n went out.
+	lost   int
 	opened struct {
 		g    *gate
 		note string
@@ -168,7 +174,6 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
 		}
-		m.queries, m.answers = 0, 0 // a new gate: no query of an earlier one counts
 	case drained:
 		switch {
 		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w':
@@ -189,12 +194,23 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		if g != nil && msg.g == g && msg.gen == g.gen && g.mode == confirming {
 			m.queries++
 			g.fence = m.queries
-			return tea.Raw(ansi.RequestPrimaryDeviceAttributes)
+			n := lost(m.queries)
+			return tea.Batch(tea.Raw(ansi.RequestPrimaryDeviceAttributes), m.deps.Tick(lostAfter, func(time.Time) tea.Msg { return n }))
 		}
 	case uv.PrimaryDeviceAttributesEvent:
 		// Answers come in the order of the queries; one with no query
-		// outstanding is not ours, and counts for nothing.
+		// outstanding is not ours, and counts for nothing. Queries
+		// outstanding stay so across gates: a late answer counts for its
+		// own query, never for a later one.
 		m.answers = min(m.answers+1, m.queries)
+	case lost:
+		// Still unanswered: lost, unless its line still waits for it (a
+		// slow terminal), which keeps waiting. Then it is asked again later.
+		if waiting := g != nil && g.mode == confirming && g.fence == int(msg); m.answers < int(msg) && !waiting {
+			m.answers = int(msg)
+		} else if waiting {
+			return m.deps.Tick(lostAfter, func(time.Time) tea.Msg { return msg })
+		}
 	case result:
 		switch {
 		case g == nil || msg.g != g:
@@ -203,7 +219,6 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return m.sync()
 		default:
 			m.gate = msg.next
-			m.queries, m.answers = 0, 0
 		}
 	}
 	return nil

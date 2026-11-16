@@ -136,8 +136,8 @@ type Model struct {
 	focused bool   // the model has the input: its selection shows
 	thread  bool   // the selected thread is open, in a narrow box
 	cancel  bool   // the focus left while a gate screen was opening
-	queries int    // the terminal queries (DA1) this gate sent, one per confirm line
-	answers int    // the terminal's answers to them so far, in order; never more than queries
+	queries int    // the terminal queries (DA1) sent, one per confirm line
+	answers int    // the terminal's answers to them so far, in order, and lost queries; never more than queries
 	note    string
 	bad     bool // note is an error
 }
