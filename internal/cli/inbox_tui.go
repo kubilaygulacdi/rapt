@@ -24,8 +24,17 @@ func runTUI(ctx context.Context, env Env) error {
 	defer term.Close()
 	m := inbox.New(ctx, tuiDeps(env, term))
 	defer m.Close()
-	_, err = tea.NewProgram(fullScreen{m}, tea.WithContext(ctx), tea.WithInput(term), tea.WithOutput(term)).Run()
+	_, err = tea.NewProgram(fullScreen{m}, append(teaIO(term), tea.WithContext(ctx))...).Run()
 	return err
+}
+
+// teaIO has Bubble Tea read keys from term and draw on it: through its
+// files if it has them, which Bubble Tea makes raw for the one-key keys.
+func teaIO(term io.ReadWriter) []tea.ProgramOption {
+	if in, out := ttyFiles(term); in != nil {
+		return []tea.ProgramOption{tea.WithInput(in), tea.WithOutput(out)}
+	}
+	return []tea.ProgramOption{tea.WithInput(term), tea.WithOutput(term)}
 }
 
 // tuiDeps are what the inbox uses on term: approve's terminal check, run

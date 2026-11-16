@@ -12,7 +12,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -149,14 +148,14 @@ func draftCmd(name, arg, short, long string, draft func(context.Context, Env, *f
 			if len(args) != 1 || file == "" {
 				return usageError{"want one argument, " + arg + ", and --file"}
 			}
-			b, err := os.ReadFile(file)
+			body, err := readDraft(file)
 			if err != nil {
-				return fmt.Errorf("read --file: %w", err)
+				return err
 			}
 			f, err := openFlow(ctx, env)
 			var m message.Message
 			if err == nil {
-				m, err = draft(ctx, env, f, args[0], strings.TrimSuffix(string(b), "\n")+"\n")
+				m, err = draft(ctx, env, f, args[0], body)
 			}
 			if err != nil {
 				return err
@@ -165,6 +164,16 @@ func draftCmd(name, arg, short, long string, draft func(context.Context, Env, *f
 			return nil
 		},
 	}
+}
+
+// readDraft is --file's text as a body, ending in one newline, with its
+// CRLF line ends made LF, as a Windows editor or PowerShell may save them.
+func readDraft(file string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("read --file: %w", err)
+	}
+	return strings.TrimSuffix(string(lf(b)), "\n") + "\n", nil
 }
 
 func drafted(env Env, m message.Message) {
@@ -180,11 +189,12 @@ func approveCmd() *command {
 		short: "Read your draft's exact bytes, then sign and send it (on a terminal)",
 		long: `Show the exact bytes of your draft in a thread, as rapt will sign and push
 them to the hub, through $PAGER if it is set; --edit opens the draft in
-$EDITOR first. Each place the scanner flags as a possible secret or personal
-data shows after its line, marked ⚑; with N of them, type ack N first. A
-draft answer with a [needs_human] or TODO(rapt) line is refused until you
-finish it with --edit. To send it, type the thread id. approve uses only the terminal
-it runs in the foreground of, and no flag skips the typing: your coding agent
+$EDITOR first (on Windows, notepad if it is unset). Each place the scanner
+flags as a possible secret or personal data shows after its line, marked
+⚑; with N of them, type ack N first. A draft answer with a [needs_human]
+or TODO(rapt) line is refused until you finish it with --edit. To send
+it, type the thread id. approve uses only the terminal it runs in the
+foreground of, and no flag skips the typing: your coding agent
 can draft, only you can send. Anything else stops, and the draft is kept.
 
 With several drafts in the thread, --seq picks one. A draft goes at the
@@ -283,7 +293,7 @@ deletes it.`,
 // terminal's pending input and what in has buffered, so text typed ahead,
 // such as a doubled paste, never confirms bytes shown after it.
 func drain(term io.Reader, in *bufio.Reader) error {
-	if t, ok := term.(*os.File); ok {
+	if t, _ := ttyFiles(term); t != nil {
 		if err := flushInput(t.Fd()); err != nil {
 			return fmt.Errorf("discard what was typed ahead on the terminal: %w; nothing was sent", err)
 		}
@@ -363,37 +373,71 @@ func show(ctx context.Context, env Env, term io.ReadWriter, header string, data 
 // data directory, and makes the result the draft.
 func editDraft(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, m message.Message) (message.Message, error) {
 	p, err := config.Resolve(env.Getenv)
-	if err == nil && env.Getenv("EDITOR") == "" {
+	if err == nil && editor(env) == "" {
 		err = errors.New("--edit needs $EDITOR")
 	}
 	b, rerr := message.Render(m)
-	var tmp *os.File
-	if err = cmp.Or(err, rerr); err == nil {
-		tmp, err = os.CreateTemp(p.Data, ".edit-*.md")
-	}
-	if err != nil {
+	if err = cmp.Or(err, rerr); err != nil {
 		return m, err
 	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(b)
-	if err = cmp.Or(err, tmp.Close()); err == nil {
-		err = shell(ctx, env, term, env.Getenv("EDITOR")+` "$1"`, nil, tmp.Name())
-	}
-	if err == nil {
-		b, err = os.ReadFile(tmp.Name())
-	}
-	if err != nil {
+	if b, err = edit(ctx, env, term, p.Data, b); err != nil {
 		return m, fmt.Errorf("edit the draft: %w", err)
 	}
 	return f.Edit(m, b)
 }
 
-// shell runs script with sh on the terminal, reading stdin if set.
-func shell(ctx context.Context, env Env, term io.ReadWriter, script string, stdin io.Reader, args ...string) error {
-	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...)
+// editor is $EDITOR, or else this system's default: notepad on Windows,
+// none on Unix.
+func editor(env Env) string { return cmp.Or(env.Getenv("EDITOR"), defaultEditor) }
+
+// edit has the user edit b in the editor, on a 0600 copy in dir, and
+// returns the result with its CRLF line ends made LF, as a Windows editor
+// may save them; the gate then shows the result as it will be signed.
+func edit(ctx context.Context, env Env, term io.ReadWriter, dir string, b []byte) ([]byte, error) {
+	tmp, err := os.CreateTemp(dir, ".edit-*.md")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if err = cmp.Or(err, tmp.Close()); err == nil {
+		err = shell(ctx, env, term, editor(env), nil, tmp.Name())
+	}
+	if err == nil {
+		b, err = os.ReadFile(tmp.Name())
+	}
+	return lf(b), err
+}
+
+// lf makes CRLF line ends LF, at the input boundary of a draft: --file and
+// the editor's result. A lone CR stays, and the body check refuses it.
+func lf(b []byte) []byte { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
+
+// ttyFiles are the files term reads from and writes to: term itself on
+// Unix, the console's input and screen on Windows, nil if term is no file.
+func ttyFiles(term any) (in, out *os.File) {
+	switch t := term.(type) {
+	case *os.File:
+		return t, t
+	case interface{ Files() (in, out *os.File) }:
+		return t.Files()
+	}
+	return nil, nil
+}
+
+// shell runs prog, the value of $EDITOR or $PAGER, on the terminal, with
+// file as its last argument if set, reading stdin if set: see program.
+func shell(ctx context.Context, env Env, term io.ReadWriter, prog string, stdin io.Reader, file ...string) error {
+	cmd, err := program(ctx, prog, file...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, term, env.Stderr
-	if t, ok := term.(*os.File); ok && stdin == nil {
-		cmd.Stdin = t
+	if in, out := ttyFiles(term); in != nil {
+		cmd.Stdout = out
+		if stdin == nil {
+			cmd.Stdin = in
+		}
 	}
 	if env.Environ != nil {
 		cmd.Env = env.Environ()
