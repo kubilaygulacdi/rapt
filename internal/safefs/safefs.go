@@ -10,30 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
-
-// CheckOwner refuses path, whose stat is st, unless uid owns it and none of
-// the permission bits in mask are set.
-func CheckOwner(path string, st fs.FileInfo, uid int, mask fs.FileMode) error {
-	if !OwnedBy(st, uid) {
-		return fmt.Errorf("%s is not owned by you (uid %d)", path, uid)
-	}
-	if perm := st.Mode().Perm(); perm&mask != 0 {
-		fix := "600"
-		if st.IsDir() {
-			fix = "700"
-		}
-		return fmt.Errorf("permissions %#o for %s are too open: it must be private to you; run: chmod %s %s", perm, path, fix, path)
-	}
-	return nil
-}
-
-// OwnedBy reports whether uid owns the file st describes.
-func OwnedBy(st fs.FileInfo, uid int) bool {
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	return ok && int64(sys.Uid) == int64(uid)
-}
 
 // CheckDir refuses dir unless it is a directory that uid owns with none of
 // the permission bits in mask set. With follow, a symlink to such a
@@ -74,16 +51,5 @@ func SyncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		d.Close()
-	}
-}
-
-// Lock takes a flock on f (syscall.LOCK_EX or LOCK_SH), retrying if a
-// signal interrupts the wait. Closing f releases it, as does the process
-// dying; Go opens files close-on-exec, so no child process inherits it.
-func Lock(f *os.File, how int) error {
-	for {
-		if err := syscall.Flock(int(f.Fd()), how); err != syscall.EINTR {
-			return err
-		}
 	}
 }

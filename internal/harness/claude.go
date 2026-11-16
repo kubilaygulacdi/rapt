@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 )
@@ -189,7 +188,7 @@ func (c *Claude) RunResponder(ctx context.Context, job ResponderJob, emit func(E
 	if err != nil {
 		return fmt.Errorf("start claude: %w", err)
 	}
-	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // anything claude left running
+	defer killLeft(cmd) // anything claude left running
 	var r io.Reader = stdout
 	if job.Raw != nil {
 		r = io.TeeReader(stdout, job.Raw)
@@ -208,19 +207,6 @@ func (c *Claude) RunResponder(ctx context.Context, job ResponderJob, emit func(E
 		return fmt.Errorf("claude: %w: %.300q", werr, bytes.TrimSpace(stderr.b))
 	}
 	return nil
-}
-
-// killGroup starts cmd in a process group of its own and makes cancelling
-// it stop the whole group: SIGTERM, then SIGKILL after waitDelay. So nothing
-// claude starts outlives the run, even if claude ignores SIGTERM.
-func killGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		pgid := cmd.Process.Pid
-		time.AfterFunc(waitDelay, func() { syscall.Kill(-pgid, syscall.SIGKILL) })
-		return syscall.Kill(-pgid, syscall.SIGTERM)
-	}
-	cmd.WaitDelay = waitDelay
 }
 
 // parse reads stream-json lines from r and emits their Events. The first
