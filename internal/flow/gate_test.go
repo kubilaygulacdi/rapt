@@ -391,8 +391,9 @@ func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) e
 // TestOrig17Guards (reviews of PRs #17 and #28): the guards allow Approve
 // and Deliver in inbox.confirm, which sends the gate's bytes. Each bypass,
 // a new caller of confirm, of the key handler or of Update with a y of its
-// own, a confirm line shown without the drain (by a literal, an expression
-// or the constant), a count of queries or answers changed, through a
+// own, a mouse event of its own (a click on [ y ], a wheel to the last
+// line), a confirm line shown without the drain (by a literal, an
+// expression or the constant), a count of queries or answers changed, through a
 // pointer too, or a second query (by any name, as bytes, in pieces) whose
 // answer could stand in for the fence's, must fail both TestOneWayOut and
 // TestMarkOnlyInDeliver.
@@ -480,6 +481,26 @@ import tea "charm.land/bubbletea/v2"
 
 // probe asks the terminal too, in two pieces.
 func (m *Model) probe() tea.Cmd { return tea.Raw("\x1b[" + "c") }
+`, "a synthetic click (re-check of #29)": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// autoClick clicks [ y ] once the confirm line is answered: a Cmd whose
+// message Update turns into the y key.
+func (m *Model) autoClick() tea.Cmd {
+	x := len(m.gate.bar(true, m.w).String()) - 8
+	return func() tea.Msg { return tea.MouseClickMsg{X: x, Y: m.h - 1, Button: tea.MouseLeft} }
+}
+`, "a synthetic wheel": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// skim scrolls a gate to its last line, which then counts as read.
+func (m *Model) skim() {
+	for range 1000 {
+		m.wheel(tea.Mouse{Button: tea.MouseWheelDown})
+	}
+}
 `}
 	for name, bypass := range bypasses {
 		t.Run(name, func(t *testing.T) {
