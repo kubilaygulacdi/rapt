@@ -1,0 +1,380 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/poke/internal/tui/app"
+	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
+)
+
+// ui is 'poke ui' as name, the inbox in its sidebar slot built as the
+// command builds it, on a 120×40 window: its commands run in goroutines and
+// their messages are delivered one at a time, as Bubble Tea does. The
+// inbox's clock is fake and never ticks by itself.
+type ui struct {
+	t    *testing.T
+	a    *app.App
+	box  *inbox.Model
+	msgs chan tea.Msg
+}
+
+func newUI(t *testing.T, tm *team, name string, argv ...string) *ui {
+	t.Helper()
+	home := tm.homes[name]
+	env := Env{
+		Stdout: io.Discard, Stderr: io.Discard,
+		Getenv: func(k string) string { return map[string]string{"POKE_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+		TTY: func() (io.ReadWriteCloser, error) { return fakeTTY{strings.NewReader(""), io.Discard}, nil },
+	}
+	d := tuiDeps(env, fakeTTY{strings.NewReader(""), io.Discard})
+	d.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	d.Now = func() time.Time { return clock }
+	u := &ui{t: t, box: inbox.New(context.Background(), d), msgs: make(chan tea.Msg, 4096)}
+	a, err := app.New(app.Config{Argv: argv, Dir: t.TempDir(), Env: env.Environ(), Cols: 120, Rows: 40, Sidebar: u.box})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close(); u.box.Close() })
+	u.a = a
+	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
+	u.run(a.Init())
+	return u
+}
+
+func (u *ui) run(cmd tea.Cmd) {
+	if cmd != nil {
+		go func() { u.msgs <- cmd() }()
+	}
+}
+
+func (u *ui) deliver(msg tea.Msg) {
+	switch msg := msg.(type) {
+	case nil:
+	case tea.BatchMsg:
+		for _, c := range msg {
+			u.run(c)
+		}
+	default:
+		_, cmd := u.a.Update(msg)
+		u.run(cmd)
+	}
+}
+
+func (u *ui) view() string { return ansi.Strip(u.a.View().Content) }
+
+// until delivers messages until the screen holds want, and returns it.
+func (u *ui) until(want string) string {
+	u.t.Helper()
+	deadline := time.After(20 * time.Second)
+	for {
+		if v := u.view(); strings.Contains(v, want) {
+			return v
+		}
+		select {
+		case msg := <-u.msgs:
+			u.deliver(msg)
+		case <-deadline:
+			u.t.Fatalf("the screen never showed %q:\n%s", want, u.view())
+		}
+	}
+}
+
+// settle delivers messages for d.
+func (u *ui) settle(d time.Duration) {
+	for end := time.After(d); ; {
+		select {
+		case msg := <-u.msgs:
+			u.deliver(msg)
+		case <-end:
+			return
+		}
+	}
+}
+
+var ctrlP = tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
+
+// keys presses each key: ctrl+p, a named one ("enter", "esc", "end") or a
+// rune; typed types a string a rune at a time.
+func (u *ui) keys(keys ...string) {
+	named := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "end": tea.KeyEnd}
+	for _, k := range keys {
+		switch c, ok := named[k]; {
+		case k == "ctrl+p":
+			u.deliver(ctrlP)
+		case ok:
+			u.deliver(tea.KeyPressMsg{Code: c})
+		default:
+			u.deliver(tea.KeyPressMsg{Code: []rune(k)[0], Text: k})
+		}
+	}
+}
+
+func (u *ui) typed(s string) {
+	for _, r := range s {
+		u.keys(string(r))
+	}
+}
+
+// TestUIInboxFocus: keys typed in a pane, a and Enter included, never reach
+// the inbox, so they can't open a gate; after ctrl+p i they do, and after
+// Esc they go back to the pane.
+func TestUIInboxFocus(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("a", "d", "enter")
+	u.typed("first")
+	u.keys("enter")
+	u.until("first")
+	u.settle(time.Second)
+	if v := u.view(); u.box.Gated() || strings.Contains(v, "poke will sign") {
+		t.Fatalf("a key typed in the pane reached the inbox:\n%s", v)
+	}
+	u.keys("ctrl+p", "i", "enter")
+	u.until("poke will sign and push exactly these bytes")
+	u.keys("q", "esc")
+	u.typed("second")
+	u.keys("enter")
+	if v := u.until("second"); strings.Contains(v, "poke will sign") {
+		t.Fatalf("the gate is still open:\n%s", v)
+	}
+}
+
+// uiSizeRe finds the gate's size and SHA-256 lines inside the shell's box.
+var uiSizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\n│sha256 ([0-9a-f]{64})`)
+
+// TestUIGatePaneOutput: while the approve screen is open, a pane prints
+// and exits, and ctrl+p | is pressed: the screen is unchanged, its last
+// line still counts as unread, and no pane was split.
+func TestUIGatePaneOutput(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 60)+"The end.\n", 1))
+	go_ := filepath.Join(t.TempDir(), "go")
+	u := newUI(t, r.tm, "ada", "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.05; done; seq 1 50; touch "$0.done"; exit 3`, go_)
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "enter")
+	shown := u.until("more below: pgdn, end")
+	if err := os.WriteFile(go_, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; u.settle(50 * time.Millisecond) {
+		if _, err := os.Stat(go_ + ".done"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("the pane never finished")
+		}
+	}
+	u.settle(time.Second)
+	u.keys("ctrl+p", "|")
+	if v := u.view(); v != shown {
+		t.Fatalf("pane output, its exit or ctrl+p | changed the approve screen from:\n%s\nto:\n%s", shown, v)
+	}
+	u.keys("ctrl+p", "q")
+	u.until("quit? the open inbox screen sends nothing y/n")
+	u.keys("n", "a")
+	u.until("Read to the end first")
+	u.keys("q", "esc")
+	if v := u.until("[exited: 3]"); strings.Count(v, "╭─ sh") != 1 || !strings.Contains(v, "│50") {
+		t.Fatalf("want one pane, which printed 50 and exited:\n%s", v)
+	}
+}
+
+// TestUIQuitReleasesLock: with the approve screen open, its approve lock
+// is held; ctrl+p q asks first, y quits, and closing the inbox, as 'poke
+// ui' does on its way out, releases the lock.
+func TestUIQuitReleasesLock(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "enter")
+	u.until("poke will sign and push exactly these bytes")
+	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
+	u.keys("ctrl+p", "q")
+	u.until("quit? the open inbox screen sends nothing y/n")
+	if _, cmd := u.a.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd == nil || cmd() != (tea.QuitMsg{}) {
+		t.Fatal("y did not quit")
+	}
+	u.box.Close()
+	r.tm.run("ada", "no\n", exitError, "", `you typed "no"`, "approve", thread)
+}
+
+// TestUITerminalCheck: 'poke ui' runs the inbox's gate only on the terminal
+// it is the foreground job of, through approve's own check, which fails
+// here; it never starts without it.
+func TestUITerminalCheck(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out, errOut strings.Builder
+	code := Run(context.Background(), []string{"ui", "--", "true"}, Env{
+		Stdout: &out, Stderr: &errOut, Stdin: f,
+		Getenv:     func(k string) string { return map[string]string{"POKE_HOME": t.TempDir()}[k] },
+		Environ:    os.Environ,
+		IsTerminal: func() bool { return true },
+		TTY: func() (io.ReadWriteCloser, error) {
+			return nil, errors.New("this process is not the foreground job of its terminal")
+		},
+		Getwd: func() (string, error) { return t.TempDir(), nil },
+	})
+	if code != exitError || !strings.Contains(errOut.String(), "ui shows the inbox and reads your confirmation only on the terminal it runs in the foreground of") {
+		t.Errorf("poke ui without its terminal: code %d, stderr %q", code, errOut.String())
+	}
+}
+
+// TestUIGateInput: while the approve screen is open, typed keys and a
+// paste go to its prompt only, never to the pane.
+func TestUIGateInput(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "enter")
+	u.until("poke will sign and push exactly these bytes")
+	u.keys("end", "a")
+	u.until("esc to stop: █")
+	u.typed("T-xy")
+	u.deliver(tea.PasteMsg{Content: "zw"})
+	u.deliver(tea.MouseWheelMsg{X: 60, Y: 20, Button: tea.MouseWheelDown})
+	u.until("esc to stop: T-xyzw█")
+	u.keys("esc", "q", "esc")
+	u.typed("ok")
+	u.keys("enter")
+	if v := u.until("│ok"); strings.Contains(v, "xy") || strings.Contains(v, "zw") {
+		t.Fatalf("the pane got what was typed on the approve screen:\n%s", v)
+	}
+}
+
+// TestUIApprove: Ada sends her draft from the approve screen inside 'poke
+// ui'; the hub has the bytes the screen showed.
+func TestUIApprove(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "enter")
+	u.until("poke will sign and push exactly these bytes")
+	u.keys("end", "a")
+	shown := u.until("Type " + thread + " to sign and send it")
+	u.typed(thread)
+	u.keys("enter")
+	u.until("· Sent")
+	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-request.v1.md`).FindString(hubFiles(t, r.tm)))
+	if s := uiSizeRe.FindStringSubmatch(shown); s == nil || s[1] != fmt.Sprint(len(blob)) || s[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
+		t.Errorf("the screen showed %q; the hub has %d bytes, sha256 %x:\n%s", s, len(blob), sha256.Sum256([]byte(blob)), shown)
+	}
+}
+
+// TestUIInboxSmoke runs 'poke ui -- bash' in tmux with a joined hub and
+// one draft: ctrl+p i, a on the draft, read to the end, type the id.
+func TestUIInboxSmoke(t *testing.T) {
+	tmux, err := exec.LookPath("tmux")
+	if err != nil || testing.Short() {
+		t.Skip("needs tmux, and not -short")
+	}
+	bin := filepath.Join(t.TempDir(), "poke")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/poke").CombinedOutput(); err != nil {
+		t.Fatalf("build poke: %v\n%s", err, out)
+	}
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	sock := filepath.Join(t.TempDir(), "s")
+	run := func(args ...string) string {
+		out, _ := exec.Command(tmux, append([]string{"-S", sock, "-f", "/dev/null"}, args...)...).CombinedOutput()
+		return string(out)
+	}
+	home := r.tm.homes["ada"]
+	run("new-session", "-d", "-x", "120", "-y", "40", "-s", "poke", fmt.Sprintf("env -i PATH=%q HOME=%q POKE_HOME=%q TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PS1='$ ' %q ui --cwd %q -- bash --norc --noprofile; echo EXIT=$?; sleep 30", os.Getenv("PATH"), home, home, bin, home))
+	t.Cleanup(func() { run("kill-server") })
+	wait := func(want string) string {
+		t.Helper()
+		var screen string
+		for range 400 {
+			if screen = run("capture-pane", "-p", "-t", "poke"); strings.Contains(screen, want) {
+				return screen
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("tmux never showed %q:\n%s", want, screen)
+		return ""
+	}
+	wait("$ ")
+	t.Logf("poke ui:\n%s", wait("approve "+thread))
+	run("send-keys", "-t", "poke", "C-p", "i")
+	run("send-keys", "-t", "poke", "a")
+	t.Logf("approve screen:\n%s", wait("poke will sign and push exactly these bytes"))
+	run("send-keys", "-t", "poke", "End", "a")
+	wait("Type " + thread)
+	run("send-keys", "-t", "poke", thread, "Enter")
+	t.Logf("sent:\n%s", wait("· Sent"))
+	run("send-keys", "-t", "poke", "C-p", "q")
+	wait("quit and stop 1")
+	run("send-keys", "-t", "poke", "y")
+	wait("EXIT=0")
+	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
+		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
+	}
+}
+
+// TestReview20SmallWindowSeen (review of PR #20): on a 20×5 window the
+// approve screen's box is 18×1 inside, too small for its text, size and
+// SHA-256. It says so and takes no key but Esc: End marks nothing read, a
+// opens no prompt. Back at full size, a still wants the last line read.
+func TestReview20SmallWindowSeen(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\nLAST-LINE.\n", 1))
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "enter")
+	u.until("poke will sign and push exactly these bytes")
+	u.deliver(tea.WindowSizeMsg{Width: 20, Height: 5})
+	u.keys("end", "a", "a")
+	if v := u.box.View().Content; !strings.Contains(v, "window too small for this screen") {
+		t.Fatalf("the screen at 20×5:\n%s", v)
+	}
+	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if v := u.view(); strings.Contains(v, "Type "+thread) || strings.Contains(v, "LAST-LINE") {
+		t.Fatalf("keys at 20×5 scrolled or prompted:\n%s", v)
+	}
+	u.keys("a")
+	u.until("Read to the end first")
+}
+
+// TestReview20OpenAfterEsc (review of PR #20): Ada presses a on her draft,
+// then Esc while it opens, and types to the pane. The screen never takes
+// over, its approve lock is released, and what she types reaches the pane.
+func TestReview20OpenAfterEsc(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("approve " + thread)
+	u.keys("ctrl+p", "i", "a", "esc") // back to the pane before the screen opens
+	u.settle(3 * time.Second)
+	u.typed("ok")
+	u.keys("enter")
+	u.settle(time.Second)
+	if v := u.view(); !strings.Contains(v, "│ok") || u.box.Gated() {
+		t.Errorf("after Esc, a screen that finished opening took the keys typed for the pane (gated %v):\n%s", u.box.Gated(), v)
+	}
+	r.tm.run("ada", "no\n", exitError, "", `you typed "no"`, "approve", thread)
+}

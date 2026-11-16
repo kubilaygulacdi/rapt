@@ -84,6 +84,9 @@ func TestUISmoke(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, "github.com/kubilaygulacdi/poke/cmd/poke").CombinedOutput(); err != nil {
 		t.Fatalf("build poke: %v\n%s", err, out)
 	}
+	if code, _, stderr := runHome(t, dir, "register", "user", "--handle", "ada", "--name", "Ada"); code != exitOK {
+		t.Fatalf("register: %s", stderr)
+	}
 	sock := filepath.Join(dir, "tmux")
 	tmux := func(args ...string) string {
 		t.Helper()
@@ -126,6 +129,7 @@ func TestUISmoke(t *testing.T) {
 	}
 
 	wait("a prompt", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│$ ") })
+	wait("the hint in the sidebar", func(l []string) bool { return strings.Contains(strings.Join(l, "\n"), "│join a hub: poke hub join") })
 	keys("C-p", "|")
 	wait("two panes", func(l []string) bool { return strings.Count(l[1], "╭─ bash") == 2 })
 	keys("echo one", "Enter")

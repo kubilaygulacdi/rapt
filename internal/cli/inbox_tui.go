@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/kubilaygulacdi/poke/internal/flow"
+	"github.com/kubilaygulacdi/poke/internal/hub"
 	"github.com/kubilaygulacdi/poke/internal/message"
 	"github.com/kubilaygulacdi/poke/internal/tui/inbox"
 )
@@ -31,7 +33,13 @@ func runTUI(ctx context.Context, env Env) error {
 // and its $EDITOR.
 func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	return inbox.Deps{
-		Open: func(ctx context.Context) (*flow.Flow, error) { return openFlow(ctx, env) },
+		Open: func(ctx context.Context) (*flow.Flow, error) {
+			f, err := openFlow(ctx, env)
+			if errors.Is(err, hub.ErrNotJoined) {
+				err = errors.New("join a hub: poke hub join <url>, or start one: poke hub init <url>")
+			}
+			return f, err
+		},
 		Check: func() error {
 			t, err := terminal(env, "inbox", "your drafts and answers", "--tui", "Nothing was sent")
 			if err == nil {

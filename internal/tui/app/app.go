@@ -27,26 +27,35 @@ ctrl+p x        close the pane
 ctrl+p c        new tab
 ctrl+p 1..9     go to tab
 ctrl+p s        show or hide the sidebar
+ctrl+p i        focus the inbox; esc returns to the pane
 ctrl+p r        restart a crashed view
 ctrl+p ?        this help
 ctrl+p q        quit
 ctrl+p ctrl+p   send ctrl+p
 
 Every other key, and the mouse, goes to the focused
-pane; a click focuses a pane. Claude in a pane can
+pane, or to the inbox while it has the focus; a click
+focuses a pane. An approve or deliver screen, or a
+thread, takes the window and all input until it
+closes; ctrl+p then offers only q. Claude in a pane can
 draft requests with poke's tools but never send them:
 you approve in poke's own screens or 'poke approve'.`
 
-// Sidebar is what the sidebar slot holds: any Bubble Tea v2 model that also
-// takes its size. The shell calls Init once, then SetSize with the slot's
-// size inside its border after every layout change. It passes Update every
-// message that is not input or a window size (keys, mouse and paste go to
-// the focused pane) and keeps the model Update returns if that is still a
-// Sidebar. It draws View's content clipped to the slot. The inbox (slice 11)
-// drops in here.
+// Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
+// takes its size and the focus, the inbox (internal/tui/inbox). The shell
+// calls Init once, then SetSize with the size inside the border of where it
+// draws View's content, clipped: the slot, or, while Takeover reports true
+// (a gate screen or a thread is open), the whole area between the bars,
+// panes hidden. It passes Update every message that is not input or a
+// window size, and input (keys, mouse, paste) only while the sidebar has
+// the focus or Takeover is true; then no input reaches a pane. Focus says
+// whether the sidebar has it. The shell keeps the model Update returns if
+// that is still a Sidebar.
 type Sidebar interface {
 	tea.Model
 	SetSize(w, h int)
+	Focus(bool)
+	Takeover() bool
 }
 
 // Config is what the workspace runs.
@@ -76,6 +85,8 @@ type App struct {
 	cur     int
 	w, h    int
 	side    bool // the sidebar is shown
+	inbox   bool // the sidebar has the focus
+	taken   bool // the sidebar's Takeover, as of the last layout
 	prefix  bool // ctrl+p was pressed: the next key is a command
 	help    bool
 	ask     string         // a y/n question in the status bar
@@ -124,24 +135,32 @@ func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
 }
 
 // relayout sizes the sidebar and every tab's visible panes, and focuses the
-// current tab's focused pane.
+// current tab's focused pane, or the sidebar: a hidden one loses the focus,
+// and one that takes over gets the area between the bars.
 func (a *App) relayout() {
+	a.taken = a.sidebar.Takeover()
 	for i, t := range a.tabs {
 		f := layout(t, a.w, a.h, a.side)
 		for n, r := range f.panes {
 			n.p.m.SetSize(r.w-2, r.h-2)
 		}
+		if i == a.cur && f.sidebar.w == 0 {
+			a.inbox = false
+		}
 		for _, n := range t.root.leaves() {
-			if i == a.cur && n == t.focus {
+			if i == a.cur && n == t.focus && !a.inbox && !a.taken {
 				n.p.m.Focus()
 			} else {
 				n.p.m.Blur()
 			}
 		}
-		if i == a.cur && f.sidebar.w > 0 {
+		if i == a.cur && a.taken {
+			a.sidebar.SetSize(a.w-2, a.h-4)
+		} else if i == a.cur && f.sidebar.w > 0 {
 			a.sidebar.SetSize(f.sidebar.w-2, f.sidebar.h-2)
 		}
 	}
+	a.sidebar.Focus(a.inbox || a.taken)
 }
 
 func (a *App) panes() []*node {
@@ -172,6 +191,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return a, a.key(msg)
 	case tea.PasteMsg:
+		if a.inbox || a.taken {
+			return a, a.toSidebar(msg)
+		}
 		return a, a.toFocus(msg)
 	case tea.MouseMsg:
 		return a, a.mouse(msg)
@@ -190,11 +212,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	for _, n := range a.panes() {
 		cmds = append(cmds, n.p.m.Update(msg))
 	}
+	return a, tea.Batch(append(cmds, a.toSidebar(msg))...)
+}
+
+// toSidebar passes msg to the sidebar, and lays out again if it starts or
+// stops taking over.
+func (a *App) toSidebar(msg tea.Msg) tea.Cmd {
 	sb, cmd := a.sidebar.Update(msg)
 	if sb, ok := sb.(Sidebar); ok {
 		a.sidebar = sb
 	}
-	return a, tea.Batch(append(cmds, cmd)...)
+	if a.sidebar.Takeover() != a.taken {
+		a.relayout()
+	}
+	return cmd
 }
 
 // exitStatus is "0", the exit code or the signal.
@@ -221,12 +252,24 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	case a.help:
 		a.help = false
 		return nil
+	case a.prefix && a.taken: // only q, which asks first
+		a.prefix = false
+		if k == "q" {
+			a.ask, a.yes = "quit? the open inbox screen sends nothing", func() tea.Cmd { return tea.Quit }
+		}
+		return nil
 	case a.prefix:
 		a.prefix = false
 		return a.command(k, msg)
 	case k == "ctrl+p":
 		a.prefix = true
 		return nil
+	case a.inbox && !a.taken && k == "esc":
+		a.inbox = false
+		a.relayout()
+		return nil
+	case a.inbox || a.taken:
+		return a.toSidebar(msg)
 	}
 	return a.toFocus(msg)
 }
@@ -257,7 +300,9 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 	case k == "c":
 		cmd, err = a.newTab(t.dir)
 	case k == "s":
-		a.side = !a.side
+		a.side, a.inbox = !a.side, false
+	case k == "i":
+		a.side, a.inbox = true, true
 	case k == "?":
 		a.help = true
 	case k == "q":
@@ -319,8 +364,10 @@ func (a *App) closePane() tea.Cmd {
 // to the focused pane relative to it if it is inside the pane. A release is
 // always passed, so a drag ends.
 func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
-	if a.help {
+	if _, wheel := msg.(tea.MouseWheelMsg); a.help {
 		return nil
+	} else if a.taken || a.inbox && wheel {
+		return a.toSidebar(msg)
 	}
 	t := a.tabs[a.cur]
 	f := layout(t, a.w, a.h, a.side)
@@ -328,11 +375,14 @@ func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 	switch msg.(type) {
 	case tea.MouseClickMsg, tea.MouseWheelMsg:
 		for n, r := range f.panes {
-			if r.has(m.X, m.Y) && n != t.focus {
-				t.focus = n
+			if r.has(m.X, m.Y) && (n != t.focus || a.inbox) {
+				t.focus, a.inbox = n, false
 				a.relayout()
 			}
 		}
+	}
+	if a.inbox {
+		return nil
 	}
 	r := f.panes[t.focus].inner()
 	_, release := msg.(tea.MouseReleaseMsg)
@@ -394,19 +444,27 @@ func (a *App) View() tea.View {
 		}
 	}
 	put(rect{y: 0}, bar(barStyle, " poke ─ "+t.name+" ", tabs+" ", a.w))
-	put(rect{y: a.h - 1}, a.statusBar())
-	if f.sidebar.w > 0 {
-		put(f.sidebar, box(f.sidebar, "inbox", dimStyle, a.sidebar.View().Content)...)
+	put(rect{y: a.h - 1}, a.statusBar(a.side && f.sidebar.w == 0))
+	sideSt := dimStyle
+	if a.inbox {
+		sideSt = focusStyle
 	}
-	if a.help {
+	switch {
+	case a.taken:
+		all := rect{0, 1, a.w, a.h - 2}
+		put(all, box(all, "inbox", focusStyle, a.sidebar.View().Content)...)
+	case f.sidebar.w > 0:
+		put(f.sidebar, box(f.sidebar, "inbox", sideSt, a.sidebar.View().Content)...)
+	}
+	if a.help && !a.taken {
 		put(f.main, box(f.main, "help", focusStyle, Help)...)
 	}
 	for n, r := range f.panes {
-		if a.help {
+		if a.help || a.taken {
 			break
 		}
 		pv, in, st := n.p.m.View(), r.inner(), dimStyle
-		if n == t.focus {
+		if n == t.focus && !a.inbox {
 			st, v.MouseMode = focusStyle, pv.MouseMode
 			if pv.Cursor != nil {
 				v.Cursor = tea.NewCursor(pv.Cursor.X+in.x, pv.Cursor.Y+in.y)
@@ -447,8 +505,12 @@ func (p *tile) title(zoomed bool) string {
 	return s
 }
 
-func (a *App) statusBar() string {
+func (a *App) statusBar(narrow bool) string {
 	switch {
+	case a.taken && a.prefix:
+		return bar(alertStyle, " ctrl+p: q quit; nothing else while an inbox screen is open", "", a.w)
+	case a.taken && a.ask == "":
+		return bar(barStyle, " inbox screen: its keys are in its last line · ctrl+p q quit", "", a.w)
 	case a.ask != "":
 		return bar(alertStyle, " "+a.ask+" y/n", "", a.w)
 	case a.warn != "":
@@ -456,7 +518,11 @@ func (a *App) statusBar() string {
 	case a.prefix:
 		return bar(alertStyle, " ctrl+p: | - split · arrows focus · z zoom · x close · c tab · 1-9 · s sidebar · ? help · q quit", "", a.w)
 	}
-	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · ? help · q quit", "", a.w)
+	right := ""
+	if narrow {
+		right = "sidebar hidden: window too narrow "
+	}
+	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · i inbox · ? help · q quit", right, a.w)
 }
 
 // bar is a one-row bar of width w: left, then right at the far end.
@@ -489,3 +555,5 @@ func (placeholder) Init() tea.Cmd                         { return nil }
 func (p placeholder) Update(tea.Msg) (tea.Model, tea.Cmd) { return p, nil }
 func (placeholder) View() tea.View                        { return tea.NewView("Inbox arrives\nwith slice 11") }
 func (placeholder) SetSize(int, int)                      {}
+func (placeholder) Focus(bool)                            {}
+func (placeholder) Takeover() bool                        { return false }
