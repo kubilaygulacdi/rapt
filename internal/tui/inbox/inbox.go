@@ -136,8 +136,8 @@ type Model struct {
 	focused bool   // the model has the input: its selection shows
 	thread  bool   // the selected thread is open, in a narrow box
 	cancel  bool   // the focus left while a gate screen was opening
-	queries int    // the terminal queries (DA1) gates sent, each with a confirm line
-	answers int    // the terminal's answers to them so far, in order
+	queries int    // the terminal queries (DA1) this gate sent, one per confirm line
+	answers int    // the terminal's answers to them so far, in order; never more than queries
 	note    string
 	bad     bool // note is an error
 }
@@ -299,15 +299,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return r == sel }), 0)
 		if m.rows()[m.cur].kind == 'h' {
 			m.move(1)
-		}
-	case opened:
-		m.opening, m.gate = false, msg.g
-		if msg.g != nil && m.cancel { // never takes over: its lock goes too
-			m.closeGate("Not opened: you left the inbox while it opened. Open it again here.", nil)
-			return m, m.sync()
-		} else if msg.g == nil {
-			m.closeGate(msg.note, msg.err)
-			return m, m.sync()
 		}
 	case tea.KeyPressMsg:
 		if m.gate != nil {

@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -16,11 +18,12 @@ import (
 // thread id on their terminal: Mark is used only in Deliver, and Deliver
 // only in those two, tests aside, even as a value, and no file dot-imports
 // this package. In internal/tui/inbox, confirm, which delivers the gate's
-// bytes, is used only in gateKey, the key handler, which only Update calls;
-// what lets its y count, the confirm line ('c' as a gate's mode), its
-// query's number (fence) and the count of the terminal's answers, is set
-// only in gateMsg, which only Update calls; nothing takes their address;
-// and only gateMsg sends the query (RequestPrimaryDeviceAttributes).
+// bytes, is used only in gateKey, the key handler, which only Update calls,
+// and nothing in the package builds a key press or calls Update; what lets
+// its y count (the confirm line, its fence, the counts of queries and
+// answers) is set only in gateMsg, which only Update calls; nothing takes
+// their address; and only gateMsg sends the query, DA1 (gateUses, as
+// TestOneWayOut checks it).
 func TestMarkOnlyInDeliver(t *testing.T) {
 	root := filepath.Join("..", "..")
 	got := map[string][]string{}
@@ -51,14 +54,12 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
 				inbox := filepath.ToSlash(dir) == "internal/tui/inbox"
-				if sel, ok := n.(*ast.SelectorExpr); ok && (inbox && slices.Contains([]string{"confirm", "gateKey", "gateMsg"}, sel.Sel.Name) || sel.Sel.Name == "RequestPrimaryDeviceAttributes") {
+				if sel, ok := n.(*ast.SelectorExpr); ok && inbox && slices.Contains([]string{"confirm", "gateKey", "gateMsg"}, sel.Sel.Name) {
 					got[sel.Sel.Name] = append(got[sel.Sel.Name], where)
-				} else if u, ok := n.(*ast.UnaryExpr); ok && u.Op == token.AND && slices.Contains([]string{"mode", "fence", "answers"}, field(u.X)) {
-					got["&"] = append(got["&"], where)
 				}
-				for _, set := range sets(n) {
-					if inbox && !slices.Contains(got[set], where) {
-						got[set] = append(got[set], where)
+				for _, u := range gateUses(n) {
+					if (inbox || u == "DA1") && !slices.Contains(got[u], where) {
+						got[u] = append(got[u], where)
 					}
 				}
 				for _, name := range []string{"Mark", "Deliver"} {
@@ -77,9 +78,10 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{"Mark": {"internal/delivery.Deliver"}, "Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, ".": nil,
-		"confirm": {"internal/tui/inbox.gateKey"}, "gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"},
-		"mode='c'": {"internal/tui/inbox.gateMsg"}, "fence=": {"internal/tui/inbox.gateMsg"}, "answers=": {"internal/tui/inbox.gateMsg"},
-		"RequestPrimaryDeviceAttributes": {"internal/tui/inbox.gateMsg"}, "&": nil}
+		"confirm": {"internal/tui/inbox.gateKey"}, "gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
+	for k, v := range gateWant {
+		want[k] = v
+	}
 	for name, w := range want {
 		if !slices.Equal(got[name], w) {
 			t.Errorf("%s is used in %v; only %v may record a delivery", name, got[name], w)
@@ -87,29 +89,43 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	}
 }
 
-// field is the field e selects, or "".
-func field(e ast.Expr) string {
-	if s, ok := e.(*ast.SelectorExpr); ok {
-		return s.Sel.Name
-	}
-	return ""
+// gateWant is where internal/tui/inbox may do what gateUses names (DA1:
+// anywhere in the module).
+var gateWant = map[string][]string{
+	"mode=confirming": {"internal/tui/inbox.gateMsg"},
+	"mode=?":          nil,
+	"'c'":             {"internal/tui/inbox.(package level)"},
+	"fence=":          {"internal/tui/inbox.gateMsg"},
+	"queries=":        {"internal/tui/inbox.gateMsg"},
+	"answers=":        {"internal/tui/inbox.gateMsg"},
+	"&":               nil,
+	"DA1":             {"internal/tui/inbox.gateMsg"},
+	"KeyPressMsg":     {"internal/tui/inbox.gateKey", "internal/tui/inbox.Update"},
+	"Update":          nil,
 }
 
-// sets names what n sets of an inbox gate's confirm state: "fence=" and
-// "answers=" for any assignment, increment or composite literal field,
-// "mode='c'" for 'c' (or a value it cannot pair).
-func sets(n ast.Node) (out []string) {
+// gateUses names what n does that a y on an inbox gate's confirm line rests
+// on: "fence=", "queries=" or "answers=" for any write to them;
+// "mode=confirming", or "mode=?" for a mode that is neither confirming nor
+// a literal other than 'c'; "'c'" for a literal of that value; "&" for the
+// address of one of them; "DA1" for the query by name or as bytes; and
+// "KeyPressMsg" and "Update" by name.
+func gateUses(n ast.Node) (out []string) {
 	set := func(name string, v ast.Expr) {
-		if l, ok := v.(*ast.BasicLit); name == "fence" || name == "answers" {
+		switch c := charOf(v); {
+		case name == "fence" || name == "queries" || name == "answers":
 			out = append(out, name+"=")
-		} else if name == "mode" && (v == nil || ok && l.Value == "'c'") {
-			out = append(out, "mode='c'")
+		case name != "mode":
+		case isIdent(v, "confirming"):
+			out = append(out, "mode=confirming")
+		case c < 0 || c == 'c':
+			out = append(out, "mode=?")
 		}
 	}
 	switch n := n.(type) {
 	case *ast.AssignStmt:
 		for i, l := range n.Lhs {
-			var v ast.Expr
+			var v ast.Expr // nil: not paired, so it may be anything
 			if len(n.Rhs) == len(n.Lhs) {
 				v = n.Rhs[i]
 			}
@@ -121,6 +137,62 @@ func sets(n ast.Node) (out []string) {
 		if k, ok := n.Key.(*ast.Ident); ok {
 			set(k.Name, n.Value)
 		}
+	case *ast.UnaryExpr:
+		if n.Op == token.AND && slices.Contains([]string{"mode", "fence", "queries", "answers"}, field(n.X)) {
+			out = append(out, "&")
+		}
+	case *ast.BasicLit, *ast.BinaryExpr:
+		if charOf(n.(ast.Expr)) == 'c' {
+			out = append(out, "'c'")
+		}
+		if s, ok := stringOf(n.(ast.Expr)); ok && slices.ContainsFunc([]string{"\x1b[c", "\x1b[0c", "\u009bc", "\u009b0c", "\x9bc", "\x9b0c"}, func(q string) bool { return strings.Contains(s, q) }) {
+			out = append(out, "DA1")
+		}
+	case *ast.SelectorExpr:
+		switch n.Sel.Name {
+		case "RequestPrimaryDeviceAttributes", "PrimaryDeviceAttributes", "DA1":
+			out = append(out, "DA1")
+		case "KeyPressMsg", "Update":
+			out = append(out, n.Sel.Name)
+		}
 	}
 	return out
+}
+
+// field is the field e selects, or "".
+func field(e ast.Expr) string {
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		return s.Sel.Name
+	}
+	return ""
+}
+
+func isIdent(e ast.Expr, name string) bool { id, ok := e.(*ast.Ident); return ok && id.Name == name }
+
+// charOf is the value of e, a char or int literal, or -1.
+func charOf(e ast.Expr) int64 {
+	if l, ok := e.(*ast.BasicLit); ok && (l.Kind == token.CHAR || l.Kind == token.INT) {
+		if v, ok := constant.Int64Val(constant.MakeFromLiteral(l.Value, l.Kind, 0)); ok {
+			return v
+		}
+	}
+	return -1
+}
+
+// stringOf is the value of e, a string literal or a sum of them.
+func stringOf(e ast.Expr) (string, bool) {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			s, err := strconv.Unquote(e.Value)
+			return s, err == nil
+		}
+	case *ast.BinaryExpr:
+		a, ok1 := stringOf(e.X)
+		b, ok2 := stringOf(e.Y)
+		return a + b, ok1 && ok2 && e.Op == token.ADD
+	case *ast.ParenExpr:
+		return stringOf(e.X)
+	}
+	return "", false
 }

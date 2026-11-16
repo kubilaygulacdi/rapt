@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -41,14 +42,29 @@ type gate struct {
 	sel     int    // the selected flag
 	top     int    // the first line shown
 	seen    bool   // the last line has been on screen
-	mode    byte   // 0 reading, 'y' acknowledge all? y/n, 'w' draining, 'c' the confirm line, 't' typing discard, 'b' busy
+	mode    byte   // 0 reading, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
 	gen     int    // the drain in progress
 	fence   int    // the number of the terminal query sent with the confirm line
 	typed   string // the word discard, typed so far
 	note    string
 }
 
+// confirming is a gate's mode while it shows the confirm line. Only gateMsg
+// sets it, on the drain's end (a source guard).
+const confirming = 'c'
+
+// queryAfter is how long after the confirm line is rendered its query goes
+// out: six frames at Bubble Tea's 60 per second. The renderer writes a
+// frame on its own clock, after what tea.Raw queued, so by then it has
+// written the line, unless writing to the terminal is held up that long.
+const queryAfter = 100 * time.Millisecond
+
 type (
+	// asked is the time to send the query of g's confirm line, gen.
+	asked struct {
+		g   *gate
+		gen int
+	}
 	opened struct {
 		g    *gate
 		note string
@@ -143,22 +159,42 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			g.typed = strings.TrimSpace(g.typed + msg.Content)
 			g.typed = g.typed[:min(len(g.typed), 64)]
 		}
+	case opened:
+		m.opening, m.gate = false, msg.g
+		if msg.g != nil && m.cancel { // never takes over: its lock goes too
+			m.closeGate("Not opened: you left the inbox while it opened. Open it again here.", nil)
+			return m.sync()
+		} else if msg.g == nil {
+			m.closeGate(msg.note, msg.err)
+			return m.sync()
+		}
+		m.queries, m.answers = 0, 0 // a new gate: no query of an earlier one counts
 	case drained:
 		switch {
 		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w':
 		case msg.err != nil:
 			m.closeGate("", msg.err)
 		default:
-			// The confirm line goes out with a query (DA1) the terminal
-			// answers after every byte it sent before, and after it has the
-			// line: a key read before that answer was typed ahead, even one
-			// Bubble Tea read before the drain and handed over after it.
+			// The confirm line shows; its query (DA1) follows queryAfter
+			// later, after the renderer wrote the line unless writing was
+			// held up that long. The terminal answers after every byte it
+			// sent before: a key read before the answer was typed before
+			// the query reached it, even one Bubble Tea read before the
+			// drain and handed over after it.
+			g.mode, g.fence = confirming, m.queries+1
+			gen := g.gen
+			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
+		}
+	case asked:
+		if g != nil && msg.g == g && msg.gen == g.gen && g.mode == confirming {
 			m.queries++
-			g.mode, g.fence = 'c', m.queries
+			g.fence = m.queries
 			return tea.Raw(ansi.RequestPrimaryDeviceAttributes)
 		}
 	case uv.PrimaryDeviceAttributesEvent:
-		m.answers++
+		// Answers come in the order of the queries; one with no query
+		// outstanding is not ours, and counts for nothing.
+		m.answers = min(m.answers+1, m.queries)
 	case result:
 		switch {
 		case g == nil || msg.g != g:
@@ -167,6 +203,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return m.sync()
 		default:
 			m.gate = msg.next
+			m.queries, m.answers = 0, 0
 		}
 	}
 	return nil
@@ -193,7 +230,7 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
 		}
 		return nil
-	case 'c': // y sends; any other key stops, but before the answer only esc
+	case confirming: // y sends; any other key stops, but before the answer only esc
 		answered := m.answers >= g.fence
 		switch key {
 		case "y":
@@ -423,7 +460,7 @@ func (g *gate) view(w, h int, answered bool) string {
 	if g.deliver {
 		status = "untrusted data from " + g.ans.Msg.From
 	}
-	prompt := map[byte]string{0: key + " · ↑↓ pgup pgdn scroll · q back", 'w': "…", 'b': "…", 'c': one(ask),
+	prompt := map[byte]string{0: key + " · ↑↓ pgup pgdn scroll · q back", 'w': "…", 'b': "…", confirming: one(ask),
 		't': "Type discard to delete this draft, esc to stop: " + one(g.typed) + "█",
 		'y': "Acknowledge every flag without reading each? y/n"}[g.mode]
 	if g.note != "" {
