@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
 // TestIntegration runs 'rapt integration' on a temp HOME, with a claude,
@@ -230,5 +231,29 @@ func TestClaudeAtHome(t *testing.T) {
 	}}, "user", dir)
 	if want := "cannot find Claude Code's directory: " + config.HomeVar() + " is not set or not absolute"; err == nil || err.Error() != want {
 		t.Errorf("claudeAt with only %s: %v, want %q", other, err, want)
+	}
+}
+
+// TestManagedDir (os-audit W14): status reads managed settings where Claude
+// Code does on each OS, Windows' C:\Program Files\ClaudeCode among them.
+func TestManagedDir(t *testing.T) {
+	for goos, want := range map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode",
+		"windows": `C:\Program Files\ClaudeCode`, "freebsd": ""} {
+		if got := managedDir(goos); got != want {
+			t.Errorf("managedDir(%s) = %q, want %q", goos, got, want)
+		}
+	}
+}
+
+// TestReportWindows (W16): after an install on Windows, the one line under
+// the checks says there is no sandbox on Windows.
+func TestReportWindows(t *testing.T) {
+	dir := t.TempDir()
+	c := integration.Claude{Scope: "user", GOOS: "windows", Home: filepath.Join(dir, ".claude"), State: filepath.Join(dir, ".claude.json"),
+		Rapt: config.Paths{Config: `C:\Users\ada\AppData\Local\rapt\config`, Data: `C:\Users\ada\AppData\Local\rapt\data`}, Exe: `C:\Users\ada\.local\bin\rapt.exe`}
+	var out bytes.Buffer
+	report(Env{Stdout: &out}, c, false)
+	if !strings.HasSuffix(out.String(), "\n"+integration.NoSandbox+"\n") || !strings.Contains(out.String(), "no  sandbox     Claude Code has no sandbox on native Windows") {
+		t.Errorf("report on Windows:\n%s", out.String())
 	}
 }
