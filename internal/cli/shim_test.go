@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -457,7 +458,7 @@ func TestRealClaudeWindows(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := realClaude("windows", tt.path, tt.pathext)
-			if got != tt.want || (err != nil) != tt.refused || err != nil && err.Error() != noCmd {
+			if got != tt.want || (err != nil) != tt.refused || err != nil && err.Error() != harness.NoCmd {
 				t.Errorf("realClaude = %q, %v; want %q", got, err, tt.want)
 			}
 		})

@@ -13,12 +13,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/kubilaygulacdi/rapt/internal/proctree"
 )
 
 // MinClaudeVersion is the oldest Claude Code rapt runs a responder on: the
@@ -49,6 +53,27 @@ var _ Harness = (*Claude)(nil)
 func (c *Claude) ID() string { return "claude-code" }
 
 func (c *Claude) bin() string { return cmp.Or(c.Bin, "claude") }
+
+// NoCmd is why rapt refuses npm's claude.cmd (or a .bat) on Windows: for
+// the responder, for install and for rapt ui's shim.
+const NoCmd = "rapt needs Claude Code's own claude.exe on Windows: npm's claude.cmd can't pass rapt's arguments intact. Install it with: irm https://claude.ai/install.ps1 | iex"
+
+// CheckBin refuses a claude at path that goos runs through cmd.exe: a .cmd
+// or .bat on Windows. cmd.exe re-parses its arguments, which Go does not
+// escape for it: a newline in rapt's rules would end the command, and the
+// quotes in its JSON would be mangled.
+func CheckBin(goos, path string) error {
+	if ext := strings.ToLower(filepath.Ext(path)); goos == "windows" && (ext == ".cmd" || ext == ".bat") {
+		return errors.New(NoCmd)
+	}
+	return nil
+}
+
+// command is claude with args, unless CheckBin refuses it.
+func (c *Claude) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, c.bin(), args...)
+	return cmd, CheckBin(runtime.GOOS, cmd.Path)
+}
 
 // responderArgv is the locked-down headless command line (docs/design.md
 // §2.5). --restricted removes the code-running tools and WebFetch, ignores
@@ -149,7 +174,10 @@ func parseVersion(s string) ([3]int, bool) {
 func (c *Claude) output(ctx context.Context, arg string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.bin(), arg)
+	cmd, err := c.command(ctx, arg)
+	if err != nil {
+		return "", err
+	}
 	cmd.Env = c.env("", "")
 	out, err := cmd.Output()
 	if err != nil {
@@ -158,7 +186,8 @@ func (c *Claude) output(ctx context.Context, arg string) (string, error) {
 	return string(out), nil
 }
 
-// waitDelay is how long a cancelled claude gets between SIGTERM and SIGKILL.
+// waitDelay is how long a cancelled claude gets between SIGTERM and SIGKILL,
+// and on Windows before its job is ended.
 var waitDelay = 5 * time.Second
 
 // RunResponder implements Harness. It runs claude in job.Dir with the
@@ -176,19 +205,22 @@ func (c *Claude) RunResponder(ctx context.Context, job ResponderJob, emit func(E
 	}
 	defer os.RemoveAll(xdg)
 	argv := responderArgv(job)
-	cmd := exec.CommandContext(ctx, c.bin(), argv...)
+	cmd, err := c.command(ctx, argv...)
+	if err != nil {
+		return err
+	}
 	cmd.Dir, cmd.Env, cmd.Stdin = job.Dir, c.env(job.Dir, xdg), bytes.NewReader(job.Prompt)
-	killGroup(cmd)
 	stderr := &head{max: 64 << 10}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
-	if err == nil {
-		err = cmd.Start()
+	var tree *proctree.Tree
+	if err == nil { // claude and all it starts: a process group, a job on Windows
+		tree, err = proctree.Start(cmd, proctree.Options{Group: true, Grace: waitDelay})
 	}
 	if err != nil {
 		return fmt.Errorf("start claude: %w", err)
 	}
-	defer killLeft(cmd) // anything claude left running
+	defer tree.Close() // anything claude left running
 	var r io.Reader = stdout
 	if job.Raw != nil {
 		r = io.TeeReader(stdout, job.Raw)
@@ -289,7 +321,7 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 	}
 	switch s.Type {
 	case "system":
-		if err := checkInit(s, dir); err != nil {
+		if err := checkInit(runtime.GOOS, s, dir); err != nil {
 			return nil, err
 		}
 		return []Event{{Kind: Init, Model: s.Model, Tools: *s.Tools, Flags: flags}}, nil
@@ -302,10 +334,10 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 			case "tool_use":
 				str := func(k string) string { v, _ := b.Input[k].(string); return v }
 				p := cmp.Or(str("file_path"), str("path"))
-				if p == dir {
+				if SamePath(runtime.GOOS, p, dir) {
 					p = "."
 				}
-				evs = append(evs, Event{Kind: Tool, Tool: b.Name, Path: strings.TrimPrefix(p, dir+"/"), Pattern: str("pattern"), Glob: str("glob")})
+				evs = append(evs, Event{Kind: Tool, Tool: b.Name, Path: TrimDir(runtime.GOOS, dir, p), Pattern: str("pattern"), Glob: str("glob")})
 			}
 		}
 		return evs, nil
@@ -326,9 +358,10 @@ func decode(line []byte, dir, flags string) ([]Event, error) {
 // checkInit checks claude's init event against the lock-down: the tools
 // and MCP servers it reports must be there, Read among the tools and none
 // beyond readOnlyTools, no MCP server, permission mode dontAsk, the
-// snapshot as the working directory and no other directory. A missing or
-// renamed field fails, so a format change cannot slip past.
-func checkInit(s streamLine, dir string) error {
+// snapshot as the working directory (as goos compares paths) and no other
+// directory. A missing or renamed field fails, so a format change cannot
+// slip past.
+func checkInit(goos string, s streamLine, dir string) error {
 	switch {
 	case s.Tools == nil || s.MCPServers == nil:
 		return errors.New("claude's init event lacks its tools or MCP servers, so the lock-down cannot be checked")
@@ -338,7 +371,7 @@ func checkInit(s streamLine, dir string) error {
 		return errors.New("claude started with MCP servers; refusing")
 	case s.Permission != "dontAsk":
 		return fmt.Errorf("claude started in permission mode %.20q, not dontAsk; refusing", s.Permission)
-	case s.Cwd != dir:
+	case !SamePath(goos, s.Cwd, dir):
 		return fmt.Errorf("claude started in %.200q, not in the snapshot", s.Cwd)
 	case len(s.AddDirs) > 0:
 		return errors.New("claude started with additional directories; a responder may read the snapshot only")
@@ -367,6 +400,27 @@ func flagSet(argv []string) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// SamePath reports whether a and b are the same path as goos compares
+// paths: byte for byte on Linux and macOS; on Windows with \ and / the
+// same and case ignored, as NTFS ignores it. Claude Code's paths on Windows
+// are unverified, so both separators are taken.
+func SamePath(goos, a, b string) bool {
+	if goos != "windows" {
+		return a == b
+	}
+	return strings.EqualFold(strings.ReplaceAll(a, `\`, "/"), strings.ReplaceAll(b, `\`, "/"))
+}
+
+// TrimDir is strings.TrimPrefix(p, dir+"/") with the prefix compared by
+// SamePath: p without dir and the separator after it, if it starts with
+// them.
+func TrimDir(goos, dir, p string) string {
+	if n := len(dir) + 1; len(p) >= n && SamePath(goos, p[:n], dir+"/") {
+		return p[n:]
+	}
+	return p
 }
 
 // head keeps the first max bytes written to it and drops the rest.

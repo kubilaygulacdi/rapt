@@ -6,10 +6,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
-	"unsafe"
 
 	"github.com/charmbracelet/x/conpty"
 	"golang.org/x/sys/windows"
+
+	"github.com/kubilaygulacdi/rapt/internal/proctree"
 )
 
 // conPTY is a child process on a Windows pseudo-console (ConPTY, Windows
@@ -56,14 +57,8 @@ func (p *conPTY) start(name string, argv []string, dir string, env []string) err
 	if p.out, err = dup(p.c.OutPipeReadFd(), "conpty-out"); err != nil {
 		return err
 	}
-	if p.job, err = windows.CreateJobObject(nil, nil); err != nil {
-		return fmt.Errorf("create a job object: %w", err)
-	}
-	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(p.job, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
-		return fmt.Errorf("set up the job object: %w", err)
+	if p.job, err = proctree.NewJob(); err != nil {
+		return err
 	}
 	// Suspended until it is in the job, so nothing it starts escapes the job.
 	pid, h, err := p.c.Spawn(name, argv, &syscall.ProcAttr{Dir: dir, Env: env,
@@ -78,7 +73,7 @@ func (p *conPTY) start(name string, argv []string, dir string, env []string) err
 		err = windows.AssignProcessToJobObject(p.job, p.proc)
 	}
 	if err == nil {
-		err = resume(uint32(pid))
+		err = proctree.Resume(uint32(pid))
 	}
 	if err != nil {
 		_ = windows.TerminateProcess(p.proc, 1)
@@ -95,32 +90,6 @@ func dup(h uintptr, name string) (*os.File, error) {
 		return nil, fmt.Errorf("copy the pseudo-console's pipe: %w", err)
 	}
 	return os.NewFile(uintptr(d), name), nil
-}
-
-// resume starts the main thread of process pid, created suspended: Spawn
-// keeps the thread's handle to itself.
-func resume(pid uint32) error {
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
-	if err != nil {
-		return fmt.Errorf("list threads: %w", err)
-	}
-	defer windows.CloseHandle(snap)
-	t := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
-	for err = windows.Thread32First(snap, &t); err == nil; err = windows.Thread32Next(snap, &t) {
-		if t.OwnerProcessID != pid {
-			continue
-		}
-		h, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, t.ThreadID)
-		if err != nil {
-			return fmt.Errorf("open its thread: %w", err)
-		}
-		defer windows.CloseHandle(h)
-		if _, err := windows.ResumeThread(h); err != nil {
-			return fmt.Errorf("resume its thread: %w", err)
-		}
-		return nil
-	}
-	return fmt.Errorf("find its thread: %w", err)
 }
 
 func (p *conPTY) Read(b []byte) (int, error)  { return p.out.Read(b) }
