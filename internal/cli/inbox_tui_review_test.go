@@ -36,7 +36,7 @@ func TestReview17ManyInvalidSync(t *testing.T) {
 	start = time.Now()
 	u := newTUI(t, tm, "ada")
 	tui := time.Since(start)
-	u.want("Invalid (6000)")
+	u.want("INVALID (6000)")
 	t.Logf("rapt inbox: %v; the TUI's first sync: %v", cli, tui)
 	if tui > 3*cli+2*time.Second {
 		t.Errorf("the TUI's sync took %v where 'rapt inbox' took %v: the Invalid dedupe is quadratic", tui, cli)
@@ -126,7 +126,7 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 400)+tail+"\n", 1))
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	readToEnd(t, u, "a", "Send "+thread+" to core-api? [ y ] [ n ]", tail)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
@@ -144,7 +144,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	answerBy(t, r.tm, "bora", gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+req), 2, ref, ansBody+strings.Repeat("\n", 400)+tail+"\n")
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick("deliver ")
+	u.pick("", "answer ready")
 	u.keys("enter")
 	readToEnd(t, u, "d", "to your agent? [ y ] [ n ]", tail)
 	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {
@@ -208,7 +208,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	}
 	thread := r.ask(body)
 	u := newTUI(t, r.tm, "ada")
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	u.want("0 of 60 scanner flags acknowledged")
 	u.keys("A", "y", "a")
@@ -236,13 +236,13 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter", "r", "y", "enter")
 	u.want("Nothing was discarded", "rapt will sign and push exactly these bytes")
 	u.keys("r")
 	u.typed("discard")
 	u.keys("enter")
-	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "NEEDS ME (0)")
+	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "SENT (0)")
 }
 
 // TestRecheck17AckWithoutApproval: Ada acknowledges 3 flags and answers n
@@ -271,7 +271,7 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 		}
 		return evs
 	}
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	u.want("0 of 3 scanner flags acknowledged")
 	u.keys("A", "y", "a", "n")

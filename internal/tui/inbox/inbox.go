@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -72,26 +73,27 @@ type Notice string
 
 func (n Notice) Notice() string { return string(n) }
 
-// row is one line of the sidebar. Its kind: 'h' a section heading, 'D' my
+// row is one item of the sidebar. Its kind: 'h' a section heading, 'D' my
 // draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
-// a request or follow-up to answer, 'G' an agent (seq: its number; the
-// label is m.text's), 't' a thread, 'i' the Invalid heading, 'x' an invalid
-// message, never actionable. label is printable already.
+// a request or follow-up to answer, 't' a thread with nothing for me to
+// do, 'i' the Invalid heading, 'x' an invalid message, never actionable.
+// An item's label is the other person and the project asked, its status
+// what is going on; both are printable already.
 type row struct {
-	kind   byte
-	label  string
-	thread string
-	seq    int
+	kind          byte
+	label, status string
+	thread        string
+	seq           int
 }
 
-// snapshot is what one sync read, at Peek's ver: the sections Needs me,
-// Inbox, Outbox and Invalid, each listed thread's checked messages and
-// state, the thread panes laid out so far, and a notice for each message
-// of my threads, by thread and seq.
+// snapshot is what one sync read, at Peek's ver: the sections Incoming
+// (to my projects), Sent (mine) and Invalid, each listed thread's checked
+// messages and state, the thread panes laid out so far, and a notice for
+// each message of my threads, by thread and seq.
 type snapshot struct {
 	at     time.Time
 	ver    string
-	secs   [4][]row
+	secs   [3][]row
 	views  map[string][]flow.Msg
 	states map[string]message.Thread
 	panes  map[string]*pane
@@ -148,8 +150,6 @@ func (p *pane) fill(n int) {
 	}
 }
 
-var names = [4]string{"NEEDS ME", "AGENTS", "INBOX", "OUTBOX"}
-
 var (
 	bold = ansi.Style{}.Bold()
 	rev  = ansi.Style{}.Reverse(true)
@@ -183,6 +183,7 @@ type Model struct {
 	ticking  bool         // the agents' loop has a tick scheduled
 	again    bool         // sync again once the running sync ends: one was asked for meanwhile
 	question *question    // a y/n question on the last line, or nil
+	btn      int          // the thread screen's button Enter presses
 	viewed   *agent       // the agent whose transcript shows, or nil
 	shown    int          // the transcript's first line shown, as last drawn
 	tail     bool         // the transcript showed its end, and keeps to it
@@ -293,52 +294,75 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		return s
 	}
 	me := f.Me.Handle
+	name := func(h string) string {
+		if _, ok := s.names[h]; !ok {
+			s.names[h] = h
+			if p, err := f.Reg.Person(h); err == nil && p.Current != nil {
+				s.names[h] = p.Current.Card.Name
+			}
+		}
+		return s.name(h)
+	}
+	for _, t := range threads {
+		s.states[t.ID] = t
+		name(other(t, me))
+		for _, x := range t.Messages {
+			name(x.From)
+			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
+		}
+	}
+	// An item goes to Incoming if its thread asks one of my projects, else
+	// to Sent, a draft of a new request too. Those that need me come
+	// first: drafts, answers, requests; a thread with one of those has no
+	// other item, and a request with my draft of its answer none.
+	busy := map[string]bool{}
+	item := func(kind byte, thread string, seq int, to message.To, status string) {
+		sec, who, p := 1, "", to.Project
+		if len(to.Owners) > 0 {
+			who = to.Owners[0]
+		}
+		if t, ok := s.states[thread]; ok {
+			if who, p = other(t, me), t.Messages[0].To.Project; t.Messages[0].From != me {
+				sec = 0
+			}
+		}
+		label := one(p)
+		if who != "" {
+			label = name(who) + " · " + label
+		}
+		s.secs[sec], busy[thread] = append(s.secs[sec], row{kind, label, status, thread, seq}), true
+	}
 	for _, d := range ds {
-		s.secs[0] = append(s.secs[0], row{'D', fmt.Sprintf("approve %s %s %d → %s", d.Thread, d.Kind, d.Seq, d.To.Project), d.Thread, d.Seq})
+		item('D', d.Thread, d.Seq, d.To, "draft ready — your OK")
 	}
 	for _, a := range answers {
 		recs, _ := delivery.Of(delivery.Dir(f.Data), a.Msg.Thread)
 		if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }) {
-			s.secs[0] = append(s.secs[0], row{'A', fmt.Sprintf("deliver %s answer %d from %s", a.Msg.Thread, a.Msg.Seq, a.Msg.From), a.Msg.Thread, a.Msg.Seq})
+			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg.To, "answer ready")
 		}
 	}
+	drafted := maps.Clone(busy)
 	for _, r := range reqs {
-		s.secs[0] = append(s.secs[0], row{'R', fmt.Sprintf("answer %s %s %d from %s", r.Msg.Thread, r.Msg.Kind, r.Msg.Seq, r.Msg.From), r.Msg.Thread, r.Msg.Seq})
+		if !drafted[r.Msg.Thread] {
+			item('R', r.Msg.Thread, r.Msg.Seq, r.Msg.To, "new")
+		}
 	}
 	for _, t := range threads {
-		req := t.Messages[0]
-		s.states[t.ID] = t
-		for _, h := range append([]string{req.From}, req.To.Owners...) {
-			if _, ok := s.names[h]; !ok {
-				s.names[h] = h
-				if p, err := f.Reg.Person(h); err == nil && p.Current != nil {
-					s.names[h] = p.Current.Card.Name
-				}
-			}
-		}
-		for _, x := range t.Messages {
-			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
-		}
-		p, err := f.Reg.Project(req.To.Project)
-		for _, x := range t.Messages {
-			if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && err == nil && p.Current != nil && slices.Contains(p.Current.Card.Owners, me) {
-				s.secs[1] = append(s.secs[1], row{'t', fmt.Sprintf("%s %s from %s → %s", t.ID, x.Kind, x.From, x.To.Project), t.ID, x.Seq})
-			}
-		}
-		if req.From == me {
-			s.secs[2] = append(s.secs[2], row{'t', fmt.Sprintf("%s %s → %s", t.ID, t.State, req.To.Project), t.ID, 0})
+		if !busy[t.ID] {
+			item('t', t.ID, 0, t.Messages[0].To, map[message.State]string{message.StateClosed: "closed", message.StateAnswered: "answered",
+				message.StatePartly: "answered in part"}[t.State])
 		}
 	}
 	seen := map[string]bool{}
 	for _, x := range append(invalid, invalid2...) {
 		if l := one(x.Path + ": " + x.Err.Error()); !seen[l] {
 			seen[l] = true
-			s.secs[3] = append(s.secs[3], row{kind: 'x', label: l})
+			s.secs[2] = append(s.secs[2], row{kind: 'x', label: l})
 		}
 	}
-	for _, sec := range s.secs[:3] {
+	for _, sec := range s.secs[:2] {
 		for i, r := range sec {
-			sec[i].label = one(r.label)
+			sec[i].status = cmp.Or(r.status, "waiting for answer")
 			if _, ok := s.views[r.thread]; !ok {
 				_, s.views[r.thread], _ = f.Thread(r.thread)
 			}
@@ -416,20 +440,55 @@ func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", "
 
 func (m *Model) rows() []row {
 	var out []row
-	for i, sec := range [][]row{m.snap.secs[0], m.agentRows(), m.snap.secs[1], m.snap.secs[2]} {
-		h := fmt.Sprintf("%s (%d)", names[i], len(sec))
-		if n := len(slices.DeleteFunc(slices.Clone(sec), func(r row) bool { return !m.fresh[r] })); n > 0 {
-			h += fmt.Sprintf(" · %d new", n)
-		}
-		out = append(append(out, row{kind: 'h', label: h}), sec...)
+	for i, sec := range m.snap.secs[:2] {
+		out = append(append(out, row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"INCOMING", "SENT"}[i], len(sec))}), sec...)
 	}
-	if n := len(m.snap.secs[3]); n > 0 {
-		out = append(out, row{kind: 'i', label: fmt.Sprintf("Invalid (%d), never acted on %s", n, map[bool]string{false: "▸ i", true: "▾"}[m.invalid])})
+	if n := len(m.snap.secs[2]); n > 0 {
+		out = append(out, row{kind: 'i', label: fmt.Sprintf("INVALID (%d), never acted on %s", n, map[bool]string{false: "▸", true: "▾"}[m.invalid])})
 		if m.invalid {
-			out = append(out, m.snap.secs[3]...)
+			out = append(out, m.snap.secs[2]...)
 		}
 	}
 	return out
+}
+
+// lines is what r shows: a heading or an invalid message on one line; an
+// item on two, marked ● while new, its status below, or the status of the
+// agent working on it.
+func (m *Model) lines(r row) []string {
+	if r.kind == 'h' || r.kind == 'i' || r.kind == 'x' {
+		return []string{r.label}
+	}
+	status, mark := r.status, "  "
+	if a := m.agentOf(r); a != nil && r.kind == 'R' {
+		status = m.progress(a)
+	}
+	if m.fresh[r] {
+		mark = "● "
+	}
+	return []string{mark + r.label, "  " + status}
+}
+
+// layout is the sidebar's lines, the row of each, and the first line
+// shown in a body of n: the selected row's lines and one more on screen.
+func (m *Model) layout(rows []row, n int) (lines []string, at []int, top int) {
+	end := 0
+	for i, r := range rows {
+		for _, l := range m.lines(r) {
+			lines, at = append(lines, l), append(at, i)
+		}
+		if i == m.cur {
+			end = len(lines)
+		}
+	}
+	return lines, at, max(end+1-n, 0)
+}
+
+// Selected is the thread and seq of the selected row, "" and 0 if it has
+// none: what the rows' text does not name, for tests.
+func (m *Model) Selected() (thread string, seq int) {
+	r := m.selected()
+	return r.thread, r.seq
 }
 
 // move moves the selection by d rows, past headings.
@@ -473,7 +532,11 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.mark(msg.secs)
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
 		m.snap, m.synced = msg.snapshot, true
-		m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return r == sel }), 0)
+		// The same row, else one of the same thread: its draft, once an
+		// agent's lands.
+		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
+			m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
+		}
 		if m.rows()[m.cur].kind == 'h' {
 			m.move(1)
 		}
@@ -491,12 +554,15 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		return m, m.key(msg.String())
 	case tea.MouseClickMsg:
-		// A click on a button is its key, pressed on the terminal.
 		m.notice = ""
-		if k := m.click(msg.Mouse()); k == "enter" {
-			return m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-		} else if k != "" {
+		switch k := m.click(msg.Mouse()); {
+		case k == "":
+		case m.gate != nil || m.question != nil:
+			// A click on a gate's or a question's button is its key,
+			// pressed on the terminal.
 			return m.Update(tea.KeyPressMsg{Code: []rune(k)[0], Text: k})
+		default:
+			return m, m.key(k)
 		}
 	case tea.MouseWheelMsg:
 		m.wheel(msg.Mouse())
@@ -510,6 +576,12 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	return m, nil
 }
 
+// key acts on a key pressed, or a button's (threadBar): on the rows, up
+// and down select and Enter opens what the selected row is about: the
+// approve or deliver screen of a draft or an answer, else its thread
+// screen, an agent's transcript while one works on the request. There,
+// Tab picks a button and Enter presses it. The buttons' keys are words, so
+// no single key typed presses one.
 func (m *Model) key(k string) tea.Cmd {
 	r := m.selected()
 	switch k {
@@ -519,34 +591,34 @@ func (m *Model) key(k string) tea.Cmd {
 		m.move(1)
 	case "pgup", "pgdown":
 		m.scroll = max(m.scroll+map[string]int{"pgup": -1, "pgdown": 1}[k]*(m.h-2), 0)
-	case "i":
-		m.invalid = !m.invalid
-	case "esc", "q":
+	case "esc", "q", "back":
 		m.thread = false
-	case "r":
+	case "tab":
+		if n := len(m.threadBar().keys()); m.thread {
+			m.btn = (m.btn + 1) % n
+		}
+	case "draft":
 		if r.kind == 'R' {
 			return m.research(r)
 		}
-	case "x":
-		if a := m.agentOf(r); a != nil && a.end.IsZero() {
-			m.question = &question{"Stop the agent for " + a.thread + "?", func() tea.Cmd { a.stop(); return nil }}
+	case "stop":
+		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {
+			m.question = &question{"Stop the agent for " + r.label + "?", func() tea.Cmd { a.stop(); return nil }}
 		}
-	case "enter", "a", "d":
+	case "enter", "row", "open": // row: a click on the selected row; open: [ Send ] or [ Deliver ]
 		switch {
+		case m.thread && k == "enter":
+			keys := m.threadBar().keys()
+			return m.key(keys[m.btn%len(keys)])
 		case r.kind == 'i':
 			m.invalid = !m.invalid
-		case r.kind == 'G' && k == "a": // the draft it made, as its [ Send ] does
-			if i := m.draftRow(m.agentOf(r)); i >= 0 {
-				m.cur = i
-				return m.key("a")
-			}
-		case !m.opening && (r.kind == 'D' && k != "d" || r.kind == 'A' && k != "a"):
+		case !m.opening && (r.kind == 'D' || r.kind == 'A'):
 			delete(m.fresh, r)
-			m.opening, m.cancel, m.note = true, false, "opening "+r.thread+"…"
+			m.opening, m.cancel, m.note = true, false, "opening "+r.label+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
-		case k == "enter" && r.thread != "":
+		case k != "open" && r.thread != "":
 			delete(m.fresh, r)
-			m.thread = true
+			m.thread, m.btn = true, 0
 		}
 	}
 	return nil
@@ -588,16 +660,16 @@ func (m *Model) View() tea.View {
 	} else {
 		m.viewed = nil // a transcript opens at its end
 	}
-	top := max(m.cur-body+2, 0)
+	lines, at, top := m.layout(rows, body)
 	var b strings.Builder
 	for i := range body {
 		l := ""
-		if r := top + i; r < len(rows) {
-			l = fit(map[bool]string{true: "● "}[m.fresh[rows[r]]]+m.text(rows[r]), side-1)
-			switch {
-			case r == m.cur && m.focused && m.synced:
-				l = rev.Styled(l)
-			case rows[r].kind == 'h' || rows[r].kind == 'i':
+		if n := top + i; n < len(lines) {
+			l = fit(lines[n], side-1)
+			switch r := rows[at[n]]; {
+			case at[n] == m.cur && m.focused && m.synced:
+				l = rev.Styled(pad(l, side-1))
+			case r.kind == 'h' || r.kind == 'i':
 				l = bold.Styled(l)
 			}
 		}
@@ -633,9 +705,9 @@ func (m *Model) foot() []string {
 	if m.notice != "" {
 		status += " · " + bold.Styled(m.notice)
 	}
-	hint := "↑↓ select · enter open · pgup/pgdn scroll · i invalid"
-	if m.selected().kind == 'R' {
-		hint += " · r research"
+	hint := "↑↓ select · enter open · pgup/pgdn scroll"
+	if m.thread {
+		hint = "tab next button · enter press it · esc back"
 	}
 	if note := one(cmp.Or(m.note, hint)); m.bad {
 		status += " · " + red.Styled(note)
@@ -650,8 +722,7 @@ func (m *Model) foot() []string {
 	if m.question != nil {
 		foot = append(foot, fit(bold.Styled(m.question.bar().String()), m.w))
 	} else if m.thread {
-		b, _ := m.threadBar()
-		foot = append(foot, fit(bold.Styled(b.String()), m.w))
+		foot = append(foot, fit(m.threadBar().focus(m.btn), m.w))
 	}
 	return foot
 }

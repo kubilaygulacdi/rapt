@@ -16,11 +16,11 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
-// The AGENTS section (docs/design.md §2.4): r on a request to answer runs
-// the responder on it in the background, as 'rapt reply --agent' does
-// (Deps.Research), and its draft lands in Needs me for the gate. Each run
-// of this session is a row with its status; x stops a running one, and
-// Enter shows its live transcript.
+// Agents (docs/design.md §2.4): [ Draft answer ] on a request to answer
+// runs the responder on it in the background, as 'rapt reply --agent' does
+// (Deps.Research), and its draft lands as a row of its own for the gate.
+// While it works, the request's row shows its progress, Enter there its
+// live transcript, and [ Stop ] stops it.
 
 // AgentEvery is how often the sidebar reads its running agents.
 const AgentEvery = 500 * time.Millisecond
@@ -28,8 +28,8 @@ const AgentEvery = 500 * time.Millisecond
 // agent is one run of this session. Its goroutine writes the fields under
 // mu; the rest are the UI goroutine's.
 type agent struct {
-	n               int // its number in this session, 1 first: its row's seq
 	thread, project string
+	seq             int       // of the request it answers
 	start, end      time.Time // end: zero until the UI saw the run end
 	cancel          context.CancelFunc
 	done            chan struct{}
@@ -40,10 +40,8 @@ type agent struct {
 	status  string   // once it ended: "draft ready", "stopped: …" or "failed: …"
 	cost    *float64
 	draft   message.Message
-	stopped bool // stopped by me: x, or quitting
+	stopped bool // stopped by me: [ Stop ], or quitting
 }
-
-func (a *agent) row() row { return row{kind: 'G', thread: a.thread, seq: a.n} }
 
 // run runs research for a.thread until it ends or ctx is cancelled.
 func (a *agent) run(ctx context.Context, research func(context.Context, string, func(string), func(harness.Event)) (message.Message, string, error)) {
@@ -106,7 +104,7 @@ func event(ev harness.Event) []string {
 // events so far, its text after the gutter. It opens at its end and keeps
 // to it as lines come, until scrolled away from it.
 func (m *Model) transcript(a *agent, top, n, w int) []string {
-	head := m.label(a, true)
+	head := m.label(a)
 	a.mu.Lock()
 	src := slices.Clone(a.lines)
 	a.mu.Unlock()
@@ -128,18 +126,6 @@ func (m *Model) transcript(a *agent, top, n, w int) []string {
 	return lines[top:min(len(lines), top+n)]
 }
 
-// draftRow is the Needs me row of the draft a made, -1 until it is
-// listed or if it made none.
-func (m *Model) draftRow(a *agent) int {
-	if a.state() != "draft ready" {
-		return -1
-	}
-	a.mu.Lock()
-	d := a.draft
-	a.mu.Unlock()
-	return slices.IndexFunc(m.rows(), func(r row) bool { return r.kind == 'D' && r.thread == d.Thread && r.seq == d.Seq })
-}
-
 // stop cancels the run: it ends with no draft.
 func (a *agent) stop() {
 	a.mu.Lock()
@@ -158,20 +144,20 @@ func (a *agent) state() string {
 	return a.status
 }
 
-// label is a's line: thread, project (the transcript's header has room
-// for it, a row in the 30-column sidebar not), status, elapsed time and
-// the cost once known.
-func (m *Model) label(a *agent, project bool) string {
+// elapsed is a's run time so far, as m:ss.
+func (m *Model) elapsed(a *agent) string {
 	end := a.end
 	if end.IsZero() {
 		end = m.deps.Now()
 	}
 	d := max(end.Sub(a.start), 0).Round(time.Second)
-	s := a.thread
-	if project {
-		s += " " + a.project
-	}
-	s += fmt.Sprintf(" %s %d:%02d", a.state(), int(d.Minutes()), int(d.Seconds())%60)
+	return fmt.Sprintf("%d:%02d", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+// label is a's transcript header: thread, project, status, elapsed time
+// and the cost once known.
+func (m *Model) label(a *agent) string {
+	s := fmt.Sprintf("%s %s %s %s", a.thread, a.project, a.state(), m.elapsed(a))
 	a.mu.Lock()
 	if a.cost != nil {
 		s += fmt.Sprintf(" $%.2f", *a.cost)
@@ -180,28 +166,30 @@ func (m *Model) label(a *agent, project bool) string {
 	return one(s)
 }
 
-// text is what r's row says.
-func (m *Model) text(r row) string {
-	if a := m.agentOf(r); a != nil {
-		return m.label(a, false)
+// progress is the status a's request row shows.
+func (m *Model) progress(a *agent) string {
+	switch s := a.state(); s {
+	case "running":
+		return "agent drafting… " + m.elapsed(a)
+	case "draft ready":
+		return "draft ready — your OK"
+	default:
+		return one(s)
 	}
-	return r.label
 }
 
-// agentOf is the agent of an AGENTS row, or nil.
+// agentOf is the agent whose work r shows, the last started on r's
+// request or the one whose draft r is, or nil.
 func (m *Model) agentOf(r row) *agent {
-	if r.kind != 'G' || r.seq < 1 || r.seq > len(m.agents) {
-		return nil
+	for _, a := range slices.Backward(m.agents) {
+		a.mu.Lock()
+		d := a.draft
+		a.mu.Unlock()
+		if a.thread == r.thread && (r.kind == 'R' && a.seq == r.seq || r.kind == 'D' && d.Seq == r.seq) {
+			return a
+		}
 	}
-	return m.agents[r.seq-1]
-}
-
-func (m *Model) agentRows() []row {
-	out := make([]row, len(m.agents))
-	for i, a := range m.agents {
-		out[i] = a.row()
-	}
-	return out
+	return nil
 }
 
 // Running is how many agents of this session still run. Quitting stops
@@ -226,24 +214,18 @@ func (m *Model) Quit() tea.Cmd {
 	return tea.Quit
 }
 
-// research starts an agent on r's thread, a request to answer, or selects
-// the one running on it.
+// research starts an agent on r, a request to answer, unless one works on
+// its thread already.
 func (m *Model) research(r row) tea.Cmd {
-	if i := slices.IndexFunc(m.agents, func(a *agent) bool { return a.thread == r.thread && a.end.IsZero() }); i >= 0 {
-		m.cur, m.scroll, m.note = slices.Index(m.rows(), m.agents[i].row()), 0, "the agent for "+r.thread+" runs: x stops it"
-		return nil
-	} else if m.deps.Research == nil {
+	if slices.ContainsFunc(m.agents, func(a *agent) bool { return a.thread == r.thread && a.end.IsZero() }) || m.deps.Research == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	a := &agent{n: len(m.agents) + 1, thread: r.thread, start: m.deps.Now(), cancel: cancel, done: make(chan struct{}), shown: "running"}
+	a := &agent{thread: r.thread, seq: r.seq, start: m.deps.Now(), cancel: cancel, done: make(chan struct{}), shown: "running"}
 	if t := m.snap.states[r.thread]; len(t.Messages) > 0 {
 		a.project = t.Messages[0].To.Project
 	}
-	sel := m.selected()
 	m.agents = append(m.agents, a)
-	m.cur = max(slices.Index(m.rows(), sel), 0)
-	m.note = "an agent answers " + r.thread + " in the background: see AGENTS, where x stops it"
 	go a.run(ctx, m.deps.Research)
 	return m.agentTick()
 }
@@ -261,7 +243,7 @@ func (m *Model) agentTick() tea.Cmd {
 }
 
 // ticked notes the agents that ended, marks the rows whose status changed
-// new, and syncs once a run ended, so its draft shows in Needs me.
+// new, and syncs once a run ended, so its draft shows.
 func (m *Model) ticked() tea.Cmd {
 	m.ticking = false
 	ended := false
@@ -274,7 +256,12 @@ func (m *Model) ticked() tea.Cmd {
 		default:
 		}
 		if s := a.state(); s != a.shown {
-			a.shown, m.fresh[a.row()] = s, true
+			a.shown = s
+			for _, r := range m.rows() {
+				if m.agentOf(r) == a {
+					m.fresh[r] = true
+				}
+			}
 		}
 	}
 	var sync tea.Cmd
