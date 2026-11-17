@@ -90,9 +90,10 @@ type Config struct {
 	Sidebar Sidebar                 // nil: a placeholder
 	Warn    string                  // shown in the status bar until a key
 	Copy    func(text string)       // puts copied text on the clipboard besides OSC 52; nil: OSC 52 only. Runs off the UI goroutine
-	// NoRules reports whether a pane's foreground processes, argv each
-	// (term.Session.Foreground), run claude without rapt's rules: the pane
-	// is then marked. Checked every pollFor, off the UI goroutine; nil:
+	// NoRules reports whether a pane's foreground processes
+	// (term.Session.Foreground) run claude without rapt's rules: the pane
+	// is then marked. A process's argv may be nil (unreadable, as on
+	// Windows at times). Checked every pollFor, off the UI goroutine; nil:
 	// never.
 	NoRules func(fg []term.Proc) bool
 	// Cols and Rows are the window size the first pane starts at.
@@ -478,11 +479,17 @@ func (a *App) closePane() tea.Cmd {
 	}
 }
 
-// Close stops every pane's command.
+// Close stops every pane's command and closes the sidebar if it has a
+// Close (the inbox, whose agents stop then), all at once: Windows gives a
+// process about 5 s after its console window closes. Each pane stops in
+// its own order (term.Session.Close).
 func (a *App) Close() {
 	var wg sync.WaitGroup
 	for _, n := range a.panes() {
 		wg.Go(n.p.s.Close)
+	}
+	if c, ok := a.sidebar.(interface{ Close() }); ok {
+		wg.Go(c.Close)
 	}
 	wg.Wait()
 }

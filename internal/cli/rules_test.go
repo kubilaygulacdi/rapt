@@ -83,6 +83,8 @@ func TestBareClaude(t *testing.T) {
 		{"an editor on a file named claude", []term.Proc{{Argv: []string{"vim", "claude"}, Env: env}}, false},
 		{"a claude inside a ruled one", []term.Proc{ruled, {Argv: []string{"claude", "-p", "x"}, Env: marked}}, false},
 		{"a bare claude beside a fake ruled one", []term.Proc{{Argv: append([]string{"/tmp/claude"}, flags...), Env: env}, {Argv: []string{"claude"}, Env: env}}, true},
+		{"argv unreadable", []term.Proc{{Exe: "/usr/bin/cat", Env: env}}, false},
+		{"argv unreadable, the pinned binary", []term.Proc{{Exe: exe, Env: env}}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

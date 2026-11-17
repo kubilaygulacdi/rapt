@@ -95,18 +95,21 @@ func TestTUIAgents(t *testing.T) {
 			u.pick("answer " + thread)
 			u.want("r research")
 			u.keys("r")
-			u.want("AGENTS (1)", thread+" core-api running 0:00", "an agent answers "+thread+" in the background: see AGENTS, where x stops it")
+			u.want("AGENTS (1)", thread+" running 0:00", "an agent answers "+thread+" in the background: see AGENTS, where x stops it")
 			u.not("AGENTS (1) · 1 new")
 			u.until("AGENTS (1) · 1 new")
-			u.want("● " + thread + " core-api")
-			u.m.SetSize(300, 400) // the thread pane beside the rows has the whole line
-			u.pick(thread + " core-api")
+			u.m.SetSize(30, 40) // a row in the 30-column sidebar has no room for the project
+			u.want("● " + thread + " " + c.row[:12])
+			u.m.SetSize(300, 400) // the transcript's header beside the rows has it all
+			u.pick(thread + " " + strings.Fields(c.row)[0])
 			u.want(thread+" core-api "+c.row, c.about)
 			u.keys("enter") // its transcript: [ Send ] only on draft ready
 			if u.want("[ Back ]"); c.name == "answers" {
 				u.want("[ Send ] [ Back ]")
 			} else {
 				u.not("[ Send ]")
+				u.keys("a")
+				u.not("rapt will sign")
 			}
 			u.keys("esc")
 			if d := draftOf(t, tm, "bora", thread); c.draft != (d != "") {
@@ -124,7 +127,7 @@ func TestTUIAgents(t *testing.T) {
 	}
 }
 
-var runningRe = regexp.MustCompile(`(T-[0-9a-z]{6}) core-api running`)
+var runningRe = regexp.MustCompile(`(T-[0-9a-z]{6}) running`)
 
 // TestTUIAgentStop: two agents run at once, started by r and by the
 // thread screen's button; r again on a thread with a running agent selects
@@ -143,11 +146,11 @@ func TestTUIAgentStop(t *testing.T) {
 	u.want("[ Research ] [ Back ]")
 	u.click("[ Research ]", true)
 	u.keys("esc")
-	u.want("AGENTS (2)", one+" core-api running", two+" core-api running")
+	u.want("AGENTS (2)", one+" running", two+" running")
 	snaps := []string{<-h.started, <-h.started}
 	u.pick("answer " + one)
 	u.keys("r")
-	if s := u.selected(); !strings.Contains(s, one+" core-api running") {
+	if s := u.selected(); !strings.Contains(s, one+" running") {
 		t.Fatalf("r on a thread with a running agent selected %q, want its AGENTS row", s)
 	}
 	u.want("AGENTS (2)", "the agent for "+one+" runs: x stops it")
@@ -156,7 +159,7 @@ func TestTUIAgentStop(t *testing.T) {
 	}
 
 	h.next <- struct{}{} // one of them answers
-	u.until("core-api draft ready")
+	u.until(" draft ready")
 	running := runningRe.FindStringSubmatch(u.view())
 	if running == nil {
 		t.Fatalf("no agent runs still:\n%s", u.view())
@@ -170,7 +173,7 @@ func TestTUIAgentStop(t *testing.T) {
 	u.want(running[0])
 	u.keys("x")
 	u.click("[ y ]", true)
-	u.until(running[1] + " core-api stopped: by you")
+	u.until(running[1] + " stopped: by you")
 	if d := draftOf(t, tm, "bora", running[1]); d != "" {
 		t.Fatalf("a stopped agent left a draft:\n%s", d)
 	}
@@ -211,7 +214,7 @@ func TestUIAgentQuit(t *testing.T) {
 	u := newUIWith(t, tm, "bora", h, "cat")
 	u.until("answer " + thread)
 	u.keys("ctrl+p", "i", "r")
-	u.until(thread + " core-api running")
+	u.until(thread + " running")
 	snap := <-h.started
 	u.keys("ctrl+p", "q")
 	u.until("quit and stop 1 running command(s) and 1 agent(s)? y/n")
@@ -225,8 +228,8 @@ func TestUIAgentQuit(t *testing.T) {
 // TestTUIAgentTranscript: Enter on an AGENTS row opens its live
 // transcript: rapt's lines, the agent's tool calls and its text after the
 // gutter, through Printable, as they come, with [ Back ]. It keeps to its
-// end until scrolled away. Once the draft is listed, [ Send ] opens the
-// approval screen for it.
+// end until scrolled away. Once the draft is listed, [ Send ], or a on the
+// row, opens the approval screen for it.
 func TestTUIAgentTranscript(t *testing.T) {
 	tm, _, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -236,7 +239,7 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.pick("answer " + thread)
 	u.keys("r")
 	<-h.started
-	u.pick(thread + " core-api running")
+	u.pick(thread + " running")
 	u.keys("enter")
 	u.want(thread+" core-api running 0:00\n", "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, for at most $0.50. Nothing is sent.",
 		"agent: started, model test-model", flow.Gutter+"Looking at refunds.", flow.Gutter+"Then <U+001B>[2Jthe model.", "[ Back ]")
@@ -246,7 +249,7 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.m.SetSize(300, 4) // two lines of transcript
 	u.want("Looking at refunds.", "Then <U+001B>[2Jthe model.")
 	h.next <- struct{}{}
-	u.until(thread + " core-api draft ready")
+	u.until(thread + " draft ready")
 	u.want("Its transcript stays on this machine: ")
 	u.keys("pgup")
 	u.want("agent: Read src/refunds/job.go")
@@ -254,8 +257,13 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.m.SetSize(300, 400)
 	u.want("agent: Read src/refunds/job.go\n", "agent: Grep refund<U+001B>[2J src\n", "agent: finished: success after 3 turns, $0.0123\n",
 		thread+" core-api draft ready 0:00 $0.01\n", "[ Send ] [ Back ]")
-	u.click("[ Send ]", true)
+	u.keys("a") // as [ Send ] does
 	u.want("rapt will sign and push exactly these bytes as threads/", "**A1.** [answered] In advance(), which every state change goes through.")
+	u.keys("q")
+	u.pick(thread + " draft ready")
+	u.keys("enter")
+	u.click("[ Send ]", true)
+	u.want("rapt will sign and push exactly these bytes as threads/")
 	if u.out.Len() > 0 {
 		t.Errorf("the run wrote on the terminal:\n%s", u.out)
 	}

@@ -106,7 +106,7 @@ func event(ev harness.Event) []string {
 // events so far, its text after the gutter. It opens at its end and keeps
 // to it as lines come, until scrolled away from it.
 func (m *Model) transcript(a *agent, top, n, w int) []string {
-	head := m.label(a)
+	head := m.label(a, true)
 	a.mu.Lock()
 	src := slices.Clone(a.lines)
 	a.mu.Unlock()
@@ -158,15 +158,20 @@ func (a *agent) state() string {
 	return a.status
 }
 
-// label is a's row: thread, project, status, elapsed time and the cost
-// once known.
-func (m *Model) label(a *agent) string {
+// label is a's line: thread, project (the transcript's header has room
+// for it, a row in the 30-column sidebar not), status, elapsed time and
+// the cost once known.
+func (m *Model) label(a *agent, project bool) string {
 	end := a.end
 	if end.IsZero() {
 		end = m.deps.Now()
 	}
 	d := max(end.Sub(a.start), 0).Round(time.Second)
-	s := fmt.Sprintf("%s %s %s %d:%02d", a.thread, a.project, a.state(), int(d.Minutes()), int(d.Seconds())%60)
+	s := a.thread
+	if project {
+		s += " " + a.project
+	}
+	s += fmt.Sprintf(" %s %d:%02d", a.state(), int(d.Minutes()), int(d.Seconds())%60)
 	a.mu.Lock()
 	if a.cost != nil {
 		s += fmt.Sprintf(" $%.2f", *a.cost)
@@ -178,7 +183,7 @@ func (m *Model) label(a *agent) string {
 // text is what r's row says.
 func (m *Model) text(r row) string {
 	if a := m.agentOf(r); a != nil {
-		return m.label(a)
+		return m.label(a, false)
 	}
 	return r.label
 }
