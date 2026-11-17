@@ -162,12 +162,15 @@ func TestTUIClickRows(t *testing.T) {
 	if sel := u.selected(); !strings.Contains(sel, "answer ready") || u.m.Takeover() || u.m.Gated() {
 		t.Fatalf("a click on a row's second line selected %q; opened: %v", sel, u.m.Takeover() || u.m.Gated())
 	}
+	u.want(thread + " · partly answered")
+	u.keys("f") // the exact text, longer than the screen
 	head := thread + "  partly_answered  ada asked core-api"
 	u.want(head)
 	u.wheel(80, 5, tea.MouseWheelDown)
 	u.not(head)
 	u.wheel(80, 5, tea.MouseWheelUp)
 	u.want(head)
+	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
 	if sel := u.selected(); !strings.Contains(sel, "draft ready") {
 		t.Fatalf("the wheel up selected %q", sel)
@@ -200,16 +203,20 @@ func TestTUIThreadButtons(t *testing.T) {
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("[ Draft answer ] [ Back ]")
+	u.want("[ Draft answer ] [ Full text ] [ Back ]")
 	u.keys(letters...)
 	if u.m.Running() > 0 || u.m.Gated() || !u.m.Takeover() || !focused("[ Draft answer ]") {
 		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Takeover(), u.view())
 	}
 	u.keys("tab")
+	if !focused("[ Full text ]") {
+		t.Fatal("tab did not move the focus to [ Full text ]")
+	}
+	u.keys("tab")
 	if !focused("[ Back ]") {
 		t.Fatal("tab did not move the focus to [ Back ]")
 	}
-	u.keys("tab", "tab", "enter")
+	u.keys("tab", "tab", "tab", "enter")
 	if u.m.Takeover() {
 		t.Fatal("enter on the focused [ Back ] left the screen open")
 	}

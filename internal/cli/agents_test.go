@@ -104,8 +104,8 @@ func TestTUIAgents(t *testing.T) {
 			u.want("INCOMING (2)", "  Ada · core-api", "  draft ready — your OK", "  new ")
 			u.pick(thread, "new")
 			u.keys("enter")
-			u.want("[ Draft answer ] [ Back ]")
-			u.keys("enter") // presses the first button
+			u.want("[ Draft answer ] [ Full text") // cut at the sidebar's 30 columns
+			u.keys("enter")                        // presses the first button
 			u.now = clock.Add(8 * time.Second)
 			u.want("  agent drafting… 0:08", "[ Stop ] [ Back ]")
 			u.not("●")

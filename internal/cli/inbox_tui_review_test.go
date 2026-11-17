@@ -80,6 +80,7 @@ func TestReview17HugeThreadView(t *testing.T) {
 	} else if took := time.Since(start); took > 200*time.Millisecond {
 		t.Errorf("the first frame took %v: it laid out more of the thread's %d messages than it shows", took, len(files)/2+2)
 	}
+	u.keys("f")      // the exact text, laid out as far as shown
 	for range 1600 { // about three notes down
 		u.keys("pgdown")
 	}
