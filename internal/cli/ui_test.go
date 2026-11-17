@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -294,6 +295,9 @@ func TestPaneClaude(t *testing.T) {
 // TestClipboard: the first clipboard tool on PATH that takes the text gets
 // it on stdin; one that fails passes it on; none at all is fine.
 func TestClipboard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses its clipboard API: TestClipboardWindows")
+	}
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out")
 	for name, body := range map[string]string{"wl-copy": "exit 1", "xclip": `{ echo "$0 $*"; /bin/cat; } > ` + out, "pbcopy": "echo pbcopy > " + out} {

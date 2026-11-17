@@ -22,6 +22,10 @@ type conPTY struct {
 	in, out *os.File
 	proc    windows.Handle // closed by Wait
 	job     windows.Handle
+	// pid and started name the child after Wait closed its handle: the
+	// root of the pane's process tree (Foreground).
+	pid     uint32
+	started windows.Filetime
 }
 
 func startPTY(argv []string, dir string, env []string, cols, rows int) (ptyChild, error) {
@@ -67,8 +71,12 @@ func (p *conPTY) start(name string, argv []string, dir string, env []string) err
 	if err != nil {
 		return err
 	}
-	p.proc = windows.Handle(h)
-	err = windows.AssignProcessToJobObject(p.job, p.proc)
+	p.proc, p.pid = windows.Handle(h), uint32(pid)
+	var exit, kernel, user windows.Filetime
+	err = windows.GetProcessTimes(p.proc, &p.started, &exit, &kernel, &user)
+	if err == nil {
+		err = windows.AssignProcessToJobObject(p.job, p.proc)
+	}
 	if err == nil {
 		err = resume(uint32(pid))
 	}

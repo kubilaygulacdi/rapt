@@ -34,10 +34,10 @@ paste into the bytes the child expects. The UI component is
   the group's members: Linux scans `/proc/*/stat` once per 500 ms for all
   callers and reads `cmdline`, `exe` and `environ`; macOS asks `sysctl`
   (`kern.proc.pgrp`, `kern.procargs2`, where a wiped argv leaves NULs
-  before the environment). Windows has no process groups, so there it is
-  nil for now (`fg_windows.go`). `rapt ui` uses it to see a claude
-  running without rapt's rules; a later slice finds the person's agent
-  with it.
+  before the environment). Windows has neither process groups nor job
+  control, so there it is the pane's whole process tree (below). `rapt ui`
+  uses it to see a claude running without rapt's rules; a later slice
+  finds the person's agent with it.
 
 ## Windows
 
@@ -69,8 +69,19 @@ later.
   size.
 - Windows 10's ConPTY may not pass a child's mouse modes on, so claude's mouse
   may not work in a pane there. Windows 11 is fine.
-- Not yet: the default shell (`rapt pane -- pwsh` works), `Foreground` (nil),
-  and the clipboard.
+- **Foreground** (`fg_windows.go`) is every process the child started,
+  directly or not: a Toolhelp snapshot gives each process's parent PID, and
+  the walk goes down from the child, whose PID and creation time `start`
+  keeps. A process created before its parent holds a reused PID and is left
+  out, as is one that has exited. Each process is opened with
+  `PROCESS_QUERY_LIMITED_INFORMATION` for its creation time
+  (`Proc.Started`), its executable (`QueryFullProcessImageName`) and its
+  argv: `NtQueryInformationProcess(ProcessCommandLineInformation)` (Windows
+  8.1+, no read of the process's memory), split by `CommandLineToArgvW`.
+  `Env` is nil: Windows has no documented way to read another process's
+  environment, so `rapt ui` tells a claude with rapt's rules by its parent,
+  the shim's `claude.exe` (`Proc.PID`, `Parent`). Not seen: a process whose
+  parent exited before the walk (the chain to it is gone).
 
 ## Tests
 
@@ -79,7 +90,8 @@ later.
   `session_unix_test.go` runs real shells on a PTY. `pty_windows_test.go`
   runs `cmd` and PowerShell on a pseudo-console: output, input and exit code,
   resize, and Close ending the shell, its children and what a finished shell
-  left behind.
+  left behind. `fg_windows_test.go` finds a grandchild in the pane's tree,
+  with its parent, argv and creation time.
 - `TestGolden`: hand-checked screens for SGR (16/256/truecolor, attributes),
   cursor moves, erase ops, scroll regions, wrap, alt screen, CJK/emoji widths
   and resizes. The format is one `|row|` per line, the cursor, then styled
