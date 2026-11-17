@@ -16,7 +16,7 @@
 rapt (Repo Agent Proxy for Teammates) is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, your coding agent asks, their agent answers read-only from their own repo, and the answer reaches your agent only after your teammate has approved the exact text.
 
 > [!NOTE]
-> **Pre-alpha, no release yet.** On Linux and macOS, built from source, the core flow works: register, ask, the read-only responder, both approvals and delivery to your agent, from the CLI or rapt's terminal workspace. On Windows rapt builds, but approving, delivering, the workspace and the Claude Code setup don't run there yet. Expect breaking changes.
+> **Pre-alpha, no release yet.** On Linux and macOS, built from source, the core flow works: register, ask, the read-only responder, both approvals and delivery to your agent, from the CLI or rapt's terminal workspace. On Windows rapt builds, and approving and delivering work in a console, but the workspace and the Claude Code setup don't run there yet. Expect breaking changes.
 
 ## Install
 
