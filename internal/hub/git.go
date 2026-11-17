@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
@@ -882,7 +883,7 @@ func (g *Git) gitTo(ctx context.Context, dir string, stdin []byte, extra []strin
 	h := g.opts.Handle
 	cmd.Env = append(slices.DeleteFunc(slices.Clone(g.opts.Env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(repoEnv, k)
+		return slices.ContainsFunc(repoEnv, func(n string) bool { return envvar.Host.Same(k, n) }) // git_dir is GIT_DIR on Windows
 	}), append([]string{"GIT_DIR=" + dir, "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=" + h, "GIT_AUTHOR_EMAIL=" + h + "@users.rapt.invalid",
 		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.rapt.invalid"}, extra...)...)

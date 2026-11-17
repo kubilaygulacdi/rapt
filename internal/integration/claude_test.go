@@ -955,6 +955,34 @@ func TestWithinRelative(t *testing.T) {
 	}
 }
 
+// TestByName: within's name check splits on / only, and minds case, except
+// on Windows, where \ splits too and case doesn't count.
+func TestByName(t *testing.T) {
+	tests := []struct {
+		goos, path, dir string
+		want            bool
+	}{
+		{"linux", "/home/ada/repo/bin/claude", "/home/ada/repo", true},
+		{"linux", "/home/ada/repo/x", "/home/ada/repo/", true},
+		{"linux", "/home/ada/repo2/claude", "/home/ada/repo", false},
+		{"linux", "/home/ada/Repo/claude", "/home/ada/repo", false},
+		{"darwin", "/Users/ada/Repo/claude", "/Users/ada/repo", false}, // by file identity, not name
+		{"linux", `C:\Users\ada\repo\claude.exe`, `C:\Users\ada\repo`, false},
+		{"windows", `C:\Users\ada\repo\claude.exe`, `C:\Users\ada\repo`, true},
+		{"windows", `c:\users\ADA\Repo\bin\claude.exe`, `C:\Users\ada\repo\`, true},
+		{"windows", `C:/Users/ada/repo/claude.exe`, `C:\Users\ada\repo`, true},
+		{"windows", `C:\Users\ada\repo`, `c:/users/ada/repo`, true},
+		{"windows", `C:\Users\ada\repo2\claude.exe`, `C:\Users\ada\repo`, false},
+		{"windows", `D:\Users\ada\repo\claude.exe`, `C:\Users\ada\repo`, false},
+		{"windows", `C:\Users\ada\claude.exe`, `C:\`, true},
+	}
+	for _, tt := range tests {
+		if got := byName(tt.goos, tt.path, tt.dir); got != tt.want {
+			t.Errorf("byName(%s, %s, %s) = %v, want %v", tt.goos, tt.path, tt.dir, got, tt.want)
+		}
+	}
+}
+
 // TestGitHelperHome (re-check, test hygiene): the tests' git runs with the
 // temp HOME, so git's default global excludes (~/.config/git/ignore) of the
 // host don't leak in: here a leaky HOME ignores settings.local.json, and the

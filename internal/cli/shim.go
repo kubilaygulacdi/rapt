@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -175,21 +176,15 @@ func onPath(path, name string, skip func(string) bool) string {
 // start is what a pane runs and its environment: args, else the shell at
 // sh; bash, zsh and fish, also as a lone args[0], start through the shim's
 // startup code. environ gets the shim first on PATH and, for that zsh,
-// ZDOTDIR at the shim's.
+// ZDOTDIR at the shim's, each the one entry of its name (Path is PATH on
+// Windows).
 func (s *shim) start(args []string, sh string, environ []string) (argv, env []string) {
 	if len(args) == 1 { // any other lone command runs as it is
 		args, sh = nil, args[0]
 	}
 	argv, env = args, slices.Clone(environ)
-	set := func(k, v string) { env = append(env, k+"="+v) } // the last one wins
-	get := func(k string) (v string) {
-		for _, kv := range environ {
-			if after, ok := strings.CutPrefix(kv, k+"="); ok {
-				v = after
-			}
-		}
-		return v
-	}
+	set := func(k, v string) { env = envvar.Host.Set(env, k, v) }
+	get := func(k string) string { return envvar.Host.Get(environ, k) }
 	if len(args) == 0 {
 		argv = []string{sh}
 		switch filepath.Base(sh) {

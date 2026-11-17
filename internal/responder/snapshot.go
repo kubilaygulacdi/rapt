@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -43,7 +44,7 @@ var shaRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 func git(ctx context.Context, o Opts, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.Repo, "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Env = append([]string{"GIT_TERMINAL_PROMPT=0"}, slices.DeleteFunc(slices.Clone(o.Env), func(kv string) bool {
-		return strings.HasPrefix(kv, "GIT_")
+		return envvar.Host.HasPrefix(kv, "GIT_") // git_dir is GIT_DIR on Windows
 	})...)
 	return cmd
 }

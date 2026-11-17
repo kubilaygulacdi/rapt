@@ -58,7 +58,8 @@ Claude panes rapt's rules with no install. --scope project (the default)
 covers this repo only, in .claude/settings.local.json, .claude/skills and
 Claude Code's local MCP scope, which stay on this machine (rapt adds them to
 the clone's .git/info/exclude if git doesn't ignore them); --scope user
-covers every Claude Code session, through ~/.claude (or $CLAUDE_CONFIG_DIR).
+covers every Claude Code session, through ~/.claude (%USERPROFILE%\.claude on
+Windows, or $CLAUDE_CONFIG_DIR).
 rapt shows the changes, then asks you to type yes on the terminal it runs in
 the foreground of; --dry-run only shows them. The sandbox is used where it
 works and not required, unless --strict. install refuses a rapt binary the
@@ -195,8 +196,17 @@ func report(env Env, c integration.Claude, full bool) {
 // directories a sandboxed agent may write; tests set them.
 var (
 	executable = os.Executable
-	tempDirs   = func() []string { return slices.Compact([]string{os.TempDir(), "/tmp", "/var/tmp"}) }
+	tempDirs   = func() []string { return osTemp(runtime.GOOS, os.TempDir()) }
 )
+
+// osTemp is goos's temp directories, with tmp, os.TempDir: on Windows only
+// tmp (%TMP%, else %TEMP%), elsewhere also /tmp and /var/tmp.
+func osTemp(goos, tmp string) []string {
+	if goos == "windows" {
+		return []string{tmp}
+	}
+	return slices.Compact([]string{tmp, "/tmp", "/var/tmp"})
+}
 
 // claudeAt is rapt's install into Claude Code at scope, run in dir (the
 // working directory if dir is ""), for its git work tree or dir.
@@ -208,20 +218,21 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 	if err != nil {
 		return integration.Claude{}, fmt.Errorf("resolve paths: %w", err)
 	}
-	home, state := env.Getenv("CLAUDE_CONFIG_DIR"), ""
-	switch h := env.Getenv("HOME"); {
+	home, state, hv := env.Getenv("CLAUDE_CONFIG_DIR"), "", config.HomeVar() // %USERPROFILE% on Windows, as Claude Code reads it
+	h := env.Getenv(hv)
+	switch {
 	case filepath.IsAbs(home):
 		state = filepath.Join(home, ".claude.json")
 	case filepath.IsAbs(h):
 		home, state = filepath.Join(h, ".claude"), filepath.Join(h, ".claude.json")
 	default:
-		return integration.Claude{}, errors.New("cannot find Claude Code's directory: HOME is not set or not absolute")
+		return integration.Claude{}, fmt.Errorf("cannot find Claude Code's directory: %s is not set or not absolute", hv)
 	}
 	if dir == "" && env.Getwd != nil {
 		dir, _ = env.Getwd()
 	}
 	root := dir
-	if top, err := repoGit(ctx, env, dir, "rev-parse", "--show-toplevel"); err == nil && dir != "" {
+	if top, err := repoTop(ctx, env, dir); err == nil && dir != "" {
 		root = top
 	}
 	if scope == "project" && !filepath.IsAbs(root) {
@@ -233,7 +244,7 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 	}
 	managed := map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode"}[runtime.GOOS]
 	release, _ := os.ReadFile("/etc/os-release")
-	return integration.Claude{Scope: scope, Home: home, HomeDir: env.Getenv("HOME"), State: state, Managed: managed, Root: root, Cwd: dir,
+	return integration.Claude{Scope: scope, Home: home, HomeDir: h, State: state, Managed: managed, Root: root, Cwd: dir,
 		Rapt: p, Exe: exe, Skill: skill, GOOS: runtime.GOOS, OSRelease: string(release), Temp: tempDirs(),
 		Look:  func(f string) error { _, err := exec.LookPath(f); return err },
 		Probe: func() error { return integration.Probe(ctx, runtime.GOOS) },

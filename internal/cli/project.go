@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
@@ -59,7 +60,7 @@ repo's origin and published for display only, without any user or token.`,
 			if err != nil {
 				return fmt.Errorf("find the working directory: %w", err)
 			}
-			top, err := repoGit(ctx, env, wd, "rev-parse", "--show-toplevel")
+			top, err := repoTop(ctx, env, wd)
 			if err != nil || !filepath.IsAbs(top) {
 				return fmt.Errorf("%s is not in a git work tree: run 'rapt register project' inside the project's repo", wd)
 			}
@@ -357,10 +358,20 @@ func handleList(name, s string) ([]string, error) {
 func repoGit(ctx context.Context, env Env, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	if env.Environ != nil {
-		cmd.Env = slices.DeleteFunc(env.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+		cmd.Env = slices.DeleteFunc(env.Environ(), func(kv string) bool { return envvar.Host.HasPrefix(kv, "GIT_") })
 	}
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
+}
+
+// repoTop is the top of the git work tree dir is in, as a path of this OS:
+// git prints C:/… even on Windows, where Go's paths are C:\….
+func repoTop(ctx context.Context, env Env, dir string) (string, error) {
+	top, err := repoGit(ctx, env, dir, "rev-parse", "--show-toplevel")
+	if top != "" {
+		top = filepath.Clean(filepath.FromSlash(top))
+	}
+	return top, err
 }
 
 // scpRe is git's scp form, [user@]host:path. A user holding : or @, or a

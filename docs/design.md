@@ -342,6 +342,8 @@ type Harness interface {
 Both `.rapt` files are read from git at the **tip of the project's mapped branch** (`projects.json`), never from a commit a requester names, since an older commit could carry a weaker policy; slice 7 wires this into the responder call site, and makes `rapt responder run` honour `.rapt/deny`.
 | Local state | `~/.local/share/rapt/` | drafts, transcripts, audit log, and the hub as a bare repo (`hub.git`, §3.2). No database in v1: the index is rebuilt from the hub repo at startup. |
 
+On Windows, `~/.config/rapt` is `%LOCALAPPDATA%\rapt\config` and `~/.local/share/rapt` is `%LOCALAPPDATA%\rapt\data`, not `%APPDATA%`, which roams to a server on domain machines and would carry `key.pem` there. `RAPT_HOME` and absolute `XDG_CONFIG_HOME`/`XDG_DATA_HOME` win on every OS (`rapt paths`).
+
 **Tokens and credentials:**
 - rapt introduces no tokens of its own. Hub access uses the user's git credentials, and membership is access to the hub repo, managed on the host. Message identity comes from the signatures.
 - Model credentials belong to each user's harness. rapt never reads or stores them, and responder costs land on the responder's own account.
