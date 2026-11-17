@@ -50,23 +50,29 @@ func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 
 // threadBar is the thread screen's buttons, back and, if Needs me has a
 // draft or an answer of the open thread (the selected row first), send or
-// deliver it: a click selects that row, at, and presses a or d.
-func (m *Model) threadBar() (b bar, at int) {
+// deliver it, and if it has a request of it to answer, research it: a
+// click selects that row, at[key], and presses its key.
+func (m *Model) threadBar() (b bar, at map[string]int) {
 	rows, r := m.rows(), m.selected()
-	at = slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && (x.kind == 'D' || x.kind == 'A') })
-	if r.kind == 'D' || r.kind == 'A' {
-		at = m.cur
+	b, at = bar{{"[ Back ]", "q"}}, map[string]int{}
+	if i := slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && x.kind == 'R' }); i >= 0 && r.kind != 'G' {
+		b, at["r"] = append(bar{{"[ Research ]", "r"}, {" ", ""}}, b...), i
 	}
-	if b = (bar{{"[ Back ]", "q"}}); at >= 0 {
-		send := map[byte]part{'D': {"[ Send ]", "a"}, 'A': {"[ Deliver ]", "d"}}[rows[at].kind]
-		b = append(bar{send, {" ", ""}}, b...)
+	i := slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && (x.kind == 'D' || x.kind == 'A') })
+	if r.kind == 'D' || r.kind == 'A' {
+		i = m.cur
+	}
+	if i >= 0 && r.kind != 'G' {
+		send := map[byte]part{'D': {"[ Send ]", "a"}, 'A': {"[ Deliver ]", "d"}}[rows[i].kind]
+		b, at[send.key] = append(bar{send, {" ", ""}}, b...), i
 	}
 	return b, at
 }
 
 // click is the key a left click at c presses: a button's on a gate's last
-// line or the thread screen's, or enter on the selected row. A click on
-// another row selects it.
+// line, a question's or the thread screen's, or enter on the selected row.
+// A click on another row selects it; anywhere but on a question's buttons
+// it drops the question.
 func (m *Model) click(c tea.Mouse) string {
 	if c.Button != tea.MouseLeft || c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h { // the box's border, or beyond
 		return ""
@@ -75,10 +81,15 @@ func (m *Model) click(c tea.Mouse) string {
 			return ""
 		}
 		return g.bar(m.answers >= g.fence, m.w).at(c.X, m.w)
+	} else if a := m.question; a != nil {
+		if k := a.bar().at(c.X, m.w); c.Y == m.h-1 && k != "" {
+			return k
+		}
+		m.question = nil
 	} else if b, at := m.threadBar(); m.thread && c.Y == m.h-1 {
 		k := b.at(c.X, m.w)
-		if k == "a" || k == "d" {
-			m.cur = at
+		if i, ok := at[k]; ok {
+			m.cur = i
 		}
 		return k
 	}
@@ -115,9 +126,15 @@ func (m *Model) wheel(c tea.Mouse) {
 type looked int
 
 // mark keeps the rows of secs that no sync listed before, or that are new
-// still, as new; the first sync only learns what is there.
+// still, as new; the first sync only learns what is there. AGENTS rows
+// stay new as they were.
 func (m *Model) mark(secs [4][]row) {
 	known, fresh := map[row]bool{}, map[row]bool{}
+	for r := range m.fresh {
+		if r.kind == 'G' {
+			fresh[r] = true
+		}
+	}
 	for _, sec := range secs[:3] {
 		for _, r := range sec {
 			known[r] = true

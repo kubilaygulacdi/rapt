@@ -22,6 +22,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -31,13 +32,20 @@ import (
 // what was typed ahead there. Edit has me edit a draft in $EDITOR as
 // 'rapt approve --edit' does, while the TUI is suspended. Tick schedules the
 // next background sync (tea.Tick if nil), and Now is the clock.
+//
+// Research runs the responder on thread's request as 'rapt reply --agent'
+// does, off the UI goroutine: rapt's own lines go to note and the agent's
+// events to event as they come. It returns the draft it saved, and why the
+// agent's run stopped short of an answer if it did (that draft has none).
+// Cancelling ctx stops it with no draft. Nil: r does nothing.
 type Deps struct {
-	Open  func(context.Context) (*flow.Flow, error)
-	Check func() error
-	Drain func() error
-	Edit  func(context.Context, *flow.Flow, message.Message) (message.Message, error)
-	Tick  func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
-	Now   func() time.Time
+	Open     func(context.Context) (*flow.Flow, error)
+	Check    func() error
+	Drain    func() error
+	Edit     func(context.Context, *flow.Flow, message.Message) (message.Message, error)
+	Tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	Now      func() time.Time
+	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
 }
 
 // Every is how often the background loop syncs the hub.
@@ -49,8 +57,9 @@ type TickMsg time.Time
 
 // row is one line of the sidebar. Its kind: 'h' a section heading, 'D' my
 // draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
-// a request or follow-up to answer, 't' a thread, 'i' the Invalid heading,
-// 'x' an invalid message, never actionable. label is printable already.
+// a request or follow-up to answer, 'G' an agent (seq: its number; the
+// label is m.text's), 't' a thread, 'i' the Invalid heading, 'x' an invalid
+// message, never actionable. label is printable already.
 type row struct {
 	kind   byte
 	label  string
@@ -111,7 +120,7 @@ func (p *pane) fill(n int) {
 	}
 }
 
-var names = [3]string{"NEEDS ME", "INBOX", "OUTBOX"}
+var names = [4]string{"NEEDS ME", "AGENTS", "INBOX", "OUTBOX"}
 
 var (
 	bold = ansi.Style{}.Bold()
@@ -121,29 +130,33 @@ var (
 
 // Model is the inbox.
 type Model struct {
-	ctx     context.Context
-	deps    Deps
-	w, h    int
-	snap    snapshot
-	synced  bool
-	syncing bool
-	syncErr string       // why the last sync failed
-	opening bool         // a gate screen is being opened
-	gate    *gate        // the open gate screen, or nil
-	cur     int          // the selected row
-	scroll  int          // of the thread view
-	invalid bool         // the Invalid group is expanded
-	focused bool         // the model has the input: its selection shows
-	thread  bool         // the selected thread is open, in a narrow box
-	cancel  bool         // the focus left while a gate screen was opening
-	queries int          // the terminal queries (DA1) sent, one per confirm line
-	answers int          // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	known   map[row]bool // the rows the last sync listed
-	fresh   map[row]bool // the rows that are new: listed since the first sync, not looked at yet
-	looking row          // the selected row, while it shows
-	looks   int          // how often looking changed
-	note    string
-	bad     bool // note is an error
+	ctx      context.Context
+	deps     Deps
+	w, h     int
+	snap     snapshot
+	synced   bool
+	syncing  bool
+	syncErr  string       // why the last sync failed
+	opening  bool         // a gate screen is being opened
+	gate     *gate        // the open gate screen, or nil
+	cur      int          // the selected row
+	scroll   int          // of the thread view
+	invalid  bool         // the Invalid group is expanded
+	focused  bool         // the model has the input: its selection shows
+	thread   bool         // the selected thread is open, in a narrow box
+	cancel   bool         // the focus left while a gate screen was opening
+	queries  int          // the terminal queries (DA1) sent, one per confirm line
+	answers  int          // the terminal's answers to them so far, in order, and lost queries; never more than queries
+	known    map[row]bool // the rows the last sync listed
+	fresh    map[row]bool // the rows that are new: listed since the first sync, not looked at yet
+	looking  row          // the selected row, while it shows
+	looks    int          // how often looking changed
+	agents   []*agent     // this session's agents, in the order they started
+	ticking  bool         // the agents' loop has a tick scheduled
+	again    bool         // sync again once the running sync ends: an agent ended meanwhile
+	question *question    // a y/n question on the last line, or nil
+	note     string
+	bad      bool // note is an error
 }
 
 // New returns the inbox; Init starts its first sync.
@@ -151,7 +164,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, snap: snapshot{panes: map[string]*pane{}}}
+	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}}
 }
 
 // SetSize sets the size of the model's box.
@@ -171,8 +184,12 @@ func (m *Model) Focus(on bool) {
 // whole window and all input.
 func (m *Model) Takeover() bool { return m.gate != nil || m.thread }
 
-// Close releases the approve lock an open gate screen holds.
-func (m *Model) Close() { m.closeGate("", nil) }
+// Close releases the approve lock an open gate screen holds, and stops the
+// agents that still run, waiting for them to end.
+func (m *Model) Close() {
+	m.closeGate("", nil)
+	m.stopAgents()
+}
 
 func (m *Model) Init() tea.Cmd { return tea.Batch(m.sync(), m.tick()) }
 
@@ -263,7 +280,7 @@ func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", "
 
 func (m *Model) rows() []row {
 	var out []row
-	for i, sec := range m.snap.secs[:3] {
+	for i, sec := range [][]row{m.snap.secs[0], m.agentRows(), m.snap.secs[1], m.snap.secs[2]} {
 		h := fmt.Sprintf("%s (%d)", names[i], len(sec))
 		if n := len(slices.DeleteFunc(slices.Clone(sec), func(r row) bool { return !m.fresh[r] })); n > 0 {
 			h += fmt.Sprintf(" · %d new", n)
@@ -299,9 +316,12 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, tea.Batch(m.tick(), m.sync())
 	case snapMsg:
 		m.syncing = false
+		if m.again {
+			m.again, cmd = false, m.sync()
+		}
 		if m.syncErr = ""; msg.err != nil {
 			m.syncErr = msg.err.Error()
-			return m, nil
+			return m, cmd
 		}
 		sel := m.selected()
 		m.mark(msg.secs)
@@ -310,9 +330,17 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.rows()[m.cur].kind == 'h' {
 			m.move(1)
 		}
+		return m, cmd
+	case agentTicked:
+		return m, m.ticked()
 	case tea.KeyPressMsg:
 		if m.gate != nil {
 			return m, m.gateKey(msg)
+		} else if a := m.question; a != nil {
+			if m.question = nil; msg.String() == "y" {
+				return m, a.yes()
+			}
+			return m, nil
 		}
 		return m, m.key(msg.String())
 	case tea.MouseClickMsg:
@@ -349,6 +377,14 @@ func (m *Model) key(k string) tea.Cmd {
 		m.invalid = !m.invalid
 	case "esc", "q":
 		m.thread = false
+	case "r":
+		if r.kind == 'R' {
+			return m.research(r)
+		}
+	case "x":
+		if a := m.agentOf(r); a != nil && a.end.IsZero() {
+			m.question = &question{"Stop the agent for " + a.thread + "?", func() tea.Cmd { a.stop(); return nil }}
+		}
 	case "enter", "a", "d":
 		switch {
 		case r.kind == 'i':
@@ -369,8 +405,8 @@ func (m *Model) key(k string) tea.Cmd {
 // most n of them, w columns wide; for an invalid message, its path and why
 // it is invalid.
 func (m *Model) threadView(r row, top, n, w int) []string {
-	if r.kind == 'x' {
-		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
+	if r.kind == 'x' || r.kind == 'G' {
+		return strings.Split(ansi.Hardwrap(m.text(r), w, true), "\n")
 	}
 	p := m.snap.panes[r.thread]
 	if p == nil || p.w != w {
@@ -402,7 +438,7 @@ func (m *Model) View() tea.View {
 	for i := range body {
 		l := ""
 		if r := top + i; r < len(rows) {
-			l = fit(map[bool]string{true: "● "}[m.fresh[rows[r]]]+rows[r].label, side-1)
+			l = fit(map[bool]string{true: "● "}[m.fresh[rows[r]]]+m.text(rows[r]), side-1)
 			switch {
 			case r == m.cur && m.focused && m.synced:
 				l = rev.Styled(l)
@@ -439,7 +475,11 @@ func (m *Model) foot() []string {
 	if m.syncErr != "" {
 		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
 	}
-	if note := one(cmp.Or(m.note, "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid")); m.bad {
+	hint := "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid"
+	if m.selected().kind == 'R' {
+		hint += " · r research"
+	}
+	if note := one(cmp.Or(m.note, hint)); m.bad {
 		status += " · " + red.Styled(note)
 	} else {
 		status += " · " + note
@@ -449,7 +489,9 @@ func (m *Model) foot() []string {
 		foot = strings.Split(ansi.Wrap(status, m.w, ""), "\n")
 		foot = foot[:min(len(foot), 4)]
 	}
-	if m.thread {
+	if m.question != nil {
+		foot = append(foot, fit(bold.Styled(m.question.bar().String()), m.w))
+	} else if m.thread {
 		b, _ := m.threadBar()
 		foot = append(foot, fit(bold.Styled(b.String()), m.w))
 	}

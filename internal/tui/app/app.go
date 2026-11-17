@@ -47,7 +47,12 @@ An approve or deliver screen, or a thread, takes the window
 and all input until it closes; ctrl+p then offers only q.
 claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
-screens or 'rapt approve'.`
+screens or 'rapt approve'.
+
+In the inbox, r on a request to answer runs an agent on it
+in the background, listed under AGENTS; its draft waits in
+NEEDS ME for your approval. x stops a running agent, and
+quitting while agents run asks first.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
@@ -348,6 +353,9 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		a.prefix = false
 		if k == "q" {
 			a.ask, a.yes = "quit? the open inbox screen sends nothing", func() tea.Cmd { return tea.Quit }
+			if n := a.agents(); n > 0 {
+				a.ask = fmt.Sprintf("quit and stop %d running agent(s)? the open inbox screen sends nothing", n)
+			}
 		}
 		return nil
 	case a.prefix:
@@ -389,6 +397,9 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 		t.zoom = !t.zoom
 	case k == "x":
 		a.ask, a.yes = fmt.Sprintf("close %s?", t.focus.p.name), a.closePane
+		if n := a.agents(); n > 0 && len(a.panes()) == 1 {
+			a.ask = fmt.Sprintf("close %s, quit and stop %d running agent(s)?", t.focus.p.name, n)
+		}
 	case k == "c":
 		cmd, err = a.newTab(t.dir)
 	case k == "s":
@@ -399,9 +410,14 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 		a.help = true
 	case k == "q":
 		a.yes = func() tea.Cmd { return tea.Quit }
-		if n := a.running(); n > 0 {
+		switch n, g := a.running(), a.agents(); {
+		case n > 0 && g > 0:
+			a.ask = fmt.Sprintf("quit and stop %d running command(s) and %d agent(s)?", n, g)
+		case n > 0:
 			a.ask = fmt.Sprintf("quit and stop %d running command(s)?", n)
-		} else {
+		case g > 0:
+			a.ask = fmt.Sprintf("quit and stop %d running agent(s)?", g)
+		default:
 			return tea.Quit
 		}
 	case k == "r":
@@ -416,6 +432,15 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 	}
 	a.relayout()
 	return cmd
+}
+
+// agents is how many agents the sidebar runs, if it runs any (the inbox's
+// Running): quitting stops them, so it asks first.
+func (a *App) agents() int {
+	if s, ok := a.sidebar.(interface{ Running() int }); ok {
+		return s.Running()
+	}
+	return 0
 }
 
 func (a *App) running() int {
