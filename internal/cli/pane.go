@@ -8,7 +8,6 @@ import (
 	"os"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/creack/pty"
 
 	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
@@ -47,10 +46,7 @@ uses the mouse. Hold shift to select text with the mouse.`,
 					return fmt.Errorf("get working directory: %w", err)
 				}
 			}
-			rows, cols, err := pty.Getsize(in)
-			if err != nil {
-				cols, rows = 80, 24
-			}
+			cols, rows := term.Size(in)
 			s, err := term.Start(term.Config{Argv: args, Dir: cwd, Env: env.Environ(), Cols: cols, Rows: rows})
 			if err != nil {
 				return err

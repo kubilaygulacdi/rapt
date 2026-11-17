@@ -16,7 +16,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/creack/pty"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
@@ -71,10 +70,7 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 			if err != nil {
 				return fmt.Errorf("find the rapt binary: %w", err)
 			}
-			rows, cols, err := pty.Getsize(in)
-			if err != nil {
-				cols, rows = 80, 24
-			}
+			cols, rows := term.Size(in)
 			// The inbox in the sidebar is the one 'rapt inbox --tui' runs,
 			// with its gate on the terminal this process is the foreground
 			// job of.

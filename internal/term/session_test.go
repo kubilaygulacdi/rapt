@@ -2,28 +2,15 @@ package term
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
-
-// TestMain: run under the name claude, the test binary is the program
-// TestForeground runs in the terminal, which waits there until it is
-// killed. A renamed system tool may not run under another name: a multicall
-// coreutils picks the tool by argv[0].
-func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == "claude" {
-		time.Sleep(time.Minute)
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
 
 // crash is x/vt#974: a scroll region past the bottom of the screen, then a
 // reverse index at its top, panics inside the emulator.
@@ -38,8 +25,6 @@ func start(t *testing.T, c Config) *Session {
 	t.Cleanup(s.Close)
 	return s
 }
-
-func sh(script string) []string { return []string{"sh", "-c", script} }
 
 // screen is the emulator's screen as text, rows right-trimmed.
 func screen(e Emulator) string {
@@ -74,71 +59,6 @@ func waitDone(t *testing.T, s *Session) {
 	case <-s.Done():
 	case <-time.After(10 * time.Second):
 		t.Fatal("the child never exited")
-	}
-}
-
-func TestSessionRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	s := start(t, Config{
-		Argv: sh(`printf 'ready %s %s %s %s\n' "$TERM" "$COLORTERM" "$FOO" "$(basename "$(pwd)")"; read line; printf 'got:%s\n' "$line"; exit 3`),
-		Dir:  dir,
-		Env:  []string{"TERM=dumb", "FOO=bar", "PATH=" + os.Getenv("PATH")},
-	})
-	waitScreen(t, s, "ready xterm-256color truecolor bar "+filepath.Base(dir))
-	if _, err := s.Write([]byte("hello\r")); err != nil {
-		t.Fatal(err)
-	}
-	waitScreen(t, s, "got:hello")
-	waitDone(t, s)
-	var exit *exec.ExitError
-	if err := s.Exit(); !errors.As(err, &exit) || exit.ExitCode() != 3 {
-		t.Errorf("Exit() = %v, want exit status 3", err)
-	}
-}
-
-func TestSessionResize(t *testing.T) {
-	s := start(t, Config{Argv: sh(`stty size; read x; stty size; read x`), Env: os.Environ(), Cols: 80, Rows: 24})
-	waitScreen(t, s, "24 80")
-	s.Resize(100, 30)
-	if c, r := s.Emulator().Size(); c != 100 || r != 30 {
-		t.Errorf("emulator is %dx%d after Resize(100, 30)", c, r)
-	}
-	_, _ = s.Write([]byte("\r"))
-	waitScreen(t, s, "30 100")
-}
-
-// TestSessionReplies checks that the emulator's answer to a cursor position
-// query reaches the child, and that a query does not block the output pump.
-func TestSessionReplies(t *testing.T) {
-	s := start(t, Config{Argv: sh(`stty raw -echo; printf '\033[6n'; dd bs=1 count=6 >/dev/null 2>&1; printf ok`), Env: os.Environ()})
-	waitScreen(t, s, "ok")
-}
-
-func TestSessionSurvivesEmulatorPanic(t *testing.T) {
-	s := start(t, Config{
-		Argv: sh(`read a; printf '` + crash + `'; read b; printf 'b:%s\n' "$b"; read c; printf 'c:%s\n' "$c"; read d`),
-		Env:  os.Environ(),
-	})
-	_, _ = s.Write([]byte("go\r"))
-	deadline := time.Now().Add(10 * time.Second)
-	for s.Emulator().Err() == nil {
-		if time.Now().After(deadline) {
-			t.Fatal("the emulator never broke on the x/vt#974 sequence")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// The broken emulator drops this answer, but the child must get to
-	// print it: the PTY is still drained.
-	_, _ = s.Write([]byte("lost\r"))
-	time.Sleep(100 * time.Millisecond)
-	s.Restart()
-	if err := s.Emulator().Err(); err != nil {
-		t.Fatalf("after Restart: %v", err)
-	}
-	_, _ = s.Write([]byte("seen\r"))
-	waitScreen(t, s, "c:seen")
-	if strings.Contains(screen(s.Emulator()), "b:lost") {
-		t.Error("the restarted view shows output from while it was broken")
 	}
 }
 
@@ -210,57 +130,6 @@ func TestModes(t *testing.T) {
 	}
 }
 
-// TestSessionConcurrency is for the race detector: the pump writes while
-// the UI side reads, resizes and sends.
-func TestSessionConcurrency(t *testing.T) {
-	s := start(t, Config{
-		Argv: sh(`i=0; while [ $i -lt 2000 ]; do printf '\033[3%dmline %d\033[m\n' $((i % 8)) $i; i=$((i+1)); done`),
-		Env:  os.Environ(),
-	})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; ; i++ {
-			select {
-			case <-s.Done():
-				return
-			default:
-			}
-			s.Resize(40+i%40, 10+i%10)
-			e := s.Emulator()
-			_, rows := e.Size()
-			for y := -1; y < rows; y++ {
-				_ = e.Line(y)
-			}
-			_, _, _ = e.Cursor(), e.Modes(), e.ScrollbackLen()
-			_, _ = s.Write([]byte("x"))
-		}
-	}()
-	waitDone(t, s)
-	wg.Wait()
-	if err := s.Emulator().Err(); err != nil {
-		t.Fatalf("emulator broke during a resize storm: %v", err)
-	}
-}
-
-func TestSessionClose(t *testing.T) {
-	s, err := Start(Config{Argv: []string{"sleep", "30"}, Env: os.Environ()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	select {
-	case <-s.Done():
-	default:
-		t.Fatal("Close returned before the child exited")
-	}
-	if _, err := s.Write([]byte("x")); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("Write after Close = %v, want os.ErrClosed", err)
-	}
-	s.Close() // twice is fine
-}
-
 func TestStartErrors(t *testing.T) {
 	if _, err := Start(Config{}); err == nil {
 		t.Error("Start with no command succeeded")
@@ -270,88 +139,175 @@ func TestStartErrors(t *testing.T) {
 	}
 }
 
-func TestTryWriteNeverBlocks(t *testing.T) {
-	// The child stops reading: its PTY fills, then the input queue.
-	s := start(t, Config{Argv: sh("stty raw -echo; echo ready; exec sleep 60"), Env: os.Environ()})
-	waitScreen(t, s, "ready")
-	chunk := make([]byte, 4096)
-	done := make(chan error, 1)
-	go func() {
-		for range 10000 {
-			if err := s.TryWrite(chunk); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
-	}()
+// fakePTY is a child that records what Session does with it. The test
+// writes the child's output to outW and sends its exit on exit.
+type fakePTY struct {
+	out          *io.PipeReader
+	outW         *io.PipeWriter
+	exit         chan error
+	stopOnHangup bool // the child exits when it is hung up
+
+	mu    sync.Mutex
+	calls []string
+	input []byte
+}
+
+var (
+	errHungUp = errors.New("hung up")
+	errKilled = errors.New("killed")
+)
+
+func newFake(stopOnHangup bool) *fakePTY {
+	r, w := io.Pipe()
+	return &fakePTY{out: r, outW: w, exit: make(chan error, 1), stopOnHangup: stopOnHangup}
+}
+
+func (f *fakePTY) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
+func (f *fakePTY) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *fakePTY) Input() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return string(f.input)
+}
+
+func (f *fakePTY) exited(err error) {
 	select {
-	case err := <-done:
-		if !errors.Is(err, ErrInputFull) {
-			t.Fatalf("TryWrite to a child that does not read = %v, want ErrInputFull", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("TryWrite blocked")
-	}
-	s.Close()
-	if err := s.TryWrite([]byte("x")); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("TryWrite after Close = %v, want os.ErrClosed", err)
+	case f.exit <- err:
+	default:
 	}
 }
 
-// TestForeground: the processes that run in the terminal's foreground,
-// with argv, resolved executable and environment: the shell at its prompt,
-// every process of the job it starts, the shell again after it, and
-// nothing once the session is closed.
-func TestForeground(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
+func (f *fakePTY) Read(b []byte) (int, error) { return f.out.Read(b) }
+func (f *fakePTY) Wait() error                { return <-f.exit }
+func (f *fakePTY) Kill()                      { f.record("kill"); f.exited(errKilled) }
+func (f *fakePTY) Close()                     { f.record("close"); _ = f.outW.Close() }
+
+func (f *fakePTY) Write(b []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.input = append(f.input, b...)
+	return len(b), nil
+}
+
+func (f *fakePTY) Resize(cols, rows int) error {
+	f.record(fmt.Sprintf("resize %dx%d", cols, rows))
+	return nil
+}
+
+func (f *fakePTY) Hangup() {
+	f.record("hangup")
+	if f.stopOnHangup {
+		f.exited(errHungUp)
+	}
+}
+
+// TestSessionPlumbing: output reaches the emulator, input reaches the
+// child, and the child's exit reaches Exit once Done is closed.
+func TestSessionPlumbing(t *testing.T) {
+	f := newFake(true)
+	s := newSession(f, 80, 24)
+	t.Cleanup(s.Close)
+	if _, err := f.outW.Write([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	claude := filepath.Join(dir, "claude") // a program named claude: this test binary, see TestMain
-	if err := os.Symlink(self, claude); err != nil {
+	waitScreen(t, s, "hello")
+	if _, err := s.Write([]byte("typed")); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := filepath.EvalSymlinks(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := start(t, Config{Argv: []string{"bash", "--norc", "--noprofile", "-i"}, Env: []string{"PATH=/usr/bin:/bin", "PS1=ready$ ", "HOME=" + dir}})
-	waitScreen(t, s, "ready$")
-	var fg []Proc
-	wait := func(what string, ok func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if fg = s.Foreground(); ok() {
-				return
-			}
+	for deadline := time.Now().Add(10 * time.Second); f.Input() != "typed"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the child got %q, want %q", f.Input(), "typed")
 		}
-		t.Fatalf("never saw %s: %+v", what, fg)
 	}
-	find := func(argv ...string) *Proc {
-		for i := range fg {
-			if slices.Equal(fg[i].Argv, argv) {
-				return &fg[i]
+	exit := errors.New("exit status 3")
+	f.exited(exit)
+	waitDone(t, s)
+	if err := s.Exit(); err != exit {
+		t.Errorf("Exit() = %v, want %v", err, exit)
+	}
+}
+
+// TestSessionCloseOrder: Close stops the input, hangs up, kills only a
+// child that outlives the grace, and releases the rest last.
+func TestSessionCloseOrder(t *testing.T) {
+	defer func(g time.Duration) { hangupGrace = g }(hangupGrace)
+	hangupGrace = 20 * time.Millisecond
+	for _, tc := range []struct {
+		name         string
+		stopOnHangup bool
+		calls        []string
+		exit         error
+	}{
+		{"stops on hangup", true, []string{"hangup", "close"}, errHungUp},
+		{"ignores hangup", false, []string{"hangup", "kill", "close"}, errKilled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(tc.stopOnHangup)
+			s := newSession(f, 80, 24)
+			closed := make(chan struct{})
+			go func() { s.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Close never returned")
 			}
+			if got := f.Calls(); !slices.Equal(got, tc.calls) {
+				t.Errorf("calls %q, want %q", got, tc.calls)
+			}
+			select {
+			case <-s.Done():
+			default:
+				t.Error("Close returned before the child exited")
+			}
+			if err := s.Exit(); err != tc.exit {
+				t.Errorf("Exit() = %v, want %v", err, tc.exit)
+			}
+			if _, err := s.Write([]byte("x")); !errors.Is(err, os.ErrClosed) {
+				t.Errorf("Write after Close = %v, want os.ErrClosed", err)
+			}
+			s.Close() // twice is fine
+			if got := f.Calls(); len(got) != len(tc.calls) {
+				t.Errorf("a second Close called %q", got[len(tc.calls):])
+			}
+		})
+	}
+}
+
+// TestSessionResizePlumbing: Resize resizes the emulator and the PTY, only
+// on a real change; Restart wiggles the PTY's height so the child redraws.
+func TestSessionResizePlumbing(t *testing.T) {
+	f := newFake(true)
+	s := newSession(f, 80, 24)
+	t.Cleanup(s.Close)
+	for _, st := range []struct {
+		do    func()
+		calls []string
+		cols  int
+		rows  int
+	}{
+		{func() { s.Resize(100, 30) }, []string{"resize 100x30"}, 100, 30},
+		{func() { s.Resize(100, 30) }, nil, 100, 30},
+		{func() { s.Resize(0, 30) }, nil, 100, 30},
+		{func() { s.Resize(100, -1) }, nil, 100, 30},
+		{s.Restart, []string{"resize 100x31", "resize 100x30"}, 100, 30},
+	} {
+		before := len(f.Calls())
+		st.do()
+		if got := f.Calls()[before:]; !slices.Equal(got, st.calls) {
+			t.Errorf("calls %q, want %q", got, st.calls)
 		}
-		return nil
-	}
-	shell := func() bool { return len(fg) == 1 && filepath.Base(fg[0].Argv[0]) == "bash" }
-	wait("the shell", shell)
-	if _, err := s.Write([]byte("MARK=job " + claude + " 30 | cat\r")); err != nil {
-		t.Fatal(err)
-	}
-	wait("the job", func() bool { return len(fg) == 2 && find(claude, "30") != nil && find("cat") != nil })
-	if p := find(claude, "30"); p.Exe != exe || !slices.Contains(p.Env, "MARK=job") || slices.Contains(find("cat").Env, "MARK=job") {
-		t.Errorf("claude's exe %q (want %q), env %q; cat's env %q", p.Exe, exe, p.Env, find("cat").Env)
-	}
-	if _, err := s.Write([]byte{3}); err != nil { // ctrl+c
-		t.Fatal(err)
-	}
-	wait("the shell again", shell)
-	s.Close()
-	if fg := s.Foreground(); fg != nil {
-		t.Errorf("a closed session's foreground: %+v", fg)
+		if c, r := s.Emulator().Size(); c != st.cols || r != st.rows {
+			t.Errorf("emulator is %dx%d, want %dx%d", c, r, st.cols, st.rows)
+		}
 	}
 }

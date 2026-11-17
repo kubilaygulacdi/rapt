@@ -1,8 +1,9 @@
 # internal/term: the pane engine
 
-A child process on a PTY (`creack/pty`) whose output feeds a VT emulator, plus
-the encoding of Bubble Tea keys, mouse and paste into the bytes the child
-expects. The UI component is `internal/tui/pane`.
+A child process on a PTY (`creack/pty` on Unix, ConPTY on Windows) whose
+output feeds a VT emulator, plus the encoding of Bubble Tea keys, mouse and
+paste into the bytes the child expects. The UI component is
+`internal/tui/pane`.
 
 - `Emulator` is the only engine-facing type. `NewVT` backs it with
   `charmbracelet/x/vt` v0.1.0; a `go-libghostty` backend would implement the
@@ -10,6 +11,13 @@ expects. The UI component is `internal/tui/pane`.
 - `Session` owns the PTY: a read loop pumps output into the emulator, a write
   loop sends queued input (keys and the emulator's query replies, in order),
   and `Resize` resizes the emulator first, then the PTY.
+- The PTY is a small interface (`ptyChild`: read, write, resize, wait,
+  hangup, kill, close), so `Session`'s close order, exit status and resize
+  plumbing are the same code on every OS and tested with a fake.
+  `Session.Close` stops the input, hangs up, waits two seconds for the child,
+  kills it if it is still there, then releases the rest. `pty_unix.go` is
+  `creack/pty`: hangup closes the master and sends SIGHUP, kill is SIGKILL.
+  `Size` is the terminal's size (`pty.Getsize`; the console's on Windows).
 - `Write` blocks while the 256-entry input queue is full (the emulator's
   replies must not be lost). The UI calls `TryWrite` instead, which drops the
   input and returns `ErrInputFull`; the pane turns that into a `DroppedMsg`
@@ -31,8 +39,47 @@ expects. The UI component is `internal/tui/pane`.
   running without rapt's rules; a later slice finds the person's agent
   with it.
 
+## Windows
+
+`pty_windows.go` runs the child on a pseudo-console through
+`charmbracelet/x/conpty` v0.2.0 (MIT, needs only `x/sys`). Windows 10 1809 or
+later.
+
+- **A job per pane.** The child starts suspended, goes into a job object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumes, so nothing it starts
+  escapes the job. conpty's `Spawn` closes the thread handle, so the thread is
+  found with a Toolhelp snapshot. Closing the job (`Session.Close`, or rapt
+  exiting, when Windows closes the handle) ends every process in it, also one
+  in a console of its own that the hangup never reaches.
+- **Pipes.** conpty's `Close` closes its pipe handles even while a `Read` is
+  blocked on them, so rapt reads and writes through duplicates it owns as
+  `os.File`s and closes them last.
+- **Wait** is `WaitForSingleObject` on the process handle, then
+  `GetExitCodeProcess`; a non-zero code reads `exit status N`, as on Unix.
+- **Hangup** is `ClosePseudoConsole`, which sends the console's processes
+  `CTRL_CLOSE_EVENT`. Before Windows 11 24H2 it waits until the console's last
+  output is read, so it never runs on the read loop's goroutine and the read
+  loop keeps reading meanwhile. **Kill** is `TerminateJobObject`.
+- The output does not end when the child exits: the console lives until the
+  hangup. `Done` still closes when the child exits.
+- conpty looks a bare program name up only in the working directory, so
+  `startPTY` looks it up on PATH first, as `exec.Command` does.
+- **Size** reads the console's window from `CONOUT$`
+  (`GetConsoleScreenBufferInfo`): stdin is the console's input, which has no
+  size.
+- Windows 10's ConPTY may not pass a child's mouse modes on, so claude's mouse
+  may not work in a pane there. Windows 11 is fine.
+- Not yet: the default shell (`rapt pane -- pwsh` works), `Foreground` (nil),
+  and the clipboard.
+
 ## Tests
 
+- `session_test.go` runs everywhere: a fake PTY drives the close order, the
+  exit status and the resize plumbing, plus the emulator tests.
+  `session_unix_test.go` runs real shells on a PTY. `pty_windows_test.go`
+  runs `cmd` and PowerShell on a pseudo-console: output, input and exit code,
+  resize, and Close ending the shell, its children and what a finished shell
+  left behind.
 - `TestGolden`: hand-checked screens for SGR (16/256/truecolor, attributes),
   cursor moves, erase ops, scroll regions, wrap, alt screen, CJK/emoji widths
   and resizes. The format is one `|row|` per line, the cursor, then styled
