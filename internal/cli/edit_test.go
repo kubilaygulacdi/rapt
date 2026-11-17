@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"github.com/kubilaygulacdi/rapt/internal/message"
+
 	"bytes"
 	"context"
 	"fmt"
@@ -93,7 +95,7 @@ func TestEditorAndPager(t *testing.T) {
 	if want := "# Hi\n\nText.\nedited\n"; string(got) != want || err != nil {
 		t.Errorf("edit = %q, %v; want %q", got, err, want)
 	}
-	if err := show(context.Background(), env("pager"), term, "head", []byte("body\n"), "prompt"); err != nil || !strings.Contains(out.String(), "paged ") {
+	if err := show(context.Background(), env("pager"), term, "head", []byte("body\n"), message.Message{}, nil, false, "prompt"); err != nil || !strings.Contains(out.String(), "paged ") {
 		t.Errorf("show through $PAGER: %v; the terminal shows:\n%s", err, out.String())
 	}
 	// On a terminal of two files, the editor reads the input one.

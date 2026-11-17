@@ -249,7 +249,7 @@ func TestTUIApprove(t *testing.T) {
 	// Unacknowledged flags block approval.
 	u.pick(thread, "draft ready")
 	u.keys("enter")
-	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
+	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"  1. Where does a refund change state?",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
 	u.keys("a", "y")
 	u.want("Acknowledge every flag first")
@@ -298,7 +298,9 @@ func TestTUIApprove(t *testing.T) {
 		t.Fatalf("a stopped confirm line sent:\n%s", files)
 	}
 
-	// y sends the bytes shown.
+	// y sends the bytes shown, here as they are.
+	u.keys("esc", "f", "a")
+	u.want(ask, flow.Gutter+"**Q1.** Where does a refund change state?")
 	shown := u.view()
 	u.keys("y")
 	m := regexp.MustCompile(`Sent (\S+) \(hub commit`).FindStringSubmatch(u.view())
@@ -352,11 +354,11 @@ func TestTUIRenumber(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "draft ready")
 	u.keys("enter")
-	u.want("seq: 2\n")
+	u.want("/002-note.v1.md\n")
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
 	u.keys("a", "y")
-	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "seq: 3\n", "a approve · e edit")
+	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "/003-note.v1.md\n", "a approve · e edit")
 	u.not("? [ y ] [ n ]", "Sent ")
 	u.keys("y")
 	u.not("Sent ")
@@ -372,7 +374,7 @@ func TestTUIDeliver(t *testing.T) {
 	u.want("SENT (1)", "Bora · core-api", "answer ready")
 	u.pick(thread, "answer ready")
 	u.keys("enter")
-	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
+	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"  1. In advance(), src/refunds/job.go:40.")
 	u.keys("d")
 	u.want("Deliver " + thread + " answer 2 from bora to your agent? [ y ] [ n ]")
 	u.keys("n")
@@ -443,9 +445,7 @@ func TestTUISmoke(t *testing.T) {
 	}
 	t.Logf("sidebar:\n%s", wait("draft ready — your OK"))
 	run("send-keys", "-t", "rapt", "Enter")
-	t.Logf("approve screen:\n%s", wait("more below: pgdn, end"))
-	run("send-keys", "-t", "rapt", "Space") // to the flag, off screen
-	wait("⚑ [ ] pii email")
+	t.Logf("approve screen:\n%s", wait("⚑ [ ] pii email"))
 	run("send-keys", "-t", "rapt", "Space")
 	wait("⚑ [x] pii email")
 	run("send-keys", "-t", "rapt", "End", "a")

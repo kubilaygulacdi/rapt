@@ -261,7 +261,7 @@ func TestRenumber(t *testing.T) {
 	if err := os.Chmod(pager, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code, out, stderr := runWith(r.tm, "ada", thread+"\n"+thread+"\n", map[string]string{"PAGER": pager}, "approve", thread)
+	code, out, stderr := runWith(r.tm, "ada", thread+"\n"+thread+"\n", map[string]string{"PAGER": pager}, "approve", "--full", thread)
 	t.Logf("ada: rapt approve %s (pasted %s twice)\n%s", thread, thread, out)
 	first, second, _ := strings.Cut(out, "Your draft moved from seq 3 to seq 4")
 	if code != exitError || !strings.Contains(first, "seq: 3\n") || !strings.Contains(first, "/003-note.v1.md is taken: someone else wrote seq 3 of the thread first") ||

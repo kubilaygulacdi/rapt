@@ -159,6 +159,8 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 // y still does nothing; then key prompts.
 func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	t.Helper()
+	u.want(tail) // blank lines hide nothing in a person's view
+	u.keys("f")  // the exact bytes
 	u.want("lines 1-36 of ", "more below: pgdn, end")
 	u.not(tail)
 	if !sizeRe.MatchString(u.view()) {

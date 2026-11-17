@@ -221,7 +221,7 @@ var uiSizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9
 // line still counts as unread, and no pane was split.
 func TestUIGatePaneOutput(t *testing.T) {
 	r := newReview(t)
-	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 60)+"The end.\n", 1))
+	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"The end.\n", 1))
 	go_ := filepath.Join(t.TempDir(), "go")
 	u := newUI(t, r.tm, "ada", "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.05; done; seq 1 50; touch "$0.done"; exit 3`, go_)
 	u.until("draft ready — your OK")
@@ -397,7 +397,7 @@ func TestUIInboxSmoke(t *testing.T) {
 // opens no prompt. Back at full size, a still wants the last line read.
 func TestReview20SmallWindowSeen(t *testing.T) {
 	r := newReview(t)
-	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\nLAST-LINE.\n", 1))
+	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")

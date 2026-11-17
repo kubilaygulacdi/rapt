@@ -49,7 +49,7 @@ func TestReview29OutsideClicks(t *testing.T) {
 	u = ada
 	u.pick(thread, "answer ready")
 	u.keys("enter", "pgdown", "pgdown", "pgdown")
-	u.want("[ Deliver ] [ Back ]")
+	u.want("[ Deliver ] [ Full text ] [ Back ]")
 	still("the deliver screen")
 	ask := fmt.Sprintf("Deliver %s answer 2 from bora to your agent? [ y ] [ n ]", thread)
 	for i := 0; i < 3 && !strings.Contains(u.view(), ask); i++ {

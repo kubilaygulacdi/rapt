@@ -60,16 +60,21 @@ func (nopCloser) Close() error { return nil }
 
 func deliverCmd() *command {
 	var seq int
+	var full bool
 	return &command{
 		name:  "deliver",
 		args:  "<thread>",
-		short: "Show an answer's exact bytes, then hand them to your coding agent (on a terminal)",
-		long: `Show the exact bytes of an answer to your request (by default the latest),
-as approve shows a draft, after its sender, project, commit and open
-questions. Type the thread id to deliver them: your coding agent can then
-read them with rapt_read, as untrusted data. Like approve, deliver uses only
-the terminal it runs in the foreground of: your agent can't deliver to itself.`,
-		flags: func(fs *flag.FlagSet) { fs.IntVar(&seq, "seq", 0, "deliver the answer at this seq instead") },
+		short: "Show an answer, then hand its exact bytes to your coding agent (on a terminal)",
+		long: `Show an answer to your request (by default the latest) as approve shows a
+draft, as a person reads it or with --full its exact bytes, after its
+sender, project, commit and open questions. Type the thread id to deliver
+its exact bytes: your coding agent can then read them with rapt_read, as
+untrusted data. Like approve, deliver uses only the terminal it runs in the
+foreground of: your agent can't deliver to itself.`,
+		flags: func(fs *flag.FlagSet) {
+			fs.IntVar(&seq, "seq", 0, "deliver the answer at this seq instead")
+			fs.BoolVar(&full, "full", false, "show the exact bytes, not a person's view of them")
+		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) || seq < 0 {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q, and at most a positive --seq"}
@@ -90,7 +95,7 @@ the terminal it runs in the foreground of: your agent can't deliver to itself.`,
 			if err != nil {
 				return err
 			}
-			if err := show(ctx, env, term, header, raw, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
+			if err := show(ctx, env, term, header, raw, a.Msg, f.QuestionsOf(a.Msg), full, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
 				return err
 			}
 			in := bufio.NewReader(term)
