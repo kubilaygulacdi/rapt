@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -158,9 +159,11 @@ func TestSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, release, err := snapshot(context.Background(), o, commit, append(slices.Clone(DefaultDeny), "docs/private/**"))
+	dir, skipped, release, err := snapshot(context.Background(), o, commit, append(slices.Clone(DefaultDeny), "docs/private/**"))
 	if err != nil {
 		t.Fatal(err)
+	} else if len(skipped) > 0 {
+		t.Errorf("skipped %v", skipped)
 	}
 	defer func() {
 		release()
@@ -230,7 +233,7 @@ func TestStaleSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, release, err := snapshot(context.Background(), o, commit, nil)
+	_, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +244,7 @@ func TestStaleSnapshots(t *testing.T) {
 	}
 
 	// With no run live, the old snapshot goes; recent ones and other files stay.
-	dir, release, err := snapshot(context.Background(), o, commit, nil)
+	dir, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +708,7 @@ func TestExtractRefusesGitNames(t *testing.T) {
 		tw.Write([]byte("x"))
 		tw.Close()
 		dir := t.TempDir()
-		if err := extract(strings.NewReader(buf.String()), dir, DefaultDeny); err == nil || !strings.Contains(err.Error(), ".git path") {
+		if _, err := extract(strings.NewReader(buf.String()), dir, DefaultDeny, runtime.GOOS); err == nil || !strings.Contains(err.Error(), ".git path") {
 			t.Errorf("extract(%q) = %v, want a .git path error", name, err)
 		}
 	}
@@ -715,21 +718,21 @@ func TestExtractRefusesGitNames(t *testing.T) {
 		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 1})
 		tw.Write([]byte("x"))
 		tw.Close()
-		if err := extract(strings.NewReader(buf.String()), t.TempDir(), nil); err != nil {
+		if _, err := extract(strings.NewReader(buf.String()), t.TempDir(), nil, runtime.GOOS); err != nil {
 			t.Errorf("extract(%q) = %v", name, err)
 		}
 	}
 }
 
 func TestExtractRefusesUnsafeNames(t *testing.T) {
-	for _, name := range []string{"../x", "/etc/x", "a/../secrets/k", "./a", "a//b"} {
+	for _, name := range []string{"../x", "/etc/x", "a/../secrets/k", "./a", "a//b", "."} {
 		var buf strings.Builder
 		tw := tar.NewWriter(&buf)
 		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 1})
 		tw.Write([]byte("x"))
 		tw.Close()
 		dir := t.TempDir()
-		if err := extract(strings.NewReader(buf.String()), dir, DefaultDeny); err == nil || !strings.Contains(err.Error(), "unsafe path") {
+		if _, err := extract(strings.NewReader(buf.String()), dir, DefaultDeny, runtime.GOOS); err == nil || !strings.Contains(err.Error(), "unsafe path") {
 			t.Errorf("extract(%q) = %v, want an unsafe path error", name, err)
 		}
 		if left := listFiles(t, dir); len(left) > 0 {
@@ -906,7 +909,7 @@ func TestSnapshotRefusesGitLayouts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: newRepo(t, tt.files), Env: gitEnv(t)}
 			commit, _ := resolve(context.Background(), o)
-			_, release, err := snapshot(context.Background(), o, commit, DefaultDeny)
+			_, _, release, err := snapshot(context.Background(), o, commit, DefaultDeny)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -933,7 +936,7 @@ func TestSnapshotRefusesGitLayouts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
-			if _, _, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny); err == nil {
+			if _, _, _, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny); err == nil {
 				t.Fatal("snapshot succeeded")
 			}
 			assertNoSnapshot(t, o)
