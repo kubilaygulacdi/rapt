@@ -70,7 +70,8 @@ type Result struct {
 // Run answers o.Request from a snapshot of o.Repo at o.Commit.
 //
 // Before the agent starts, the transcript, <data>/transcripts/<thread>/
-// <run>.jsonl, is created 0600. It gets every harness event as a JSON line;
+// <run>.jsonl, is created 0600. It gets a "skipped" line for each file the
+// snapshot left out (see extract), then every harness event as a JSON line;
 // tool results, which carry file contents, are never events. The audit log,
 // which cannot be scrubbed, gets less: responder.started when the agent
 // first reports its model and tools; one responder.tool per tool call, with
@@ -100,7 +101,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	if err := safefs.CheckDir(o.Paths.Data, os.Getuid(), 0o022, true); err != nil {
 		return res, err
 	}
-	dir, release, err := snapshot(ctx, o, res.Commit, deny)
+	dir, skipped, release, err := snapshot(ctx, o, res.Commit, deny)
 	if err != nil {
 		return res, err
 	}
@@ -116,6 +117,15 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	defer f.Close()
 	sum := sha256.New()
 	tw := io.MultiWriter(f, sum)
+	for _, sk := range skipped { // what the agent won't find, before what it did
+		line, err := json.Marshal(sk)
+		if err == nil {
+			_, err = tw.Write(append(line, '\n'))
+		}
+		if err != nil {
+			return res, fmt.Errorf("write transcript: %w", err)
+		}
+	}
 	log := audit.New(audit.Path(o.Paths))
 	record := func(ev audit.Event, p, hash, detail string) error {
 		_, err := log.Append(audit.Entry{Event: ev, Thread: req.Thread, MsgID: req.ID, Path: p, ContentSHA256: hash, Detail: printable(detail, 600)})
