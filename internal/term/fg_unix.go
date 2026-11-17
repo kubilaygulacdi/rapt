@@ -13,7 +13,11 @@ import (
 // when the system can't tell. It reads the process table, so call it off
 // the UI goroutine.
 func (s *Session) Foreground() []Proc {
-	rc, err := s.ptmx.SyscallConn() // not Fd, which makes the PTY blocking
+	u, ok := s.p.(*unixPTY)
+	if !ok {
+		return nil
+	}
+	rc, err := u.ptmx.SyscallConn() // not Fd, which makes the PTY blocking
 	if err != nil {
 		return nil
 	}

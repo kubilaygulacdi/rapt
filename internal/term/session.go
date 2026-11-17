@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"sync"
-	"syscall"
 	"time"
-
-	"github.com/creack/pty"
 
 	"github.com/kubilaygulacdi/rapt/internal/envvar"
 )
@@ -25,10 +22,31 @@ type Config struct {
 	Cols, Rows int
 }
 
+// ptyChild is a child process on a pseudo-terminal: creack/pty on Unix
+// (pty_unix.go), ConPTY on Windows (pty_windows.go). Session is the same on
+// both; its tests drive a fake.
+type ptyChild interface {
+	io.Reader // the child's output, until the terminal is gone
+	io.Writer // the child's input
+	Resize(cols, rows int) error
+	// Wait blocks until the child exits and returns how: nil for status 0.
+	// Session calls it once.
+	Wait() error
+	// Hangup closes the terminal, which asks the child to stop.
+	Hangup()
+	// Kill stops the child now: on Windows with all it started.
+	Kill()
+	// Close releases what is left once the child has exited: on Windows it
+	// ends the processes the child left behind.
+	Close()
+}
+
+// hangupGrace is how long Close waits after the hangup before it kills.
+var hangupGrace = 2 * time.Second
+
 // Session is a child process on a PTY whose output feeds an Emulator.
 type Session struct {
-	cmd     *exec.Cmd
-	ptmx    *os.File
+	p       ptyChild
 	in      chan []byte
 	updates chan struct{}
 	done    chan struct{} // closed when the child has exited
@@ -49,35 +67,33 @@ func Start(c Config) (*Session, error) {
 	if c.Cols < 1 || c.Rows < 1 {
 		c.Cols, c.Rows = 80, 24
 	}
-	cmd := exec.Command(c.Argv[0], c.Argv[1:]...)
-	cmd.Dir = c.Dir
-	cmd.Env = envvar.Host.Set(envvar.Host.Set(c.Env, "TERM", "xterm-256color"), "COLORTERM", "truecolor")
-	ptmx, err := pty.StartWithSize(cmd, winsize(c.Cols, c.Rows))
+	env := envvar.Host.Set(envvar.Host.Set(c.Env, "TERM", "xterm-256color"), "COLORTERM", "truecolor")
+	p, err := startPTY(c.Argv, c.Dir, env, c.Cols, c.Rows)
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", c.Argv[0], err)
 	}
+	return newSession(p, c.Cols, c.Rows), nil
+}
+
+func newSession(p ptyChild, cols, rows int) *Session {
 	s := &Session{
-		cmd: cmd, ptmx: ptmx, cols: c.Cols, rows: c.Rows,
+		p: p, cols: cols, rows: rows,
 		in:      make(chan []byte, 256),
 		updates: make(chan struct{}, 1),
 		done:    make(chan struct{}),
 		closed:  make(chan struct{}),
 	}
-	s.emu = NewVT(c.Cols, c.Rows, s)
+	s.emu = NewVT(cols, rows, s)
 	go s.readLoop()
 	go s.writeLoop()
 	go func() {
-		err := cmd.Wait()
+		err := p.Wait()
 		s.mu.Lock()
 		s.exit = err
 		s.mu.Unlock()
 		close(s.done)
 	}()
-	return s, nil
-}
-
-func winsize(cols, rows int) *pty.Winsize {
-	return &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)} //nolint:gosec // sizes come from a terminal
+	return s
 }
 
 // readLoop pumps the child's output into the emulator until the PTY closes.
@@ -86,7 +102,7 @@ func winsize(cols, rows int) *pty.Winsize {
 func (s *Session) readLoop() {
 	buf := make([]byte, 64<<10)
 	for {
-		n, err := s.ptmx.Read(buf)
+		n, err := s.p.Read(buf)
 		if n > 0 {
 			_, _ = s.Emulator().Write(buf[:n])
 			select {
@@ -106,7 +122,7 @@ func (s *Session) writeLoop() {
 	for {
 		select {
 		case p := <-s.in:
-			_, _ = s.ptmx.Write(p) // after the child exits there is no one to tell
+			_, _ = s.p.Write(p) // after the child exits there is no one to tell
 		case <-s.closed:
 			return
 		}
@@ -165,7 +181,7 @@ func (s *Session) Resize(cols, rows int) {
 	}
 	s.cols, s.rows = cols, rows
 	s.emu.Resize(cols, rows)
-	_ = pty.Setsize(s.ptmx, winsize(cols, rows))
+	_ = s.p.Resize(cols, rows)
 }
 
 // Restart replaces the emulator with a fresh one, e.g. after it panicked,
@@ -175,9 +191,9 @@ func (s *Session) Restart() {
 	defer s.mu.Unlock()
 	_ = s.emu.Close()
 	s.emu = NewVT(s.cols, s.rows, s)
-	// The same size again sends no SIGWINCH: wiggle the height.
-	_ = pty.Setsize(s.ptmx, winsize(s.cols, s.rows+1))
-	_ = pty.Setsize(s.ptmx, winsize(s.cols, s.rows))
+	// The same size again tells the child nothing: wiggle the height.
+	_ = s.p.Resize(s.cols, s.rows+1)
+	_ = s.p.Resize(s.cols, s.rows)
 }
 
 // Updates receives after new output reached the emulator. Updates coalesce.
@@ -200,19 +216,22 @@ type Proc struct {
 	Env  []string // the environment it started with; nil if unreadable
 }
 
-// Close hangs up the PTY and stops the child: SIGHUP, then SIGKILL after
-// two seconds.
+// Close stops the input, hangs up the PTY and stops the child: on Unix
+// SIGHUP, then SIGKILL after two seconds; on Windows the pseudo-console's
+// close, then the end of the pane's job, which takes all the child started.
+// The read loop keeps draining meanwhile: a pseudo-console may not close
+// before its last output is read.
 func (s *Session) Close() {
 	s.once.Do(func() {
 		close(s.closed)
-		_ = s.ptmx.Close()
-		_ = s.cmd.Process.Signal(syscall.SIGHUP)
+		s.p.Hangup()
 		select {
 		case <-s.done:
-		case <-time.After(2 * time.Second):
-			_ = s.cmd.Process.Kill()
+		case <-time.After(hangupGrace):
+			s.p.Kill()
 			<-s.done
 		}
+		s.p.Close()
 		_ = s.Emulator().Close()
 	})
 }
