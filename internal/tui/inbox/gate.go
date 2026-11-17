@@ -23,12 +23,13 @@ import (
 
 // gate is the approve or the deliver screen. It shows data, the exact bytes
 // of one flow.Prepare (approve) or one delivery.Pick (deliver), held here
-// until the screen closes: nothing else changes them. Their size and
-// SHA-256 stay on screen. Only y on the confirm line sends or delivers
-// them, and only once their last line has been on screen, every scanner
-// flag is acknowledged, and the terminal has answered the query sent with
-// that line (fence). A Cmd never changes a gate: what it returns replaces
-// it.
+// until the screen closes: nothing else changes them. It shows them as a
+// person reads them (flow.ForPerson), or with full as they are. Their size
+// and SHA-256 stay on screen. Only y on the confirm line sends or delivers
+// them, and only once the last line of the view shown has been on screen,
+// every scanner flag is acknowledged, and the terminal has answered the
+// query sent with that line (fence). A Cmd never changes a gate: what it
+// returns replaces it.
 type gate struct {
 	deliver bool
 	f       *flow.Flow
@@ -36,16 +37,18 @@ type gate struct {
 	ans     flow.Msg      // deliver
 	data    []byte
 	header  string
-	unlock  func() // the approve lock of the thread
+	asked   []flow.Line // the questions an answer replies to, for a person's view
+	unlock  func()      // the approve lock of the thread
 	flags   []scan.Flag
 	acked   []bool
-	sel     int    // the selected flag
-	top     int    // the first line shown
-	seen    bool   // the last line has been on screen
-	mode    byte   // 0 reading, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
-	gen     int    // the drain in progress
-	fence   int    // the number of the terminal query sent with the confirm line
-	typed   string // the word discard, typed so far
+	sel     int     // the selected flag
+	top     int     // the first line shown
+	full    bool    // the exact bytes show, not a person's view of them
+	seen    [2]bool // the last line of a person's view, of the exact bytes, has been on screen
+	mode    byte    // 0 reading, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
+	gen     int     // the drain in progress
+	fence   int     // the number of the terminal query sent with the confirm line
+	typed   string  // the word discard, typed so far
 	note    string
 }
 
@@ -100,6 +103,7 @@ func (m *Model) open(deliver bool, thread string, seq int) tea.Cmd {
 		g := &gate{deliver: deliver, f: f, unlock: func() {}}
 		if err == nil && deliver {
 			g.ans, g.data, g.header, err = delivery.Pick(f, thread, seq)
+			g.asked = f.QuestionsOf(g.ans.Msg)
 		} else if err == nil {
 			g.unlock, err = f.Lock(thread)
 		}
@@ -142,6 +146,7 @@ func (g *gate) show(dr message.Message) error {
 	}
 	g.data, g.flags = g.out.Bytes, scan.Scan(string(g.out.Bytes))
 	g.acked, g.header = make([]bool, len(g.flags)), "rapt will sign and push exactly these bytes as "+g.out.Path
+	g.asked = g.f.QuestionsOf(g.out.Msg)
 	return err
 }
 
@@ -289,6 +294,9 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	case "q", "esc":
 		m.closeGate("", nil)
 		return m.sync()
+	case "f": // [ Full text ]: the exact bytes, or a person's view again
+		g.full, g.top = !g.full, 0
+		return nil
 	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
 		g.top += map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": footer - m.h, "pgdown": m.h - footer, "home": -len(lines), "end": len(lines)}[key]
 	case "tab", "space":
@@ -319,7 +327,7 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		if unacked >= 0 {
 			g.note = "Acknowledge every flag first: tab to it and press space, or A for all."
 			return nil
-		} else if !g.seen {
+		} else if !g.seen[g.which()] {
 			g.top, g.note = len(lines), "Read to the end first: this is the last screen. Press "+key+" again."
 			g.window(len(lines), m.h-footer)
 			return nil
@@ -334,11 +342,14 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 }
 
 // window fits g.top to n lines shown body rows at a time, and notes when
-// the window reaches the last line.
+// the window reaches the last line of the view shown.
 func (g *gate) window(n, body int) {
 	g.top = max(min(g.top, n-body), 0)
-	g.seen = g.seen || g.top+body >= n
+	g.seen[g.which()] = g.seen[g.which()] || g.top+body >= n
 }
+
+// which is the view g shows: 0 a person's, 1 the exact bytes.
+func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
 
 // discard deletes g's draft, after the word discard was typed.
 func (m *Model) discard(g *gate) tea.Cmd {
@@ -427,17 +438,41 @@ func (execFn) SetStdout(io.Writer) {}
 func (execFn) SetStderr(io.Writer) {}
 
 // lines lays out what the gate shows, w columns wide: its header, then
-// the bytes as 'rapt approve' shows them, each scanner flag on its own line
+// the bytes as 'rapt approve' shows them, or a person's view of them after
+// the questions an answer replies to, each scanner flag on its own line
 // after the line it is on. at is each flag's line.
 func (g *gate) lines(w int) (lines []string, at []int) {
 	lines = strings.Split(flow.Printable(g.header), "\n")
-	lines = append(lines, fmt.Sprintf("Each line follows %q, a wrapped one goes on after %q, and a tab shows as →:", flow.Gutter, flow.More))
-	n := 0
-	for l := range strings.Lines(flow.Printable(string(g.data))) {
-		n++
-		lines = append(lines, strings.Split(strings.TrimSuffix(flow.Screen(l, w), "\n"), "\n")...)
+	flagged := func(n int) bool { return slices.ContainsFunc(g.flags, func(f scan.Flag) bool { return f.Line == n }) }
+	m := g.out.Msg
+	if g.deliver {
+		m = g.ans.Msg
+	}
+	shown, ok := flow.ForPerson(m, g.data, flagged)
+	if g.full || !ok {
+		lines = append(lines, fmt.Sprintf("Each line follows %q, a wrapped one goes on after %q, and a tab shows as →:", flow.Gutter, flow.More))
+		shown = flow.Exact(g.data)
+	} else {
+		lines = append(append(lines, lay(g.asked, w)...), strings.Split(ansi.Wrap(flow.PersonNote+" [ Full text ] shows the exact bytes:", w, ""), "\n")...)
+	}
+	for _, l := range shown {
+		text := l.Text
+		if l.N == 0 { // a fold of rapt's fixed text: rapt's own line, no gutter
+			lines = append(lines, fit(text, w))
+			continue
+		}
+		screen := l.Wrap(w)
+		if g.full || !ok {
+			screen = strings.Split(strings.TrimSuffix(flow.Screen(text+"\n", w), "\n"), "\n")
+		}
+		for _, s := range screen {
+			if l.Head {
+				s = bold.Styled(s)
+			}
+			lines = append(lines, s)
+		}
 		for i, fl := range g.flags {
-			if fl.Line == n {
+			if fl.Line == l.N {
 				mark := map[bool]string{false: "[ ]", true: "[x]"}[g.acked[i]]
 				s := fmt.Sprintf("  ⚑ %s %s %s at line %d col %d: %s", mark, fl.Kind, fl.Rule, fl.Line, fl.Col, fl.Excerpt)
 				if i == g.sel {
@@ -451,7 +486,8 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 }
 
 // bar is the gate's last line, w columns wide, the keys or the prompt,
-// with its buttons: send (a or d) and back while it reads, y and n on the
+// with its buttons: send (a or d), edit (approve), full text (short view
+// while it shows) and back while it reads, y and n on the
 // confirm line once the terminal answered its query ("…" before; "y / n"
 // without buttons if both do not fit).
 func (g *gate) bar(answered bool, w int) bar {
@@ -461,7 +497,12 @@ func (g *gate) bar(answered bool, w int) bar {
 	}
 	switch g.mode {
 	case 0:
-		return bar{send, {" ", ""}, {"[ Back ]", "q"}, {" " + keys + " · ↑↓ pgup pgdn scroll · q back", ""}}
+		b := bar{send, {" ", ""}}
+		if !g.deliver {
+			b = append(b, part{"[ Edit ]", "e"}, part{" ", ""})
+		}
+		full := part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[g.full], "f"}
+		return append(b, full, part{" ", ""}, part{"[ Back ]", "q"}, part{" " + keys + " · f full text · ↑↓ pgup pgdn scroll · q back", ""})
 	case confirming:
 		if !answered {
 			return bar{{one(ask) + " …", ""}}

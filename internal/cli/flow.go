@@ -181,21 +181,24 @@ func drafted(env Env, m message.Message) {
 }
 
 func approveCmd() *command {
-	var edit bool
+	var edit, full bool
 	var seq int
 	return &command{
 		name:  "approve",
 		args:  "<thread>",
-		short: "Read your draft's exact bytes, then sign and send it (on a terminal)",
-		long: `Show the exact bytes of your draft in a thread, as rapt will sign and push
-them to the hub, through $PAGER if it is set; --edit opens the draft in
-$EDITOR first (on Windows, notepad if it is unset). Each place the scanner
-flags as a possible secret or personal data shows after its line, marked
-⚑; with N of them, type ack N first. A draft answer with a [needs_human]
-or TODO(rapt) line is refused until you finish it with --edit. To send
-it, type the thread id. approve uses only the terminal it runs in the
-foreground of, and no flag skips the typing: your coding agent
-can draft, only you can send. Anything else stops, and the draft is kept.
+		short: "Read your draft, then sign and send its exact bytes (on a terminal)",
+		long: `Show your draft in a thread as a person reads it: every line your agent or
+you wrote after the gutter, its marks made plain, and only rapt's fixed
+text folded; --full shows the exact bytes rapt will sign and push to the
+hub. Either way with their SHA-256, through $PAGER if it is set. --edit
+opens the draft in $EDITOR first (on Windows, notepad if it is unset).
+Each place the scanner flags as a possible secret or personal data shows
+after its line, marked ⚑; with N of them, type ack N first. A draft answer
+with a [needs_human] or TODO(rapt) line is refused until you finish it
+with --edit. To send it, type the thread id. approve uses only the
+terminal it runs in the foreground of, and no flag skips the typing: your
+coding agent can draft, only you can send. Anything else stops, and the
+draft is kept.
 
 With several drafts in the thread, --seq picks one. A draft goes at the
 thread's next seq: if someone else wrote that seq first, rapt moves the
@@ -205,6 +208,7 @@ deletes it.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&edit, "edit", false, "edit the draft in $EDITOR first")
 			fs.IntVar(&seq, "seq", 0, "the seq of the draft to send, if the thread has several")
+			fs.BoolVar(&full, "full", false, "show the exact bytes, not a person's view of them")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
@@ -252,7 +256,7 @@ deletes it.`,
 					if flags = scan.Scan(string(o.Bytes)); len(flags) > 0 {
 						prompt = fmt.Sprintf("The scanner flagged %d places, each marked ⚑ after its line: check each. Type ack %d to acknowledge them, anything else to stop: ", len(flags), len(flags))
 					}
-					err = show(ctx, env, term, "rapt will sign and push exactly these bytes as "+o.Path, o.Bytes, prompt, flags...)
+					err = show(ctx, env, term, "rapt will sign and push exactly these bytes as "+o.Path, o.Bytes, o.Msg, f.QuestionsOf(o.Msg), full, prompt, flags...)
 				}
 				if err == nil {
 					line, err = readLine(term, in)
@@ -339,20 +343,37 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 	return term, nil
 }
 
-// show writes header and data's exact bytes to the terminal, laid out by
-// flow.Screen and marked by flow.Printable (a no-op on a draft Prepare
-// passed), each scanner flag on a line of its own after the line it is on,
-// with no gutter, as the TUI's gate shows it; through $PAGER if set; then
-// their size and SHA-256, and prompt.
-func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, prompt string, flags ...scan.Flag) error {
+// show writes header and data's exact bytes, m's file, to the terminal,
+// laid out by flow.Screen and marked by flow.Printable (a no-op on a draft
+// Prepare passed), or unless full as a person reads them (flow.ForPerson)
+// after the questions asked, each scanner flag on a line of its own after
+// the line it is on, with no gutter, as the TUI's gate shows them; through
+// $PAGER if set; then their size and SHA-256, and prompt.
+func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, m message.Message, asked []flow.Line, full bool, prompt string, flags ...scan.Flag) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, flow.Gutter, flow.More)
-	n := 0
-	for line := range strings.Lines(flow.Printable(string(data))) {
-		n++
-		b.WriteString(flow.Screen(line, width(term)))
+	lines, ok := flow.ForPerson(m, data, func(n int) bool { return slices.ContainsFunc(flags, func(f scan.Flag) bool { return f.Line == n }) })
+	if full || !ok {
+		lines = flow.Exact(data)
+		fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, flow.Gutter, flow.More)
+	} else {
+		fmt.Fprintf(&b, "%s\n", header)
+		for _, l := range flow.Lay(asked, width(term)) {
+			fmt.Fprintln(&b, l)
+		}
+		fmt.Fprintf(&b, "%s --full shows the exact bytes:\n", flow.PersonNote)
+	}
+	for _, l := range lines {
+		if l.N == 0 { // a fold of rapt's fixed text: rapt's own line, no gutter
+			fmt.Fprintln(&b, l.Text)
+			continue
+		}
+		if full || !ok {
+			b.WriteString(flow.Screen(l.Text+"\n", width(term)))
+		} else {
+			b.WriteString(strings.Join(l.Wrap(width(term)), "\n") + "\n")
+		}
 		for _, fl := range flags {
-			if fl.Line == n {
+			if fl.Line == l.N {
 				fmt.Fprintf(&b, "  ⚑ %s %s at line %d col %d: %s\n", fl.Kind, fl.Rule, fl.Line, fl.Col, flow.Printable(fl.Excerpt))
 			}
 		}

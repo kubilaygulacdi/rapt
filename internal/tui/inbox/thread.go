@@ -61,7 +61,7 @@ func (p *pane) fill(n int) {
 		case x.Err != nil:
 			p.lines = append(p.lines, "", bold.Styled("INVALID, never acted on"), fit("  "+one(x.Err.Error()), p.w), fit("  "+one(x.Path), p.w))
 		default:
-			p.lines = append(append(p.lines, ""), flow.Lay(flow.Brief(x.Msg, p.name), p.w)...)
+			p.lines = append(append(p.lines, ""), lay(flow.Brief(x.Msg, p.name), p.w)...)
 		}
 	}
 }
@@ -73,4 +73,16 @@ func (m *Model) fullText() {
 		m.full = map[bool]string{false: r.thread}[m.full == r.thread]
 		m.scroll = 0
 	}
+}
+
+// lay is flow.Lay with each head, rapt's own words, in bold.
+func lay(lines []flow.Line, w int) (out []string) {
+	for _, l := range lines {
+		s := flow.Lay([]flow.Line{l}, w)
+		if l.Head {
+			s[0] = bold.Styled(s[0])
+		}
+		out = append(out, s...)
+	}
+	return out
 }

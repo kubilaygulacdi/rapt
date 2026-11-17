@@ -125,7 +125,7 @@ func TestFlow(t *testing.T) {
 	clobber, addQ3 := file("clobber", "#!/bin/sh\necho hi >\"$1\"\n"), file("add-q3", "#!/bin/sh\necho '**Q3.** Is the refund job retried?' >>\"$1\"\n")
 	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
 	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is rapt's")
-	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--edit", thread)
+	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--full", "--edit", thread)
 	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
 		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
 	}
@@ -220,10 +220,10 @@ func TestFlow(t *testing.T) {
 	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
 }
 
-// sent checks that approve showed the bytes it sent: between its header
-// and the size line, the screen layout of the file now on the hub's main,
-// every line after a gutter, and that file's size and SHA-256. It returns
-// the file.
+// sent checks that approve showed the bytes it sent: between its note and
+// the size line, a person's view of the file now on the hub's main
+// (flow.ForPerson), every line after a gutter but rapt's folds, and that
+// file's size and SHA-256. It returns the file.
 func sent(t *testing.T, tm *team, out string) string {
 	t.Helper()
 	m := sentRe.FindStringSubmatch(out)
@@ -231,17 +231,38 @@ func sent(t *testing.T, tm *team, out string) string {
 		t.Fatalf("approve stdout:\n%s", out)
 	}
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
-	_, rest, _ := strings.Cut(out, "and a tab shows as →:\n")
+	_, rest, _ := strings.Cut(out, "--full shows the exact bytes:\n")
 	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\n", len(blob), sha256.Sum256([]byte(blob))))
-	if !ok || shown != flow.Screen(blob, 80) {
+	if !ok || shown != person(t, []byte(blob)) {
 		t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)
 	}
 	for line := range strings.Lines(shown) {
-		if !strings.HasPrefix(line, flow.Gutter) && !strings.HasPrefix(line, flow.More) {
+		if !strings.HasPrefix(line, flow.Gutter) && !strings.HasPrefix(line, flow.More) && !strings.HasPrefix(line, "+ rapt's ") {
 			t.Errorf("approve showed a line without a gutter: %q", line)
 		}
 	}
 	return blob
+}
+
+// person is a person's view of blob, a message file, as approve and
+// deliver show it on an 80-column terminal: flow.ForPerson's lines, rapt's
+// folds as they are and the rest wrapped by Wrap.
+func person(t *testing.T, blob []byte) string {
+	t.Helper()
+	m, err := message.Parse(blob)
+	lines, ok := flow.ForPerson(m, blob, func(int) bool { return false })
+	if err != nil || !ok {
+		t.Fatalf("no person's view of %q: %v", blob, err)
+	}
+	var b strings.Builder
+	for _, l := range lines {
+		if l.N == 0 {
+			b.WriteString(l.Text + "\n")
+		} else {
+			b.WriteString(strings.Join(l.Wrap(80), "\n") + "\n")
+		}
+	}
+	return b.String()
 }
 
 // runWith runs rapt as name on a terminal where typed is typed, with env

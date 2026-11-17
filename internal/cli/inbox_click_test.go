@@ -76,13 +76,13 @@ func approvals(t *testing.T, r *review, thread string) int {
 // nothing; [ n ] stops the line; a double click on [ y ] sends once.
 func TestTUIClickApprove(t *testing.T) {
 	r := newReview(t)
-	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 60)+"LAST-LINE.\n", 1))
+	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
 	ask := "Send " + thread + " to core-api? "
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
 	u.pick(thread, "draft ready")
 	u.keys("enter")
-	u.want("[ Send ] [ Back ] a approve", "more below")
+	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ] a approve", "more below")
 	u.not("LAST-LINE")
 	u.click("[ Send ]", true)
 	u.want("Read to the end first", "LAST-LINE")
@@ -100,7 +100,7 @@ func TestTUIClickApprove(t *testing.T) {
 	}
 	u.click("[ n ]", true)
 	u.not(ask)
-	u.want("[ Send ] [ Back ]")
+	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ]")
 
 	// A click where [ y ] goes, before the terminal answered, does nothing.
 	_, drain := u.m.Update(click(u.at("[ Send ]", true)))
@@ -178,7 +178,7 @@ func TestTUIClickRows(t *testing.T) {
 	u.wheel(x, y, tea.MouseWheelDown)
 
 	u.send(click(x, y-1)) // the selected row's first line
-	u.want("rapt will deliver exactly these bytes", "[ Deliver ] [ Back ]")
+	u.want("rapt will deliver exactly these bytes", "[ Deliver ] [ Full text ] [ Back ]")
 	for !strings.Contains(u.view(), "to your agent? [ y ] [ n ]") {
 		u.click("[ Deliver ]", true) // the first goes to the last line
 	}

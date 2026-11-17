@@ -256,7 +256,7 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.keys("a")
 	u.not("rapt will sign")
 	u.keys("enter") // [ Send ]
-	u.want("rapt will sign and push exactly these bytes as threads/", "**A1.** [answered] In advance(), which every state change goes through.")
+	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"  1. In advance(), which every state change goes through.")
 	u.keys("q")
 	u.click("[ Send ]", true)
 	u.want("rapt will sign and push exactly these bytes as threads/")
