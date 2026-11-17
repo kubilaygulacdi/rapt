@@ -207,8 +207,14 @@ func TestTUISidebar(t *testing.T) {
 	ada.not(thread, "partly", "note")
 	ada.m.SetSize(160, 400)
 	ada.pick(thread, "answer ready")
+	ada.want(thread+" · partly answered", "Ada asks about core-api", "  1. Where does a refund change state?", "Bora answered",
+		"  1. In advance(), src/refunds/job.go:40.", "  2. not found")
+	ada.not("valid, signed by", "**A1.**")
+	ada.keys("f") // [ Full text ]: each message checked, its exact text
 	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
 		"valid, signed by bora: answer 2", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
+	ada.keys("f")
+	ada.want(thread + " · partly answered")
 	bora := newTUI(t, tm, "bora")
 	bora.want("INCOMING (1)", "  Ada · core-api", "  answered in part", "SENT (0)")
 	ada.poll() // the first read audited what it received: a check sees that as new

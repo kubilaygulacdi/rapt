@@ -109,47 +109,6 @@ type news struct {
 	text   string
 }
 
-// pane is a thread's view at one width: its state, each question's status,
-// and its messages in order, each checked as 'rapt show' checks it, bodies
-// laid out by flow.Screen through flow.Printable. It is laid out a line at
-// a time, only as far as it is shown.
-type pane struct {
-	w     int
-	lines []string
-	msgs  []flow.Msg // not laid out yet
-	rest  string     // the part of a body not laid out yet
-}
-
-func newPane(t message.Thread, msgs []flow.Msg, w int) *pane {
-	p := &pane{w: w, msgs: msgs}
-	if len(t.Messages) > 0 {
-		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s asked %s", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project))
-		for q := 1; q <= t.Asked; q++ {
-			p.lines = append(p.lines, fmt.Sprintf("  Q%d  %s", q, cmp.Or(string(t.Status[q]), "not answered yet")))
-		}
-	}
-	return p
-}
-
-// fill lays out the pane until it has n lines or ends.
-func (p *pane) fill(n int) {
-	for len(p.lines) < n && (p.rest != "" || len(p.msgs) > 0) {
-		if p.rest == "" {
-			x := p.msgs[0]
-			if p.msgs = p.msgs[1:]; x.Err != nil {
-				p.lines = append(p.lines, "== "+one(x.Path), "INVALID, never acted on: "+one(x.Err.Error()))
-			} else {
-				p.lines = append(p.lines, "== "+one(x.Path), fmt.Sprintf("valid, signed by %s: %s %d", x.Msg.From, x.Msg.Kind, x.Msg.Seq))
-				p.rest = x.Msg.Body
-			}
-			continue
-		}
-		line, rest, _ := strings.Cut(p.rest, "\n")
-		p.rest = rest
-		p.lines = append(p.lines, strings.Split(strings.TrimSuffix(flow.Screen(flow.Printable(line+"\n"), p.w), "\n"), "\n")...)
-	}
-}
-
 var (
 	bold = ansi.Style{}.Bold()
 	rev  = ansi.Style{}.Reverse(true)
@@ -187,6 +146,7 @@ type Model struct {
 	viewed   *agent       // the agent whose transcript shows, or nil
 	shown    int          // the transcript's first line shown, as last drawn
 	tail     bool         // the transcript showed its end, and keeps to it
+	full     string       // the thread that shows its exact text, not a person's view
 	note     string
 	bad      bool // note is an error
 
@@ -591,6 +551,8 @@ func (m *Model) key(k string) tea.Cmd {
 		m.move(1)
 	case "pgup", "pgdown":
 		m.scroll = max(m.scroll+map[string]int{"pgup": -1, "pgdown": 1}[k]*(m.h-2), 0)
+	case "f":
+		m.fullText()
 	case "esc", "q", "back":
 		m.thread = false
 	case "tab":
@@ -633,9 +595,9 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	} else if m.viewed = nil; r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
-	p := m.snap.panes[r.thread]
-	if p == nil || p.w != w {
-		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w)
+	p, full := m.snap.panes[r.thread], m.full == r.thread
+	if p == nil || p.w != w || p.full != full {
+		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name)
 		m.snap.panes[r.thread] = p
 	}
 	p.fill(top + n)

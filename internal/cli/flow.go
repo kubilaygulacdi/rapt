@@ -499,10 +499,15 @@ agents run.`,
 }
 
 func showCmd() *command {
+	var full bool
 	return &command{
 		name:  "show",
 		args:  "<thread>",
 		short: "Show a thread's messages, each checked as in the inbox",
+		long: `Show a thread's messages, each checked as in the inbox. On a terminal it
+shows what each says in short, plain words; --full, or any output that is
+not a terminal (an agent's shell), shows each message's exact text.`,
+		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
 				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
@@ -515,8 +520,16 @@ func showCmd() *command {
 			if err == nil && len(msgs) == 0 {
 				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", args[0])
 			}
+			brief := !full && env.OutIsTerminal != nil && env.OutIsTerminal()
 			for _, m := range msgs {
-				if m.Err != nil {
+				if brief {
+					lines := flow.Brief(m.Msg, func(h string) string { return h })
+					if m.Err != nil {
+						one := func(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
+						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: one(m.Err.Error())}, {Lead: "  ", Text: one(m.Path)}}
+					}
+					fmt.Fprintf(env.Stdout, "%s\n\n", strings.Join(flow.Lay(lines, width(env.Stdout)), "\n"))
+				} else if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", m.Path, flow.Printable(m.Err.Error()))
 				} else {
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Tabs(flow.Printable(m.Msg.Body)))

@@ -79,10 +79,12 @@ func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 // threadBar is the thread screen's buttons for the selected row: [ Send ]
 // on a draft and [ Deliver ] on an answer, which open its screen; on a
 // request to answer, [ Draft answer ], which starts an agent on it, or
-// [ Stop ] while one works; then [ Back ].
+// [ Stop ] while one works; on a thread's messages, [ Full text ] (or
+// [ Short view ] while it shows); then [ Back ].
 func (m *Model) threadBar() bar {
 	var b bar
-	switch r, a := m.selected(), m.agentOf(m.selected()); {
+	r, a := m.selected(), m.agentOf(m.selected())
+	switch {
 	case r.kind == 'D':
 		b = bar{{"[ Send ]", "open"}}
 	case r.kind == 'A':
@@ -94,6 +96,9 @@ func (m *Model) threadBar() bar {
 	}
 	if len(b) > 0 {
 		b = append(b, part{" ", ""})
+	}
+	if r.thread != "" && a == nil {
+		b = append(b, part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[m.full == r.thread], "f"}, part{" ", ""})
 	}
 	return append(b, part{"[ Back ]", "back"})
 }
