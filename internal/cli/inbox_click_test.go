@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,14 +30,17 @@ func (u *tui) at(label string, last bool) (x, y int) {
 	return 0, 0
 }
 
-// selected is the selected row, as shown.
+// selected is the selected row's lines, as shown: those reversed, above
+// the last line, whose buttons may be.
 func (u *tui) selected() string {
-	for l := range strings.Lines(u.m.View().Content) {
+	var out []string
+	lines := strings.Split(u.m.View().Content, "\n")
+	for _, l := range lines[:len(lines)-1] {
 		if strings.HasPrefix(l, "\x1b[7m") {
-			return ansi.Strip(l)
+			out = append(out, ansi.Strip(l))
 		}
 	}
-	return ""
+	return strings.Join(out, "\n")
 }
 
 func click(x, y int) tea.Msg { return tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft} }
@@ -76,7 +80,7 @@ func TestTUIClickApprove(t *testing.T) {
 	ask := "Send " + thread + " to core-api? "
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	u.want("[ Send ] [ Back ] a approve", "more below")
 	u.not("LAST-LINE")
@@ -135,25 +139,28 @@ func TestTUIClickApprove(t *testing.T) {
 	}
 }
 
-// TestTUIClickRows: a click on a row selects it (a release or a drag does
-// not), a click on the selected
-// row opens it, the wheel moves the selection over the rows and scrolls
-// the thread beside them. The thread screen's [ Deliver ] opens the
-// answer of its thread waiting under Needs me, and [ Back ] closes it.
+// TestTUIClickRows: a release or a drag does nothing. A click on a row,
+// on either of its lines, selects it; a click on the selected row opens it
+// as Enter does, here the deliver screen. The wheel moves the selection over
+// the rows and scrolls the thread beside them.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
+	note := filepath.Join(t.TempDir(), "note.md")
+	if err := os.WriteFile(note, []byte("Thanks.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(120, 20)
-	u.pick("deliver " + thread)
-	x, y := u.at(thread+" partly_answered", false)
+	u.pick(thread, "draft ready")
+	x, y := u.at("answer ready", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "deliver "+thread) {
+	if sel := u.selected(); !strings.Contains(sel, "draft ready") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
-	u.click(thread+" partly_answered", false)
-	u.pick(thread + " partly_answered") // selected now, not opened
-	if u.m.Takeover() || u.m.Gated() {
-		t.Fatal("a click on a row that was not selected opened it")
+	u.send(click(x, y))
+	if sel := u.selected(); !strings.Contains(sel, "answer ready") || u.m.Takeover() || u.m.Gated() {
+		t.Fatalf("a click on a row's second line selected %q; opened: %v", sel, u.m.Takeover() || u.m.Gated())
 	}
 	head := thread + "  partly_answered  ada asked core-api"
 	u.want(head)
@@ -162,62 +169,84 @@ func TestTUIClickRows(t *testing.T) {
 	u.wheel(80, 5, tea.MouseWheelUp)
 	u.want(head)
 	u.wheel(x, y, tea.MouseWheelUp)
-	u.pick("deliver " + thread)
+	if sel := u.selected(); !strings.Contains(sel, "draft ready") {
+		t.Fatalf("the wheel up selected %q", sel)
+	}
 	u.wheel(x, y, tea.MouseWheelDown)
 
-	u.click(thread+" partly_answered", false)
-	if !u.m.Takeover() || u.m.Gated() {
-		t.Fatalf("a click on the selected row did not open the thread:\n%s", u.view())
-	}
-	u.want("[ Deliver ] [ Back ]")
-	u.click("[ Back ]", true)
-	if u.m.Takeover() {
-		t.Fatal("[ Back ] left the thread open")
-	}
-	u.keys("enter")
-	u.click("[ Deliver ]", true)
+	u.send(click(x, y-1)) // the selected row's first line
 	u.want("rapt will deliver exactly these bytes", "[ Deliver ] [ Back ]")
 	for !strings.Contains(u.view(), "to your agent? [ y ] [ n ]") {
 		u.click("[ Deliver ]", true) // the first goes to the last line
 	}
 	u.click("[ y ]", true)
-	u.want("Delivered seq 2 of "+thread, "NEEDS ME (0)")
+	u.want("Delivered seq 2 of " + thread)
+	u.not("answer ready")
+}
+
+// TestTUIThreadButtons: Enter on a request to answer opens its screen,
+// whose last line has [ Draft answer ] and [ Back ]: Tab moves the focus,
+// Enter presses the focused one. A typed letter presses none, here or on
+// the rows.
+func TestTUIThreadButtons(t *testing.T) {
+	tm, _, _, ask := agentTeam(t)
+	thread := ask(reqBody)
+	u := newTUI(t, tm, "bora")
+	u.pick(thread, "new")
+	focused := func(b string) bool {
+		lines := strings.Split(u.m.View().Content, "\n")
+		return strings.Contains(lines[len(lines)-1], "\x1b[7m"+b)
+	}
+	letters := strings.Split("g r x i a d", " ")
+	u.keys(letters...)
+	u.keys("enter")
+	u.want("[ Draft answer ] [ Back ]")
+	u.keys(letters...)
+	if u.m.Running() > 0 || u.m.Gated() || !u.m.Takeover() || !focused("[ Draft answer ]") {
+		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Takeover(), u.view())
+	}
+	u.keys("tab")
+	if !focused("[ Back ]") {
+		t.Fatal("tab did not move the focus to [ Back ]")
+	}
+	u.keys("tab", "tab", "enter")
+	if u.m.Takeover() {
+		t.Fatal("enter on the focused [ Back ] left the screen open")
+	}
 }
 
 // TestTUINewRows: what the first sync lists is not new. A draft that comes
-// later shows ● and counts in its heading until it has been selected for
-// a second while the inbox has the focus, or opened.
+// later shows ● until it has been selected for a second while the inbox
+// has the focus, or opened.
 func TestTUINewRows(t *testing.T) {
 	r := newReview(t)
 	first := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.want("NEEDS ME (1)")
-	u.not("●", " new")
+	u.want("SENT (1)")
+	u.not("●")
 
 	second := r.ask(reqBody)
 	u.poll()
-	u.want("NEEDS ME (2) · 1 new", "● approve "+second)
-	u.not("● approve " + first)
-	u.pick("approve " + second)
+	u.want("SENT (2)")
+	if n := strings.Count(u.view(), "●"); n != 1 {
+		t.Fatalf("%d rows marked new, want 1:\n%s", n, u.view())
+	}
+	u.pick(second, "● Bora")
 	stay := u.looks[len(u.looks)-1]
-	u.pick("approve " + first)
+	u.pick(first, "  Bora")
 	u.send(stay(clock)) // it did not stay selected
-	u.want("● approve " + second)
-	u.pick("approve " + second)
+	u.pick(second, "● Bora")
 	stay = u.looks[len(u.looks)-1]
 	u.m.Focus(false) // still selected, but the selection does not show
 	u.send(stay(clock))
 	u.m.Focus(true)
-	u.want("● approve " + second)
-	u.pick("approve " + second)
+	u.pick(second, "● Bora")
 	u.send(u.looks[len(u.looks)-1](clock))
-	u.want("NEEDS ME (2)", "approve "+second)
-	u.not("●", " new")
+	u.not("●")
 
 	third := r.ask(reqBody)
 	u.poll()
-	u.want("NEEDS ME (3) · 1 new", "● approve "+third)
-	u.pick("approve " + third)
+	u.pick(third, "● Bora")
 	u.keys("enter", "q")
-	u.not("●", " new")
+	u.not("●")
 }

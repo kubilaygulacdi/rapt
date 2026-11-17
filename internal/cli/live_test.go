@@ -53,7 +53,7 @@ func TestTUILive(t *testing.T) {
 			}
 		}
 	}
-	ada.want("note 3") // the draft, listed with no notice
+	ada.pick(thread, "draft ready — your OK") // the note, listed with no notice
 }
 
 // TestTUISendSyncs: a sync asked for while a check runs follows it, here
@@ -65,7 +65,7 @@ func TestTUISendSyncs(t *testing.T) {
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter", "q")
 	second := r.ask(reqBody)
 	opens := u.opens
@@ -73,12 +73,15 @@ func TestTUISendSyncs(t *testing.T) {
 	if u.opens != opens+2 {
 		t.Errorf("the check and the sync after Back read %d times, want 2", u.opens-opens)
 	}
-	u.want("approve " + second)
+	u.pick(second, "draft ready")
 
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	opens, waits := u.opens, len(u.waits)
 	u.keys("enter", "a", "y")
-	u.want("Sent threads/", "Your request to Bora was sent", "NEEDS ME (1)")
+	u.want("Sent threads/", "Your request to Bora was sent", "SENT (2)", "waiting for answer")
+	if v := u.view(); strings.Index(v, "draft ready") > strings.Index(v, "waiting for answer") {
+		t.Errorf("the draft, which needs me, is not first:\n%s", v)
+	}
 	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your request to Bora was sent"}) {
 		t.Errorf("the send read %d times (want 2: the gate, the sync), ticked %d times, noticed %q", u.opens-opens, len(u.waits)-waits, u.notices)
 	}
@@ -113,7 +116,7 @@ func TestTUIBackoff(t *testing.T) {
 		t.Errorf("after a good check the next waits %v, want %v", got, inbox.Every)
 	}
 
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	peeks, opens, waits := u.peeks, u.opens, len(u.waits)
 	r.ask(reqBody)
@@ -122,5 +125,5 @@ func TestTUIBackoff(t *testing.T) {
 		t.Errorf("a tick under the gate looked %d times and read %d times, ticked %d times", u.peeks-peeks, u.opens-opens, len(u.waits)-waits)
 	}
 	u.keys("q")
-	u.want("NEEDS ME (2)")
+	u.want("SENT (2)")
 }

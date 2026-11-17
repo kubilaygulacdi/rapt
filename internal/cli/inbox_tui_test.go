@@ -154,19 +154,18 @@ func (u *tui) view() string { return ansi.Strip(u.m.View().Content) }
 // poll is the loop's next check, as its tick.
 func (u *tui) poll() { u.send(inbox.TickMsg(u.now)) }
 
-// pick selects the first sidebar row holding label.
-func (u *tui) pick(label string) {
+// pick selects the first sidebar row of thread ("": any) whose lines
+// hold text.
+func (u *tui) pick(thread, text string) {
 	u.t.Helper()
 	u.keys(strings.Split(strings.Repeat("up ", 50), " ")[:50]...)
 	for range 50 {
-		for l := range strings.Lines(u.m.View().Content) {
-			if strings.HasPrefix(l, "\x1b[7m") && strings.Contains(ansi.Strip(l), label) {
-				return
-			}
+		if th, _ := u.m.Selected(); (thread == "" || th == thread) && strings.Contains(u.selected(), text) {
+			return
 		}
 		u.keys("down")
 	}
-	u.t.Fatalf("no row holds %q:\n%s", label, u.view())
+	u.t.Fatalf("no row of %q holds %q:\n%s", thread, text, u.view())
 }
 
 func (u *tui) want(wants ...string) {
@@ -190,9 +189,11 @@ func (u *tui) not(nots ...string) {
 }
 
 // TestTUISidebar: Ada asked core-api, Bora answered, and Ada drafted a
-// note. Each sidebar lists what the flow verified, with counts; the thread
-// pane shows each message checked and each question's status; a tick
-// checks again and shows the time, reading nothing when nothing moved.
+// note. Each sidebar lists what the flow verified, with counts, each item
+// as the other person, the project and what is going on, never a thread
+// id or a state word; the thread pane shows each message checked and each
+// question's status; a tick checks again and shows the time, reading
+// nothing when nothing moved.
 func TestTUISidebar(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	note := filepath.Join(t.TempDir(), "note.md")
@@ -201,13 +202,15 @@ func TestTUISidebar(t *testing.T) {
 	}
 	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	ada := newTUI(t, tm, "ada")
-	ada.want("NEEDS ME (2)", "approve "+thread+" note 3 → core-api", "deliver "+thread+" answer 2 from bora", "INBOX (0)",
-		"OUTBOX (1)", thread+" partly_answered → core-api", "synced 12:00:00")
-	ada.pick(thread + " partly_answered")
+	ada.m.SetSize(30, 40) // the rows alone
+	ada.want("INCOMING (0)", "SENT (2)", "  Bora · core-api", "  draft ready — your OK", "  answer ready", "synced 12:00:00")
+	ada.not(thread, "partly", "note")
+	ada.m.SetSize(160, 400)
+	ada.pick(thread, "answer ready")
 	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
 		"valid, signed by bora: answer 2", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	bora := newTUI(t, tm, "bora")
-	bora.want("NEEDS ME (0)", "INBOX (1)", thread+" request from ada → core-api", "OUTBOX (0)")
+	bora.want("INCOMING (1)", "  Ada · core-api", "  answered in part", "SENT (0)")
 	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
 	ada.now = clock.Add(time.Hour)
@@ -235,10 +238,10 @@ func TestTUIApprove(t *testing.T) {
 	thread := r.ask(flagged)
 	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
 	u := newTUI(t, r.tm, "ada")
-	u.want("NEEDS ME (1)", "approve "+thread+" request 1 → core-api", "INBOX (0)", "OUTBOX (0)", "synced 12:00:00")
+	u.want("INCOMING (0)", "SENT (1)", "Bora · core-api", "draft ready — your OK", "synced 12:00:00")
 
 	// Unacknowledged flags block approval.
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"**Q1.** Where does a refund change state?",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
@@ -273,7 +276,7 @@ func TestTUIApprove(t *testing.T) {
 	u.keys("y")
 	u.want("reads your confirmation only on the terminal it runs in the foreground of")
 	u.noTTY = false
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter", "space", "a")
 
 	// Enter, Esc and n stop the confirm line: nothing is sent, the screen
@@ -310,7 +313,7 @@ func TestTUIApprove(t *testing.T) {
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
-	u.want("NEEDS ME (0)", "OUTBOX (1)", thread+" open → core-api")
+	u.want("SENT (1)", "waiting for answer")
 }
 
 // TestTUIRefreshUnderGate: neither a tick nor a sync that started before
@@ -320,7 +323,7 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	shown, opens := u.view(), u.opens
 	second := r.ask(reqBody)
@@ -329,7 +332,8 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 		t.Fatalf("a refresh under the approve screen (%d syncs, want %d) changed it from:\n%s\nto:\n%s", u.opens, opens+1, shown, v)
 	}
 	u.keys("q")
-	u.want("NEEDS ME (2)", "approve "+second)
+	u.want("SENT (2)")
+	u.pick(second, "draft ready")
 }
 
 // TestTUIRenumber: Bora's note takes seq 2 while Ada's approve screen
@@ -340,7 +344,7 @@ func TestTUIRenumber(t *testing.T) {
 	thread, _, _ := r.send(reqBody)
 	r.tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Ada.\n"), thread)
 	u := newTUI(t, r.tm, "ada")
-	u.pick("approve " + thread + " note 2")
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	u.want("seq: 2\n")
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
@@ -354,13 +358,13 @@ func TestTUIRenumber(t *testing.T) {
 	u.want("/003-note.v1.md (hub commit")
 }
 
-// TestTUIDeliver: Bora's answer waits under Ada's Needs me. d then n
-// delivers nothing; d then y lets her agent read it with rapt_read.
+// TestTUIDeliver: Bora's answer waits in Ada's Sent. d then n delivers
+// nothing; d then y lets her agent read it with rapt_read.
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
-	u.want("NEEDS ME (1)", "deliver "+thread+" answer 2 from bora", "OUTBOX (1)", thread+" partly_answered → core-api")
-	u.pick("deliver " + thread)
+	u.want("SENT (1)", "Bora · core-api", "answer ready")
+	u.pick(thread, "answer ready")
 	u.keys("enter")
 	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	u.keys("d")
@@ -370,22 +374,26 @@ func TestTUIDeliver(t *testing.T) {
 	cs := mcpSession(t, tm, "ada")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.keys("d", "y")
-	u.want("Delivered seq 2 of "+thread, "NEEDS ME (0)")
+	u.want("Delivered seq 2 of "+thread, "answered in part")
+	u.not("answer ready")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
 }
 
 // TestTUIInvalid: an answer Carol, not an owner, signed is listed under
-// Invalid with its reason, and no key acts on it.
+// Invalid, which Enter on its heading opens, with its reason, and no key
+// acts on it.
 func TestTUIInvalid(t *testing.T) {
 	r := newReview(t)
 	_, req, _ := r.send(reqBody)
 	ref := message.Ref{Project: "core-api", Commit: "0123456789abcdef0123456789abcdef01234567"}
 	answerBy(t, r.tm, "carol", gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+req), 2, ref, ansBody)
 	u := newTUI(t, r.tm, "ada")
-	u.want("Invalid (1), never acted on ▸ i")
+	u.want("INVALID (1), never acted on ▸")
 	u.not("002-answer.v1.md: carol")
-	u.keys("i")
-	u.pick("/002-answer.v1.md: carol")
+	u.pick("", "INVALID")
+	u.keys("enter")
+	u.want("INVALID (1), never acted on ▾")
+	u.pick("", "/002-answer.v1.md: carol")
 	u.want("/002-answer.v1.md: carol is not an owner of core-api")
 	opens, before := u.opens, u.view()
 	u.keys("enter", "a", "d")
@@ -427,7 +435,7 @@ func TestTUISmoke(t *testing.T) {
 		t.Fatalf("tmux never showed %q:\n%s", want, screen)
 		return ""
 	}
-	t.Logf("sidebar:\n%s", wait("NEEDS ME (1)"))
+	t.Logf("sidebar:\n%s", wait("draft ready — your OK"))
 	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("approve screen:\n%s", wait("more below: pgdn, end"))
 	run("send-keys", "-t", "rapt", "Space") // to the flag, off screen

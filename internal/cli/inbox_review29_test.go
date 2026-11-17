@@ -39,12 +39,15 @@ func TestReview29OutsideClicks(t *testing.T) {
 		}
 	}()
 	still("the rows")
-	u.pick(thread + " partly_answered")
+	ada := u
+	u = newTUI(t, tm, "bora") // Ada's one row opens a gate: Bora's opens the thread screen
+	u.m.SetSize(120, 20)
+	u.pick(thread, "answered in part")
 	u.keys("enter")
-	u.want("[ Deliver ] [ Back ]")
+	u.want("[ Back ]")
 	still("the thread screen")
-	u.keys("q")
-	u.pick("deliver " + thread)
+	u = ada
+	u.pick(thread, "answer ready")
 	u.keys("enter", "pgdown", "pgdown", "pgdown")
 	u.want("[ Deliver ] [ Back ]")
 	still("the deliver screen")

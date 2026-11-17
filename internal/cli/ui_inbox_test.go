@@ -192,9 +192,9 @@ func (u *ui) typed(s string) {
 // Esc they go back to the pane.
 func TestUIInboxFocus(t *testing.T) {
 	r := newReview(t)
-	thread := r.ask(reqBody)
+	r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("a", "d", "enter")
 	u.typed("first")
 	u.keys("enter")
@@ -221,10 +221,10 @@ var uiSizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9
 // line still counts as unread, and no pane was split.
 func TestUIGatePaneOutput(t *testing.T) {
 	r := newReview(t)
-	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 60)+"The end.\n", 1))
+	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 60)+"The end.\n", 1))
 	go_ := filepath.Join(t.TempDir(), "go")
 	u := newUI(t, r.tm, "ada", "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.05; done; seq 1 50; touch "$0.done"; exit 3`, go_)
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
 	shown := u.until("more below: pgdn, end")
 	if err := os.WriteFile(go_, nil, 0o600); err != nil {
@@ -259,7 +259,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
@@ -301,9 +301,9 @@ func TestUITerminalCheck(t *testing.T) {
 // paste go to its prompt (here discard's) only, never to the pane.
 func TestUIGateInput(t *testing.T) {
 	r := newReview(t)
-	thread := r.ask(reqBody)
+	r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
 	u.keys("r")
@@ -326,7 +326,7 @@ func TestUIApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
 	u.keys("end", "a")
@@ -374,9 +374,9 @@ func TestUIInboxSmoke(t *testing.T) {
 		return ""
 	}
 	wait("$ ")
-	t.Logf("rapt ui:\n%s", wait("approve "+thread))
+	t.Logf("rapt ui:\n%s", wait("draft ready — your OK"))
 	run("send-keys", "-t", "rapt", "C-p", "i")
-	run("send-keys", "-t", "rapt", "a")
+	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("approve screen:\n%s", wait("rapt will sign and push exactly these bytes"))
 	run("send-keys", "-t", "rapt", "End", "a")
 	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
@@ -397,9 +397,9 @@ func TestUIInboxSmoke(t *testing.T) {
 // opens no prompt. Back at full size, a still wants the last line read.
 func TestReview20SmallWindowSeen(t *testing.T) {
 	r := newReview(t)
-	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\nLAST-LINE.\n", 1))
+	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\nLAST-LINE.\n", 1))
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("rapt will sign and push exactly these bytes")
 	u.deliver(tea.WindowSizeMsg{Width: 20, Height: 5})
@@ -422,7 +422,7 @@ func TestReview20OpenAfterEsc(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("approve " + thread)
+	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "a", "esc") // back to the pane before the screen opens
 	u.settle(3 * time.Second)
 	u.typed("ok")

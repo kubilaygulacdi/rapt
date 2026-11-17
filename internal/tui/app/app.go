@@ -49,11 +49,14 @@ claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
 
-In the inbox, r on a request to answer runs an agent on it
-in the background, listed under AGENTS; enter on its row
-shows what it does, live. Its draft waits in NEEDS ME for
-your approval. x stops a running agent, and quitting while
-agents run asks first.`
+The inbox checks the hub every few seconds; the status bar
+says what arrived. Arrows select, enter opens a row: a
+draft or an answer opens its approve or deliver screen,
+anything else its thread. On a request, [ Draft answer ]
+runs an agent on it in the background; its row shows the
+progress, enter shows what it does, live, with [ Stop ].
+Its draft waits for your OK. tab moves between buttons.
+Quitting while agents run asks first.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell

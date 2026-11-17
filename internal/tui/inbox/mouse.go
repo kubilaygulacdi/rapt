@@ -1,7 +1,6 @@
 package inbox
 
 import (
-	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +27,35 @@ func (b bar) String() string {
 	return s.String()
 }
 
+// keys is the keys of b's buttons, in order.
+func (b bar) keys() []string {
+	var out []string
+	for _, p := range b {
+		if p.key != "" {
+			out = append(out, p.key)
+		}
+	}
+	return out
+}
+
+// focus is b as shown with its i-th button reversed, the one Enter presses.
+func (b bar) focus(i int) string {
+	var s strings.Builder
+	n, k := max(len(b.keys()), 1), 0
+	for _, p := range b {
+		if p.key == "" {
+			s.WriteString(p.text)
+			continue
+		} else if k == i%n {
+			s.WriteString(rev.Styled(p.text))
+		} else {
+			s.WriteString(p.text)
+		}
+		k++
+	}
+	return s.String()
+}
+
 // at is the key of the button at column x of b drawn w columns wide, or "".
 // Only a button wholly on screen has one; a bar wider than w is cut to w-1
 // columns and "…".
@@ -48,36 +76,30 @@ func (b bar) at(x, w int) string {
 // selected is the selected row.
 func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 
-// threadBar is the thread screen's buttons, back and, if Needs me has a
-// draft or an answer of the open thread (the selected row first), send or
-// deliver it, and if it has a request of it to answer, research it; on an
-// agent's transcript, back and, once its draft is listed, send it. A click
-// selects that row, at[key], and presses its key.
-func (m *Model) threadBar() (b bar, at map[string]int) {
-	rows, r := m.rows(), m.selected()
-	b, at = bar{{"[ Back ]", "q"}}, map[string]int{}
-	add := func(p part, i int) {
-		if i >= 0 {
-			b, at[p.key] = append(bar{p, {" ", ""}}, b...), i
-		}
+// threadBar is the thread screen's buttons for the selected row: [ Send ]
+// on a draft and [ Deliver ] on an answer, which open its screen; on a
+// request to answer, [ Draft answer ], which starts an agent on it, or
+// [ Stop ] while one works; then [ Back ].
+func (m *Model) threadBar() bar {
+	var b bar
+	switch r, a := m.selected(), m.agentOf(m.selected()); {
+	case r.kind == 'D':
+		b = bar{{"[ Send ]", "open"}}
+	case r.kind == 'A':
+		b = bar{{"[ Deliver ]", "open"}}
+	case r.kind == 'R' && a != nil && a.end.IsZero():
+		b = bar{{"[ Stop ]", "stop"}}
+	case r.kind == 'R' && (a == nil || a.state() != "draft ready"):
+		b = bar{{"[ Draft answer ]", "draft"}}
 	}
-	if a := m.agentOf(r); a != nil {
-		add(part{"[ Send ]", "a"}, m.draftRow(a))
-		return b, at
+	if len(b) > 0 {
+		b = append(b, part{" ", ""})
 	}
-	add(part{"[ Research ]", "r"}, slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && x.kind == 'R' }))
-	i := slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && (x.kind == 'D' || x.kind == 'A') })
-	if r.kind == 'D' || r.kind == 'A' {
-		i = m.cur
-	}
-	if i >= 0 {
-		add(map[byte]part{'D': {"[ Send ]", "a"}, 'A': {"[ Deliver ]", "d"}}[rows[i].kind], i)
-	}
-	return b, at
+	return append(b, part{"[ Back ]", "back"})
 }
 
 // click is the key a left click at c presses: a button's on a gate's last
-// line, a question's or the thread screen's, or enter on the selected row.
+// line, a question's or the thread screen's, or row on the selected row.
 // A click on another row selects it; anywhere but on a question's buttons
 // it drops the question.
 func (m *Model) click(c tea.Mouse) string {
@@ -93,21 +115,17 @@ func (m *Model) click(c tea.Mouse) string {
 			return k
 		}
 		m.question = nil
-	} else if b, at := m.threadBar(); m.thread && c.Y == m.h-1 {
-		k := b.at(c.X, m.w)
-		if i, ok := at[k]; ok {
-			m.cur = i
-		}
-		return k
+	} else if m.thread && c.Y == m.h-1 {
+		return m.threadBar().at(c.X, m.w)
 	}
 	rows, body := m.rows(), m.h-len(m.foot())
-	r := max(m.cur-body+2, 0) + c.Y
-	switch {
-	case !m.synced || c.X >= m.side() || c.Y >= body || r >= len(rows) || rows[r].kind == 'h':
-	case r == m.cur:
-		return "enter"
+	_, at, top := m.layout(rows, body)
+	switch n := top + c.Y; {
+	case !m.synced || c.X >= m.side() || c.Y >= body || n >= len(at) || rows[at[n]].kind == 'h':
+	case at[n] == m.cur:
+		return "row"
 	default:
-		m.cur, m.scroll = r, 0
+		m.cur, m.scroll = at[n], 0
 	}
 	return ""
 }
@@ -133,16 +151,10 @@ func (m *Model) wheel(c tea.Mouse) {
 type looked int
 
 // mark keeps the rows of secs that no sync listed before, or that are new
-// still, as new; the first sync only learns what is there. AGENTS rows
-// stay new as they were.
-func (m *Model) mark(secs [4][]row) {
+// still, as new; the first sync only learns what is there.
+func (m *Model) mark(secs [3][]row) {
 	known, fresh := map[row]bool{}, map[row]bool{}
-	for r := range m.fresh {
-		if r.kind == 'G' {
-			fresh[r] = true
-		}
-	}
-	for _, sec := range secs[:3] {
+	for _, sec := range secs[:2] {
 		for _, r := range sec {
 			known[r] = true
 			if m.synced && (m.fresh[r] || !m.known[r]) {

@@ -44,7 +44,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 		u.want(ask + "…")
 	}
 	sent := func() bool { return strings.Contains(hubFiles(t, r.tm), "threads/") }
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 
 	u.send(answer) // stray
@@ -73,7 +73,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 	}
 	u.want(ask + "…")
 	u.keys("esc", "q") // its answer is lost
-	u.pick("approve " + thread)
+	u.pick(thread, "draft ready")
 	u.keys("enter")
 	line()
 	u.send(wait(clock)) // its line gone: lost
@@ -97,7 +97,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	query := func() {
 		t.Helper()
-		u.pick("approve " + thread)
+		u.pick(thread, "draft ready")
 		u.keys("enter")
 		_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 		_, after := u.m.Update(drain())
@@ -124,7 +124,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 // so the terminal's answer comes after it has the line.
 func TestReview28QueryAfterLine(t *testing.T) {
 	r := newReview(t)
-	thread := r.ask(reqBody)
+	r.ask(reqBody)
 	home := r.tm.homes["ada"]
 	env := Env{
 		Stdout: io.Discard, Stderr: io.Discard,
@@ -153,7 +153,7 @@ func TestReview28QueryAfterLine(t *testing.T) {
 		}
 		t.Fatalf("never wrote %q:\n%s", want, ansi.Strip(out.String()))
 	}
-	wait("approve " + thread)
+	wait("draft ready")
 	_, _ = keys.Write([]byte("\r"))
 	wait("rapt will sign")
 	mark := len(out.String())
