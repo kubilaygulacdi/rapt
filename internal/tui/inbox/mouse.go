@@ -50,21 +50,28 @@ func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 
 // threadBar is the thread screen's buttons, back and, if Needs me has a
 // draft or an answer of the open thread (the selected row first), send or
-// deliver it, and if it has a request of it to answer, research it: a
-// click selects that row, at[key], and presses its key.
+// deliver it, and if it has a request of it to answer, research it; on an
+// agent's transcript, back and, once its draft is listed, send it. A click
+// selects that row, at[key], and presses its key.
 func (m *Model) threadBar() (b bar, at map[string]int) {
 	rows, r := m.rows(), m.selected()
 	b, at = bar{{"[ Back ]", "q"}}, map[string]int{}
-	if i := slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && x.kind == 'R' }); i >= 0 && r.kind != 'G' {
-		b, at["r"] = append(bar{{"[ Research ]", "r"}, {" ", ""}}, b...), i
+	add := func(p part, i int) {
+		if i >= 0 {
+			b, at[p.key] = append(bar{p, {" ", ""}}, b...), i
+		}
 	}
+	if a := m.agentOf(r); a != nil {
+		add(part{"[ Send ]", "a"}, m.draftRow(a))
+		return b, at
+	}
+	add(part{"[ Research ]", "r"}, slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && x.kind == 'R' }))
 	i := slices.IndexFunc(rows, func(x row) bool { return x.thread == r.thread && (x.kind == 'D' || x.kind == 'A') })
 	if r.kind == 'D' || r.kind == 'A' {
 		i = m.cur
 	}
-	if i >= 0 && r.kind != 'G' {
-		send := map[byte]part{'D': {"[ Send ]", "a"}, 'A': {"[ Deliver ]", "d"}}[rows[i].kind]
-		b, at[send.key] = append(bar{send, {" ", ""}}, b...), i
+	if i >= 0 {
+		add(map[byte]part{'D': {"[ Send ]", "a"}, 'A': {"[ Deliver ]", "d"}}[rows[i].kind], i)
 	}
 	return b, at
 }

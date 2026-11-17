@@ -50,9 +50,10 @@ requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
 
 In the inbox, r on a request to answer runs an agent on it
-in the background, listed under AGENTS; its draft waits in
-NEEDS ME for your approval. x stops a running agent, and
-quitting while agents run asks first.`
+in the background, listed under AGENTS; enter on its row
+shows what it does, live. Its draft waits in NEEDS ME for
+your approval. x stops a running agent, and quitting while
+agents run asks first.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
