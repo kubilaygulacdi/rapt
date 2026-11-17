@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -39,7 +40,8 @@ func teaIO(term io.ReadWriter) []tea.ProgramOption {
 
 // tuiDeps are what the inbox uses on term: approve's terminal check, run
 // again before each send or delivery, its drain of what was typed ahead,
-// and its $EDITOR.
+// and its $EDITOR; and the pipeline of 'rapt reply --agent', which never
+// writes on term.
 func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	return inbox.Deps{
 		Open: func(ctx context.Context) (*flow.Flow, error) {
@@ -61,16 +63,24 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 			return editDraft(ctx, env, term, f, m)
 		},
 		Now: now,
+		Research: func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (message.Message, string, error) {
+			r, err := research(ctx, env, thread, defaultBudget, note, event)
+			if r.runErr != nil {
+				note(r.runErr.Error())
+			}
+			return r.draft, r.stopped, err
+		},
 	}
 }
 
 // fullScreen is the inbox on the whole terminal, with the mouse: ctrl+c
-// quits, and so does q unless a gate screen is open.
+// quits, and so does q unless a gate screen is open; while agents run,
+// after a y/n.
 type fullScreen struct{ *inbox.Model }
 
 func (s fullScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "ctrl+c" || k.String() == "q" && !s.Gated()) {
-		return s, tea.Quit
+		return s, s.Quit()
 	}
 	_, cmd := s.Model.Update(msg)
 	return s, cmd

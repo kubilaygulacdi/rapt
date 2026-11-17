@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -28,8 +30,8 @@ import (
 // tui is a person's inbox model with the deps 'rapt inbox --tui' gives it,
 // driven as Bubble Tea drives it but one message at a time. Its clock is
 // fake and never ticks by itself; opens counts the syncs, looks holds each
-// second a new row was selected for, and lost each wait for a query's
-// answer, to end by hand.
+// second a new row was selected for, lost each wait for a query's answer,
+// and ticks the agents' next look, to end by hand.
 type tui struct {
 	t      *testing.T
 	m      *inbox.Model
@@ -39,28 +41,37 @@ type tui struct {
 	noTTY  bool // the terminal check fails
 	looks  []func(time.Time) tea.Msg
 	lost   []func(time.Time) tea.Msg
+	ticks  []func(time.Time) tea.Msg
+	out    *bytes.Buffer // what rapt wrote on stdout, stderr and the terminal
 }
 
 var clock = time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 
 func newTUI(t *testing.T, tm *team, name string) *tui {
 	t.Helper()
+	return newTUIWith(t, tm, name, nil)
+}
+
+// newTUIWith is newTUI with h as the responder harness r runs.
+func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness) *tui {
+	t.Helper()
 	home := tm.homes[name]
+	out := &bytes.Buffer{}
 	env := Env{
-		Stdout: io.Discard, Stderr: io.Discard,
+		Stdout: out, Stderr: out, Harness: h,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
 	}
-	u := &tui{t: t}
+	u := &tui{t: t, out: out}
 	env.TTY = func() (io.ReadWriteCloser, error) {
 		if u.noTTY {
 			return nil, errors.New("this process is not the foreground job of its terminal")
 		}
 		return fakeTTY{strings.NewReader(""), io.Discard}, nil
 	}
-	d := tuiDeps(env, fakeTTY{strings.NewReader(""), io.Discard})
+	d := tuiDeps(env, fakeTTY{strings.NewReader(""), out})
 	open := d.Open
 	d.Open = func(ctx context.Context) (*flow.Flow, error) { u.opens++; return open(ctx) }
 	drain := d.Drain
@@ -68,6 +79,8 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
 		if d == time.Second {
 			u.looks = append(u.looks, f)
+		} else if d == inbox.AgentEvery {
+			u.ticks = append(u.ticks, f)
 		} else if d != inbox.Every {
 			u.lost = append(u.lost, f)
 		}

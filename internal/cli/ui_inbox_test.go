@@ -18,6 +18,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -35,9 +36,16 @@ type ui struct {
 
 func newUI(t *testing.T, tm *team, name string, argv ...string) *ui {
 	t.Helper()
+	return newUIWith(t, tm, name, nil, argv...)
+}
+
+// newUIWith is newUI with h as the responder harness r runs; the agents'
+// loop ticks on the real clock.
+func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...string) *ui {
+	t.Helper()
 	home := tm.homes[name]
 	env := Env{
-		Stdout: io.Discard, Stderr: io.Discard,
+		Stdout: io.Discard, Stderr: io.Discard, Harness: h,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
@@ -45,7 +53,12 @@ func newUI(t *testing.T, tm *team, name string, argv ...string) *ui {
 		TTY: func() (io.ReadWriteCloser, error) { return fakeTTY{strings.NewReader(""), io.Discard}, nil },
 	}
 	d := tuiDeps(env, fakeTTY{strings.NewReader(""), io.Discard})
-	d.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
+		if d == inbox.AgentEvery {
+			return tea.Tick(d, f)
+		}
+		return nil
+	}
 	d.Now = func() time.Time { return clock }
 	u := &ui{t: t, box: inbox.New(context.Background(), d), msgs: make(chan tea.Msg, 4096)}
 	a, err := app.New(app.Config{Argv: argv, Dir: t.TempDir(), Env: env.Environ(), Cols: 120, Rows: 40, Sidebar: u.box})
