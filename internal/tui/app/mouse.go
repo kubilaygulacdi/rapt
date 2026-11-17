@@ -12,8 +12,17 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/term"
 )
 
-// noteFor is how long a note such as "copied 12 chars" stays.
-var noteFor = 2 * time.Second
+// noteFor is how long a note such as "copied 12 chars" stays, and
+// noticeFor a sidebar's notice.
+var noteFor, noticeFor = 2 * time.Second, 10 * time.Second
+
+// say shows note in the status bar for d.
+func (a *App) say(note string, d time.Duration) tea.Cmd {
+	a.notes++
+	n := a.notes
+	a.note = note
+	return tea.Tick(d, func(time.Time) tea.Msg { return noteMsg(n) })
+}
 
 // doubleClick is the most time between two clicks on a cell that select
 // the word there.
@@ -181,10 +190,8 @@ func (a *App) copy() tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	a.notes++
-	a.note = fmt.Sprintf("copied %d chars", utf8.RuneCountInString(text))
-	n, cp := a.notes, a.cfg.Copy
-	cmds := []tea.Cmd{tea.SetClipboard(text), tea.Tick(noteFor, func(time.Time) tea.Msg { return noteMsg(n) })}
+	cp := a.cfg.Copy
+	cmds := []tea.Cmd{tea.SetClipboard(text), a.say(fmt.Sprintf("copied %d chars", utf8.RuneCountInString(text)), noteFor)}
 	if cp != nil {
 		cmds = append(cmds, func() tea.Msg { cp(text); return nil })
 	}

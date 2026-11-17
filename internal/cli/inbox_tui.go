@@ -3,10 +3,14 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
@@ -43,13 +47,32 @@ func teaIO(term io.ReadWriter) []tea.ProgramOption {
 // and its $EDITOR; and the pipeline of 'rapt reply --agent', which never
 // writes on term.
 func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
+	joined := func(err error) error {
+		if errors.Is(err, hub.ErrNotJoined) {
+			return errors.New("join a hub: rapt hub join <url>, or start one: rapt hub init <url>")
+		}
+		return err
+	}
 	return inbox.Deps{
 		Open: func(ctx context.Context) (*flow.Flow, error) {
 			f, err := openFlow(ctx, env)
-			if errors.Is(err, hub.ErrNotJoined) {
-				err = errors.New("join a hub: rapt hub join <url>, or start one: rapt hub init <url>")
+			return f, joined(err)
+		},
+		// The hub's main on its remote, and the audit log's size: every
+		// draft saved or deleted, approval and delivery appends to it.
+		Peek: func(ctx context.Context) (string, error) {
+			g, err := openHub(env)
+			if err != nil {
+				return "", joined(err)
 			}
-			return f, err
+			tip, err := g.Remote(ctx)
+			var size int64
+			if p, perr := config.Resolve(env.Getenv); perr == nil {
+				if st, serr := os.Stat(audit.Path(p)); serr == nil {
+					size = st.Size()
+				}
+			}
+			return fmt.Sprintf("%s %d", tip, size), err
 		},
 		Check: func() error {
 			t, err := terminal(env, "inbox", "your drafts and answers", "--tui", "Nothing was sent")

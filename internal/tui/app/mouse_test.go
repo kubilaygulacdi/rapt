@@ -263,3 +263,34 @@ func TestSelectSidebar(t *testing.T) {
 		t.Errorf("copied %q", copied)
 	}
 }
+
+type notice string
+
+func (n notice) Notice() string { return string(n) }
+
+// TestNotice: a sidebar's Noticer shows in the status bar for noticeFor; a
+// later one replaces it, and the earlier one's timer leaves it.
+func TestNotice(t *testing.T) {
+	old := noticeFor
+	noticeFor = time.Millisecond
+	t.Cleanup(func() { noticeFor = old })
+	a := newApp(t, "")
+	status := func() string { return strings.Split(ansi.Strip(a.View().Content), "\n")[29] }
+	_, first := a.Update(notice("New request from Ada (core-api)"))
+	if !strings.HasPrefix(status(), " New request from Ada (core-api) ") {
+		t.Fatalf("status %q", status())
+	}
+	_, second := a.Update(notice("Bora answered (core-api)"))
+	for _, m := range run(first) {
+		a.Update(m)
+	}
+	if !strings.HasPrefix(status(), " Bora answered (core-api) ") {
+		t.Fatalf("the first notice's timer cleared the second: %q", status())
+	}
+	for _, m := range run(second) {
+		a.Update(m)
+	}
+	if strings.Contains(status(), "answered") {
+		t.Errorf("the notice stayed: %q", status())
+	}
+}

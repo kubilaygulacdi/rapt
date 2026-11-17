@@ -29,20 +29,26 @@ import (
 
 // tui is a person's inbox model with the deps 'rapt inbox --tui' gives it,
 // driven as Bubble Tea drives it but one message at a time. Its clock is
-// fake and never ticks by itself; opens counts the syncs, looks holds each
-// second a new row was selected for, lost each wait for a query's answer,
-// and ticks the agents' next look, to end by hand.
+// fake and never ticks by itself; opens counts the syncs and peeks their
+// cheap looks (failing with peekErr if set), waits holds each wait of the
+// loop before its next check, notices each Notice, looks each second a new
+// row was selected for, lost each wait for a query's answer, and ticks the
+// agents' next look, to end by hand.
 type tui struct {
-	t      *testing.T
-	m      *inbox.Model
-	now    time.Time
-	opens  int
-	drains int
-	noTTY  bool // the terminal check fails
-	looks  []func(time.Time) tea.Msg
-	lost   []func(time.Time) tea.Msg
-	ticks  []func(time.Time) tea.Msg
-	out    *bytes.Buffer // what rapt wrote on stdout, stderr and the terminal
+	t       *testing.T
+	m       *inbox.Model
+	now     time.Time
+	opens   int
+	peeks   int
+	peekErr error
+	waits   []time.Duration
+	notices []string
+	drains  int
+	noTTY   bool // the terminal check fails
+	looks   []func(time.Time) tea.Msg
+	lost    []func(time.Time) tea.Msg
+	ticks   []func(time.Time) tea.Msg
+	out     *bytes.Buffer // what rapt wrote on stdout, stderr and the terminal
 }
 
 var clock = time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
@@ -74,6 +80,13 @@ func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness) *tui {
 	d := tuiDeps(env, fakeTTY{strings.NewReader(""), out})
 	open := d.Open
 	d.Open = func(ctx context.Context) (*flow.Flow, error) { u.opens++; return open(ctx) }
+	peek := d.Peek
+	d.Peek = func(ctx context.Context) (string, error) {
+		if u.peeks++; u.peekErr != nil {
+			return "", u.peekErr
+		}
+		return peek(ctx)
+	}
 	drain := d.Drain
 	d.Drain = func() error { u.drains++; return drain() }
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
@@ -81,7 +94,9 @@ func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness) *tui {
 			u.looks = append(u.looks, f)
 		} else if d == inbox.AgentEvery {
 			u.ticks = append(u.ticks, f)
-		} else if d != inbox.Every {
+		} else if d >= inbox.Every {
+			u.waits = append(u.waits, d)
+		} else {
 			u.lost = append(u.lost, f)
 		}
 		return nil
@@ -105,6 +120,8 @@ func (u *tui) send(msgs ...tea.Msg) {
 			}
 		} else if r, ok := msg.(tea.RawMsg); ok && r.Msg == ansi.RequestPrimaryDeviceAttributes {
 			msgs = append(msgs, uv.PrimaryDeviceAttributesEvent{62, 22})
+		} else if n, ok := msg.(inbox.Notice); ok {
+			u.notices = append(u.notices, string(n))
 		} else if msg != nil {
 			if _, cmd := u.m.Update(msg); cmd != nil {
 				msgs = append(msgs, cmd())
@@ -133,6 +150,9 @@ func (u *tui) typed(s string) {
 }
 
 func (u *tui) view() string { return ansi.Strip(u.m.View().Content) }
+
+// poll is the loop's next check, as its tick.
+func (u *tui) poll() { u.send(inbox.TickMsg(u.now)) }
 
 // pick selects the first sidebar row holding label.
 func (u *tui) pick(label string) {
@@ -171,8 +191,8 @@ func (u *tui) not(nots ...string) {
 
 // TestTUISidebar: Ada asked core-api, Bora answered, and Ada drafted a
 // note. Each sidebar lists what the flow verified, with counts; the thread
-// pane shows each message checked and each question's status; a tick, or
-// g, syncs again and shows the time.
+// pane shows each message checked and each question's status; a tick
+// checks again and shows the time, reading nothing when nothing moved.
 func TestTUISidebar(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	note := filepath.Join(t.TempDir(), "note.md")
@@ -188,13 +208,13 @@ func TestTUISidebar(t *testing.T) {
 		"valid, signed by bora: answer 2", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	bora := newTUI(t, tm, "bora")
 	bora.want("NEEDS ME (0)", "INBOX (1)", thread+" request from ada → core-api", "OUTBOX (0)")
+	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
 	ada.now = clock.Add(time.Hour)
-	ada.send(inbox.TickMsg(ada.now))
+	ada.poll()
 	ada.want("synced 13:00:00")
-	ada.keys("g")
-	if ada.opens != opens+2 {
-		t.Errorf("a tick and g synced %d times, want 2", ada.opens-opens)
+	if ada.opens != opens {
+		t.Errorf("a tick with nothing new read %d times, want none", ada.opens-opens)
 	}
 }
 
@@ -299,7 +319,7 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	_, pending := u.m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"}) // a sync, still running
+	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
 	u.pick("approve " + thread)
 	u.keys("enter")
 	shown, opens := u.view(), u.opens

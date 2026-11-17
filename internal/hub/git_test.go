@@ -335,6 +335,31 @@ func TestAddSync(t *testing.T) {
 	checkHistory(t, remote, 2, ada, bora)
 }
 
+// TestRemote: Remote is the remote's main, read with nothing fetched: it
+// moves when someone else adds, and a Sync brings the local tip to it.
+func TestRemote(t *testing.T) {
+	remote, ada, bora := newHub(t)
+	tip := func(g *Git) string { s, _ := g.tip(ctx); return s }
+	for i, step := range []func(){
+		func() {},
+		func() { add(t, ada, "people/ada.json") },
+		func() { bora.Sync(ctx) },
+	} {
+		step()
+		got, err := bora.Remote(ctx)
+		if want := gitOut(t, remote, "rev-parse", "refs/heads/main"); got != want || err != nil {
+			t.Errorf("step %d: Remote = %q, %v; want %q", i, got, err, want)
+		}
+		if moved := got != tip(bora); moved != (i == 1) {
+			t.Errorf("step %d: the remote moved past the local tip: %v, want %v", i, moved, i == 1)
+		}
+	}
+	gone := &Git{cfg: Local{URL: filepath.Join(t.TempDir(), "gone.git")}, repo: bora.repo, opts: bora.opts}
+	if got, err := gone.Remote(ctx); got != "" || err == nil {
+		t.Errorf("Remote of a missing hub = %q, %v; want an error", got, err)
+	}
+}
+
 // TestAddRetry forces the retry path: ada's tip is behind when she adds, so
 // her push is rejected, and she fetches, rebuilds and pushes again.
 func TestAddRetry(t *testing.T) {

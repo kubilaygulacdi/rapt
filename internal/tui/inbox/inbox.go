@@ -27,11 +27,14 @@ import (
 )
 
 // Deps is what the model uses of the outside world. Open syncs the hub and
-// returns my flow. Check is the terminal check of 'rapt approve': it fails
-// unless this process is the foreground job of its terminal. Drain discards
-// what was typed ahead there. Edit has me edit a draft in $EDITOR as
-// 'rapt approve --edit' does, while the TUI is suspended. Tick schedules the
-// next background sync (tea.Tick if nil), and Now is the clock.
+// returns my flow. Peek is a cheap look at what Open would read: a string
+// that changes whenever Open would read something new (the hub's main on
+// its remote, my drafts and deliveries); nil: every check opens. Check is
+// the terminal check of 'rapt approve': it fails unless this process is
+// the foreground job of its terminal. Drain discards what was typed ahead
+// there. Edit has me edit a draft in $EDITOR as 'rapt approve --edit'
+// does, while the TUI is suspended. Tick schedules the background loop's
+// next check (tea.Tick if nil), and Now is the clock.
 //
 // Research runs the responder on thread's request as 'rapt reply --agent'
 // does, off the UI goroutine: rapt's own lines go to note and the agent's
@@ -40,6 +43,7 @@ import (
 // Cancelling ctx stops it with no draft. Nil: r does nothing.
 type Deps struct {
 	Open     func(context.Context) (*flow.Flow, error)
+	Peek     func(context.Context) (string, error)
 	Check    func() error
 	Drain    func() error
 	Edit     func(context.Context, *flow.Flow, message.Message) (message.Message, error)
@@ -48,12 +52,25 @@ type Deps struct {
 	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
 }
 
-// Every is how often the background loop syncs the hub.
-const Every = 60 * time.Second
+// Every is how often the background loop checks for something new: Peek,
+// and Open only once it moved. Each failed sync doubles the wait, up to
+// MaxWait, so a hub on a git host is not hammered; a good one starts again
+// at Every.
+const (
+	Every   = 5 * time.Second
+	MaxWait = 5 * time.Minute
+)
 
-// TickMsg is the background loop's tick. It syncs the hub unless a sync is
-// running or a gate screen is open or opening.
+// TickMsg is the background loop's tick. It checks for something new
+// unless a sync is running or a gate screen is open or opening; then it
+// waits for the next tick.
 type TickMsg time.Time
+
+// Notice is a line about what arrived, for the workspace's status bar
+// (app.Noticer): "New request from Ada (core-api)", once per arrival.
+type Notice string
+
+func (n Notice) Notice() string { return string(n) }
 
 // row is one line of the sidebar. Its kind: 'h' a section heading, 'D' my
 // draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
@@ -67,16 +84,27 @@ type row struct {
 	seq    int
 }
 
-// snapshot is what one sync read: the sections Needs me, Inbox, Outbox and
-// Invalid, each listed thread's checked messages and state, and the thread
-// panes laid out so far.
+// snapshot is what one sync read, at Peek's ver: the sections Needs me,
+// Inbox, Outbox and Invalid, each listed thread's checked messages and
+// state, the thread panes laid out so far, and a notice for each message
+// of my threads, by thread and seq.
 type snapshot struct {
 	at     time.Time
+	ver    string
 	secs   [4][]row
 	views  map[string][]flow.Msg
 	states map[string]message.Thread
 	panes  map[string]*pane
+	names  map[string]string // display names by handle, of the listed threads' people
+	news   []news
 	err    error
+}
+
+// news is the notice of a thread's message at seq.
+type news struct {
+	thread string
+	seq    int
+	text   string
 }
 
 // pane is a thread's view at one width: its state, each question's status,
@@ -153,13 +181,18 @@ type Model struct {
 	looks    int          // how often looking changed
 	agents   []*agent     // this session's agents, in the order they started
 	ticking  bool         // the agents' loop has a tick scheduled
-	again    bool         // sync again once the running sync ends: an agent ended meanwhile
+	again    bool         // sync again once the running sync ends: one was asked for meanwhile
 	question *question    // a y/n question on the last line, or nil
 	viewed   *agent       // the agent whose transcript shows, or nil
 	shown    int          // the transcript's first line shown, as last drawn
 	tail     bool         // the transcript showed its end, and keeps to it
 	note     string
 	bad      bool // note is an error
+
+	// The background loop's: the wait until its next check, and what
+	// arrived with the last read that brought something.
+	wait   time.Duration
+	notice string
 }
 
 // New returns the inbox; Init starts its first sync.
@@ -167,7 +200,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}}
+	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}}
 }
 
 // SetSize sets the size of the model's box.
@@ -194,34 +227,59 @@ func (m *Model) Close() {
 	m.stopAgents()
 }
 
-func (m *Model) Init() tea.Cmd { return tea.Batch(m.sync(), m.tick()) }
+func (m *Model) Init() tea.Cmd { return m.load(true) }
 
 func (m *Model) tick() tea.Cmd {
-	return m.deps.Tick(Every, func(t time.Time) tea.Msg { return TickMsg(t) })
+	return m.deps.Tick(m.wait, func(t time.Time) tea.Msg { return TickMsg(t) })
 }
 
-type snapMsg snapshot
+// snapMsg ends a sync: what it read, or, same, that nothing moved since
+// the last read. A poll is the loop's; its end schedules the next tick.
+type snapMsg struct {
+	snapshot
+	poll, same bool
+}
 
-// sync reads the hub in the background, never while a gate screen is open
-// or opening, so no refresh changes what a gate shows.
-func (m *Model) sync() tea.Cmd {
+// sync reads the hub in the background now, as after my own send.
+func (m *Model) sync() tea.Cmd { return m.load(false) }
+
+// load reads the hub in the background, never while a gate screen is open
+// or opening, so no refresh changes what a gate shows. One asked for while
+// another runs follows it. A poll, the loop's, reads only once Peek moved.
+func (m *Model) load(poll bool) tea.Cmd {
 	if m.syncing || m.opening || m.gate != nil {
+		if m.again = m.again || m.syncing && !poll; poll {
+			return m.tick()
+		}
 		return nil
 	}
 	m.syncing = true
-	ctx, d := m.ctx, m.deps
+	ctx, d, last, skip := m.ctx, m.deps, m.snap.ver, poll && m.synced
 	return func() tea.Msg {
+		var ver string
+		if d.Peek != nil {
+			v, err := d.Peek(ctx)
+			switch {
+			case err != nil && poll:
+				return snapMsg{snapshot{err: err}, poll, false}
+			case err == nil && skip && v == last:
+				return snapMsg{snapshot{at: d.Now()}, poll, true}
+			}
+			ver = v
+		}
 		f, err := d.Open(ctx)
 		if err != nil {
-			return snapMsg{err: err}
+			return snapMsg{snapshot{err: err}, poll, false}
 		}
-		return snapMsg(read(f, d.Now()))
+		s := read(f, d.Now())
+		s.ver = ver
+		return snapMsg{s, poll, false}
 	}
 }
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}, names: map[string]string{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -250,6 +308,17 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	for _, t := range threads {
 		req := t.Messages[0]
 		s.states[t.ID] = t
+		for _, h := range append([]string{req.From}, req.To.Owners...) {
+			if _, ok := s.names[h]; !ok {
+				s.names[h] = h
+				if p, err := f.Reg.Person(h); err == nil && p.Current != nil {
+					s.names[h] = p.Current.Card.Name
+				}
+			}
+		}
+		for _, x := range t.Messages {
+			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
+		}
 		p, err := f.Reg.Project(req.To.Project)
 		for _, x := range t.Messages {
 			if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && err == nil && p.Current != nil && slices.Contains(p.Current.Card.Owners, me) {
@@ -276,6 +345,70 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 	}
 	return s
+}
+
+// name is handle's display name, as its people card has it, else the
+// handle, as one printable line.
+func (s snapshot) name(handle string) string { return one(cmp.Or(s.names[handle], handle)) }
+
+// name is handle's display name (snapshot.name).
+func (m *Model) name(handle string) string { return m.snap.name(handle) }
+
+// other is the person on the other side of t from me: the asker, or, in a
+// thread I asked, the project's first owner.
+func other(t message.Thread, me string) string {
+	req := t.Messages[0]
+	if req.From != me || len(req.To.Owners) == 0 {
+		return req.From
+	}
+	return req.To.Owners[0]
+}
+
+// notice is what x, a message of t, says when it arrives: who sent what,
+// and the project asked.
+func (s snapshot) notice(t message.Thread, x message.Message, me string) string {
+	who, p := s.name(other(t, me)), one(t.Messages[0].To.Project)
+	if x.From == me {
+		what := map[message.Kind]string{message.KindFollowup: "follow-up", message.KindClose: "closing note"}[x.Kind]
+		return fmt.Sprintf("Your %s to %s was sent", cmp.Or(what, string(x.Kind)), who)
+	}
+	who = s.name(x.From)
+	switch x.Kind {
+	case message.KindRequest:
+		return fmt.Sprintf("New request from %s (%s)", who, p)
+	case message.KindFollowup:
+		return fmt.Sprintf("Follow-up from %s (%s)", who, p)
+	case message.KindAnswer:
+		return fmt.Sprintf("%s answered (%s)", who, p)
+	case message.KindClose:
+		return fmt.Sprintf("%s closed the thread (%s)", who, p)
+	}
+	return fmt.Sprintf("Note from %s (%s)", who, p)
+}
+
+// arrived notes what ns holds that the last read did not: in the status
+// line until a key or a click here, and as a Notice for the workspace's.
+// The first read only learns what is there.
+func (m *Model) arrived(ns []news) tea.Cmd {
+	if !m.synced {
+		return nil
+	}
+	old := map[news]bool{}
+	for _, n := range m.snap.news {
+		old[news{n.thread, n.seq, ""}] = true
+	}
+	var lines []string
+	for _, n := range ns {
+		if !old[news{n.thread, n.seq, ""}] {
+			lines = append(lines, n.text)
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	m.notice = strings.Join(lines, " · ")
+	n := Notice(m.notice)
+	return func() tea.Msg { return n }
 }
 
 // one is s as one printable line.
@@ -316,19 +449,30 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
 	case TickMsg:
-		return m, tea.Batch(m.tick(), m.sync())
+		return m, m.load(true)
 	case snapMsg:
 		m.syncing = false
 		if m.again {
 			m.again, cmd = false, m.sync()
 		}
-		if m.syncErr = ""; msg.err != nil {
-			m.syncErr = msg.err.Error()
+		if msg.err != nil {
+			m.syncErr, m.wait = msg.err.Error(), min(2*m.wait, MaxWait)
+		} else {
+			m.syncErr, m.wait = "", Every
+		}
+		if msg.poll {
+			cmd = tea.Batch(cmd, m.tick())
+		}
+		if msg.same {
+			m.snap.at = msg.at
+		}
+		if msg.err != nil || msg.same {
 			return m, cmd
 		}
 		sel := m.selected()
 		m.mark(msg.secs)
-		m.snap, m.synced = snapshot(msg), true
+		cmd = tea.Batch(cmd, m.arrived(msg.news))
+		m.snap, m.synced = msg.snapshot, true
 		m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return r == sel }), 0)
 		if m.rows()[m.cur].kind == 'h' {
 			m.move(1)
@@ -337,7 +481,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case agentTicked:
 		return m, m.ticked()
 	case tea.KeyPressMsg:
-		if m.gate != nil {
+		if m.notice = ""; m.gate != nil {
 			return m, m.gateKey(msg)
 		} else if a := m.question; a != nil {
 			if m.question = nil; msg.String() == "y" {
@@ -348,6 +492,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.key(msg.String())
 	case tea.MouseClickMsg:
 		// A click on a button is its key, pressed on the terminal.
+		m.notice = ""
 		if k := m.click(msg.Mouse()); k == "enter" {
 			return m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		} else if k != "" {
@@ -374,8 +519,6 @@ func (m *Model) key(k string) tea.Cmd {
 		m.move(1)
 	case "pgup", "pgdown":
 		m.scroll = max(m.scroll+map[string]int{"pgup": -1, "pgdown": 1}[k]*(m.h-2), 0)
-	case "g":
-		return m.sync()
 	case "i":
 		m.invalid = !m.invalid
 	case "esc", "q":
@@ -487,7 +630,10 @@ func (m *Model) foot() []string {
 	if m.syncErr != "" {
 		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
 	}
-	hint := "↑↓ select · enter open · g sync · pgup/pgdn scroll · i invalid"
+	if m.notice != "" {
+		status += " · " + bold.Styled(m.notice)
+	}
+	hint := "↑↓ select · enter open · pgup/pgdn scroll · i invalid"
 	if m.selected().kind == 'R' {
 		hint += " · r research"
 	}
