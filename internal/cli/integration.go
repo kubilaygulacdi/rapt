@@ -28,10 +28,12 @@ func integrationCmd() *command {
 server ('rapt mcp'), installs the skill ('rapt --skill') and merges into
 Claude Code's settings deny rules and sandbox settings, so the coding agent
 can't read or write rapt's config and data directories ('rapt paths'),
-which hold your signing key, or other terminals. It shows the change as a
-diff and asks you to type yes; it never touches other settings, keeps a
-backup, and records what it added, which 'uninstall claude' removes.
-'status' says what is in place, and what Claude Code does not enforce.`,
+which hold your signing key, or other terminals. On Windows, where Claude
+Code has no sandbox, it writes only the deny rules for the directories and
+the binary. It shows the change as a diff and asks you to type yes; it never
+touches other settings, keeps a backup, and records what it added, which
+'uninstall claude' removes. 'status' says what is in place, and what Claude
+Code does not enforce.`,
 	}
 	c.add(changeCmd("install"), changeCmd("uninstall"), integrationStatusCmd())
 	return c
@@ -46,7 +48,7 @@ func changeCmd(verb string) *command {
 		fs.BoolVar(&dry, "dry-run", dry, "show the changes and change nothing")
 		if verb == "install" {
 			fs.BoolVar(&replace, "replace", replace, "replace an MCP server named rapt that rapt did not register; uninstall puts it back")
-			fs.BoolVar(&strict, "strict", strict, "make Claude Code refuse to start where its sandbox can't (sandbox.failIfUnavailable)")
+			fs.BoolVar(&strict, "strict", strict, "make Claude Code refuse to start where its sandbox can't (sandbox.failIfUnavailable); not on Windows, which has none")
 		}
 	}
 	return &command{
@@ -59,11 +61,14 @@ covers this repo only, in .claude/settings.local.json, .claude/skills and
 Claude Code's local MCP scope, which stay on this machine (rapt adds them to
 the clone's .git/info/exclude if git doesn't ignore them); --scope user
 covers every Claude Code session, through ~/.claude (%USERPROFILE%\.claude on
-Windows, or $CLAUDE_CONFIG_DIR).
+Windows, or $CLAUDE_CONFIG_DIR). On Windows Claude Code reads
+.claude/settings.local.json in the folder it starts in, so a project install
+runs in the repo's root, and claude starts there.
 rapt shows the changes, then asks you to type yes on the terminal it runs in
 the foreground of; --dry-run only shows them. The sandbox is used where it
-works and not required, unless --strict. install refuses a rapt binary the
-agent could replace: one inside this project or a temp directory.`,
+works and not required, unless --strict, which rapt refuses on Windows:
+Claude Code has no sandbox there. install refuses a rapt binary the agent
+could replace: one inside this project or a temp directory.`,
 		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
 			args, err := flagsAfter(verb, args, flags)
@@ -153,7 +158,8 @@ func integrationStatusCmd() *command {
 		long: `Check rapt's install into Claude Code at --scope (the MCP server, the deny
 rules, the sandbox, the skill) and the rules a 'rapt ui' pane gets, then say
 plainly what is enforced on this system and what isn't. Where the sandbox
-can't run, it shows the optional fix for this system: rapt works without it.`,
+can't run, it shows the optional fix for this system: rapt works without it.
+On Windows, which has no sandbox, the fix is Claude Code in WSL 2.`,
 		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
 			args, err := flagsAfter("status", args, flags)
@@ -188,7 +194,7 @@ func report(env Env, c integration.Claude, full bool) {
 	case full:
 		fmt.Fprint(env.Stdout, c.Picture(checks, ready))
 	case ready != nil:
-		fmt.Fprintln(env.Stdout, integration.Unavailable)
+		fmt.Fprintln(env.Stdout, c.Reduced())
 	}
 }
 
@@ -206,6 +212,13 @@ func osTemp(goos, tmp string) []string {
 		return []string{tmp}
 	}
 	return slices.Compact([]string{tmp, "/tmp", "/var/tmp"})
+}
+
+// managedDir is where Claude Code reads managed-settings.json and
+// managed-settings.d on goos (https://code.claude.com/docs/en/managed-settings);
+// "" for none.
+func managedDir(goos string) string {
+	return map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode", "windows": `C:\Program Files\ClaudeCode`}[goos]
 }
 
 // claudeAt is rapt's install into Claude Code at scope, run in dir (the
@@ -242,9 +255,8 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 	if err != nil {
 		return integration.Claude{}, fmt.Errorf("find the rapt binary: %w", err)
 	}
-	managed := map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode"}[runtime.GOOS]
 	release, _ := os.ReadFile("/etc/os-release")
-	return integration.Claude{Scope: scope, Home: home, HomeDir: h, State: state, Managed: managed, Root: root, Cwd: dir,
+	return integration.Claude{Scope: scope, Home: home, HomeDir: h, State: state, Managed: managedDir(runtime.GOOS), Root: root, Cwd: dir,
 		Rapt: p, Exe: exe, Skill: skill, GOOS: runtime.GOOS, OSRelease: string(release), Temp: tempDirs(),
 		Look:  func(f string) error { _, err := exec.LookPath(f); return err },
 		Probe: func() error { return integration.Probe(ctx, runtime.GOOS) },

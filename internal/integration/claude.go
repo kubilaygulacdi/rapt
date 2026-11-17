@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +60,10 @@ var ErrUserns = errors.New("Ubuntu's AppArmor restriction on user namespaces (ke
 // not installed.
 var ErrMissing = errors.New("Claude Code's sandbox needs bubblewrap and socat")
 
+// ErrWindows is Ready's error on native Windows, where Claude Code runs
+// commands unsandboxed (https://code.claude.com/docs/en/sandboxing).
+var ErrWindows = errors.New("Claude Code has no sandbox on native Windows")
+
 // Probe starts the sandbox Claude Code uses on goos: on Linux bubblewrap
 // with the root bound read-only, on macOS it finds sandbox-exec. The error
 // says why it can't, in bubblewrap's words.
@@ -85,8 +90,11 @@ func Probe(ctx context.Context, goos string) error {
 
 // Ready says why the sandbox can't run on this system, nil if it can: on
 // Linux bubblewrap and socat on PATH and bubblewrap starting, on macOS
-// sandbox-exec there.
+// sandbox-exec there; never on Windows.
 func (c Claude) Ready() error {
+	if c.windows() {
+		return ErrWindows
+	}
 	var missing []string
 	for _, p := range []string{"bwrap", "socat"} {
 		if c.GOOS == "linux" && c.Look(p) != nil {
@@ -99,12 +107,29 @@ func (c Claude) Ready() error {
 	return c.Probe()
 }
 
-// Unavailable is the one line said where the sandbox can't run, and
-// Weakened where rapt's rules don't fully hold for another reason.
+// Unavailable is the one line said where the sandbox can't run (NoSandbox
+// on Windows, which has none), and Weakened where rapt's rules don't fully
+// hold for another reason.
 const (
 	Unavailable = "sandbox unavailable on this system: reduced protection — see 'rapt integration status'"
+	NoSandbox   = "no sandbox on Windows: reduced protection — see 'rapt integration status'"
 	Weakened    = "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'"
 )
+
+// Reduced is the one line said where the sandbox can't run: Unavailable,
+// or NoSandbox on Windows.
+func (c Claude) Reduced() string {
+	if c.windows() {
+		return NoSandbox
+	}
+	return Unavailable
+}
+
+func (c Claude) windows() bool { return c.GOOS == "windows" }
+
+// noStrict refuses --strict on Windows, where Claude Code would then never
+// start.
+const noStrict = "--strict can't be used on Windows: Claude Code has no sandbox here, so with sandbox.failIfUnavailable it would refuse to start (https://code.claude.com/docs/en/sandboxing). Nothing was changed."
 
 // apparmorFix is Claude Code's AppArmor profile for /usr/bin/bwrap
 // (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile for
@@ -135,6 +160,32 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
 `
 
+// wslFix is the optional stronger protection on Windows: Claude Code's
+// sandbox, in WSL 2.
+const wslFix = `  Claude Code's sandbox runs in WSL 2 (https://code.claude.com/docs/en/sandboxing).
+  To use it, install WSL yourself (rapt never runs anything as administrator):
+
+  wsl --install
+
+  then install rapt and Claude Code inside WSL, as on Linux.
+`
+
+// windowsGaps is what rapt's rules leave open on native Windows.
+// TODO(windows-security): once rapt reads the HKCU policy (see settings),
+// say that status shows it.
+const windowsGaps = `Not enforced on Windows (reduced protection):
+  - Claude Code has no sandbox on native Windows, so its Bash and PowerShell
+    commands run with your full access: a script the agent runs (python, node,
+    Get-Content) can read key.pem and rapt's data, write a delivery record,
+    replace rapt.exe, or type into rapt's window. The guard left is Claude
+    Code's own permission prompt: in its default mode it asks before running a
+    command you haven't allowed. Allow rules, "don't ask again" answers and
+    modes that skip the prompt take that guard away.
+  - A program running as you can set a Claude Code policy under
+    HKCU\SOFTWARE\Policies\ClaudeCode that drops rapt's deny rules from later
+    sessions; rapt can't read that policy yet, so status doesn't show it.
+`
+
 // Fix is the copy-paste fix, for this system, for ready, Ready's error;
 // "" if there is none to give. It is optional, and rapt never runs it.
 func (c Claude) Fix(ready error) string {
@@ -142,6 +193,8 @@ func (c Claude) Fix(ready error) string {
 	switch {
 	case ready == nil:
 		return ""
+	case c.windows():
+		return wslFix
 	case c.GOOS == "darwin":
 		return "On macOS nothing needs installing: Claude Code's sandbox uses Seatbelt (sandbox-exec), which is part of\nthe system. Here it failed: " + ready.Error() + ".\n"
 	case errors.Is(ready, ErrUserns):
@@ -187,7 +240,7 @@ func (c Claude) Picture(checks []Check, ready error) string {
 	if ok("deny rules") {
 		rules = append(rules, installed)
 	}
-	if ok("rapt ui") {
+	if ok("rapt ui") && !c.windows() { // there the check is the rules' only
 		box = append(box, "in each rapt ui pane")
 	}
 	if ok("sandbox") {
@@ -196,7 +249,11 @@ func (c Claude) Picture(checks []Check, ready error) string {
 	var b strings.Builder
 	b.WriteString("Enforced on this system:\n")
 	if len(rules) > 0 {
-		b.WriteString(bullet("Claude Code's deny rules, " + strings.Join(rules, " and ") + ": they keep its file tools (Read, Edit, Write; Grep and Glob on a best-effort basis) and the file commands it recognizes in Bash (cat, head, tail, sed, tee, redirections) out of rapt's directories and off its binary, with the sandbox or without it."))
+		tail := ", with the sandbox or without it."
+		if c.windows() {
+			tail = "."
+		}
+		b.WriteString(bullet("Claude Code's deny rules, " + strings.Join(rules, " and ") + ": they keep its file tools (Read, Edit, Write; Grep and Glob on a best-effort basis) and the file commands it recognizes in Bash (cat, head, tail, sed, tee, redirections) out of rapt's directories and off its binary" + tail))
 	}
 	if len(box) > 0 {
 		b.WriteString(bullet("The sandbox, " + strings.Join(box, " and ") + ": it holds every Bash command and what it starts to the same rules at the OS level."))
@@ -204,9 +261,12 @@ func (c Claude) Picture(checks []Check, ready error) string {
 	if len(rules)+len(box) == 0 {
 		b.WriteString(bullet("Nothing of rapt's: run 'rapt ui', or install with 'rapt integration install claude'."))
 	}
-	if ready == nil {
+	switch {
+	case c.windows():
+		b.WriteString(windowsGaps)
+	case ready == nil:
 		b.WriteString("Not enforced:\n")
-	} else {
+	default:
 		b.WriteString(`Not enforced on this system (reduced protection):
   - The sandbox can't run here, so Bash commands run unsandboxed: a script the
     agent runs (python, node, grep -r) can read key.pem and rapt's data, and
@@ -218,13 +278,20 @@ func (c Claude) Picture(checks []Check, ready error) string {
 	}
 	b.WriteString(`  - MCP servers, hooks and the commands you type at Claude's '!' prompt run
     outside the sandbox.
-  - Claude Code's docs don't say how its sandbox treats terminal devices: rapt
+`)
+	if !c.windows() { // no terminal rules and no sandbox there
+		b.WriteString(`  - Claude Code's docs don't say how its sandbox treats terminal devices: rapt
     writes rules for them but does not count on them.
   - Managed settings, and outside rapt ui a repo's .claude/settings.json or your
     own edits, can turn the sandbox off or open holes in it: the checks above
     read the files Claude Code reads here.
 `)
-	b.WriteString(bullet("rapt reads managed settings only from " + cmp.Or(c.Managed, "(none on "+c.GOOS+")") + "/managed-settings.json and managed-settings.d/: it can't read a macOS configuration profile (plist, MDM), a Windows registry policy, or server-managed settings from the Claude.ai admin console, so it can't see what those set."))
+	}
+	sep := "/"
+	if c.windows() {
+		sep = `\`
+	}
+	b.WriteString(bullet("rapt reads managed settings only from " + cmp.Or(c.Managed, "(none on "+c.GOOS+")") + sep + "managed-settings.json and managed-settings.d" + sep + ": it can't read a macOS configuration profile (plist, MDM), a Windows registry policy, or server-managed settings from the Claude.ai admin console, so it can't see what those set."))
 	if fix := c.Fix(ready); fix != "" {
 		b.WriteString("Optional: stronger protection (rapt works without it)\n" + fix)
 	}
@@ -296,18 +363,26 @@ func (c Claude) exes() []string {
 
 // lists are the entries rapt adds, by settings path: deny rules for its
 // directories, the terminals and its binary (permission rules take // for
-// an absolute path), and the sandbox's own lists for them.
+// an absolute path), and the sandbox's own lists for them. Windows has no
+// terminal devices and no sandbox: there only the rules for the rest.
 func (c Claude) lists() [][2]any {
-	tty := "/dev/pts/**"
-	if c.GOOS == "darwin" {
-		tty = "/dev/ttys*"
+	ps := []string{c.rule(c.Rapt.Config) + "/**", c.rule(c.Rapt.Data) + "/**"}
+	switch c.GOOS {
+	case "darwin":
+		ps = append(ps, "//dev/ttys*")
+	case "windows":
+	default:
+		ps = append(ps, "//dev/pts/**")
 	}
 	var deny []string
-	for _, p := range []string{c.Rapt.Config + "/**", c.Rapt.Data + "/**", tty} {
-		deny = append(deny, "Read(/"+p+")", "Edit(/"+p+")")
+	for _, p := range ps {
+		deny = append(deny, "Read("+p+")", "Edit("+p+")")
 	}
 	for _, e := range c.exes() {
-		deny = append(deny, "Edit(/"+e+")")
+		deny = append(deny, "Edit("+c.rule(e)+")")
+	}
+	if c.windows() {
+		return [][2]any{{"permissions.deny", deny}}
 	}
 	dirs := []string{c.Rapt.Config, c.Rapt.Data}
 	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(dirs, c.exes()...)}}
@@ -318,7 +393,28 @@ func (c Claude) lists() [][2]any {
 // refusing to start rather than run commands unsandboxed.
 var scalars = [][2]any{{"sandbox.enabled", true}, {"sandbox.allowUnsandboxedCommands", false}, {"sandbox.failIfUnavailable", true}}
 
-func (c Claude) sets(path string) bool { return path != "sandbox.failIfUnavailable" || c.Strict }
+func (c Claude) sets(path string) bool {
+	return !c.windows() && (path != "sandbox.failIfUnavailable" || c.Strict)
+}
+
+// rule is the absolute path p as a permission rule names it: // and p in
+// POSIX form, which on Windows is /c/Users/ada for C:\Users\ada
+// (https://code.claude.com/docs/en/permissions).
+func (c Claude) rule(p string) string {
+	if c.windows() {
+		p = strings.ReplaceAll(p, `\`, "/")
+		if onDrive(p) {
+			p = "/" + strings.ToLower(p[:1]) + p[2:]
+		}
+	}
+	return "/" + p
+}
+
+// onDrive reports whether p, with / between names, starts at a drive
+// letter: C:/.
+func onDrive(p string) bool {
+	return len(p) > 2 && ('a' <= p[0]|0x20 && p[0]|0x20 <= 'z') && p[1] == ':' && p[2] == '/'
+}
 
 // Session is the settings JSON 'rapt ui' gives each Claude pane with
 // --settings: install's rules, for that session only, above the user's and
@@ -337,7 +433,9 @@ func (c Claude) Session() string {
 			set(s[0].(string), s[1])
 		}
 	}
-	set("sandbox.filesystem.disabled", false)
+	if !c.windows() {
+		set("sandbox.filesystem.disabled", false)
+	}
 	return string(o.raw())
 }
 
@@ -345,9 +443,17 @@ func (c Claude) Session() string {
 // rapt ui pane: a path the rules would read as a pattern, or a binary the
 // agent could replace.
 func (c Claude) paths() error {
+	chars := `* ? [ ] { } \`
+	if c.windows() {
+		chars = "* ? [ ] { }" // rule has made each \ a /
+	}
 	for _, x := range [][2]string{{"config directory", c.Rapt.Config}, {"data directory", c.Rapt.Data}, {"binary", c.Exe}} {
-		if strings.ContainsAny(x[1], "*?[]{}\\") {
-			return fmt.Errorf("rapt's %s %s holds a character Claude Code's rules read as a pattern (* ? [ ] { } \\), so they would miss it: use a path without one (RAPT_HOME sets rapt's directories)", x[0], x[1])
+		r := c.rule(x[1])
+		if strings.ContainsAny(r, "*?[]{}\\") {
+			return fmt.Errorf("rapt's %s %s holds a character Claude Code's rules read as a pattern (%s), so they would miss it: use a path without one (RAPT_HOME sets rapt's directories)", x[0], x[1], chars)
+		}
+		if c.windows() && !onDrive(strings.ReplaceAll(x[1], `\`, "/")) {
+			return fmt.Errorf("rapt's %s %s is not on a drive letter, the only Windows form Claude Code's rules are documented for, so they could miss it: use a path such as C:\\… (RAPT_HOME sets rapt's directories)", x[0], x[1])
 		}
 	}
 	if why := c.writable(c.Exe); why != "" {
@@ -356,9 +462,20 @@ func (c Claude) paths() error {
 	return nil
 }
 
-// check refuses an install that paths refuses, one into a local settings
-// file the repo tracks, or one that would write through a repo's symlinks.
+// below reports whether c is a project on Windows run below the repo's
+// root: Claude Code there reads .claude/settings.local.json in the folder
+// it starts in, not at the root (https://code.claude.com/docs/en/settings).
+func (c Claude) below() bool {
+	return c.windows() && !c.user() && !samePath(c.GOOS, c.Root, c.Cwd)
+}
+
+// check refuses an install that paths refuses, one run below the repo's
+// root on Windows, one into a local settings file the repo tracks, or one
+// that would write through a repo's symlinks.
 func (c Claude) check() error {
+	if c.below() {
+		return fmt.Errorf("on Windows Claude Code reads .claude/settings.local.json in the folder it starts in, not the repo's root: run this in %s, and start claude there", c.Root)
+	}
 	if err := c.paths(); err != nil {
 		return err
 	}
@@ -529,6 +646,9 @@ type setting struct {
 // Root and of Cwd.
 func (c Claude) settings() []setting {
 	var srcs [][3]string
+	// TODO(windows-security): on Windows, also read the Settings value of
+	// HKLM and HKCU\SOFTWARE\Policies\ClaudeCode (HKCU is user-writable),
+	// name the source in status and warn when an HKCU policy applies.
 	if c.Managed != "" {
 		drop, _ := filepath.Glob(filepath.Join(c.Managed, "managed-settings.d", "*.json"))
 		for _, f := range append([]string{filepath.Join(c.Managed, "managed-settings.json")}, drop...) {
@@ -536,7 +656,7 @@ func (c Claude) settings() []setting {
 		}
 	}
 	srcs = append(srcs, [3]string{filepath.Join(c.Home, "settings.json"), c.Home, "user"})
-	for _, d := range slices.Compact([]string{c.Root, c.Cwd}) {
+	for _, d := range slices.CompactFunc([]string{c.Root, c.Cwd}, func(a, b string) bool { return samePath(c.GOOS, a, b) }) {
 		if d != "" {
 			srcs = append(srcs, [3]string{filepath.Join(d, ".claude", "settings.json"), d, "repo"}, [3]string{filepath.Join(d, ".claude", "settings.local.json"), d, "repo"})
 		}
@@ -563,6 +683,9 @@ func (c Claude) settings() []setting {
 // rapt did not register. Where the sandbox can't run it says so and goes
 // on, unless Strict.
 func (c Claude) Install() (Plan, error) {
+	if c.Strict && c.windows() {
+		return Plan{}, errors.New(noStrict)
+	}
 	if err := c.check(); err != nil {
 		return Plan{}, err
 	}
@@ -611,7 +734,7 @@ func (c Claude) Install() (Plan, error) {
 				p.Text += fmt.Sprintf("Warning: the sandbox can't start on this machine (%v). Once this is written, Claude Code will refuse to start in this scope until it can.\n%s", ready, c.Fix(ready))
 			}
 		case ready != nil:
-			p.Text += "Note: " + Unavailable + ".\n"
+			p.Text += "Note: " + c.Reduced() + ".\n"
 		}
 		want := c.skillFile()
 		switch cur, err := os.ReadFile(c.skill()); {
@@ -632,7 +755,7 @@ func (c Claude) Install() (Plan, error) {
 		switch {
 		case err != nil:
 			return err
-		case s.String() == c.Exe+" mcp" && len(s.Env) == 0:
+		case c.ours(s) && len(s.Env) == 0:
 		case s.Command != "" && a.MCP == "" && !c.Replace:
 			return fmt.Errorf("Claude Code already has an MCP server named rapt that rapt did not register (%s, with %d env variables): run install with --replace to replace it; uninstall then puts it back", s, len(s.Env))
 		case s.Command != "":
@@ -826,7 +949,7 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 	case install && !p.Empty():
 		p.Text += "Record what rapt added in " + c.record() + ", for uninstall.\n"
 		for _, d := range []string{c.Rapt.Config, c.Rapt.Data} {
-			if _, err := os.Stat(d); errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(d); errors.Is(err, fs.ErrNotExist) && !c.windows() { // no sandbox there
 				p.step("Make "+d+" (0700): the sandbox denies only paths that exist.", func(context.Context) error { return os.MkdirAll(d, 0o700) })
 			}
 		}
@@ -861,6 +984,14 @@ func (c Claude) registered() (server, json.RawMessage, error) {
 	if !c.user() {
 		raw = st.Projects[c.Root].MCPServers["rapt"]
 	}
+	if !c.user() && raw == nil && c.windows() { // the key's form there is undocumented: match it as a path
+		for _, k := range slices.Sorted(maps.Keys(st.Projects)) {
+			if r := st.Projects[k].MCPServers["rapt"]; r != nil && samePath(c.GOOS, k, c.Root) {
+				raw = r
+				break
+			}
+		}
+	}
 	var s server
 	if err == nil && raw != nil {
 		err = json.Unmarshal(raw, &s)
@@ -872,6 +1003,25 @@ func (c Claude) registered() (server, json.RawMessage, error) {
 }
 
 func (s server) String() string { return strings.Join(append([]string{s.Command}, s.Args...), " ") }
+
+// ours reports whether s runs this rapt's MCP server: on Windows its
+// command compares as a path.
+func (c Claude) ours(s server) bool {
+	if c.windows() {
+		return samePath(c.GOOS, s.Command, c.Exe) && slices.Equal(s.Args, []string{"mcp"})
+	}
+	return s.String() == c.Exe+" mcp"
+}
+
+// samePath reports whether a and b are the same path by name: on Windows
+// in any case, with \ or / between names.
+func samePath(goos, a, b string) bool {
+	if goos != "windows" {
+		return a == b
+	}
+	norm := func(p string) string { return strings.TrimSuffix(strings.ReplaceAll(p, `\`, "/"), "/") }
+	return strings.EqualFold(norm(a), norm(b))
+}
 
 // Check is one line of Status.
 type Check struct {
@@ -911,12 +1061,16 @@ var weakens = []struct {
 // weak says what keeps the sandbox from holding rapt's rules in Cwd: as the
 // settings files have it, or, for session, in a rapt ui pane, with Session
 // above every file but managed settings, and what only weakens it, warn.
-// ready is Ready's error.
+// ready is Ready's error. On Windows, which has no sandbox, only what
+// keeps the rules from holding counts.
 func (c Claude) weak(session bool, ready error) (why, warn []string) {
 	on, lists := session, map[string][]string{}
 	for _, st := range c.settings() {
 		if st.err != nil {
 			why = append(why, fmt.Sprintf("%s can't be read or parsed (%v), so rapt can't tell what Claude Code makes of it", st.file, st.err))
+			continue
+		}
+		if c.windows() {
 			continue
 		}
 		over := session && st.kind != "managed" // Session's value outranks this file's
@@ -955,11 +1109,11 @@ func (c Claude) weak(session bool, ready error) (why, warn []string) {
 		why = append(why, err.Error())
 	}
 	for _, path := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.denyWrite"} {
-		if !session && (!slices.Contains(lists[path], c.Rapt.Config) || !slices.Contains(lists[path], c.Rapt.Data)) {
+		if !session && !c.windows() && (!slices.Contains(lists[path], c.Rapt.Config) || !slices.Contains(lists[path], c.Rapt.Data)) {
 			why = append(why, path+" lacks rapt's config or data directory")
 		}
 	}
-	if ready != nil {
+	if ready != nil && !c.windows() {
 		why = append(why, "it can't run here: "+ready.Error())
 	}
 	return why, warn
@@ -991,7 +1145,7 @@ func (c Claude) Status() (checks []Check, ready error) {
 		if _, err := os.Stat(s.Command); err != nil {
 			why = append(why, "that binary is missing")
 		}
-		if s.String() != c.Exe+" mcp" {
+		if !c.ours(s) {
 			why = append(why, "this rapt is "+c.Exe)
 		}
 		if w := c.writable(s.Command); w != "" {
@@ -1000,8 +1154,12 @@ func (c Claude) Status() (checks []Check, ready error) {
 		add("MCP server", len(why) == 0, "registered as %s", strings.Join(append([]string{s.String()}, why...), "; "))
 	}
 	var mine []string
+	file := c.Settings()
+	if c.below() {
+		file = filepath.Join(c.Cwd, ".claude", "settings.local.json") // the one Claude Code reads there
+	}
 	for _, st := range c.settings() {
-		if st.file == c.Settings() {
+		if st.file == file {
 			mine, _ = strs(lookup(st.o, "permissions.deny"))
 		}
 	}
@@ -1010,10 +1168,13 @@ func (c Claude) Status() (checks []Check, ready error) {
 	if f := c.managedRules(); f != "" {
 		add("deny rules", false, "%s", managedRulesWhy(f))
 	} else {
-		add("deny rules", n == len(rules), "%d of rapt's %d in %s", n, len(rules), c.Settings())
+		add("deny rules", n == len(rules), "%d of rapt's %d in %s", n, len(rules), file)
 	}
 	ready = c.Ready()
 	why, warn := c.weak(false, ready)
+	if c.windows() {
+		why, warn = []string{ready.Error() + ": Bash and PowerShell commands run unsandboxed"}, nil
+	}
 	add("sandbox", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing rapt's config and data directories"))
 	checks[len(checks)-1].Warn = warn
 	cur, err := os.ReadFile(c.skill())
@@ -1024,7 +1185,11 @@ func (c Claude) Status() (checks []Check, ready error) {
 		add("skill", ok, "%s is missing or is not this rapt's skill", c.skill())
 	}
 	why, warn = c.weak(true, ready)
-	add("rapt ui", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "each Claude pane gets rapt's rules with --settings, and the sandbox starts"))
+	fine := "each Claude pane gets rapt's rules with --settings, and the sandbox starts"
+	if c.windows() {
+		fine = "each Claude pane gets rapt's deny rules with --settings; Windows has no sandbox"
+	}
+	add("rapt ui", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), fine))
 	checks[len(checks)-1].Warn = warn
 	return checks, ready
 }
