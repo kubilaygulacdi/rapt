@@ -493,3 +493,85 @@ func TestHead(t *testing.T) {
 		t.Errorf("head kept %d bytes, want %d", len(h.b), 64<<10)
 	}
 }
+
+func TestCheckBin(t *testing.T) {
+	tests := []struct {
+		goos, path string
+		refused    bool
+	}{
+		{"windows", `C:\Users\ada\AppData\Roaming\npm\claude.cmd`, true},
+		{"windows", `C:\Users\ada\AppData\Roaming\npm\CLAUDE.CMD`, true},
+		{"windows", `C:\tools\claude.bat`, true},
+		{"windows", `C:\Users\ada\.local\bin\claude.exe`, false},
+		{"windows", "claude", false}, // not found: running it fails instead
+		{"linux", "/opt/npm/claude.cmd", false},
+		{"darwin", "/usr/local/bin/claude", false},
+	}
+	for _, tt := range tests {
+		if err := CheckBin(tt.goos, tt.path); (err != nil) != tt.refused || err != nil && err.Error() != NoCmd {
+			t.Errorf("CheckBin(%s, %q) = %v, want refused %v", tt.goos, tt.path, err, tt.refused)
+		}
+	}
+}
+
+func TestTrimDir(t *testing.T) {
+	win := `C:\Users\ada\AppData\Local\rapt\data\tmp\snap-1`
+	tests := []struct {
+		goos, dir, p, want string
+		same               bool
+	}{
+		{"linux", "/snap", "/snap", "/snap", true},
+		{"linux", "/snap", "/snap/", "", false},
+		{"linux", "/snap", "/snap/src/a.go", "src/a.go", false},
+		{"linux", "/snap", "/snap/../etc/passwd", "../etc/passwd", false},
+		{"linux", "/snap", "/snapshot/a.go", "/snapshot/a.go", false},
+		{"linux", "/snap", "/SNAP/a.go", "/SNAP/a.go", false},
+		{"linux", "/snap", `/snap\a.go`, `/snap\a.go`, false},
+		{"linux", "/snap", "src/a.go", "src/a.go", false},
+		{"darwin", "/snap", "/Snap", "/Snap", false},
+		{"windows", win, win, win, true},
+		{"windows", win, strings.ReplaceAll(win, `\`, "/"), strings.ReplaceAll(win, `\`, "/"), true},
+		{"windows", win, strings.ToUpper(win), strings.ToUpper(win), true},
+		{"windows", win, win + `\src\a.go`, `src\a.go`, false},
+		{"windows", win, strings.ToLower(strings.ReplaceAll(win, `\`, "/")) + "/src/a.go", "src/a.go", false},
+		{"windows", win, win + `\..\..\config\identity\key.pem`, `..\..\config\identity\key.pem`, false},
+		{"windows", win, win + `2\a.go`, win + `2\a.go`, false},
+		{"windows", win, `D:` + win[2:] + `\a.go`, `D:` + win[2:] + `\a.go`, false},
+		{"windows", win, `src\a.go`, `src\a.go`, false},
+	}
+	for _, tt := range tests {
+		if got := TrimDir(tt.goos, tt.dir, tt.p); got != tt.want {
+			t.Errorf("TrimDir(%s, %q, %q) = %q, want %q", tt.goos, tt.dir, tt.p, got, tt.want)
+		}
+		if got := SamePath(tt.goos, tt.p, tt.dir); got != tt.same {
+			t.Errorf("SamePath(%s, %q, %q) = %v, want %v", tt.goos, tt.p, tt.dir, got, tt.same)
+		}
+	}
+}
+
+// TestInitCwd checks claude's working directory against the snapshot as
+// each OS compares paths.
+func TestInitCwd(t *testing.T) {
+	tools, servers := []string{"Read", "Grep", "Glob", "StructuredOutput"}, []json.RawMessage{}
+	win := `C:\Users\ada\AppData\Local\rapt\data\tmp\snap-1`
+	tests := []struct {
+		goos, dir, cwd string
+		ok             bool
+	}{
+		{"linux", "/snap", "/snap", true},
+		{"linux", "/snap", "/SNAP", false},
+		{"linux", "/snap", "/snap/src", false},
+		{"windows", win, win, true},
+		{"windows", win, strings.ReplaceAll(win, `\`, "/"), true},
+		{"windows", win, strings.ToLower(win), true},
+		{"windows", win, win + `\src`, false},
+		{"windows", win, `C:\Users\ada`, false},
+		{"windows", win, "", false},
+	}
+	for _, tt := range tests {
+		err := checkInit(tt.goos, streamLine{Cwd: tt.cwd, Tools: &tools, MCPServers: &servers, Permission: "dontAsk"}, tt.dir)
+		if (err == nil) != tt.ok || err != nil && !strings.Contains(err.Error(), "not in the snapshot") {
+			t.Errorf("checkInit(%s, cwd %q) = %v, want ok %v", tt.goos, tt.cwd, err, tt.ok)
+		}
+	}
+}

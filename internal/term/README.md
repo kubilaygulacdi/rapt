@@ -48,7 +48,9 @@ later.
 - **A job per pane.** The child starts suspended, goes into a job object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumes, so nothing it starts
   escapes the job. conpty's `Spawn` closes the thread handle, so the thread is
-  found with a Toolhelp snapshot. Closing the job (`Session.Close`, or rapt
+  found with a Toolhelp snapshot. The job and the resume are
+  `internal/proctree`'s, which runs the responder's claude and git the same
+  way. Closing the job (`Session.Close`, or rapt
   exiting, when Windows closes the handle) ends every process in it, also one
   in a console of its own that the hangup never reaches.
 - **Pipes.** conpty's `Close` closes its pipe handles even while a `Read` is

@@ -756,12 +756,46 @@ func TestSourceCachesLineCounts(t *testing.T) {
 	}
 	defer root.Close()
 	lines := map[string]int{}
-	if _, bad := source("src/a.go:1", dir, root, lines); bad != "" {
+	if _, bad := source("linux", "src/a.go:1", dir, root, lines); bad != "" {
 		t.Fatal(bad)
 	}
 	os.Remove(filepath.Join(dir, "src", "a.go"))
-	if got, bad := source("src/./a.go:3", dir, root, lines); bad != "" || got != "src/a.go:3" || lines["src/a.go"] != 3 {
+	if got, bad := source("linux", "src/./a.go:3", dir, root, lines); bad != "" || got != "src/a.go:3" || lines["src/a.go"] != 3 {
 		t.Errorf("second source = %q, %q; want it served from the cache", got, bad)
+	}
+}
+
+// TestSourcePaths checks absolute sources against the snapshot as each OS
+// compares paths: on Windows with either separator and in any case. The
+// part after the snapshot uses / here, which Linux reads too.
+func TestSourcePaths(t *testing.T) {
+	dir := snapshotDir(t)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	win := `C:\Users\ada\AppData\Local\rapt\data\tmp\snap-1`
+	tests := []struct {
+		goos, dir, src, want string // want "" means refused
+	}{
+		{"linux", dir, dir + "/src/a.go:2", "src/a.go:2"},
+		{"linux", dir, dir + "/src/../src/a.go:2-3", "src/a.go:2-3"},
+		{"linux", dir, dir + "/../src/a.go:1", ""},
+		{"linux", dir, strings.ToUpper(dir) + "/src/a.go:1", ""},
+		{"linux", dir, dir + "-other/src/a.go:1", ""},
+		{"windows", win, win + "/src/a.go:2", "src/a.go:2"},
+		{"windows", win, strings.ReplaceAll(win, `\`, "/") + "/src/a.go:2-3", "src/a.go:2-3"},
+		{"windows", win, strings.ToLower(win) + `\src/a.go:1`, "src/a.go:1"},
+		{"windows", win, win + `\../src/a.go:1`, ""},
+		{"windows", win, win + `-other\src\a.go:1`, ""},
+		{"windows", win, `D:\src\a.go:1`, ""},
+	}
+	for _, tt := range tests {
+		got, bad := source(tt.goos, tt.src, tt.dir, root, map[string]int{})
+		if got != tt.want || (bad == "") != (tt.want != "") {
+			t.Errorf("source(%s, %q) = %q, %q; want %q", tt.goos, tt.src, got, bad, tt.want)
+		}
 	}
 }
 

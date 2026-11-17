@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/envvar"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -190,12 +191,9 @@ func sweep(base string, uid int) {
 	}
 }
 
-// noCmd is why a Windows shim refuses npm's claude.cmd (or a .bat).
-const noCmd = "rapt needs Claude Code's own claude.exe on Windows: npm's claude.cmd can't pass rapt's arguments intact. Install it with: irm https://claude.ai/install.ps1 | iex"
-
 // realClaude is the first claude on path, as goos finds it, that is not a
-// rapt shim. On Windows a .cmd or .bat one is refused (noCmd): cmd.exe
-// would re-parse rapt's flags.
+// rapt shim. On Windows a .cmd or .bat one is refused (harness.NoCmd):
+// cmd.exe would re-parse rapt's flags.
 func realClaude(goos, path, pathext string) (string, error) {
 	p := onPath(goos, path, pathext, "claude", func(p string) bool {
 		if goos == "windows" {
@@ -211,8 +209,8 @@ func realClaude(goos, path, pathext string) (string, error) {
 		_, _ = io.ReadFull(f, head)
 		return string(head) == shimMark
 	})
-	if ext := strings.ToLower(filepath.Ext(p)); goos == "windows" && (ext == ".cmd" || ext == ".bat") {
-		return "", errors.New(noCmd)
+	if err := harness.CheckBin(goos, p); err != nil {
+		return "", err
 	}
 	return p, nil
 }

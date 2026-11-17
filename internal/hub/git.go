@@ -25,6 +25,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/proctree"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -876,9 +877,6 @@ func (g *Git) gitTo(ctx context.Context, dir string, stdin []byte, extra []strin
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitConfig), args...)...)
-	// SIGTERM lets git remove its lock files; WaitDelay kills it if it hangs.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = bytes.NewReader(stdin)
 	h := g.opts.Handle
 	cmd.Env = append(slices.DeleteFunc(slices.Clone(g.opts.Env), func(kv string) bool {
@@ -889,7 +887,14 @@ func (g *Git) gitTo(ctx context.Context, dir string, stdin []byte, extra []strin
 		"GIT_COMMITTER_NAME=" + h, "GIT_COMMITTER_EMAIL=" + h + "@users.rapt.invalid"}, extra...)...)
 	stderr := &capped{max: 64 << 10, drop: true}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
+	// SIGTERM lets git remove its lock files; it is killed after 5 seconds
+	// if it hangs. On Windows git, and the ssh or git-remote-https it
+	// starts, are in a job, ended after those 5 seconds.
+	tree, err := proctree.Start(cmd, proctree.Options{Grace: 5 * time.Second})
+	if err == nil {
+		err = cmd.Wait()
+		tree.Close()
+	}
 	if stdout.over {
 		return "", fmt.Errorf("git %s: output larger than %d bytes: %w", args[0], maxOutput, ErrTooLarge)
 	} else if err == nil {

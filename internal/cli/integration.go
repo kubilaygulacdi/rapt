@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
@@ -79,6 +80,10 @@ could replace: one inside this project or a temp directory.`,
 			if err == nil {
 				c, err = claudeAt(ctx, env, scope, "")
 				c.Replace, c.Strict = replace, strict
+			}
+			if err == nil { // both run claude mcp: refuse npm's claude.cmd before any change
+				bin, _ := exec.LookPath("claude")
+				err = harness.CheckBin(runtime.GOOS, bin)
 			}
 			var p integration.Plan
 			if err == nil && verb == "install" {
@@ -263,6 +268,9 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 		Git:   func(args ...string) (string, error) { return repoGit(ctx, env, root, args...) },
 		Run: func(ctx context.Context, dir string, args ...string) error {
 			cmd := exec.CommandContext(ctx, "claude", args...)
+			if err := harness.CheckBin(runtime.GOOS, cmd.Path); err != nil {
+				return err
+			}
 			cmd.Dir = dir
 			if env.Environ != nil {
 				cmd.Env = env.Environ()

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
@@ -287,7 +288,7 @@ func TestPaneClaude(t *testing.T) {
 		t.Errorf("without claude: %q, %q", real, why)
 	}
 	writeTestFile(t, filepath.Join(home, "npm", "claude.cmd"), "")
-	if real, why := paneClaude("windows", c, repo, filepath.Join(home, "npm"), getenv); real != "" || why != noCmd {
+	if real, why := paneClaude("windows", c, repo, filepath.Join(home, "npm"), getenv); real != "" || why != harness.NoCmd {
 		t.Errorf("npm's claude.cmd on Windows: %q, %q", real, why)
 	}
 }

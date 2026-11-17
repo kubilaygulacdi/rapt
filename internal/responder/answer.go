@@ -10,12 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
 // rules are rapt's mandatory responder rules (docs/design.md §5), appended
@@ -188,7 +191,7 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			a.Sources[j], bad = source(a.Sources[j], dir, root, lines)
+			a.Sources[j], bad = source(runtime.GOOS, a.Sources[j], dir, root, lines)
 		}
 		if bad != "" {
 			return nil, nil, fmt.Errorf("answer %d: %s", i+1, bad)
@@ -230,13 +233,14 @@ func exactKeys(out []byte) error {
 
 // source checks that s cites lines of a file in the snapshot, read through
 // root so nothing outside it can be, and returns it with its path made
-// relative and clean, or why it is bad. lines caches line counts by path.
-func source(s, dir string, root *os.Root, lines map[string]int) (string, string) {
+// relative and clean, or why it is bad. A path under dir, as goos compares
+// paths, is made relative to it. lines caches line counts by path.
+func source(goos, s, dir string, root *os.Root, lines map[string]int) (string, string) {
 	m := sourceRe.FindStringSubmatch(s)
 	if m == nil || badToken(s) {
 		return "", fmt.Sprintf("source %.100q is not path:line", s)
 	}
-	p := strings.TrimPrefix(m[1], dir+"/")
+	p := harness.TrimDir(goos, dir, m[1])
 	if !filepath.IsLocal(p) {
 		return "", fmt.Sprintf("source %.100q is not inside the repository", s)
 	}
