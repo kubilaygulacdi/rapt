@@ -461,8 +461,9 @@ listed as invalid, with the reason, and never acted on.
 each thread, and approve and deliver screens with the rules of 'rapt
 approve' and 'rapt deliver'. It syncs every minute, and on g. r on a
 request to answer runs 'rapt reply --agent' on it in the background,
-listed under AGENTS; its draft waits under NEEDS ME for your approval.
-x stops a running agent; q quits, asking first while agents run.`,
+listed under AGENTS, where enter shows what it does, live; its draft
+waits under NEEDS ME for your approval. x stops a running agent; q
+quits, asking first while agents run.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {

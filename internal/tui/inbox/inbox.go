@@ -155,6 +155,9 @@ type Model struct {
 	ticking  bool         // the agents' loop has a tick scheduled
 	again    bool         // sync again once the running sync ends: an agent ended meanwhile
 	question *question    // a y/n question on the last line, or nil
+	viewed   *agent       // the agent whose transcript shows, or nil
+	shown    int          // the transcript's first line shown, as last drawn
+	tail     bool         // the transcript showed its end, and keeps to it
 	note     string
 	bad      bool // note is an error
 }
@@ -405,8 +408,10 @@ func (m *Model) key(k string) tea.Cmd {
 // most n of them, w columns wide; for an invalid message, its path and why
 // it is invalid.
 func (m *Model) threadView(r row, top, n, w int) []string {
-	if r.kind == 'x' || r.kind == 'G' {
-		return strings.Split(ansi.Hardwrap(m.text(r), w, true), "\n")
+	if a := m.agentOf(r); a != nil {
+		return m.transcript(a, top, n, w)
+	} else if m.viewed = nil; r.kind == 'x' {
+		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
 	p := m.snap.panes[r.thread]
 	if p == nil || p.w != w {
@@ -432,6 +437,8 @@ func (m *Model) View() tea.View {
 		}
 	} else if side < m.w && m.cur < len(rows) {
 		right = m.threadView(rows[m.cur], m.scroll, body, m.w-side-1)
+	} else {
+		m.viewed = nil // a transcript opens at its end
 	}
 	top := max(m.cur-body+2, 0)
 	var b strings.Builder

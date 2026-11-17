@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
@@ -16,7 +19,8 @@ import (
 // The AGENTS section (docs/design.md §2.4): r on a request to answer runs
 // the responder on it in the background, as 'rapt reply --agent' does
 // (Deps.Research), and its draft lands in Needs me for the gate. Each run
-// of this session is a row with its status; x stops a running one.
+// of this session is a row with its status; x stops a running one, and
+// Enter shows its live transcript.
 
 // AgentEvery is how often the sidebar reads its running agents.
 const AgentEvery = 500 * time.Millisecond
@@ -32,8 +36,10 @@ type agent struct {
 	shown           string // the status its row showed last
 
 	mu      sync.Mutex
-	status  string // once it ended: "draft ready", "stopped: …" or "failed: …"
+	lines   []string // the transcript so far: rapt's lines and the agent's events, printable
+	status  string   // once it ended: "draft ready", "stopped: …" or "failed: …"
 	cost    *float64
+	draft   message.Message
 	stopped bool // stopped by me: x, or quitting
 }
 
@@ -42,16 +48,16 @@ func (a *agent) row() row { return row{kind: 'G', thread: a.thread, seq: a.n} }
 // run runs research for a.thread until it ends or ctx is cancelled.
 func (a *agent) run(ctx context.Context, research func(context.Context, string, func(string), func(harness.Event)) (message.Message, string, error)) {
 	defer close(a.done)
-	_, stopped, err := research(ctx, a.thread, func(string) {}, func(ev harness.Event) {
+	draft, stopped, err := research(ctx, a.thread, func(s string) { a.add(nil, one(s)) }, func(ev harness.Event) {
+		var cost *float64
 		if ev.Kind == harness.Result {
-			a.mu.Lock()
-			a.cost = &ev.CostUSD
-			a.mu.Unlock()
+			cost = &ev.CostUSD
 		}
+		a.add(cost, event(ev)...)
 	})
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	switch {
+	switch a.draft = draft; {
 	case err != nil && a.stopped:
 		a.status = "stopped: by you"
 	case err != nil:
@@ -61,6 +67,77 @@ func (a *agent) run(ctx context.Context, research func(context.Context, string, 
 	default:
 		a.status = "draft ready"
 	}
+}
+
+// add adds lines to the transcript, and the cost once known.
+func (a *agent) add(cost *float64, lines ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lines = append(a.lines, lines...)
+	if cost != nil {
+		a.cost = cost
+	}
+}
+
+// event is ev as the transcript view shows it, through flow.Printable: a
+// tool call as its name and path or pattern, as 'rapt reply --agent'
+// prints it, and the agent's text after the gutter, as its own words.
+// Tool results are never events.
+func event(ev harness.Event) []string {
+	switch ev.Kind {
+	case harness.Init:
+		return []string{one("agent: started, model " + ev.Model)}
+	case harness.Tool:
+		return []string{one("agent: " + strings.Join(strings.Fields(strings.Join([]string{ev.Tool, ev.Pattern, ev.Glob, ev.Path}, " ")), " "))}
+	case harness.Result:
+		return []string{one(fmt.Sprintf("agent: finished: %s after %d turns, $%.4f", ev.Status, ev.Turns, ev.CostUSD))}
+	case harness.Text:
+		var out []string
+		for _, l := range strings.Split(strings.TrimRight(flow.Printable(ev.Text), "\n"), "\n") {
+			out = append(out, flow.Gutter+l)
+		}
+		return out
+	}
+	return nil
+}
+
+// transcript is a's live transcript view from line top, at most n lines w
+// columns wide: its row's line in full, then rapt's lines and the agent's
+// events so far, its text after the gutter. It opens at its end and keeps
+// to it as lines come, until scrolled away from it.
+func (m *Model) transcript(a *agent, top, n, w int) []string {
+	head := m.label(a)
+	a.mu.Lock()
+	src := slices.Clone(a.lines)
+	a.mu.Unlock()
+	lines := strings.Split(ansi.Hardwrap(head, w, true), "\n")
+	lines = append(lines, "")
+	for _, l := range src {
+		if !strings.HasPrefix(l, flow.Gutter) {
+			lines = append(lines, strings.Split(ansi.Hardwrap(l, w, true), "\n")...)
+		} else {
+			lines = append(lines, strings.Split(strings.TrimSuffix(flow.Screen(strings.TrimPrefix(l, flow.Gutter)+"\n", w), "\n"), "\n")...)
+		}
+	}
+	end := max(len(lines)-n, 0)
+	if a != m.viewed || m.tail && top == m.shown {
+		top = end
+	}
+	top = min(top, end)
+	m.viewed, m.tail, m.scroll, m.shown = a, top == end, top, top
+	return lines[top:min(len(lines), top+n)]
+}
+
+// draftRow is the Needs me row of the draft a made, -1 until it is
+// listed or if it made none.
+func (m *Model) draftRow(a *agent) int {
+	if a.state() != "draft ready" {
+		return -1
+	}
+	a.mu.Lock()
+	d := a.draft
+	a.mu.Unlock()
+	return slices.IndexFunc(m.rows(), func(r row) bool { return r.kind == 'D' && r.thread == d.Thread && r.seq == d.Seq })
 }
 
 // stop cancels the run: it ends with no draft.

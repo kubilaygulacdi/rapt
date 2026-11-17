@@ -12,12 +12,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
-// heldAgent is a responder harness that starts, sends its snapshot on
-// started, and holds until next lets it answer as fakeAgent does, or its
-// run is cancelled.
+// heldAgent is a responder harness that starts, writes two lines of text
+// (one with an escape sequence), sends its snapshot on started, and holds
+// until next lets it answer as fakeAgent does, or its run is cancelled.
 type heldAgent struct {
 	fakeAgent
 	started chan string
@@ -30,8 +31,13 @@ func newHeld() *heldAgent {
 }
 
 func (a *heldAgent) RunResponder(ctx context.Context, job harness.ResponderJob, emit func(harness.Event) error) error {
-	if err := emit(harness.Event{Kind: harness.Init, Model: "test-model", Tools: []string{"Read", "Grep", "Glob"}}); err != nil {
-		return err
+	for _, ev := range []harness.Event{
+		{Kind: harness.Init, Model: "test-model", Tools: []string{"Read", "Grep", "Glob"}},
+		{Kind: harness.Text, Text: "Looking at refunds.\nThen \x1b[2Jthe model.\n"},
+	} {
+		if err := emit(ev); err != nil {
+			return err
+		}
 	}
 	a.started <- job.Dir
 	select {
@@ -96,6 +102,13 @@ func TestTUIAgents(t *testing.T) {
 			u.m.SetSize(300, 400) // the thread pane beside the rows has the whole line
 			u.pick(thread + " core-api")
 			u.want(thread+" core-api "+c.row, c.about)
+			u.keys("enter") // its transcript: [ Send ] only on draft ready
+			if u.want("[ Back ]"); c.name == "answers" {
+				u.want("[ Send ] [ Back ]")
+			} else {
+				u.not("[ Send ]")
+			}
+			u.keys("esc")
 			if d := draftOf(t, tm, "bora", thread); c.draft != (d != "") {
 				t.Fatalf("draft %q, want one: %v", d, c.draft)
 			}
@@ -207,4 +220,43 @@ func TestUIAgentQuit(t *testing.T) {
 	}
 	u.box.Close()
 	gone(t, snap)
+}
+
+// TestTUIAgentTranscript: Enter on an AGENTS row opens its live
+// transcript: rapt's lines, the agent's tool calls and its text after the
+// gutter, through Printable, as they come, with [ Back ]. It keeps to its
+// end until scrolled away. Once the draft is listed, [ Send ] opens the
+// approval screen for it.
+func TestTUIAgentTranscript(t *testing.T) {
+	tm, _, tip, ask := agentTeam(t)
+	thread := ask(reqBody)
+	h := newHeld()
+	u := newTUIWith(t, tm, "bora", h)
+	u.m.SetSize(300, 400)
+	u.pick("answer " + thread)
+	u.keys("r")
+	<-h.started
+	u.pick(thread + " core-api running")
+	u.keys("enter")
+	u.want(thread+" core-api running 0:00\n", "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, for at most $0.50. Nothing is sent.",
+		"agent: started, model test-model", flow.Gutter+"Looking at refunds.", flow.Gutter+"Then <U+001B>[2Jthe model.", "[ Back ]")
+	u.not("[ Send ]")
+
+	// It shows its end, and keeps to it as lines come, until scrolled away.
+	u.m.SetSize(300, 4) // two lines of transcript
+	u.want("Looking at refunds.", "Then <U+001B>[2Jthe model.")
+	h.next <- struct{}{}
+	u.until(thread + " core-api draft ready")
+	u.want("Its transcript stays on this machine: ")
+	u.keys("pgup")
+	u.want("agent: Read src/refunds/job.go")
+	u.not("Its transcript stays")
+	u.m.SetSize(300, 400)
+	u.want("agent: Read src/refunds/job.go\n", "agent: Grep refund<U+001B>[2J src\n", "agent: finished: success after 3 turns, $0.0123\n",
+		thread+" core-api draft ready 0:00 $0.01\n", "[ Send ] [ Back ]")
+	u.click("[ Send ]", true)
+	u.want("rapt will sign and push exactly these bytes as threads/", "**A1.** [answered] In advance(), which every state change goes through.")
+	if u.out.Len() > 0 {
+		t.Errorf("the run wrote on the terminal:\n%s", u.out)
+	}
 }
