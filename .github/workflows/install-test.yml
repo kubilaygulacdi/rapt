@@ -5,6 +5,12 @@ name: install-test
 
 on:
   pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - .goreleaser.yaml
+      - .github/workflows/install-test.yml
+      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
