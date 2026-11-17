@@ -48,14 +48,16 @@ claude is rapt itself as claude.exe, which starts Claude Code's own
 claude.exe; npm's claude.cmd can't pass rapt's arguments intact and is not
 used. Nor is a claude inside the repo or a temp directory, which the agent
 could replace; the status bar then says so, as it does when there is no
-claude at all. A pane whose
-claude runs without rapt's rules anyway (an alias, exec <shell>, a PATH
-hook) says so in its title. The mark sees only what a process shows: a
-claude wrapper planted where a PATH hook finds it can run first and then
-start rapt's claude unseen, as in any terminal with that hook. The sandbox is
-used where it works; where it can't run, a line in the status bar says so
-once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
-<tab>:<pane>, two numbers unique in this workspace.
+claude at all. A pane whose claude runs without rapt's rules anyway (an
+alias, exec <shell>, a PATH hook) says so in its title. Windows has no
+foreground job: there rapt looks at all the pane's shell started, and a
+claude has the rules when rapt's claude.exe started it. The mark sees only
+what a process shows: a claude wrapper planted where a PATH hook finds it
+can run first and then start rapt's claude unseen, as in any terminal with
+that hook. The sandbox is used where it works; where it can't run, a line
+in the status bar says so once, and 'rapt integration status' explains.
+Each pane's RAPT_PANE is <tab>:<pane>, two numbers unique in this
+workspace.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -112,7 +114,7 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar: box, Warn: warn, Copy: clipboard(env),
-				NoRules: bareClaude(sh.token, flags, pinned, sh.claude()),
+				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
 			})
 			if err != nil {
 				return err
@@ -170,14 +172,18 @@ func paneClaude(goos string, c integration.Claude, cwd, path string, getenv func
 var interpreters = []string{"node", "bun", "deno", "sh", "bash", "dash", "zsh"}
 
 // bareClaude reports whether fg, a pane's foreground job, runs claude
-// without rapt's rules. A process is claude when it is named claude, runs
-// exe (the binary the shim pinned) or is a claude script run by node, bun,
-// deno or a shell. It has the rules when its environment holds token as
-// RAPT_SHIM, which only the shim's exec sets; only where the environment
-// can't be read, when its argv holds every one of flags (npm's claude
-// wipes its argv). A claude with the rules covers the job: the rest run
-// in its sandbox. shim, the claude script about to exec, has them.
-func bareClaude(token string, flags []string, exe, shim string) func([]term.Proc) bool {
+// without rapt's rules, as goos tells (on Windows bareWindows). A process
+// is claude when it is named claude, runs exe (the binary the shim pinned)
+// or is a claude script run by node, bun, deno or a shell. It has the rules
+// when its environment holds token as RAPT_SHIM, which only the shim's exec
+// sets; only where the environment can't be read, when its argv holds
+// every one of flags (npm's claude wipes its argv). A claude with the rules
+// covers the job: the rest run in its sandbox. shim, the claude script
+// about to exec, has them.
+func bareClaude(goos, token string, flags []string, exe, shim string) func([]term.Proc) bool {
+	if goos == "windows" {
+		return bareWindows(exe, shim)
+	}
 	return func(fg []term.Proc) bool {
 		bare := false
 		for _, p := range fg {
@@ -196,6 +202,64 @@ func bareClaude(token string, flags []string, exe, shim string) func([]term.Proc
 		}
 		return bare
 	}
+}
+
+// bareWindows is bareClaude on Windows, where fg is the pane's whole
+// process tree (term.Session.Foreground) and no environment can be read.
+// A process is claude as winClaude tells. It has rapt's rules when this
+// workspace's shim, the process running the claude.exe at shim, started it
+// or one of its ancestors: claude's own tool runs have them too. Each
+// parent must be created no later than its child, so a process that took
+// a gone shim's PID later can't pass for it.
+func bareWindows(exe, shim string) func([]term.Proc) bool {
+	return func(fg []term.Proc) bool {
+		byPID := map[int]term.Proc{}
+		for _, p := range fg {
+			byPID[p.PID] = p
+		}
+		isShim := func(p term.Proc) bool { return shim != "" && strings.EqualFold(p.Exe, shim) }
+		ruled := func(p term.Proc) bool {
+			for range fg { // no chain is longer; PIDs reused in a cycle end here
+				q, ok := byPID[p.Parent]
+				if !ok || q.Started.IsZero() || q.Started.After(p.Started) {
+					return false
+				}
+				if isShim(q) {
+					return true
+				}
+				p = q
+			}
+			return false
+		}
+		for _, p := range fg {
+			if winClaude(p, exe) && !isShim(p) && !ruled(p) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// winClaude reports whether p is claude on Windows: its executable or
+// argv[0] is claude(.exe), it runs exe, or node, bun, deno or a shell runs
+// a script named claude in it or npm's …\claude-code\cli.js. Names compare
+// without regard to case, paths with \ or /.
+func winClaude(p term.Proc, exe string) bool {
+	name := func(path string) string { // base name, lower case, without .exe
+		return strings.TrimSuffix(strings.ToLower(path[strings.LastIndexAny(path, `\/`)+1:]), ".exe")
+	}
+	argv0, script := "", ""
+	if len(p.Argv) > 0 {
+		argv0 = p.Argv[0]
+	}
+	if len(p.Argv) > 1 {
+		script = strings.ToLower(strings.ReplaceAll(p.Argv[1], `\`, "/"))
+	}
+	if name(p.Exe) == "claude" || name(argv0) == "claude" || exe != "" && strings.EqualFold(p.Exe, exe) {
+		return true
+	}
+	return (slices.Contains(interpreters, name(p.Exe)) || slices.Contains(interpreters, name(argv0))) &&
+		(name(script) == "claude" || strings.HasSuffix(script, "/claude-code/cli.js"))
 }
 
 // claudeFlags give a claude this rapt binary's MCP server and settings,
@@ -226,10 +290,14 @@ func paneArgv(args []string, shim string) []string {
 	return argv
 }
 
-// clipboard puts text on the system clipboard with the first of wl-copy
-// (Wayland), xclip or xsel (X11) and pbcopy (macOS) on PATH that takes it.
-// rapt ui also writes OSC 52, so none at all is fine.
+// clipboard puts text on the system clipboard: on Windows through its API
+// (setClipboard), elsewhere with the first of wl-copy (Wayland), xclip or
+// xsel (X11) and pbcopy (macOS) on PATH that takes it. rapt ui also writes
+// OSC 52, so none at all is fine.
 func clipboard(env Env) func(string) {
+	if runtime.GOOS == "windows" {
+		return func(text string) { _ = setClipboard(text) }
+	}
 	return func(text string) {
 		for _, c := range [][]string{{"wl-copy"}, {"xclip", "-selection", "clipboard"}, {"xsel", "--clipboard", "--input"}, {"pbcopy"}} {
 			p := onPath(runtime.GOOS, env.Getenv("PATH"), env.Getenv("PATHEXT"), c[0], func(string) bool { return false })

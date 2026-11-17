@@ -56,7 +56,8 @@ type shim struct {
 	goos string // whose shells, PATH and claude: runtime.GOOS but in tests
 	// token is this workspace's RAPT_SHIM, which only its claude script
 	// exports, right before exec: rapt ui tells a claude started through
-	// the shim by it (bareClaude). Never in a pane's own environment.
+	// the shim by it (bareClaude); on Windows, which can't read it, by the
+	// shim's claude.exe as its parent. Never in a pane's own environment.
 	token string
 	lock  *os.File // flocked while the workspace runs
 }

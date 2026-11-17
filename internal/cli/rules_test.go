@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -85,7 +86,61 @@ func TestBareClaude(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := bareClaude(token, flags, exe, shim)(tt.fg); got != tt.bare {
+			if got := bareClaude("linux", token, flags, exe, shim)(tt.fg); got != tt.bare {
+				t.Errorf("bare %v, want %v", got, tt.bare)
+			}
+		})
+	}
+}
+
+// TestBareClaudeWindows: on Windows, where the pane's whole process tree
+// is its foreground and no environment can be read, a claude has rapt's
+// rules when this workspace's shim claude.exe started it or one of its
+// ancestors, each created no later than its child. Names and paths compare
+// without regard to case, with \ or /.
+func TestBareClaudeWindows(t *testing.T) {
+	const shim, exe = `C:\Users\ada\AppData\Local\rapt\data\shim\1\claude.exe`, `C:\Users\ada\.local\share\claude\versions\2.1.0.exe`
+	const node, npm = `C:\Program Files\nodejs\node.exe`, `C:\Users\ada\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`
+	proc := func(pid, parent, started int, exe string, argv ...string) term.Proc {
+		return term.Proc{PID: pid, Parent: parent, Started: time.Unix(1_800_000_000+int64(started), 0), Exe: exe, Argv: argv}
+	}
+	shell := proc(10, 1, 0, `C:\Program Files\PowerShell\7\pwsh.exe`, "pwsh.exe", "-NoExit")
+	theShim := proc(20, 10, 1, shim, shim, "-c")
+	ruled := proc(21, 20, 2, exe, exe, "--mcp-config={}", "-c")
+	tests := []struct {
+		name string
+		fg   []term.Proc
+		bare bool
+	}{
+		{"nothing", nil, false},
+		{"the shell", []term.Proc{shell}, false},
+		{"the shim, starting claude", []term.Proc{shell, theShim}, false},
+		{"claude through the shim", []term.Proc{shell, theShim, ruled}, false},
+		{"rapt ui -- claude", []term.Proc{theShim, ruled}, false},
+		{"claude by its full path", []term.Proc{shell, proc(21, 10, 2, exe, exe, "-c")}, true},
+		{"CLAUDE.EXE elsewhere", []term.Proc{shell, proc(21, 10, 2, `D:\TOOLS\CLAUDE.EXE`, "CLAUDE")}, true},
+		{"argv unreadable", []term.Proc{shell, proc(21, 10, 2, `D:\tools\claude.exe`)}, true},
+		{"argv[0] claude", []term.Proc{shell, proc(21, 10, 2, "", "claude")}, true},
+		{"the pinned binary by another name", []term.Proc{shell, proc(21, 10, 2, exe, "cc")}, true},
+		{"the pinned binary in another case", []term.Proc{shell, proc(21, 10, 2, strings.ToUpper(exe), "cc")}, true},
+		{"the pinned binary through the shim", []term.Proc{shell, theShim, proc(21, 20, 2, exe, "cc")}, false},
+		{"npm's cli.js", []term.Proc{shell, proc(21, 10, 2, node, "node", npm)}, true},
+		{"npm's cli.js from Git Bash", []term.Proc{shell, proc(21, 10, 2, node, node, strings.ReplaceAll(npm, `\`, "/"))}, true},
+		{"npm's sh script in Git Bash", []term.Proc{shell, proc(21, 10, 2, `C:\Program Files\Git\usr\bin\sh.exe`, "/usr/bin/sh", "/c/Users/ada/AppData/Roaming/npm/claude")}, true},
+		{"bun runs cli.js through the shim", []term.Proc{shell, theShim, proc(21, 20, 2, `C:\bun\bun.exe`, "bun", npm)}, false},
+		{"a claude inside a ruled one", []term.Proc{shell, theShim, ruled,
+			proc(30, 21, 3, `C:\Program Files\Git\bin\bash.exe`, "bash", "-c", "claude -p x"), proc(31, 30, 3, exe, "claude", "-p", "x")}, false},
+		{"a bare claude beside a ruled one", []term.Proc{shell, theShim, ruled, proc(22, 10, 3, exe, exe)}, true},
+		{"the shim's path in another case", []term.Proc{shell, proc(20, 10, 1, strings.ToLower(shim)), ruled}, false},
+		{"the shim's PID, taken after claude started", []term.Proc{shell, proc(20, 10, 5, shim), proc(21, 20, 2, exe, exe)}, true},
+		{"the shim's creation time unknown", []term.Proc{shell, {PID: 20, Parent: 10, Exe: shim}, ruled}, true},
+		{"another workspace's shim", []term.Proc{shell, proc(20, 10, 1, `C:\Users\ada\AppData\Local\rapt\data\shim\2\claude.exe`), ruled}, true},
+		{"a cycle of reused PIDs", []term.Proc{proc(40, 41, 5, exe, "claude"), proc(41, 40, 5, `C:\Windows\System32\cmd.exe`, "cmd")}, true},
+		{"an editor on a file named claude", []term.Proc{shell, proc(21, 10, 2, `C:\Windows\notepad.exe`, "notepad", "claude")}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := bareClaude("windows", "T0KEN", []string{"--mcp-config={}"}, exe, shim)(tt.fg); got != tt.bare {
 				t.Errorf("bare %v, want %v", got, tt.bare)
 			}
 		})
@@ -97,6 +152,9 @@ func TestBareClaude(t *testing.T) {
 // shim runs it without them, and rapt ui sees that in the pane's
 // foreground.
 func TestPaneRules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash and symlinks: TestPaneRulesWindows")
+	}
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	local := filepath.Join(home, ".local", "bin")
@@ -119,7 +177,7 @@ func TestPaneRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := bareClaude(s.token, flags, pinned, s.claude())
+	check := bareClaude(runtime.GOOS, s.token, flags, pinned, s.claude())
 	const prepend = `export PATH="$HOME/.local/bin:$PATH"`
 	tests := []struct {
 		name, bashrc, typed string

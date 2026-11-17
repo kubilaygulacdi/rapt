@@ -15,8 +15,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var kernel32 = windows.NewLazySystemDLL("kernel32.dll")
-
 // privateConsole gives the test process a console of its own and returns
 // it as a terminal of two files, CONIN$ and CONOUT$: the test binaries of
 // packages run in parallel would share one. Run in a terminal, with stdout

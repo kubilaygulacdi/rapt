@@ -211,9 +211,14 @@ func (s *Session) Exit() error {
 
 // Proc is a process in a terminal's foreground job.
 type Proc struct {
-	Argv []string // as the process shows it now: a program may rewrite it
+	Argv []string // as the process shows it now: a program may rewrite it; nil if unreadable
 	Exe  string   // its executable, symlinks resolved; "" if unknown
 	Env  []string // the environment it started with; nil if unreadable
+	// PID, Parent (its parent's PID) and Started (when it was created) are
+	// set on Windows only, which can't read another process's environment:
+	// there a process is told by who started it. Zero elsewhere.
+	PID, Parent int
+	Started     time.Time
 }
 
 // Close stops the input, hangs up the PTY and stops the child: on Unix
