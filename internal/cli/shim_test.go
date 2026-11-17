@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -47,12 +49,12 @@ func TestShim(t *testing.T) {
 	// A relative PATH entry with a claude, which would be the pane's cwd.
 	t.Chdir(tmp)
 	fakeClaude(t, filepath.Join(tmp, "rel"), "relative")
-	if got := realClaude(strings.Join([]string{"rel", decoy, filepath.Join(tmp, "none"), real}, ":")); got != filepath.Join(real, "claude") {
+	if got := realOn(t, strings.Join([]string{"rel", decoy, filepath.Join(tmp, "none"), real}, ":")); got != filepath.Join(real, "claude") {
 		t.Errorf("realClaude: %s", got)
 	}
 	data := filepath.Join(tmp, "data")
 	flags := []string{`--mcp-config={"a":"it's"}`, "--settings={}"}
-	s, err := newShim(data, os.Getuid(), filepath.Join(real, "claude"), flags)
+	s, err := newShim(runtime.GOOS, data, os.Getuid(), "", filepath.Join(real, "claude"), flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func TestShim(t *testing.T) {
 		}
 	}
 	script, _ := os.ReadFile(filepath.Join(s.dir, "claude"))
-	if other, _ := newShim(data, os.Getuid(), "", nil); len(s.token) < 20 || other.token == s.token ||
+	if other, _ := newShim(runtime.GOOS, data, os.Getuid(), "", "", nil); len(s.token) < 20 || other.token == s.token ||
 		!strings.Contains(string(script), "\nexport RAPT_SHIM="+shQuote(s.token)+"\nexec ") || s.claude() != filepath.Join(s.dir, "claude") || other.claude() != "" {
 		t.Errorf("token %q (another shim's %q), claude %q; script:\n%s", s.token, other.token, s.claude(), script)
 	}
@@ -79,7 +81,7 @@ func TestShim(t *testing.T) {
 	if _, err := os.Stat(s.dir); !os.IsNotExist(err) {
 		t.Errorf("after remove: %v", err)
 	}
-	none, err := newShim(data, os.Getuid(), "", flags)
+	none, err := newShim(runtime.GOOS, data, os.Getuid(), "", "", flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,7 @@ func TestShimQuoting(t *testing.T) {
 	fakeClaude(t, realDir, "real")
 	flags := []string{`--mcp-config={"x":"` + weird + `"}`, "--settings=" + weird}
 	t.Chdir(tmp)
-	s, err := newShim(filepath.Join(tmp, "data"+weird), os.Getuid(), realClaude(realDir), flags)
+	s, err := newShim(runtime.GOOS, filepath.Join(tmp, "data"+weird), os.Getuid(), "", realOn(t, realDir), flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +163,7 @@ func TestShimBase(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if s, err := newShim(tt.data, tt.uid, "", nil); (err == nil) != tt.ok {
+			if s, err := newShim(runtime.GOOS, tt.data, tt.uid, "", "", nil); (err == nil) != tt.ok {
 				t.Errorf("newShim: %v", err)
 			} else if s != nil {
 				s.remove()
@@ -179,7 +181,7 @@ func TestShimBase(t *testing.T) {
 // symlink.
 func TestShimSweep(t *testing.T) {
 	data := filepath.Join(t.TempDir(), "data")
-	live, err := newShim(data, os.Getuid(), "", nil)
+	live, err := newShim(runtime.GOOS, data, os.Getuid(), "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +189,7 @@ func TestShimSweep(t *testing.T) {
 	if err := os.Rename(live.dir, foreign); err != nil {
 		t.Fatal(err)
 	}
-	crashed, err := newShim(data, os.Getuid(), "", nil)
+	crashed, err := newShim(runtime.GOOS, data, os.Getuid(), "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +211,7 @@ func TestShimSweep(t *testing.T) {
 	if _, err := os.Stat(crashed.dir); err != nil {
 		t.Errorf("sweep removed another person's shim: %v", err)
 	}
-	if _, err := newShim(data, os.Getuid(), "", nil); err != nil {
+	if _, err := newShim(runtime.GOOS, data, os.Getuid(), "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []string{crashed.dir, old} {
@@ -303,7 +305,7 @@ func TestShimShells(t *testing.T) {
 			}
 			fakeClaude(t, filepath.Join(home, "real"), "real")
 			path := filepath.Join(home, "real") + ":/usr/bin:/bin"
-			s, err := newShim(filepath.Join(home, "data"), os.Getuid(), realClaude(path), []string{"--settings={}"})
+			s, err := newShim(runtime.GOOS, filepath.Join(home, "data"), os.Getuid(), "", realOn(t, path), []string{"--settings={}"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -330,5 +332,226 @@ func TestShimShells(t *testing.T) {
 				t.Errorf("%q (%v), want it to hold %q", out, err, want)
 			}
 		})
+	}
+}
+
+// realOn is realClaude on this OS, which must not refuse what it finds.
+func realOn(t *testing.T, path string) string {
+	t.Helper()
+	p, err := realClaude(runtime.GOOS, path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestShimStartGOOS: on Windows Git Bash, PowerShell and cmd, named in any
+// case, with or without .exe, start through the shim's startup code, each
+// with the shim dir quoted for it; PATH is set once (Windows spells it
+// Path), with ; between. Linux keeps its shells: pwsh runs as it is.
+func TestShimStartGOOS(t *testing.T) {
+	const dir = `C:\Users\Ada O'Hara (work)\AppData\Local\rapt\data\shim\1&2^3`
+	win := &shim{dir: dir, goos: "windows"}
+	environ := []string{`Path=C:\Windows\system32`, `USERPROFILE=C:\Users\ada`}
+	ps := []string{"-NoExit", "-Command", `$env:PATH = 'C:\Users\Ada O''Hara (work)\AppData\Local\rapt\data\shim\1&2^3;' + $env:PATH`}
+	cmd := []string{"/K", `set PATH=C:\Users\Ada O'Hara ^(work^)\AppData\Local\rapt\data\shim\1^&2^^3;%PATH%`}
+	tests := []struct {
+		name string
+		s    *shim
+		args []string
+		sh   string
+		want []string // after the shell
+	}{
+		{"pwsh", win, nil, `C:\Program Files\PowerShell\7\pwsh.exe`, ps},
+		{"Windows PowerShell, in capitals", win, nil, `C:\WINDOWS\System32\WindowsPowerShell\v1.0\POWERSHELL.EXE`, ps},
+		{"cmd", win, nil, `C:\WINDOWS\system32\cmd.exe`, cmd},
+		{"just cmd", win, []string{"cmd"}, `C:\Program Files\PowerShell\7\pwsh.exe`, cmd},
+		{"Git Bash", win, nil, `C:\Program Files\Git\bin\bash.exe`, []string{"--rcfile", filepath.ToSlash(filepath.Join(dir, "bashrc"))}},
+		{"zsh on Windows", win, nil, `C:\msys64\usr\bin\zsh.exe`, nil},
+		{"a cmd dir with %", &shim{dir: `C:\100%\shim\1`, goos: "windows"}, nil, "cmd.exe", nil},
+		{"pwsh on Linux", &shim{dir: "/data/shim/1", goos: "linux"}, nil, "/usr/bin/pwsh", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			environ, path := environ, `PATH=`+tt.s.dir+`;C:\Windows\system32`
+			if tt.s.goos == "linux" {
+				environ, path = []string{`PATH=/usr/bin`}, `PATH=/data/shim/1:/usr/bin`
+			}
+			argv, env := tt.s.start(tt.args, tt.sh, environ)
+			sh := tt.sh
+			if tt.args != nil {
+				sh = tt.args[0]
+			}
+			if want := append([]string{sh}, tt.want...); !slices.Equal(argv, want) {
+				t.Errorf("argv\n%q, want\n%q", argv, want)
+			}
+			if !slices.Contains(env, path) || len(env) != len(environ) {
+				t.Errorf("env %q, want one %s", env, path)
+			}
+		})
+	}
+	if q := psQuote("a'b\u2018c\u2019d\u201ae\u201bf\"$g`"); q != "'a''b\u2018\u2018c\u2019\u2019d\u201a\u201ae\u201b\u201bf\"$g`'" {
+		t.Errorf("psQuote: %s", q)
+	}
+}
+
+// TestPaneShell: Linux and macOS take $SHELL, else /bin/sh, as before.
+// Windows takes $SHELL only if it names a file, else pwsh, else Windows
+// PowerShell, else %ComSpec%.
+func TestPaneShell(t *testing.T) {
+	tmp := t.TempDir()
+	bash, pwsh, ps := filepath.Join(tmp, "git", "bash.exe"), filepath.Join(tmp, "pwsh", "pwsh.exe"), filepath.Join(tmp, "ps", "powershell.exe")
+	for _, p := range []string{bash, pwsh, ps} {
+		writeTestFile(t, p, "") // no exec bits: Windows keeps none
+	}
+	both := filepath.Dir(ps) + string(filepath.ListSeparator) + filepath.Dir(pwsh)
+	tests := []struct {
+		name, goos, shell, path, comspec, want string
+	}{
+		{"Linux", "linux", "/usr/bin/zsh", "", "", "/usr/bin/zsh"},
+		{"Linux, no SHELL", "linux", "", both, "", "/bin/sh"},
+		{"Linux, a missing SHELL", "linux", filepath.Join(tmp, "none"), both, "", filepath.Join(tmp, "none")},
+		{"Git Bash", "windows", bash, both, `C:\Windows\system32\cmd.exe`, bash},
+		{"pwsh before Windows PowerShell, later on PATH", "windows", "", both, "", pwsh},
+		{"a SHELL that is no file", "windows", filepath.Join(tmp, "none"), both, "", pwsh},
+		{"Windows PowerShell", "windows", "", filepath.Dir(ps), "", ps},
+		{"cmd", "windows", "", filepath.Join(tmp, "git"), `C:\Windows\system32\cmd.exe`, `C:\Windows\system32\cmd.exe`},
+		{"no ComSpec", "windows", "", "", "", "cmd.exe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vars := map[string]string{"SHELL": tt.shell, "PATH": tt.path, "ComSpec": tt.comspec}
+			if got := paneShell(tt.goos, func(k string) string { return vars[k] }); got != tt.want {
+				t.Errorf("paneShell = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRealClaudeWindows: on Windows claude is found by PATHEXT, in its
+// order within a directory, without exec bits; another workspace's shim
+// is skipped; npm's claude.cmd, or a .bat, is refused.
+func TestRealClaudeWindows(t *testing.T) {
+	tmp := t.TempDir()
+	dir := func(name string, files ...string) string {
+		d := filepath.Join(tmp, name)
+		for _, f := range files {
+			writeTestFile(t, filepath.Join(d, f), "")
+		}
+		return d
+	}
+	native, npm, bat := dir("native", "claude.exe", "claude.cmd"), dir("npm", "claude", "claude.cmd", "claude.ps1"), dir("bat", "claude.bat")
+	outer, both := dir("outer", "claude.exe", shimConf), dir("both", "claude.com", "claude.exe")
+	list := func(dirs ...string) string { return strings.Join(dirs, string(filepath.ListSeparator)) }
+	tests := []struct {
+		name, path, pathext, want string
+		refused                   bool
+	}{
+		{"the native claude.exe", list(outer, native, npm), "", filepath.Join(native, "claude.exe"), false},
+		{"npm's claude.cmd first", list(npm, native), "", "", true},
+		{"a .bat", list(bat, native), "", "", true},
+		{"PATHEXT's order", list(both, native), ".EXE;.COM", filepath.Join(both, "claude.exe"), false},
+		{"the default PATHEXT", list(both, native), "", filepath.Join(both, "claude.com"), false},
+		{"none", list(outer, filepath.Join(tmp, "none")), "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := realClaude("windows", tt.path, tt.pathext)
+			if got != tt.want || (err != nil) != tt.refused || err != nil && err.Error() != noCmd {
+				t.Errorf("realClaude = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+	if got, err := realClaude("linux", native, ""); got != "" || err != nil { // no exec bits
+		t.Errorf("on Linux: %q, %v", got, err)
+	}
+}
+
+// TestShimWindowsFiles: a Windows shim's claude.exe is rapt's binary (a
+// hard link), beside rapt-shim.json with the real claude, rapt's flags and
+// the token, and no script; its bashrc puts the shim first in Git Bash's
+// /c/… form, never as an empty PATH entry.
+func TestShimWindowsFiles(t *testing.T) {
+	tmp := t.TempDir()
+	exe := filepath.Join(tmp, "rapt.exe")
+	writeTestFile(t, exe, "rapt")
+	flags := []string{`--mcp-config={"a":"b c"}`, "--settings={}"}
+	s, err := newShim("windows", filepath.Join(tmp, "data"), os.Getuid(), exe, `C:\Users\ada\.local\bin\claude.exe`, flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.remove()
+	st, _ := os.Stat(exe)
+	link, err := os.Stat(s.claude())
+	if s.claude() != filepath.Join(s.dir, "claude.exe") || err != nil || !os.SameFile(st, link) {
+		t.Errorf("claude.exe %q (%v) is not rapt's binary", s.claude(), err)
+	}
+	var r shimRun
+	b, _ := os.ReadFile(filepath.Join(s.dir, shimConf))
+	if err := json.Unmarshal(b, &r); err != nil || r.Claude != `C:\Users\ada\.local\bin\claude.exe` || !slices.Equal(r.Flags, flags) || r.Token != s.token {
+		t.Errorf("%s: %s (%v)", shimConf, b, err)
+	}
+	rc, _ := os.ReadFile(filepath.Join(s.dir, "bashrc"))
+	if _, err := os.Stat(filepath.Join(s.dir, "claude")); err == nil || !strings.Contains(string(rc), "if _rapt=$(cygpath -u "+shQuote(s.dir)+") && [ -n \"$_rapt\" ]; then PATH=$_rapt:$PATH; fi") {
+		t.Errorf("a script claude (%v), or bashrc:\n%s", err, rc)
+	}
+	none, err := newShim("windows", filepath.Join(tmp, "data"), os.Getuid(), exe, "", flags)
+	if err != nil || none.claude() != "" {
+		t.Errorf("a shim without a real claude: %q, %v", none.claude(), err)
+	}
+}
+
+// TestRunShim: a Windows shim's claude.exe starts the real claude with
+// rapt's flags, then the person's arguments, and RAPT_SHIM set; it exits
+// with claude's code and outlives a Ctrl+C, which is claude's to handle.
+func TestRunShim(t *testing.T) {
+	exe, err := os.Executable() // TestMain: RAPT_FAKE_ECHO
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	flags := []string{`--mcp-config={"mcpServers":{"rapt":{"command":"C:\\x y\\rapt.exe"}}}`, "--settings={\"a\":\"b\\nc\"}"}
+	b, _ := json.Marshal(shimRun{exe, flags, "T0KEN"})
+	writeTestFile(t, filepath.Join(dir, shimConf), string(b))
+	environ := append(os.Environ(), "RAPT_FAKE_ECHO=1", "RAPT_SHIM=outer")
+	if runtime.GOOS != "windows" {
+		environ = append(environ, "RAPT_FAKE_INT=1")
+	}
+	var out, errOut strings.Builder
+	code := runShim(dir, []string{"-p", "two words", `a"b`}, strings.NewReader(""), &out, &errOut, environ)
+	want := strings.Join(append(flags, "-p", "two words", `a"b`, "RAPT_SHIM=T0KEN"), "\n") + "\n"
+	if code != 3 || out.String() != want {
+		t.Errorf("runShim = %d, %q (stderr %q); want 3, %q", code, out.String(), errOut.String(), want)
+	}
+	out.Reset()
+	if code := runShim(t.TempDir(), nil, nil, &out, &out, environ); code != 1 || !strings.Contains(out.String(), shimConf) {
+		t.Errorf("without %s: %d, %q", shimConf, code, out.String())
+	}
+}
+
+// TestLinkOrCopy: a hard link where it can, else a copy (here: a file
+// another user owns, with protected_hardlinks).
+func TestLinkOrCopy(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "rapt")
+	writeTestFile(t, src, "rapt")
+	if err := linkOrCopy(src, filepath.Join(tmp, "link")); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.Stat(src)
+	if b, err := os.Stat(filepath.Join(tmp, "link")); err != nil || !os.SameFile(a, b) {
+		t.Errorf("not a hard link: %v", err)
+	}
+	other := "/bin/sh"
+	if b, _ := os.ReadFile("/proc/sys/fs/protected_hardlinks"); string(b) != "1\n" || os.Getuid() == 0 {
+		t.Skip("hard links to others' files work here")
+	}
+	if err := linkOrCopy(other, filepath.Join(tmp, "copy")); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(other)
+	got, _ := os.ReadFile(filepath.Join(tmp, "copy"))
+	if st, err := os.Stat(filepath.Join(tmp, "copy")); err != nil || st.Mode().Perm() != 0o700 || string(got) != string(want) {
+		t.Errorf("the copy: %v, %d of %d bytes", err, len(got), len(want))
 	}
 }

@@ -190,6 +190,11 @@ func TestUISettings(t *testing.T) {
 	if again := claudeFlags(c.Exe, c.Session()); !slices.Equal(again, argv) {
 		t.Errorf("with the sandbox unavailable the pane runs %q, want Claude as before", again)
 	}
+	win := c
+	win.GOOS = "windows"
+	if w := uiWarning(win); w != integration.NoSandbox {
+		t.Errorf("Windows warns %q, want %q", w, integration.NoSandbox)
+	}
 	c.Probe = func() error { return nil }
 	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Rapt.Config+`"]}}}`)
 	if w := uiWarning(c); w != "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'" {
@@ -236,7 +241,8 @@ func TestBareRapt(t *testing.T) {
 
 // TestPaneClaude (review L4): the panes' shim runs no claude the agent
 // could replace, one in the repo, a temp directory, /dev/shm or
-// $XDG_RUNTIME_DIR, and says why; also when rapt ui has no Claude setup.
+// $XDG_RUNTIME_DIR, and says why; also when rapt ui has no Claude setup,
+// and when there is no claude.
 func TestPaneClaude(t *testing.T) {
 	tmp := t.TempDir()
 	repo, temp, home, run := filepath.Join(tmp, "repo"), filepath.Join(tmp, "tmp"), filepath.Join(tmp, "home"), filepath.Join(tmp, "run")
@@ -269,14 +275,19 @@ func TestPaneClaude(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := fakeClaude(t, tt.dir, "claude")
-			real, why := paneClaude(tt.c, repo, tt.dir+":/usr/bin", getenv)
+			real, why := paneClaude("linux", tt.c, repo, tt.dir+":/usr/bin", getenv)
 			if tt.ok && (real != p || why != "") || !tt.ok && (real != "" || !strings.Contains(why, p) || !strings.Contains(why, "could replace it")) {
 				t.Errorf("paneClaude: %q, %q", real, why)
 			}
 		})
 	}
-	if real, why := paneClaude(c, repo, filepath.Join(tmp, "none"), getenv); real != "" || why != "" {
+	// W7: no claude at all says so too, as does npm's claude.cmd on Windows.
+	if real, why := paneClaude("linux", c, repo, filepath.Join(tmp, "none"), getenv); real != "" || !strings.HasPrefix(why, "no claude on PATH") {
 		t.Errorf("without claude: %q, %q", real, why)
+	}
+	writeTestFile(t, filepath.Join(home, "npm", "claude.cmd"), "")
+	if real, why := paneClaude("windows", c, repo, filepath.Join(home, "npm"), getenv); real != "" || why != noCmd {
+		t.Errorf("npm's claude.cmd on Windows: %q, %q", real, why)
 	}
 }
 
