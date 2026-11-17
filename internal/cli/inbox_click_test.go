@@ -195,7 +195,7 @@ func TestTUINewRows(t *testing.T) {
 	u.not("●", " new")
 
 	second := r.ask(reqBody)
-	u.keys("g")
+	u.poll()
 	u.want("NEEDS ME (2) · 1 new", "● approve "+second)
 	u.not("● approve " + first)
 	u.pick("approve " + second)
@@ -215,7 +215,7 @@ func TestTUINewRows(t *testing.T) {
 	u.not("●", " new")
 
 	third := r.ask(reqBody)
-	u.keys("g")
+	u.poll()
 	u.want("NEEDS ME (3) · 1 new", "● approve "+third)
 	u.pick("approve " + third)
 	u.keys("enter", "q")

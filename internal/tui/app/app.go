@@ -81,6 +81,11 @@ type Sidebar interface {
 	Takeover() bool
 }
 
+// Noticer is a message a sidebar's Cmd may return, such as the inbox's
+// "New request from Ada (core-api)": the status bar shows its Notice for
+// noticeFor.
+type Noticer interface{ Notice() string }
+
 // Config is what the workspace runs.
 type Config struct {
 	Argv    []string                // what a new pane runs
@@ -129,7 +134,7 @@ type App struct {
 	ids     int        // the last tab or pane id given out
 	sel     *selection // a drag selecting text
 	click   clickAt    // the last left press that could select
-	note    string     // "copied N chars", in the status bar for noteFor
+	note    string     // "copied N chars" or a sidebar's notice, in the status bar for noteFor or noticeFor
 	notes   int        // counts notes, so a note's timer clears only it
 }
 
@@ -258,6 +263,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.note = ""
 		}
 		return a, nil
+	case Noticer:
+		return a, a.say(msg.Notice(), noticeFor)
 	case tea.KeyPressMsg:
 		return a, a.key(msg)
 	case tea.PasteMsg:

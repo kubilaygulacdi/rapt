@@ -804,6 +804,15 @@ func (g *Git) Head(ctx context.Context) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
+// Remote is the commit the hub's main is at on the remote now, "" if it
+// has none: a cheap look whether a Sync would bring anything. It takes no
+// lock and writes nothing.
+func (g *Git) Remote(ctx context.Context) (string, error) {
+	out, err := g.git(ctx, "ls-remote", g.cfg.URL, "refs/heads/"+branch)
+	tip, _, _ := strings.Cut(out, "\t")
+	return strings.TrimSpace(tip), err
+}
+
 // Added counts the files the local tip has gained since commit from.
 func (g *Git) Added(ctx context.Context, from string) (int, error) {
 	out, err := g.git(ctx, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", from, tipRef)

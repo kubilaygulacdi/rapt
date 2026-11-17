@@ -459,7 +459,8 @@ listed as invalid, with the reason, and never acted on.
 
 --tui opens the inbox full screen: what needs you, your inbox and outbox,
 each thread, and approve and deliver screens with the rules of 'rapt
-approve' and 'rapt deliver'. It syncs every minute, and on g. r on a
+approve' and 'rapt deliver'. It checks the hub every few seconds and
+says what arrived ("New request from Ada (core-api)"). r on a
 request to answer runs 'rapt reply --agent' on it in the background,
 listed under AGENTS, where enter shows what it does, live; its draft
 waits under NEEDS ME for your approval. x stops a running agent; q

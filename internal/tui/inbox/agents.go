@@ -279,9 +279,7 @@ func (m *Model) ticked() tea.Cmd {
 	}
 	var sync tea.Cmd
 	if ended {
-		if sync = m.sync(); sync == nil && m.syncing {
-			m.again = true
-		}
+		sync = m.sync()
 	}
 	return tea.Batch(sync, m.agentTick())
 }

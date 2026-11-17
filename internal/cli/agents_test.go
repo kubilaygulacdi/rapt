@@ -184,7 +184,7 @@ func TestTUIAgentStop(t *testing.T) {
 
 	// Quitting while an agent runs asks first, then stops it.
 	thread := ask(reqBody)
-	u.keys("g")
+	u.poll()
 	u.pick("answer " + thread)
 	u.keys("r")
 	snap := <-h.started

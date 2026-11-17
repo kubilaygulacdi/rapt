@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -53,6 +55,34 @@ func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...s
 		TTY: func() (io.ReadWriteCloser, error) { return fakeTTY{strings.NewReader(""), io.Discard}, nil },
 	}
 	d := tuiDeps(env, fakeTTY{strings.NewReader(""), io.Discard})
+	// A sync may still run when the test ends: cleanup lets none start and
+	// waits for those running, before the rapt home is removed.
+	var mu sync.Mutex
+	var busy sync.WaitGroup
+	closed := false
+	enter := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !closed {
+			busy.Add(1)
+		}
+		return !closed
+	}
+	open, peek := d.Open, d.Peek
+	d.Open = func(ctx context.Context) (*flow.Flow, error) {
+		if !enter() {
+			return nil, errors.New("the test ended")
+		}
+		defer busy.Done()
+		return open(ctx)
+	}
+	d.Peek = func(ctx context.Context) (string, error) {
+		if !enter() {
+			return "", errors.New("the test ended")
+		}
+		defer busy.Done()
+		return peek(ctx)
+	}
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
 		if d == inbox.AgentEvery {
 			return tea.Tick(d, f)
@@ -65,7 +95,14 @@ func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.Close(); u.box.Close() })
+	t.Cleanup(func() {
+		a.Close()
+		u.box.Close()
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+		busy.Wait()
+	})
 	u.a = a
 	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
 	u.run(a.Init())
@@ -296,6 +333,7 @@ func TestUIApprove(t *testing.T) {
 	shown := u.until("Send " + thread + " to core-api? [ y ] [ n ]")
 	u.keys("y")
 	u.until("· Sent")
+	u.until("Your request to Bora was sent") // the sync after it, at once
 	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-request.v1.md`).FindString(hubFiles(t, r.tm)))
 	if s := uiSizeRe.FindStringSubmatch(shown); s == nil || s[1] != fmt.Sprint(len(blob)) || s[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
 		t.Errorf("the screen showed %q; the hub has %d bytes, sha256 %x:\n%s", s, len(blob), sha256.Sum256([]byte(blob)), shown)
