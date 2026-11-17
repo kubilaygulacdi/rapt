@@ -1,14 +1,26 @@
-# rapt — Repo Agent Proxy for Teammates
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rapt-logo-dark.png">
+    <img src="docs/assets/rapt-logo-light.png" alt="rapt" width="260">
+  </picture>
+</p>
 
-**Borrow your teammate's agent.**
+<p align="center"><strong>Borrow your teammate's agent.</strong></p>
 
-rapt is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, you ask their side. Your coding agent drafts the questions, their agent answers read-only from their own repo, and the answer reaches your agent only after they have approved the exact text.
+<p align="center">
+  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="docs/design.md">Design</a>
+</p>
 
-## Status
+<br>
 
-Pre-alpha. The design is done ([docs/design.md](docs/design.md)), and implementation in Go is starting. Nothing is usable yet.
+rapt (Repo Agent Proxy for Teammates) is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, your coding agent asks, their agent answers read-only from their own repo, and the answer reaches your agent only after your teammate has approved the exact text.
+
+> [!NOTE]
+> **Pre-alpha, no release yet.** On Linux and macOS, built from source, the core flow works: register, ask, the read-only responder, both approvals and delivery to your agent, from the CLI or rapt's terminal workspace. On Windows rapt builds, and approving and delivering work in a console, but the workspace and the Claude Code setup don't run there yet. Expect breaking changes.
 
 ## Install
+
+There is no release yet, so for now [build from source](#build-from-source). From the first release on, one line installs rapt.
 
 Linux and macOS:
 
@@ -22,56 +34,40 @@ Windows, in PowerShell or cmd:
 powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.ps1 | iex"
 ```
 
-Both download the latest release for your system from GitHub Releases, check it against the release's checksums and put `rapt` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, where Claude Code's installer puts `claude`). They need no sudo or admin rights. If the folder isn't on your PATH, `install.sh` prints the line that adds it and `install.ps1` adds it to your user PATH; then open a new terminal and run `rapt version`. For a given release, set `RAPT_VERSION` (`curl … | RAPT_VERSION=v0.1.0 sh`, or `$env:RAPT_VERSION = 'v0.1.0'` in PowerShell).
+Both check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
 
 ### Build from source
 
-You need Go (the version in `go.mod`) and git. On Linux and macOS:
+You need Go (the version in `go.mod`) and git:
 
 ```sh
+git clone https://github.com/kubilaygulacdi/rapt.git && cd rapt
 make build
 install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agent can't replace it
 ```
 
-On Windows there is no `make`; in PowerShell:
-
-```powershell
-go build -o bin\rapt.exe .\cmd\rapt
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin"
-Copy-Item bin\rapt.exe "$env:USERPROFILE\.local\bin\"
-```
-
-`make check` runs `gofmt`, `go vet` and the tests with the race detector, like CI does. On Windows, run `gofmt -l .` (it must print nothing), `go vet ./...` and `go test ./...`.
-
-## How it works
-
-- **Register.** `rapt register user` and `rapt register project` record you and your repo in a shared *hub*. The hub is a git repo you bring, on any host, or a local folder for trying rapt alone.
-- **Ask.** Your agent (Claude Code first) drafts a request with numbered questions through rapt's MCP tools. You approve the exact text before it is sent.
-- **Answer.** Your teammate's rapt runs their agent headless and read-only on a snapshot of their repo. Questions it can't answer go to them in the rapt terminal UI.
-- **Approve.** Nothing leaves their machine until they have seen and approved the exact answer. Every message is signed and every step is logged.
-- **Deliver.** You hand the answer to your agent as quoted, untrusted context. Follow-ups continue the same thread.
-
-rapt runs as a terminal workspace: your agents run in panes, with the inbox and approvals beside them.
-
 ## Quick start
 
 ```sh
-rapt register user --handle ada --name Ada
-rapt hub init <git-url-or-path>     # or join a teammate's: rapt hub join --admin-fingerprint <fp> <git-url>
-rapt                                 # the workspace: your shell in panes, claude there with rapt's tools and rules
+rapt register user --handle ada --name Ada   # your identity and signing key
+rapt hub init <git-url-or-path>              # your team's hub, with you as its admin
+rapt register project                        # in your repo: let teammates' agents ask it
+rapt                                         # open the workspace
 ```
 
-`rapt` (or `rapt ui`) opens the workspace: your inbox in a sidebar and your shell in split panes, to use as any terminal. Click to focus; drag over text to copy it (Shift+drag where the program in the pane uses the mouse, as claude does). `claude` typed in a pane gets rapt's MCP tools and keeps the agent out of rapt's own files (your signing key among them) for that session, with Claude Code's deny rules and its sandbox. It writes no settings file and changes no shell file: a directory of rapt's goes first on the panes' PATH, and its `claude` runs yours with rapt's flags. The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, says so in one line, and `rapt integration status` explains what that means and shows an optional fix for your system.
+Teammates join with the `rapt hub join …` line that `hub init` prints, and an admin approves new people and projects with `rapt team approve` and `rapt project approve`.
 
-To use rapt from Claude outside `rapt ui`, install it for the repo you are in (`--scope user` for every Claude Code session):
+`rapt` opens the workspace: your inbox in a sidebar and your shell in split panes. `claude` started in a pane gets rapt's MCP tools and rules for that session only; nothing is written to your settings. To use rapt from Claude Code outside the workspace, run `rapt integration install claude` in your repo. More in [docs/workspace.md](docs/workspace.md).
 
-```sh
-rapt integration install --dry-run claude   # shows what it would change
-rapt integration install claude             # MCP server, skill, deny rules and sandbox settings
-rapt integration status
-```
+## How it works
 
-`install` merges only its own entries into your settings, after you type `yes`, and `rapt integration uninstall claude` removes exactly them.
+1. **Register.** You and your repo go into a shared *hub*: a git repo you bring, on any host, or a local folder to try rapt alone.
+2. **Ask.** Your agent (Claude Code for now) drafts numbered questions through rapt's MCP tools. You approve the exact text before it is sent.
+3. **Answer.** Your teammate's rapt runs their agent headless and read-only on a snapshot of their repo. What it can't answer goes to them.
+4. **Approve.** Nothing leaves their machine until they approve the exact answer. Every message is signed, and every step is logged.
+5. **Deliver.** You hand the answer to your agent as quoted, untrusted context. Follow-ups continue the same thread.
+
+The full design, with the security model and the message format, is in [docs/design.md](docs/design.md).
 
 ## License
 
