@@ -392,6 +392,11 @@ func (m *Model) key(k string) tea.Cmd {
 		switch {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
+		case r.kind == 'G' && k == "a": // the draft it made, as its [ Send ] does
+			if i := m.draftRow(m.agentOf(r)); i >= 0 {
+				m.cur = i
+				return m.key("a")
+			}
 		case !m.opening && (r.kind == 'D' && k != "d" || r.kind == 'A' && k != "a"):
 			delete(m.fresh, r)
 			m.opening, m.cancel, m.note = true, false, "opening "+r.thread+"…"

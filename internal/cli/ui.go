@@ -109,7 +109,6 @@ workspace.
 			argv, penv := sh.start(paneArgv(args, sh.claude()), paneShell(runtime.GOOS, env.Getenv), env.Environ())
 			pinned, _ := filepath.EvalSymlinks(real) // "" for none
 			box := inbox.New(ctx, tuiDeps(env, term))
-			defer box.Close()
 			a, err := app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
@@ -117,9 +116,10 @@ workspace.
 				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
 			})
 			if err != nil {
+				box.Close()
 				return err
 			}
-			defer a.Close()
+			defer a.Close() // the panes, and the inbox with its agents, at once
 			if _, err := tea.NewProgram(a, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(env.Stdout)).Run(); err != nil {
 				return fmt.Errorf("run the workspace: %w", err)
 			}
@@ -187,8 +187,11 @@ func bareClaude(goos, token string, flags []string, exe, shim string) func([]ter
 	return func(fg []term.Proc) bool {
 		bare := false
 		for _, p := range fg {
-			a := p.Argv
-			named := filepath.Base(a[0]) == "claude" || exe != "" && p.Exe == exe
+			a, argv0 := p.Argv, ""
+			if len(a) > 0 { // nil if unreadable
+				argv0 = a[0]
+			}
+			named := argv0 != "" && filepath.Base(argv0) == "claude" || exe != "" && p.Exe == exe
 			script := len(a) > 1 && slices.Contains(interpreters, filepath.Base(a[0])) &&
 				(filepath.Base(a[1]) == "claude" || strings.HasSuffix(a[1], "/claude-code/cli.js"))
 			ruled := slices.Contains(p.Env, "RAPT_SHIM="+token) ||

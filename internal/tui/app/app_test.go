@@ -270,3 +270,47 @@ func TestNoRules(t *testing.T) {
 		t.Errorf("after two panes' marks: %q", status())
 	}
 }
+
+// slowSidebar takes d to close, as the inbox does while its agents stop.
+type slowSidebar struct {
+	placeholder
+	d      time.Duration
+	closed chan struct{}
+}
+
+func (s *slowSidebar) Update(tea.Msg) (tea.Model, tea.Cmd) { return s, nil }
+func (s *slowSidebar) Close()                              { time.Sleep(s.d); close(s.closed) }
+
+// TestCloseAtOnce: Close stops the panes and closes the sidebar at once,
+// not one after another: Windows gives rapt about 5 s once its console
+// window closes. Each pane here ignores the hangup, so it stops only when
+// killed after the 2 s grace; the sidebar takes 1.5 s.
+func TestCloseAtOnce(t *testing.T) {
+	sb := &slowSidebar{d: 1500 * time.Millisecond, closed: make(chan struct{})}
+	a, err := New(Config{Argv: []string{"sh", "-c", `trap "" HUP; echo ready; while :; do sleep 1; done`}, Dir: t.TempDir(), Cols: 100, Rows: 30, Sidebar: sb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.command("|", tea.KeyPressMsg{})
+	for _, n := range a.panes() {
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(n.p.m.View().Content, "ready"); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("a pane never got ready:\n%s", n.p.m.View().Content)
+			}
+		}
+	}
+	if n := len(a.panes()); n != 2 {
+		t.Fatalf("%d panes, want 2", n)
+	}
+	start := time.Now()
+	a.Close()
+	took := time.Since(start)
+	select {
+	case <-sb.closed:
+	default:
+		t.Fatal("Close did not close the sidebar")
+	}
+	if took < 2*time.Second || took > 3*time.Second {
+		t.Fatalf("Close took %v, want the 2 s grace once: everything at once", took)
+	}
+}
