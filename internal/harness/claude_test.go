@@ -434,6 +434,36 @@ func TestClaudeEnv(t *testing.T) {
 	}
 }
 
+// TestClaudeEnvWindows: on Windows claude also keeps what it needs there,
+// names match without regard to case, and each kept name has one entry;
+// on Linux the same environment keeps only the Unix list, exactly.
+func TestClaudeEnvWindows(t *testing.T) {
+	c := &Claude{Env: []string{
+		"PATH=C:\\old", "Path=C:\\Windows\\system32;C:\\Users\\ada\\.local\\bin", "USERPROFILE=C:\\Users\\ada",
+		"APPDATA=C:\\Users\\ada\\AppData\\Roaming", "LOCALAPPDATA=C:\\Users\\ada\\AppData\\Local",
+		"TEMP=C:\\Users\\ada\\AppData\\Local\\Temp", "TMP=C:\\Users\\ada\\AppData\\Local\\Temp", "SystemRoot=C:\\Windows",
+		"PATHEXT=.COM;.EXE;.BAT;.CMD", "ComSpec=C:\\Windows\\system32\\cmd.exe", "Anthropic_Api_Key=sk-test", "HOME=/home/ada",
+		// dropped:
+		"=C:=C:\\Users\\ada", "windir=C:\\Windows", "ProgramFiles=C:\\Program Files", "USERNAME=ada", "OneDrive=C:\\Users\\ada\\OneDrive",
+		"Node_Options=--require x.js", "claude_config_dir=C:\\x", "git_dir=C:\\repo\\.git",
+	}}
+	rapt := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit",
+		"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1", "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1"}
+	windows := append([]string{
+		"Path=C:\\Windows\\system32;C:\\Users\\ada\\.local\\bin", "USERPROFILE=C:\\Users\\ada",
+		"APPDATA=C:\\Users\\ada\\AppData\\Roaming", "LOCALAPPDATA=C:\\Users\\ada\\AppData\\Local",
+		"TEMP=C:\\Users\\ada\\AppData\\Local\\Temp", "TMP=C:\\Users\\ada\\AppData\\Local\\Temp", "SystemRoot=C:\\Windows",
+		"PATHEXT=.COM;.EXE;.BAT;.CMD", "ComSpec=C:\\Windows\\system32\\cmd.exe", "Anthropic_Api_Key=sk-test", "HOME=/home/ada",
+	}, rapt...)
+	linux := append([]string{"PATH=C:\\old", "HOME=/home/ada"}, rapt...)
+	if got := c.envOn("windows", "", ""); !reflect.DeepEqual(got, windows) {
+		t.Errorf("env on Windows:\n got %q\nwant %q", got, windows)
+	}
+	if got := c.envOn("linux", "", ""); !reflect.DeepEqual(got, linux) {
+		t.Errorf("env on Linux:\n got %q\nwant %q", got, linux)
+	}
+}
+
 func TestRunResponderTimeout(t *testing.T) {
 	dir := t.TempDir()
 	writeScript(t, dir, "#!/bin/sh\nexec sleep 30\n")

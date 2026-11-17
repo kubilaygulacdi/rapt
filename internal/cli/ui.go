@@ -245,7 +245,7 @@ func clipboard(env Env) func(string) {
 func projectName(ctx context.Context, env Env, dir string) string {
 	if p, err := config.Resolve(env.Getenv); err == nil {
 		projects, _ := responder.LoadProjects(p)
-		top, _ := repoGit(ctx, env, dir, "rev-parse", "--show-toplevel")
+		top, _ := repoTop(ctx, env, dir)
 		for _, s := range slices.Sorted(maps.Keys(projects)) {
 			if top != "" && projects[s].Path == top {
 				return s

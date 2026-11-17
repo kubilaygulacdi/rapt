@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 )
 
 // Config is what a Session runs.
@@ -50,12 +51,7 @@ func Start(c Config) (*Session, error) {
 	}
 	cmd := exec.Command(c.Argv[0], c.Argv[1:]...)
 	cmd.Dir = c.Dir
-	for _, kv := range c.Env {
-		if !strings.HasPrefix(kv, "TERM=") && !strings.HasPrefix(kv, "COLORTERM=") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
-	cmd.Env = append(cmd.Env, "TERM=xterm-256color", "COLORTERM=truecolor")
+	cmd.Env = envvar.Host.Set(envvar.Host.Set(c.Env, "TERM", "xterm-256color"), "COLORTERM", "truecolor")
 	ptmx, err := pty.StartWithSize(cmd, winsize(c.Cols, c.Rows))
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", c.Argv[0], err)

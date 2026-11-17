@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -450,7 +451,7 @@ func within(path, dir string) bool {
 	if dir == "" {
 		return false
 	}
-	if path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/") {
+	if byName(runtime.GOOS, path, dir) {
 		return true
 	}
 	if !filepath.IsAbs(path) || !filepath.IsAbs(dir) {
@@ -468,6 +469,15 @@ func within(path, dir string) bool {
 			return false
 		}
 	}
+}
+
+// byName reports whether path is dir or below it by name on goos: on
+// Windows with \ or / between names, and without regard to case.
+func byName(goos, path, dir string) bool {
+	if goos == "windows" {
+		path, dir = strings.ToUpper(strings.ReplaceAll(path, `\`, "/")), strings.ToUpper(strings.ReplaceAll(dir, `\`, "/"))
+	}
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
 }
 
 // evalOr is p with its symlinks resolved, up to its longest part that
@@ -656,6 +666,7 @@ func (c Claude) exclude(a *Added, p *Plan) {
 	if err != nil || ex == "" {
 		return // not a git work tree
 	}
+	ex = filepath.FromSlash(ex) // git prints C:/… on Windows
 	if !filepath.IsAbs(ex) {
 		ex = filepath.Join(c.Root, ex)
 	}

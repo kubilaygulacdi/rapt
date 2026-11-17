@@ -15,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
 )
@@ -162,7 +163,7 @@ func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
 	r := layout(t, a.w, a.h, a.side).panes[leaf].inner()
 	a.ids++
 	id := fmt.Sprintf("%d:%d", t.id, a.ids)
-	env := append(slices.Clone(a.cfg.Env), "RAPT_PANE="+id) // the last one wins
+	env := envvar.Host.Set(a.cfg.Env, "RAPT_PANE", id)
 	s, err := term.Start(term.Config{Argv: a.cfg.Argv, Dir: t.dir, Env: env, Cols: r.w, Rows: r.h})
 	if err != nil {
 		return nil, err

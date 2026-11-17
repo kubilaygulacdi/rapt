@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
 )
 
 // envKeep and envKeepPrefixes are the variables claude gets from rapt's own
@@ -22,6 +25,11 @@ var (
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLOUD_ML_REGION",
 	}
 	envKeepPrefixes = []string{"LC_", "ANTHROPIC_", "AWS_", "GOOGLE_", "CLOUDSDK_", "VERTEX_REGION_"}
+	// envKeepWindows is what claude needs on top on Windows, where names
+	// are case-insensitive: its home and login (USERPROFILE, APPDATA,
+	// LOCALAPPDATA), its temp directory (TEMP, TMP), and the system to
+	// find and start programs in (SYSTEMROOT, PATHEXT, COMSPEC).
+	envKeepWindows = []string{"USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "SYSTEMROOT", "PATHEXT", "COMSPEC"}
 )
 
 // raptEnv are the variables rapt sets for claude; env adds two more. No
@@ -48,18 +56,26 @@ const gitConfig = "[safe]\n\tbareRepository = explicit\n"
 
 // env returns claude's environment for a run in dir with gitConfig in
 // xdg/git/config (both "" for Detect): the kept variables of c.Env, or of
-// os.Environ() if c.Env is nil, then raptEnv, GIT_CEILING_DIRECTORIES and
-// XDG_CONFIG_HOME.
-func (c *Claude) env(dir, xdg string) []string {
+// os.Environ() if c.Env is nil, one entry each, then raptEnv,
+// GIT_CEILING_DIRECTORIES and XDG_CONFIG_HOME.
+func (c *Claude) env(dir, xdg string) []string { return c.envOn(runtime.GOOS, dir, xdg) }
+
+// envOn is env on goos.
+func (c *Claude) envOn(goos, dir, xdg string) []string {
 	src := c.Env
 	if src == nil {
 		src = os.Environ()
 	}
+	names, keep := envvar.Of(goos), envKeep
+	if goos == "windows" {
+		keep = slices.Concat(envKeep, envKeepWindows)
+	}
 	var out []string
 	for _, kv := range src {
-		k, _, ok := strings.Cut(kv, "=")
-		if ok && (slices.Contains(envKeep, k) || slices.ContainsFunc(envKeepPrefixes, func(p string) bool { return strings.HasPrefix(k, p) })) {
-			out = append(out, kv)
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && (slices.ContainsFunc(keep, func(n string) bool { return names.Same(k, n) }) ||
+			slices.ContainsFunc(envKeepPrefixes, func(p string) bool { return names.HasPrefix(k, p) })) {
+			out = names.Set(out, k, v)
 		}
 	}
 	out = append(out, raptEnv...)

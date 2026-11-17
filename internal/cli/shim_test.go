@@ -256,8 +256,11 @@ func TestShimStart(t *testing.T) {
 			if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "RAPT_SHIM=") }) {
 				t.Errorf("the pane's own environment has the shim's marker: %q", env)
 			}
-			if !slices.Equal(argv, tt.argv) || !slices.Equal(env, append(slices.Clone(tt.environ), tt.add...)) {
-				t.Errorf("start: %q %q, want %q and %q added", argv, env, tt.argv, tt.add)
+			want := slices.DeleteFunc(slices.Clone(tt.environ), func(kv string) bool { // one entry per name
+				return slices.ContainsFunc(tt.add, func(a string) bool { return strings.HasPrefix(kv, a[:strings.Index(a, "=")+1]) })
+			})
+			if !slices.Equal(argv, tt.argv) || !slices.Equal(env, append(want, tt.add...)) {
+				t.Errorf("start: %q %q, want %q and %q set", argv, env, tt.argv, tt.add)
 			}
 		})
 	}

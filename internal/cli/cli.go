@@ -104,8 +104,9 @@ func pathsCmd() *command {
 
 With RAPT_HOME set, everything lives under it: $RAPT_HOME/config and
 $RAPT_HOME/data. Otherwise rapt uses $XDG_CONFIG_HOME/rapt and
-$XDG_DATA_HOME/rapt, defaulting to ~/.config/rapt and ~/.local/share/rapt,
-on Linux and macOS alike.`,
+$XDG_DATA_HOME/rapt, defaulting to ~/.config/rapt and ~/.local/share/rapt
+on Linux and macOS, and to %LOCALAPPDATA%\rapt\config and
+%LOCALAPPDATA%\rapt\data on Windows.`,
 		run: func(_ context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err

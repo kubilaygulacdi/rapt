@@ -2,14 +2,18 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kubilaygulacdi/rapt/internal/config"
 )
 
 // TestIntegration runs 'rapt integration' on a temp HOME, with a claude,
@@ -51,7 +55,7 @@ esac`,
 	if err := os.WriteFile(settings, []byte(theirs), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
+	vars := map[string]string{"HOME": home, "USERPROFILE": home, "RAPT_HOME": filepath.Join(home, "rapt")}
 	rapt := func(typed string, wantCode int, wantOut, wantErr string, args ...string) string {
 		t.Helper()
 		var out, errOut bytes.Buffer
@@ -177,4 +181,54 @@ esac`,
 		t.Errorf("after uninstall the settings are %q, want %q", b, theirs)
 	}
 	rapt("", exitOK, "Nothing to change in rapt's uninstall for Claude Code, user scope.\n", "", "uninstall", "--scope", "user", "claude")
+}
+
+// TestOSTemp: on Windows the agent's temp directory is os.TempDir only;
+// /tmp and /var/tmp are Unix's.
+func TestOSTemp(t *testing.T) {
+	tests := []struct {
+		goos, tmp string
+		want      []string
+	}{
+		{"linux", "/tmp", []string{"/tmp", "/var/tmp"}},
+		{"darwin", "/var/folders/xy/T", []string{"/var/folders/xy/T", "/tmp", "/var/tmp"}},
+		{"windows", `C:\Users\ada\AppData\Local\Temp`, []string{`C:\Users\ada\AppData\Local\Temp`}},
+	}
+	for _, tt := range tests {
+		if got := osTemp(tt.goos, tt.tmp); !slices.Equal(got, tt.want) {
+			t.Errorf("osTemp(%s, %s) = %q, want %q", tt.goos, tt.tmp, got, tt.want)
+		}
+	}
+}
+
+// TestClaudeAtHome: Claude Code's directory is under HOME, and on Windows
+// under USERPROFILE, whichever else is set; CLAUDE_CONFIG_DIR moves it but
+// not the home ~ expands to. Without the home variable, the error names it.
+func TestClaudeAtHome(t *testing.T) {
+	home, profile, cfg, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	want := map[string]string{"HOME": home, "USERPROFILE": profile}[config.HomeVar()]
+	tests := []struct {
+		name            string
+		vars            map[string]string
+		claude, homeDir string
+	}{
+		{"both set", map[string]string{"HOME": home, "USERPROFILE": profile}, filepath.Join(want, ".claude"), want},
+		{"CLAUDE_CONFIG_DIR", map[string]string{"HOME": home, "USERPROFILE": profile, "CLAUDE_CONFIG_DIR": cfg}, cfg, want},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.vars["RAPT_HOME"] = filepath.Join(dir, "rapt")
+			c, err := claudeAt(context.Background(), Env{Getenv: func(k string) string { return tt.vars[k] }}, "user", dir)
+			if err != nil || c.Home != tt.claude || c.HomeDir != tt.homeDir || c.State != filepath.Join(cmp.Or(tt.vars["CLAUDE_CONFIG_DIR"], want), ".claude.json") {
+				t.Errorf("claudeAt: Home %s, HomeDir %s, State %s, %v; want %s and %s", c.Home, c.HomeDir, c.State, err, tt.claude, tt.homeDir)
+			}
+		})
+	}
+	other := map[string]string{"HOME": "USERPROFILE", "USERPROFILE": "HOME"}[config.HomeVar()]
+	_, err := claudeAt(context.Background(), Env{Getenv: func(k string) string {
+		return map[string]string{other: home, "RAPT_HOME": filepath.Join(dir, "rapt")}[k]
+	}}, "user", dir)
+	if want := "cannot find Claude Code's directory: " + config.HomeVar() + " is not set or not absolute"; err == nil || err.Error() != want {
+		t.Errorf("claudeAt with only %s: %v, want %q", other, err, want)
+	}
 }

@@ -593,7 +593,7 @@ func repoRef(ctx context.Context, env Env, slug string) (message.Ref, error) {
 	optional, top := slug == "", ""
 	if env.Getwd != nil && optional {
 		if wd, werr := env.Getwd(); werr == nil {
-			top, _ = repoGit(ctx, env, wd, "rev-parse", "--show-toplevel")
+			top, _ = repoTop(ctx, env, wd)
 		}
 	}
 	for _, s := range slices.Sorted(maps.Keys(projects)) {
