@@ -11,6 +11,10 @@ import (
 )
 
 func main() {
+	// On Windows this binary is also each rapt ui workspace's claude.exe.
+	if code, ok := cli.Shim(os.Args[1:]); ok {
+		os.Exit(code)
+	}
 	// SIGHUP too: a closed terminal window, after which rapt ui still
 	// stops its panes and removes its shim.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)

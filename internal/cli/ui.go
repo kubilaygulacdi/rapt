@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -33,16 +33,22 @@ func uiCmd() *command {
 		short: "Open the workspace: tabs of split panes running your shell",
 		long: `Open rapt's full-screen workspace: a sidebar with your inbox, then tabs of
 split panes, one tab per project. 'rapt' alone, in a terminal, does the
-same. A new pane runs your $SHELL (else /bin/sh); rapt ui -- <cmd> runs
-<cmd> instead. Use it as any terminal, and run your agent there.
+same. A new pane runs your $SHELL (else /bin/sh; on Windows $SHELL if it
+names a program, as Git Bash sets it, else pwsh, Windows PowerShell or
+%ComSpec%); rapt ui -- <cmd> runs <cmd> instead. Use it as any terminal,
+and run your agent there.
 
 'claude' typed in a pane gets rapt's MCP tools and rapt's deny rules and
 sandbox for that process only (--mcp-config and --settings): nothing to
 install, and your Claude settings, shell files and PATH elsewhere are not
 touched. A directory of rapt's goes first on the panes' PATH, and bash,
-zsh and fish (also as rapt ui -- <shell>) put it first again after your
-startup files. A claude inside the repo or a temp directory, which the
-agent could replace, is not used, and the status bar says so. A pane whose
+zsh and fish, on Windows Git Bash, PowerShell and cmd (also as rapt ui --
+<shell>), put it first again after your startup files. On Windows its
+claude is rapt itself as claude.exe, which starts Claude Code's own
+claude.exe; npm's claude.cmd can't pass rapt's arguments intact and is not
+used. Nor is a claude inside the repo or a temp directory, which the agent
+could replace; the status bar then says so, as it does when there is no
+claude at all. A pane whose
 claude runs without rapt's rules anyway (an alias, exec <shell>, a PATH
 hook) says so in its title. The mark sees only what a process shows: a
 claude wrapper planted where a PATH hook finds it can run first and then
@@ -86,19 +92,19 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 			} else {
 				settings, warn = c.Session(), uiWarning(c)
 			}
-			real, why := paneClaude(c, cwd, env.Getenv("PATH"), env.Getenv)
+			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
 			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
 			flags := claudeFlags(exe, settings)
-			sh, err := newShim(p.Data, os.Getuid(), real, flags)
+			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags)
 			if err != nil {
 				return err
 			}
 			defer sh.remove() // after the panes stop
-			argv, penv := sh.start(paneArgv(args, sh.claude()), cmp.Or(env.Getenv("SHELL"), "/bin/sh"), env.Environ())
+			argv, penv := sh.start(paneArgv(args, sh.claude()), paneShell(runtime.GOOS, env.Getenv), env.Environ())
 			pinned, _ := filepath.EvalSymlinks(real) // "" for none
 			box := inbox.New(ctx, tuiDeps(env, term))
 			defer box.Close()
@@ -126,19 +132,20 @@ once, and 'rapt integration status' explains. Each pane's RAPT_PANE is
 func uiWarning(c integration.Claude) string {
 	switch why, _, ready := c.Sandbox(true); {
 	case ready != nil:
-		return integration.Unavailable
+		return c.Reduced()
 	case len(why) > 0:
 		return integration.Weakened
 	}
 	return ""
 }
 
-// paneClaude is the claude the panes' shim runs: the first on path, unless
-// the agent could replace it there (in the repo, the working directory, a
-// temp directory, /dev/shm or $XDG_RUNTIME_DIR); then none, and why is the
-// line that says so. c is rapt ui's Claude; zero when claudeAt failed, the
-// check then takes cwd as the repo.
-func paneClaude(c integration.Claude, cwd, path string, getenv func(string) string) (real, why string) {
+// paneClaude is the claude the panes' shim runs: the first on path (as
+// goos finds it, realClaude), unless the agent could replace it there (in
+// the repo, the working directory, a temp directory, /dev/shm or
+// $XDG_RUNTIME_DIR); then none. why is the line that says so, also when
+// there is none at all or realClaude refuses it. c is rapt ui's Claude;
+// zero when claudeAt failed, the check then takes cwd as the repo.
+func paneClaude(goos string, c integration.Claude, cwd, path string, getenv func(string) string) (real, why string) {
 	if c.Cwd == "" {
 		c.Root, c.Cwd, c.Temp = cwd, cwd, tempDirs()
 	}
@@ -146,8 +153,13 @@ func paneClaude(c integration.Claude, cwd, path string, getenv func(string) stri
 	if d := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
 		c.Temp = append(c.Temp, d)
 	}
-	real = realClaude(path)
-	if w := c.Writable(real); real != "" && w != "" {
+	real, err := realClaude(goos, path, getenv("PATHEXT"))
+	switch w := c.Writable(real); {
+	case err != nil:
+		return "", err.Error()
+	case real == "":
+		return "", "no claude on PATH, so rapt's panes have none with rapt's tools: install Claude Code, then restart rapt ui"
+	case w != "":
 		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
 	}
 	return real, ""
@@ -220,7 +232,7 @@ func paneArgv(args []string, shim string) []string {
 func clipboard(env Env) func(string) {
 	return func(text string) {
 		for _, c := range [][]string{{"wl-copy"}, {"xclip", "-selection", "clipboard"}, {"xsel", "--clipboard", "--input"}, {"pbcopy"}} {
-			p := onPath(env.Getenv("PATH"), c[0], func(string) bool { return false })
+			p := onPath(runtime.GOOS, env.Getenv("PATH"), env.Getenv("PATHEXT"), c[0], func(string) bool { return false })
 			if p == "" {
 				continue
 			}

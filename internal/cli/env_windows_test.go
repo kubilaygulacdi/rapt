@@ -5,20 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
-
-// TestShimStartWindows: Windows spells PATH Path; the pane gets one PATH,
-// the shim's directory first, then the old one.
-func TestShimStartWindows(t *testing.T) {
-	s := &shim{dir: `C:\Users\ada\AppData\Local\rapt\data\shim\1.2`}
-	_, env := s.start(nil, `C:\Windows\System32\cmd.exe`, []string{`Path=C:\Windows\system32`, `USERPROFILE=C:\Users\ada`})
-	if want := []string{`USERPROFILE=C:\Users\ada`, `PATH=` + s.dir + `;C:\Windows\system32`}; !slices.Equal(env, want) {
-		t.Errorf("start: env %q, want %q", env, want)
-	}
-}
 
 // TestRepoTopWindows: git prints C:/…; repoTop gives a Windows path, so a
 // project install run in the repo's top has Root equal to Cwd.

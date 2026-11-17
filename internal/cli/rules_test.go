@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -14,8 +16,23 @@ import (
 // TestMain: run under the name claude, or with RAPT_FAKE_CLAUDE set, the
 // test binary is a fake Claude Code that waits in a pane's foreground,
 // where rapt ui looks for it. With RAPT_FAKE_WIPE set it first wipes its
-// argv to "claude", as Claude Code from npm does (process.title).
+// argv to "claude", as Claude Code from npm does (process.title). On
+// Windows, as claude.exe, it is a shim's (Shim). With RAPT_FAKE_ECHO set
+// it prints its arguments and RAPT_SHIM, a line each, and exits 3, after
+// sending its parent Ctrl+C with RAPT_FAKE_INT set.
 func TestMain(m *testing.M) {
+	if code, ok := Shim(os.Args[1:]); ok {
+		os.Exit(code)
+	}
+	if os.Getenv("RAPT_FAKE_ECHO") != "" {
+		if p, err := os.FindProcess(os.Getppid()); err == nil && os.Getenv("RAPT_FAKE_INT") != "" && p.Signal(os.Interrupt) == nil {
+			time.Sleep(200 * time.Millisecond) // for it to land
+		}
+		for _, a := range append(os.Args[1:], "RAPT_SHIM="+os.Getenv("RAPT_SHIM")) {
+			fmt.Println(a)
+		}
+		os.Exit(3)
+	}
 	if filepath.Base(os.Args[0]) == "claude" || os.Getenv("RAPT_FAKE_CLAUDE") != "" {
 		if os.Getenv("RAPT_FAKE_WIPE") != "" {
 			wipeArgv()
@@ -98,7 +115,7 @@ func TestPaneRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := []string{"--mcp-config={}", `--settings={"a":1}`}
-	s, err := newShim(filepath.Join(tmp, "data"), os.Getuid(), filepath.Join(local, "claude"), flags)
+	s, err := newShim(runtime.GOOS, filepath.Join(tmp, "data"), os.Getuid(), "", filepath.Join(local, "claude"), flags)
 	if err != nil {
 		t.Fatal(err)
 	}
