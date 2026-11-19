@@ -60,7 +60,8 @@ yellow while there are some. While any do, the status bar
 ends in a yellow "● 2 need you" and the window's title is
 "rapt (2)"; each new one rings the bell and raises a
 desktop notification where the terminal supports one
-(rapt ui --notify=off: neither). Arrows
+(rapt ui --notify=off: neither); claude in a pane is told
+in one line when it is yours to act on in rapt. Arrows
 select, enter opens a row: a draft or an answer opens its
 approve or deliver screen, anything else its thread. On a
 request, [ Draft answer ] runs an agent on it in the

@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,5 +161,75 @@ func TestAlert(t *testing.T) {
 	_, cmd := m.Update(handed{"T-2", false})
 	if got := alerts(cmd); strings.Join(got, "|") != "core-api: answer ready" {
 		t.Errorf("an answer no session took: %q", got)
+	}
+}
+
+// TestAttend: a row that newly needs me to act in rapt is told to my
+// session (Deps.Attend) once per thread and seq: my draft, in the Outbox
+// to send and in the Inbox as a reply, an answer to deliver, a request
+// whose agent failed. A new request, one whose agent's draft is ready or
+// that I stopped, is not; those two ring no bell either, and the first
+// sync tells nothing.
+func TestAttend(t *testing.T) {
+	var told []Attention
+	m := New(context.Background(), Deps{
+		Tick:   func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil },
+		Attend: func(_ context.Context, a Attention) { told = append(told, a) },
+	})
+	ended := func(thread, status string, stopped bool) *agent {
+		a := &agent{thread: thread, seq: 1, end: clock, status: status, stopped: stopped, done: make(chan struct{})}
+		close(a.done)
+		return a
+	}
+	r := func(kind byte, thread string, seq int) row {
+		return row{kind: kind, thread: thread, seq: seq, ver: seq, glyph: needs, status: "new", project: "core-api", other: "ada", mine: "core-api"}
+	}
+	sync := func(out, in []row) (alerts int) {
+		var s snapshot
+		s.secs[0], s.secs[1] = out, in
+		_, cmd := m.Update(snapMsg{snapshot: s})
+		var walk func(tea.Cmd)
+		walk = func(c tea.Cmd) {
+			if c == nil {
+				return
+			}
+			switch msg := c().(type) {
+			case tea.BatchMsg:
+				for _, c := range msg {
+					walk(c)
+				}
+			case Alert:
+				alerts++
+			}
+		}
+		walk(cmd)
+		return alerts
+	}
+	sync([]row{r('D', "T-0", 1)}, nil)
+	if len(told) != 0 {
+		t.Fatalf("the first sync told %v", told)
+	}
+	m.agents = []*agent{ended("T-5", "failed: no draft", false), ended("T-6", "draft ready", false), ended("T-7", "stopped: by you", true)}
+	out := []row{r('D', "T-0", 1), r('D', "T-1", 1), r('A', "T-2", 2)}
+	in := []row{r('D', "T-3", 2), r('R', "T-4", 1), r('R', "T-5", 1), r('R', "T-6", 1), r('R', "T-7", 1)}
+	if n := sync(out, in); n != 1 {
+		t.Errorf("%d alerts, want 1", n)
+	}
+	want := []Attention{
+		{Thread: "T-1", Need: "send", Seq: 1, Other: "ada", Project: "core-api", Mine: "core-api"},
+		{Thread: "T-2", Need: "deliver", Seq: 2, Other: "ada", Project: "core-api", Mine: "core-api"},
+		{Thread: "T-3", Need: "reply", Seq: 2, Other: "ada", Project: "core-api", Mine: "core-api"},
+		{Thread: "T-5", Need: "stopped", Seq: 1, Other: "ada", Project: "core-api", Mine: "core-api"},
+	}
+	slices.SortFunc(told, func(a, b Attention) int { return strings.Compare(a.Thread, b.Thread) })
+	if !slices.Equal(told, want) {
+		t.Errorf("told %+v\nwant %+v", told, want)
+	}
+	// Gone and back, as a request whose agent runs again and fails again:
+	// it rings again, but my session was told already.
+	told = nil
+	sync(out[:1], nil)
+	if n := sync(out, in); n != 1 || len(told) != 0 {
+		t.Errorf("again: %d alerts, told %+v", n, told)
 	}
 }

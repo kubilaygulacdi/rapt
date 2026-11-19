@@ -15,6 +15,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
@@ -425,5 +426,123 @@ func TestParentAlive(t *testing.T) {
 	ppid = 1 // an orphan's new parent
 	if alive() {
 		t.Error("linux: an orphan reads alive")
+	}
+}
+
+// TestSessionAttend: an attention event goes to the session that drafted
+// in the thread, else to the first armed one in the project on my side,
+// else to the first armed one; never to a pane whose foreground is no
+// claude with rapt's rules or whose session does not wait.
+func TestSessionAttend(t *testing.T) {
+	home := t.TempDir()
+	core, billing := repo(t, "core-api", "https://example.com/team/core-api.git"), repo(t, "billing", "https://example.com/team/billing.git")
+	paths := config.Paths{Config: filepath.Join(home, "config")}
+	for slug, dir := range map[string]string{"core-api": core, "billing": billing} {
+		if err := responder.SaveProject(paths, slug, responder.LocalProject{Path: dir, Branch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shim := filepath.Join(home, "data", "shim", "ABCDEFGHIJKLMNOPQRSTUVWX23")
+	if err := os.MkdirAll(shim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]string{}
+	for id, p := range map[string]struct {
+		root  string
+		armed bool
+	}{"1:2": {core, true}, "1:3": {billing, true}, "1:4": {core, false}, "1:6": {"", true}} {
+		dir, _ := wake.Dir(shim, id)
+		lock, err := wake.Arm(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.root != "" {
+			wake.SetRoot(dir, p.root)
+		}
+		if p.armed {
+			t.Cleanup(func() { lock.Close() })
+		} else {
+			lock.Close()
+		}
+		dirs[id] = dir
+	}
+	if err := wake.Asked(dirs["1:3"], "T-7f3k9q"); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+	}
+	for _, c := range []struct {
+		name    string
+		thread  string
+		mine    string
+		claudes []string
+		to      string // "" none
+	}{
+		{"the pane that asked", "T-7f3k9q", "core-api", []string{"1:6", "1:2", "1:3"}, "1:3"},
+		{"the pane that asked runs no claude now", "T-7f3k9q", "core-api", []string{"1:6", "1:2"}, "1:2"},
+		{"a pane of my project", "T-9c2d5e", "core-api", []string{"1:6", "1:4", "1:2"}, "1:2"},
+		{"any pane", "T-9c2d5e", "", []string{"1:6", "1:2"}, "1:6"},
+		{"none waits", "T-9c2d5e", "core-api", []string{"1:4"}, ""},
+	} {
+		a := inbox.Attention{Thread: c.thread, Need: "reply", Seq: 2, Other: "ada", Project: "core-api", Mine: c.mine}
+		sessionAttend(env, shim, func() []string { return c.claudes })(context.Background(), a)
+		for id, dir := range dirs {
+			ents, _ := filepath.Glob(filepath.Join(dir, "*.event"))
+			want := 0
+			if id == c.to {
+				want = 1
+			}
+			if len(ents) != want {
+				t.Errorf("%s: pane %s holds %d events, want %d", c.name, id, len(ents), want)
+			}
+			for _, e := range ents {
+				b, _ := os.ReadFile(e)
+				if w := `{"kind":"attention","need":"reply","thread":"` + c.thread + `","from":"ada","project":"core-api"}`; string(b) != w {
+					t.Errorf("%s: event %s, want %s", c.name, b, w)
+				}
+				os.Remove(e)
+			}
+		}
+	}
+}
+
+// TestTUIAttend: a draft that newly waits for my OK in the inbox is told
+// to my session with the other side's handle, the project asked and the
+// project on my side: Bora's answer in his Inbox, Ada's note in her Outbox.
+func TestTUIAttend(t *testing.T) {
+	tm := newTeam(t, "ada", "bora")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	tm.run("bora", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
+	tm.wd["bora"] = repo(t, "core-api", "https://example.com/team/core-api.git")
+	tm.run("bora", "", exitOK, "", "", "register", "project", "--allow", "ada,bora", "--description", "Refunds and payments.")
+	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
+	thread := threadRe.FindString(callTool(t, mcpSession(t, tm, "ada"), "rapt_draft_request", goodArgs, false, ""))
+	tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	var told []inbox.Attention
+	attend := func(d *inbox.Deps) {
+		d.Attend = func(_ context.Context, a inbox.Attention) { told = append(told, a) }
+	}
+	bora, ada := newTUIWith(t, tm, "bora", nil, attend), newTUIWith(t, tm, "ada", nil, attend)
+	dir := t.TempDir()
+	for name, body := range map[string]string{"ans.md": ansBody, "note.md": "Thanks.\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", filepath.Join(dir, "ans.md"), thread)
+	tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", filepath.Join(dir, "note.md"), thread)
+	bora.poll()
+	ada.poll()
+	want := []inbox.Attention{
+		{Thread: thread, Need: "reply", Seq: 2, Other: "ada", Project: "core-api", Mine: "core-api"},
+		{Thread: thread, Need: "send", Seq: 2, Other: "bora", Project: "core-api"},
+	}
+	if !slices.Equal(told, want) {
+		t.Errorf("told %+v\nwant %+v", told, want)
 	}
 }
