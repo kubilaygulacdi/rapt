@@ -76,8 +76,7 @@ func gone(t *testing.T, dir string) {
 // TestTUIAgents: [ Draft answer ] on a request in Bora's Incoming runs the
 // agent in the background, as 'rapt reply --agent' does, writing nothing on
 // the terminal. While it works, the request's row says so, with the time,
-// and its screen is the live transcript with [ Stop ]; its end marks the
-// row new. A draft it made lands on the request's row, which stays
+// and its screen is the live transcript with [ Stop ]. A draft it made lands on the request's row, which stays
 // selected, with [ Send ]; with none, [ Draft answer ] tries again.
 func TestTUIAgents(t *testing.T) {
 	for _, c := range []struct {
@@ -110,8 +109,7 @@ func TestTUIAgents(t *testing.T) {
 			u.keys("enter")                        // presses the first button
 			u.now = clock.Add(8 * time.Second)
 			u.want("core-api: agent drafting… 0:08", "[ Stop ] [ Back ]")
-			u.not("●")
-			u.until("●! Refund webhook")
+			u.until(map[bool]string{true: "core-api: draft ready", false: "core-api: failed:"}[c.draft]) // the run ended
 			if th, _ := u.m.Selected(); th != thread {
 				t.Fatalf("the selection left the agent's thread for %s", th)
 			}

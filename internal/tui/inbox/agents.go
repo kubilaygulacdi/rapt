@@ -38,7 +38,6 @@ type agent struct {
 	start, end      time.Time // end: zero until the UI saw the run end
 	cancel          context.CancelFunc
 	done            chan struct{}
-	shown           string // the status its row showed last
 
 	mu      sync.Mutex
 	lines   []string // the transcript so far: rapt's lines and the agent's events, printable
@@ -214,7 +213,7 @@ func (m *Model) research(r row) tea.Cmd {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	a := &agent{thread: r.thread, seq: r.seq, start: m.deps.Now(), cancel: cancel, done: make(chan struct{}), shown: "running"}
+	a := &agent{thread: r.thread, seq: r.seq, start: m.deps.Now(), cancel: cancel, done: make(chan struct{})}
 	if t := m.snap.states[r.thread]; len(t.Messages) > 0 {
 		a.project = t.Messages[0].To.Project
 	}
@@ -286,8 +285,8 @@ func (m *Model) agentTick() tea.Cmd {
 	return m.deps.Tick(d, func(time.Time) tea.Msg { return agentTicked{} })
 }
 
-// ticked turns the spinners, notes the agents that ended, marks the rows
-// whose status changed new, and syncs once a run ended, so its draft shows.
+// ticked turns the spinners, notes the agents that ended, and syncs once a
+// run ended, so its draft shows.
 // The selection stays on its row, which may have moved.
 func (m *Model) ticked() tea.Cmd {
 	m.ticking, m.spin = false, m.spin+1
@@ -300,14 +299,6 @@ func (m *Model) ticked() tea.Cmd {
 				a.end, ended = m.deps.Now(), true
 			}
 		default:
-		}
-		if s := a.state(); s != a.shown {
-			a.shown = s
-			for _, r := range m.rows() {
-				if m.agentOf(r) == a {
-					m.fresh[r] = true
-				}
-			}
 		}
 	}
 	var sync tea.Cmd

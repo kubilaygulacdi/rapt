@@ -178,10 +178,6 @@ type Model struct {
 	cancel   bool           // the focus left while a gate screen was opening
 	queries  int            // the terminal queries (DA1) sent, one per confirm line
 	answers  int            // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	known    map[row]bool   // the rows the last sync listed
-	fresh    map[row]bool   // the rows that are new: listed since the first sync, not looked at yet
-	looking  row            // the selected row, while it shows
-	looks    int            // how often looking changed
 	agents   []*agent       // this session's agents, in the order they started
 	routed   map[string]int // the seq of each thread's request Route gave to my own session
 	ticking  bool           // the agents' loop has a tick scheduled
@@ -211,7 +207,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}, routed: map[string]int{}, handing: map[string]int{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -567,7 +563,7 @@ func (m *Model) cols(rows []row, w int) (name, status int) {
 }
 
 // line is what r shows, w columns wide: a heading or an invalid message;
-// an item as ● while new, its glyph, its title, the other person and, if
+// an item as its glyph after a blank column, its title, the other person and, if
 // status > 0, its status, in columns name and status wide; bold while its
 // latest state is new to me (unseen), faint once done and seen. sel: r is
 // the selected row, shown reversed.
@@ -586,9 +582,6 @@ func (m *Model) line(r row, w, name, status int, sel bool) string {
 		}
 	}
 	mark, g, gs, rs := " ", string(spin[m.spin%len(spin)]), ansi.Style{}, ansi.Style{}
-	if m.fresh[r] {
-		mark = "●"
-	}
 	if r = m.state(r); m.unseen(r) {
 		rs = bold
 	} else if r.glyph == done {
@@ -633,7 +626,7 @@ func (m *Model) move(d int) {
 }
 
 func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
-	defer func() { cmd = tea.Batch(cmd, m.watch(), m.alert()) }()
+	defer func() { cmd = tea.Batch(cmd, m.alert()) }()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
@@ -659,7 +652,6 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, cmd
 		}
 		sel := m.selected()
-		m.mark(msg.secs)
 		if m.learn {
 			m.learn = false
 			m.saw(slices.Concat(msg.secs[0], msg.secs[1])...)
@@ -711,10 +703,6 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 	case tea.MouseWheelMsg:
 		m.wheel(msg.Mouse())
-	case looked:
-		if int(msg) == m.looks && m.focused && m.gate == nil && m.selected() == m.looking {
-			delete(m.fresh, m.looking)
-		}
 	default:
 		return m, m.gateMsg(msg)
 	}
@@ -760,12 +748,10 @@ func (m *Model) key(k string) tea.Cmd {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
 		case !m.opening && (r.kind == 'D' || r.kind == 'A'):
-			delete(m.fresh, r)
 			m.saw(r)
 			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
 		case k != "open" && r.thread != "":
-			delete(m.fresh, r)
 			m.saw(r)
 			m.thread, m.btn = true, 0
 		}

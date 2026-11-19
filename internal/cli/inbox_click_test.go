@@ -225,40 +225,37 @@ func TestTUIThreadButtons(t *testing.T) {
 	}
 }
 
-// TestTUINewRows: what the first sync lists is not new. A draft that comes
-// later shows ● until it has been selected for a second while the inbox
-// has the focus, or opened.
+// TestTUINewRows: what the first sync lists is not new to me. A draft that
+// comes later is bold, selected or not, until it has been opened; no row
+// has a mark before its glyph.
 func TestTUINewRows(t *testing.T) {
 	r := newReview(t)
 	first := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	u.want("OUTBOX", " ! Refund webhook")
-	u.not("●")
+	bold := func() int { // bold rows, selected (reversed) or not
+		v := u.m.View().Content
+		return strings.Count(v, "\x1b[1m Refund webhook") + strings.Count(v, "\x1b[1;7m Refund webhook")
+	}
+	if n := bold(); n != 0 {
+		t.Fatalf("%d rows bold after the first sync:\n%q", n, u.m.View().Content)
+	}
 
 	second := r.ask(reqBody)
 	u.poll()
 	if n := strings.Count(u.view(), "→ Bora"); n != 2 {
 		t.Fatalf("%d rows, want 2:\n%s", n, u.view())
 	}
-	if n := strings.Count(u.view(), "●"); n != 1 {
-		t.Fatalf("%d rows marked new, want 1:\n%s", n, u.view())
+	if n := bold(); n != 1 {
+		t.Fatalf("%d rows bold, want 1:\n%q", n, u.m.View().Content)
 	}
-	u.pick(second, "●!")
-	stay := u.looks[len(u.looks)-1]
 	u.pick(first, " ! Refund")
-	u.send(stay(clock)) // it did not stay selected
-	u.pick(second, "●!")
-	stay = u.looks[len(u.looks)-1]
-	u.m.Focus(false) // still selected, but the selection does not show
-	u.send(stay(clock))
-	u.m.Focus(true)
-	u.pick(second, "●!")
-	u.send(u.looks[len(u.looks)-1](clock))
-	u.not("●")
-
-	third := r.ask(reqBody)
-	u.poll()
-	u.pick(third, "●!")
-	u.keys("enter", "q")
-	u.not("●")
+	u.pick(second, " ! Refund")
+	if n := bold(); n != 1 {
+		t.Fatalf("selected, %d rows bold, want 1", n)
+	}
+	u.keys("enter", "q") // its approve screen, and back
+	if n := bold(); n != 0 || strings.Contains(u.view(), "●") {
+		t.Fatalf("opened: %d rows bold, want 0:\n%s", n, u.view())
+	}
 }

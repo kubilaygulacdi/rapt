@@ -80,9 +80,9 @@ func sidebar() *Model {
 		r('R', "T-7", "Coupons", "← Ada", needs, "new", "new follow-up"),
 		r('t', "T-8", "Taxes", "← Ada", done, "answered", "answered"),
 	}
-	failed := &agent{thread: "T-6", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "failed: no draft", shown: "failed: no draft", done: make(chan struct{})}
+	failed := &agent{thread: "T-6", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "failed: no draft", done: make(chan struct{})}
 	close(failed.done)
-	m.agents = []*agent{{thread: "T-5", seq: 1, start: clock, shown: "running", done: make(chan struct{})}, failed}
+	m.agents = []*agent{{thread: "T-5", seq: 1, start: clock, done: make(chan struct{})}, failed}
 	return m
 }
 
