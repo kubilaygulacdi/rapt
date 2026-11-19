@@ -31,6 +31,7 @@ import (
 type fakeAgent struct {
 	status, output string
 	during         func(dir string)
+	prompt         string // the job's prompt, once run
 }
 
 func (a *fakeAgent) ID() string                             { return "fake" }
@@ -39,6 +40,7 @@ func (a *fakeAgent) RunResponder(_ context.Context, job harness.ResponderJob, em
 	if a.during != nil {
 		a.during(job.Dir)
 	}
+	a.prompt = string(job.Prompt)
 	var out json.RawMessage
 	if a.output != "" {
 		out = json.RawMessage(a.output)

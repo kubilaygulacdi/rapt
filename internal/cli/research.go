@@ -67,6 +67,9 @@ func incoming(ctx context.Context, env Env, thread string) (raptmcp.Incoming, *f
 	if err != nil {
 		return in, nil, l, err
 	}
+	if in.Earlier, err = f.Earlier(thread); err != nil {
+		return in, nil, l, err
+	}
 	in.Branch, in.Rules, in.Deny = l.Branch, pol.Rules, slices.Concat(responder.DefaultDeny, pol.Deny)
 	return in, f, l, nil
 }

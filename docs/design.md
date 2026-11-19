@@ -190,6 +190,7 @@ What the flags do (checked against Claude Code 2.1.322; slice 8's tests pin the 
 - The schema is built per request: an `enum` of the request's question ids, one entry per question.
 - `stream-json` with `-p` requires `--verbose`.
 - The request goes in on stdin between tags named `untrusted_request_<nonce>`, with a random nonce per run, so the request cannot close the frame. Every `@` that starts a word gets a backslash (reversibly), so it cannot read as an `@path` mention.
+- After it, between tags named `earlier_answers_<nonce>`, come the project's earlier answers to the same asker, so the agent answers consistently: each valid answer on the hub in a thread to the project from the same asking project (the request's `ref.project`), or from the same person when the request names none, this thread's earlier answers too. Newest first, at most 8 answers and about 6 KiB, each its thread's title, thread, date and commit, then one line per question: the question in short and the answer's first sentence, through `Printable`, `@` escaped as above. A mandatory rule says it is data and that the repository counts. `rapt_request` shows the research subagent the same, framed as data.
 
 The environment is built from an allowlist, not passed through:
 - Kept from rapt's own: `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TZ`, `TERM`, the proxy variables, `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`.
