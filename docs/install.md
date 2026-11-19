@@ -1,6 +1,6 @@
 # Installing rapt
 
-rapt has no release yet. Until the first one, [build from source](#build-from-source).
+One line installs the latest release (v0.1.0). You can also [build from source](#build-from-source).
 
 ## One-line install
 

@@ -903,7 +903,7 @@ Accepted 2026-11-10.
 | 5 | Language | Go (§7) |
 | 6 | Order | The core flow first (slices 1–11), then the pane workspace (12–14) |
 | 7 | Feasibility spike | None. Its checks are acceptance criteria of slices 8, 12 and 15. |
-| 8 | Repo visibility | Private until the first usable version (after slice 11), then public |
+| 8 | Repo visibility | Private until the first usable version (after slice 11), then public: public since v0.1.0 |
 | 9 | Name | `rapt`, Repo Agent Proxy for Teammates: "Borrow your teammate's agent." (renamed 2026-11-16) |
 | 10 | Auto-draft on arrival | No: the responder clicks "Draft answer" |
 | 11 | Auto-deliver to the requester's agent | No: the requester clicks "Deliver" |
