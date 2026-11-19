@@ -82,8 +82,12 @@ func Guard(in io.Reader, root string, rapt []string, denied func(path string) bo
 		path = filepath.Join(base, path)
 	}
 	p := resolve(filepath.Clean(path))
-	if !inside(p, resolve(root)) {
+	rel, ok := Rel(runtime.GOOS, resolve(root), p)
+	if !ok {
 		return fmt.Errorf("rapt: the research agent reads only inside the project %s: %.200q is outside it", root, path)
+	}
+	if gitDir(runtime.GOOS, rel) || gitDir(runtime.GOOS, pattern) {
+		return fmt.Errorf("rapt: the research agent never reads git's own files: %.200q is refused", path)
 	}
 	if slices.ContainsFunc(rapt, func(d string) bool { return d != "" && inside(p, resolve(d)) }) {
 		return fmt.Errorf("rapt: the research agent never reads rapt's own files: %.200q is refused", path)
@@ -122,12 +126,39 @@ func resolve(p string) string {
 	}
 }
 
-// inside reports whether p is dir or below it, both absolute and clean; on
-// Windows and macOS, whose file systems ignore case, in any case.
+// inside reports whether p is dir or below it, as Rel tells.
 func inside(p, dir string) bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		p, dir = strings.ToLower(p), strings.ToLower(dir)
+	_, ok := Rel(runtime.GOOS, dir, p)
+	return ok
+}
+
+// Rel is p relative to dir, both absolute and clean, "." for dir itself,
+// with / between names, and ok false if p is not dir or below it. On goos
+// windows and darwin, whose file systems ignore case, names compare in any
+// case, and rel keeps p's.
+func Rel(goos, dir, p string) (rel string, ok bool) {
+	cmp := func(s string) string { return s }
+	if goos == "windows" || goos == "darwin" {
+		cmp = strings.ToLower
 	}
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	sep := string(filepath.Separator)
+	switch d := strings.TrimSuffix(cmp(dir), sep); {
+	case cmp(p) == d || d == "" && p == sep:
+		return ".", true
+	case strings.HasPrefix(cmp(p), d+sep):
+		return filepath.ToSlash(p[len(d)+1:]), true
+	}
+	return "", false
+}
+
+// gitDir reports whether p, a path or pattern, has a .git name in it (in
+// any case on goos windows and darwin): git's own files, which no snapshot
+// holds and which can hold remote URLs and tokens.
+func gitDir(goos, p string) bool {
+	for _, n := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if n == ".git" || (goos == "windows" || goos == "darwin") && strings.EqualFold(n, ".git") {
+			return true
+		}
+	}
+	return false
 }

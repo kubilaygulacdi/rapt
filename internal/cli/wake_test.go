@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
@@ -97,7 +99,7 @@ func TestWakeGuardCmd(t *testing.T) {
 		env         map[string]string
 		code        int
 	}{
-		{"in the repo", read(filepath.Join(repo, "main.go")), env, 0},
+		{"in a repo that is no project here", read(filepath.Join(repo, "main.go")), env, 2},
 		{"outside", read(filepath.Join(filepath.Dir(repo), "x")), env, 2},
 		{"rapt's data", read(filepath.Join(home, "data", "key.pem")), env, 2},
 		{"rapt's config", read(filepath.Join(home, "config", "key.pem")), env, 2},
@@ -106,7 +108,6 @@ func TestWakeGuardCmd(t *testing.T) {
 		{"a secret by rapt's globs", read(filepath.Join(repo, "deploy", ".env.local")), env, 2},
 		{"a key by rapt's globs", read(filepath.Join(repo, "certs", "server.pem")), env, 2},
 		{"rapt_request in the main session", `{"tool_name":"mcp__rapt__rapt_request","tool_input":{"thread":"T-7f3k9q"}}`, env, 2},
-		{"rapt_request in rapt-research", `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`, env, 0},
 	} {
 		code, out, errOut := runHook(t, tt.env, tt.input, "wake", "--guard")
 		if code != tt.code || out != "" || (code == 0) != (errOut == "") {
@@ -115,25 +116,65 @@ func TestWakeGuardCmd(t *testing.T) {
 	}
 }
 
-// TestWakeGuardPolicy: in a project mapped here, the guard also keeps the
-// research agent out of what its .rapt/deny at the mapped branch's tip
-// names, as the responder's snapshot leaves it out; an uncommitted edit of
-// the file changes nothing, and one the guard can't read refuses all.
+// TestWakeGuardPolicy: in a project mapped here, the research agent reads
+// only what a responder's snapshot of its mapped branch's tip holds: a path
+// in that tip's tree, not under .git, not named by rapt's globs or by the
+// tip's .rapt/deny (an uncommitted edit of it changes nothing), and, for
+// several projects of one repo, by none of theirs. A policy the guard
+// can't read refuses all.
 func TestWakeGuardPolicy(t *testing.T) {
 	tm, core, _, _ := agentTeam(t)
 	gitDo(t, core, "checkout", "-q", "main")
-	writeRepo(t, core, map[string]string{".rapt/deny": "config/\n"})
+	writeRepo(t, core, map[string]string{".rapt/deny": "config/\n", ".gitignore": "*.sql\n", "config/app.yml": "a: 1\n", "docs/api.md": "x\n"})
 	gitDo(t, core, "add", ".")
 	gitDo(t, core, "commit", "-q", "-m", "policy")
-	writeRepo(t, core, map[string]string{".rapt/deny": "# loosened, not committed\n"})
+	gitDo(t, core, "checkout", "-q", "-b", "other")
+	writeRepo(t, core, map[string]string{".rapt/deny": "docs/\n"})
+	gitDo(t, core, "commit", "-q", "-am", "another policy")
+	gitDo(t, core, "checkout", "-q", "main")
+	writeRepo(t, core, map[string]string{".rapt/deny": "# loosened, not committed\n", "dump.sql": "insert\n", "notes.txt": "draft\n"})
+	// A second project of the same repo, answered from branch other.
+	if err := responder.SaveProject(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")}, "core-api-v2", responder.LocalProject{Path: core, Branch: "other"}); err != nil {
+		t.Fatal(err)
+	}
 	read := func(rel string) string {
 		b, _ := json.Marshal(map[string]any{"tool_name": "Read", "cwd": core, "tool_input": map[string]string{"file_path": filepath.Join(core, rel)}})
 		return string(b)
 	}
 	env := map[string]string{"CLAUDE_PROJECT_DIR": core}
-	for rel, want := range map[string]int{"src/refunds/job.go": 0, "config/app.yml": 2, "Config/App.yml": 2, ".rapt/deny": 0} {
+	for rel, want := range map[string]int{"src/refunds/job.go": 0, ".rapt/deny": 0, "config/app.yml": 2, "Config/App.yml": 2, "docs/api.md": 2,
+		"dump.sql": 2, "notes.txt": 2, ".git/config": 2, ".git/HEAD": 2} {
 		if code, _, errOut := raptHook(tm, "bora", env, read(rel), "wake", "--guard"); code != want {
 			t.Errorf("Read %s: %d %q, want %d", rel, code, errOut, want)
+		}
+	}
+	gate := `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`
+	if code, _, errOut := raptHook(tm, "bora", env, gate, "wake", "--guard"); code != 0 {
+		t.Errorf("rapt_request in rapt-research: %d %q", code, errOut)
+	}
+
+	// macOS and Windows ignore case: the same file by another case of the
+	// repo's path is denied, or allowed, as by its own.
+	p := config.Paths{Config: filepath.Join(tm.homes["bora"], "config"), Data: filepath.Join(tm.homes["bora"], "data")}
+	e := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["bora"]}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tm.homes["bora"], "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		}}
+	upper := filepath.Join(filepath.Dir(core), strings.ToUpper(filepath.Base(core)))
+	for _, c := range []struct {
+		goos, rel string
+		denied    bool
+	}{
+		{"darwin", "config/app.yml", true},
+		{"darwin", "src/refunds/job.go", false},
+		{"linux", "src/refunds/job.go", true}, // another directory there
+	} {
+		denied, err := projectDeny(context.Background(), e, c.goos, p, core)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := denied(filepath.Join(upper, filepath.FromSlash(c.rel))); got != c.denied {
+			t.Errorf("%s: %s under %s denied %v, want %v", c.goos, c.rel, upper, got, c.denied)
 		}
 	}
 	writeRepo(t, core, map[string]string{".rapt/deny": "!config/\n"})
@@ -177,9 +218,10 @@ func TestWakeSettings(t *testing.T) {
 		Hooks   []map[string]any
 	}
 	var s struct {
-		Hooks       hooks
-		Permissions struct{ Allow, Deny []string }
-		Sandbox     struct{ Enabled bool }
+		Hooks           hooks
+		Permissions     struct{ Allow, Deny []string }
+		Sandbox         struct{ Enabled bool }
+		DisableAllHooks *bool
 	}
 	for _, rules := range []string{`{"permissions":{"deny":["Read(//data/**)"]},"sandbox":{"enabled":true}}`, ""} {
 		s.Hooks, s.Permissions.Deny = nil, nil
@@ -189,8 +231,12 @@ func TestWakeSettings(t *testing.T) {
 		if rules != "" && (!slices.Equal(s.Permissions.Deny, []string{"Read(//data/**)"}) || !s.Sandbox.Enabled) {
 			t.Errorf("rapt's rules lost: %+v", s)
 		}
-		if !slices.Equal(s.Permissions.Allow, []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}) || len(s.Hooks) != 4 {
+		if !slices.Equal(s.Permissions.Allow, []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_draft_status"}) || len(s.Hooks) != 4 {
 			t.Errorf("allow %q, hooks %v", s.Permissions.Allow, s.Hooks)
+		}
+		// A repo's settings, below --settings, can't turn the guard off.
+		if s.DisableAllHooks == nil || *s.DisableAllHooks {
+			t.Errorf("disableAllHooks %v, want false", s.DisableAllHooks)
 		}
 		pre := s.Hooks["PreToolUse"]
 		if len(pre) != 1 || pre[0].Matcher != "mcp__rapt__rapt_request|mcp__rapt__rapt_draft_answer" || len(pre[0].Hooks) != 1 {
@@ -221,7 +267,8 @@ func TestWakeSettings(t *testing.T) {
 	}
 	r := a["rapt-research"]
 	if !slices.Equal(r.Tools, []string{"Read", "Grep", "Glob", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}) || r.Model != "sonnet" ||
-		!strings.Contains(r.Prompt, "rapt_request") || !strings.Contains(r.Prompt, "rapt_draft_answer") || !strings.Contains(r.Description, "only the thread id") {
+		!strings.Contains(r.Prompt, "rapt_request") || !strings.Contains(r.Prompt, "rapt_draft_answer") || !strings.Contains(r.Description, "only the thread id") ||
+		!strings.HasSuffix(r.Prompt, "Your final reply to the main agent is exactly one word: done. rapt tells it the outcome itself.") {
 		t.Errorf("rapt-research: %+v", r)
 	}
 	pre := r.Hooks["PreToolUse"]

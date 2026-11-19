@@ -88,6 +88,11 @@ func TestGuard(t *testing.T) {
 		{"Grep lines in cwd", root, call("Grep", root, `{"pattern":"x","output_mode":"content"}`), false, false},
 		{"Grep lines in a file", root, call("Grep", root, `{"pattern":"x","path":`+quote(filepath.Join("internal", "refunds", "refund.go"))+`,"output_mode":"content"}`), false, true},
 		{"Grep counts in a dir", root, call("Grep", root, `{"pattern":"x","path":"internal","output_mode":"count"}`), false, true},
+		{"Read git's config", root, call("Read", root, in("file_path", filepath.Join(root, ".git", "config"))), false, false},
+		{"Read git's config, relative", root, call("Read", root, in("file_path", filepath.Join(".git", "config"))), false, false},
+		{"Grep in git's directory", root, call("Grep", root, `{"pattern":"token","path":".git"}`), false, false},
+		{"Glob into git's directory", root, call("Glob", root, `{"pattern":"**/.git/**"}`), false, false},
+		{"Glob for git directories", root, call("Glob", root, `{"pattern":".git"}`), false, false},
 		{"rapt_request in the research agent", root, `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`, false, true},
 		{"rapt_draft_answer in the research agent", "", `{"tool_name":"mcp__rapt__rapt_draft_answer","agent_type":"rapt-research","tool_input":{}}`, false, true},
 		{"rapt_request in the main session", root, `{"tool_name":"mcp__rapt__rapt_request","tool_input":{"thread":"T-7f3k9q"}}`, false, false},
@@ -130,4 +135,33 @@ func TestLeaves(t *testing.T) {
 // quote is s as a JSON string.
 func quote(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// TestRel: Rel is a path below a directory, relative to it with /, in any
+// case on Windows and macOS, keeping the path's own case.
+func TestRel(t *testing.T) {
+	sep := string(filepath.Separator)
+	dir := filepath.Join(sep+"home", "ada", "core-api")
+	for _, c := range []struct {
+		goos, p, rel string
+		ok           bool
+	}{
+		{"linux", dir, ".", true},
+		{"linux", filepath.Join(dir, "src", "Job.go"), "src/Job.go", true},
+		{"linux", filepath.Join(sep+"home", "ada", "CORE-API", ".env"), "", false},
+		{"darwin", filepath.Join(sep+"home", "ada", "CORE-API", ".env"), ".env", true},
+		{"windows", filepath.Join(sep+"HOME", "ada", "core-api", "Src", "x"), "Src/x", true},
+		{"darwin", filepath.Join(sep+"home", "ada", "core-api2", "x"), "", false},
+		{"linux", filepath.Join(sep+"home", "ada"), "", false},
+	} {
+		if rel, ok := Rel(c.goos, dir, c.p); rel != c.rel || ok != c.ok {
+			t.Errorf("Rel(%s, %s) = %q, %v; want %q, %v", c.goos, c.p, rel, ok, c.rel, c.ok)
+		}
+	}
+	for p, want := range map[[2]string]bool{{"linux", ".git/config"}: true, {"linux", "a/.GIT/config"}: false, {"darwin", "a/.GIT/config"}: true,
+		{"windows", `a\.Git\x`}: true, {"linux", ".github/x"}: false, {"linux", "x.git"}: false} {
+		if got := gitDir(p[0], p[1]); got != want {
+			t.Errorf("gitDir(%s, %q) = %v, want %v", p[0], p[1], got, want)
+		}
+	}
 }

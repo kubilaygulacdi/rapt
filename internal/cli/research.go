@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/drafts"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
@@ -78,6 +80,9 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 	if err != nil {
 		return message.Message{}, err
 	}
+	if waits, err := draftWaiting(ctx, env, thread); err != nil || waits {
+		return message.Message{}, cmp.Or(err, fmt.Errorf("a draft answer to %s already waits in rapt for your human: it is not replaced, and no second one is made", thread))
+	}
 	p, _ := config.Resolve(env.Getenv) // incoming resolved them
 	out := make([]responder.Answer, len(answers))
 	for i, a := range answers {
@@ -100,4 +105,15 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 		run.Answers = append(run.Answers, flow.AgentAnswer(a))
 	}
 	return f.AgentReply(in.Msg, run, now())
+}
+
+// draftWaiting reports whether a draft answer of mine waits in thread, in
+// my drafts on this machine.
+func draftWaiting(_ context.Context, env Env, thread string) (bool, error) {
+	p, err := config.Resolve(env.Getenv)
+	if err != nil {
+		return false, fmt.Errorf("resolve paths: %w", err)
+	}
+	ds, err := drafts.New(drafts.Dir(p), nil).List()
+	return slices.ContainsFunc(ds, func(d message.Message) bool { return d.Thread == thread && d.Kind == message.KindAnswer }), err
 }
