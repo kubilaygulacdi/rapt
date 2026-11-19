@@ -320,6 +320,7 @@ type Added struct {
 	Set         []string            `json:"set,omitempty"`
 	Skill       string              `json:"skill,omitempty"`
 	MCP         string              `json:"mcp,omitempty"`    // the claude mcp scope
+	Server      string              `json:"server,omitempty"` // the command line of the server rapt registered
 	Theirs      json.RawMessage     `json:"theirs,omitempty"` // the rapt MCP server --replace replaced
 	Exclude     []string            `json:"exclude,omitempty"`
 	ExcludeFile string              `json:"exclude_file,omitempty"`
@@ -752,11 +753,15 @@ func (c Claude) Install() (Plan, error) {
 		c.exclude(a, p)
 		s, theirs, err := c.registered()
 		add := []string{"mcp", "add", "--scope", c.mcpScope(), "rapt", "--", c.Exe, "mcp"}
+		mine := c.rapts(s, *a)
 		switch {
 		case err != nil:
 			return err
 		case c.ours(s) && len(s.Env) == 0:
-		case s.Command != "" && a.MCP == "" && !c.Replace:
+		case s.Command != "" && !mine && !c.Replace:
+			if a.MCP != "" {
+				return fmt.Errorf("Claude Code's MCP server rapt (%s, with %d env variables) is not the one rapt registered: run install with --replace to replace it; uninstall then puts it back", s, len(s.Env))
+			}
 			return fmt.Errorf("Claude Code already has an MCP server named rapt that rapt did not register (%s, with %d env variables): run install with --replace to replace it; uninstall then puts it back", s, len(s.Env))
 		case s.Command != "":
 			p.step(fmt.Sprintf("Replace Claude Code's MCP server rapt (%s): claude mcp remove --scope %s rapt, then claude %s", s, c.mcpScope(), strings.Join(add, " ")),
@@ -766,13 +771,13 @@ func (c Claude) Install() (Plan, error) {
 					}
 					return c.claude(ctx, add...)
 				})
-			if a.MCP == "" {
+			if !mine && (a.MCP == "" || a.Server != "") { // a record without Server can't tell
 				a.Theirs = theirs
 			}
-			a.MCP = c.mcpScope()
+			a.MCP, a.Server = c.mcpScope(), c.Exe+" mcp"
 		default:
 			p.step("Register rapt's MCP server: claude "+strings.Join(add, " "), func(ctx context.Context) error { return c.claude(ctx, add...) })
-			a.MCP = c.mcpScope()
+			a.MCP, a.Server = c.mcpScope(), c.Exe+" mcp"
 		}
 		return nil
 	}, true)
@@ -885,7 +890,7 @@ func (c Claude) Uninstall() (Plan, error) {
 		// earlier one of the user's come back: one they put there since is
 		// theirs.
 		s, _, err := c.registered()
-		changed := a.MCP != "" && err == nil && s.Command != "" && (!c.ours(s) || len(s.Env) > 0)
+		changed := a.MCP != "" && err == nil && s.Command != "" && !c.rapts(s, *a)
 		if a.MCP != "" && err == nil && s.Command != "" && !changed {
 			p.step("Remove Claude Code's MCP server rapt: claude mcp remove --scope "+a.MCP+" rapt",
 				func(ctx context.Context) error { return c.claude(ctx, "mcp", "remove", "--scope", a.MCP, "rapt") })
@@ -1018,6 +1023,12 @@ func (c Claude) ours(s server) bool {
 		return samePath(c.GOOS, s.Command, c.Exe) && slices.Equal(s.Args, []string{"mcp"})
 	}
 	return s.String() == c.Exe+" mcp"
+}
+
+// rapts reports whether s is the MCP server rapt registered, as a's
+// record names it, or this rapt's: either with no env.
+func (c Claude) rapts(s server, a Added) bool {
+	return len(s.Env) == 0 && (c.ours(s) || a.Server != "" && s.String() == a.Server)
 }
 
 // samePath reports whether a and b are the same path by name: on Windows
