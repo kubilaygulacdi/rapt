@@ -48,6 +48,7 @@ var gitConfig = []string{
 	"-c", "commit.gpgSign=false",
 	"-c", "push.gpgSign=false",
 	"-c", "merge.verifySignatures=false",
+	"-c", "log.showSignature=false",
 	"-c", "submodule.recurse=false",
 	"-c", "protocol.ext.allow=never",
 	"-c", "gc.autoDetach=false",
@@ -92,7 +93,15 @@ type Git struct {
 	repo    string
 	opts    Opts
 	rejects atomic.Int64 // rejected pushes, for tests
+	// rejected, if set, runs after each rejected push: tests make a
+	// race there.
+	rejected func()
 }
+
+// stuckPause is how long add waits, after a rejected push that left the
+// hub's main where it was, before its one more try: a ref lock on the hub
+// clears in a moment, a protected branch or a hook never does.
+var stuckPause = time.Second
 
 var _ Transport = (*Git)(nil)
 
@@ -377,6 +386,7 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 		}
 		blobs[p] = strings.TrimSpace(blob)
 	}
+	stuck := false // a push was refused with the hub's main where it was
 	for attempt := 1; ; attempt++ {
 		tip, err := g.tip(ctx)
 		if err != nil {
@@ -401,15 +411,39 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 			return err
 		}
 		// --porcelain marks each rejected ref with "!", in any language.
-		if !strings.Contains("\n"+out, "\n!\t") {
+		_, line, rejected := strings.Cut("\n"+out, "\n!\t")
+		if !rejected {
 			return err
 		}
 		g.rejects.Add(1)
-		if attempt == maxPushes {
-			return fmt.Errorf("the hub rejected %d pushes in a row, try again: %w", maxPushes, err)
+		if g.rejected != nil {
+			g.rejected()
 		}
 		if err := g.fetch(ctx); err != nil {
 			return err
+		}
+		// A retry is for another push landing first. It may come back as
+		// [rejected] or, caught by the hub itself, as [remote rejected];
+		// either way the hub's main moved. If it didn't, it is a ref lock
+		// on the hub, which clears in a moment, or a refusal for good (a
+		// protected branch, a hook): one more try after a pause, then no
+		// more.
+		if now, terr := g.tip(ctx); terr != nil {
+			return terr
+		} else if now == tip && stuck {
+			line, _, _ = strings.Cut(line, "\n")
+			why := strings.Map(dropControl, line[strings.LastIndex(line, "\t")+1:])
+			return fmt.Errorf("the hub refused the push %.200s twice, and its main did not move, so rapt did not retry: %w", why, err)
+		} else if now == tip {
+			stuck = true
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(stuckPause):
+			}
+		}
+		if attempt == maxPushes {
+			return fmt.Errorf("the hub rejected %d pushes in a row, try again: %w", maxPushes, err)
 		}
 	}
 }

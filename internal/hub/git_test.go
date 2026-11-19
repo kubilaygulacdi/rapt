@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
@@ -48,7 +49,7 @@ func person(t *testing.T, handle string) Opts {
 	writeFile(t, filter, "#!/bin/sh\ntouch "+filepath.Join(home, "filtered")+"\nprintf FILTERED\n", 0o700)
 	gitconfig := filepath.Join(home, "gitconfig")
 	writeFile(t, gitconfig, "[core]\n\thooksPath = "+hooks+"\n\tautocrlf = true\n[commit]\n\tgpgSign = true\n"+
-		"[push]\n\tgpgSign = true\n[merge]\n\tverifySignatures = true\n[submodule]\n\trecurse = true\n"+
+		"[push]\n\tgpgSign = true\n[merge]\n\tverifySignatures = true\n[log]\n\tshowSignature = true\n[submodule]\n\trecurse = true\n"+
 		"[filter \"lfs\"]\n\tclean = "+filter+"\n\tsmudge = "+filter+"\n\trequired = true\n"+
 		"[fetch]\n\tfsckObjects = false\n[fetch \"fsck\"]\n\thasDotgit = ignore\n\thasDot = ignore\n"+
 		"\thasDotdot = ignore\n\tfullPathname = ignore\n\temptyName = ignore\n", 0o600)
@@ -372,6 +373,86 @@ func TestAddRetry(t *testing.T) {
 	checkHistory(t, remote, 3, ada)
 	if got := gitOut(t, remote, "ls-tree", "-r", "--name-only", "main"); got != "hub.json\nhub.json.sig\nthreads/a.md\nthreads/b.md" {
 		t.Errorf("hub files:\n%s", got)
+	}
+}
+
+// TestAddRefused: a rejected push after which the hub's main is where it
+// was is no lost race. Here a lock on the hub's main, which git reports as
+// [remote rejected] (its wording varies by version). One that clears in a
+// moment gets one more try after a pause and lands; one that stays fails
+// after that try, not after maxPushes. A [remote rejected] after which
+// main did move is a lost race: rapt retries at once.
+func TestAddRefused(t *testing.T) {
+	defer func(d time.Duration) { stuckPause = d }(stuckPause)
+	stuckPause = 50 * time.Millisecond
+	locked := func(t *testing.T) (remote string, ada, bora *Git, unlock func()) {
+		remote, ada, bora = newHub(t)
+		lock := filepath.Join(remote, "refs", "heads", "main.lock")
+		writeFile(t, lock, "", 0o600)
+		return remote, ada, bora, func() {
+			if err := os.Remove(lock); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	t.Run("for good", func(t *testing.T) {
+		remote, ada, _, unlock := locked(t)
+		err := ada.add(ctx, map[string][]byte{"threads/a.md": []byte("a\n")}, "a")
+		if err == nil || !strings.Contains(err.Error(), "the hub refused the push [remote rejected]") || !strings.Contains(err.Error(), "twice, and its main did not move, so rapt did not retry") {
+			t.Errorf("add = %v, want a refusal rapt did not retry", err)
+		}
+		if n := ada.rejects.Load(); n != 2 {
+			t.Errorf("ada's push was rejected %d times, want 2", n)
+		}
+		unlock()
+		add(t, ada, "threads/a.md")
+		checkHistory(t, remote, 2, ada)
+	})
+
+	t.Run("a lock that clears", func(t *testing.T) {
+		remote, ada, _, unlock := locked(t)
+		ada.rejected = unlock // cleared during the pause
+		add(t, ada, "threads/a.md")
+		if n := ada.rejects.Load(); n != 1 {
+			t.Errorf("ada's push was rejected %d times, want 1", n)
+		}
+		checkHistory(t, remote, 2, ada)
+	})
+
+	t.Run("main moved", func(t *testing.T) {
+		stuckPause = time.Hour // a pause would end the test by its timeout
+		defer func() { stuckPause = 50 * time.Millisecond }()
+		remote, ada, bora, unlock := locked(t)
+		ada.rejected = func() {
+			ada.rejected = nil
+			unlock()
+			add(t, bora, "threads/b.md") // the push that came first
+		}
+		add(t, ada, "threads/a.md")
+		if n := ada.rejects.Load(); n != 1 {
+			t.Errorf("ada's push was rejected %d times, want 1", n)
+		}
+		checkHistory(t, remote, 3, ada)
+	})
+}
+
+// TestLayoutFileSigned: with the user's log.showSignature on, a hub commit
+// with a signature (the hub's text, so its gpg output too) still gets the
+// commit named right: rapt's git log never checks signatures.
+func TestLayoutFileSigned(t *testing.T) {
+	remote, _, bora := newHub(t)
+	dir := filepath.Join(t.TempDir(), "w")
+	gitOut(t, "", "clone", "-q", "--branch", "main", remote, dir)
+	stage(t, dir, "100644", "threads/2026", "junk\n")
+	tree := gitOut(t, dir, "write-tree")
+	parent := gitOut(t, dir, "rev-parse", "HEAD")
+	signed := strings.TrimSpace(gitStdin(t, dir, "tree "+tree+"\nparent "+parent+"\nauthor c <c@example.com> 1 +0000\ncommitter c <c@example.com> 1 +0000\n"+
+		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n\nsigned\n", "hash-object", "-t", "commit", "-w", "--stdin"))
+	gitOut(t, dir, "push", "-q", "origin", signed+":refs/heads/main")
+	err := bora.Sync(ctx)
+	if want := "hub commit " + signed[:12] + " puts a file at threads/2026"; !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
+		t.Errorf("Sync = %v, want %q", err, want)
 	}
 }
 
