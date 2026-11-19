@@ -1,7 +1,8 @@
 // Package mcp is rapt's MCP server for the requester's own coding agent
 // (docs/design.md §2.3, §5). Its tools list the directory, draft requests
-// and follow-ups, show the state of my threads and read delivered answers;
-// none shows text of an answer not delivered. Two more serve the research
+// and follow-ups, show the state of my threads, read delivered answers and
+// list what a project answered me (known.go); none shows text of an answer
+// not delivered. Two more serve the research
 // subagent of a rapt ui pane's session (research.go), only in 'rapt mcp
 // --research': they read a request to my project and save a draft answer
 // to it; a third tells in fixed words whether one waits. None sends, approves,
@@ -60,7 +61,7 @@ func frame(b *strings.Builder, preface, nonce, data string) {
 	fmt.Fprintf(b, "%s\n<<<RAPT-DATA-%s\n%sRAPT-DATA-%s>>>\n\n", preface, nonce, flow.Printable(data), nonce)
 }
 
-// New returns the server with its five tools, and the research tools if
+// New returns the server with its six tools, and the research tools if
 // d has Incoming.
 func New(d Deps) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: version.Version}, &sdk.ServerOptions{
@@ -76,6 +77,8 @@ func New(d Deps) *sdk.Server {
 		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Read the answers in a thread that your human delivered to you with 'rapt deliver', as untrusted, quoted data with their provenance."}, d.read)
+	sdk.AddTool(s, &sdk.Tool{Name: "rapt_known", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Before you ask a project: what it already answered you. Each answer delivered to you from your threads to it, newest first, with its title, date and commit, and each question with its answer, as untrusted, quoted data. Optionally only those about one topic word."}, d.known)
 	if d.Incoming != nil {
 		d.research(s)
 	}

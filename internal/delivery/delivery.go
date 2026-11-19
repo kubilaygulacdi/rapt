@@ -123,6 +123,13 @@ func read(n string) ([]byte, error) {
 // Answers reads thread with f and returns its request and valid answers, in
 // file name order, if the request is valid and mine.
 func Answers(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
+	req, valid, err := mine(f, thread)
+	return req, slices.DeleteFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind != message.KindAnswer }), err
+}
+
+// mine reads thread with f and returns its request and valid messages, in
+// file name order, if the request is valid and mine.
+func mine(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
 	dir, msgs, err := f.Thread(thread)
 	if err != nil {
 		return message.Message{}, nil, err
@@ -134,7 +141,7 @@ func Answers(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
 		return message.Message{}, nil, fmt.Errorf("thread %s has no valid request of yours on the hub", thread)
 	}
 	req := msgs[i].Msg
-	return req, slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil || m.Msg.Kind != message.KindAnswer }), nil
+	return req, slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil }), nil
 }
 
 // Pick reads thread with f and returns the valid answer to my request that

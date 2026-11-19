@@ -5,6 +5,8 @@ an integration needs. Their agent answers from their repo, and their human
 approves every answer. You reach rapt through its MCP server, `rapt mcp`:
 
 - `rapt_directory()`: the hub's members, and the projects you may ask.
+- `rapt_known(project, topic?, page?)`: what a project already answered
+  you, newest first.
 - `rapt_draft_request(...)`: draft a request. It stays on this machine.
 - `rapt_status(thread?)`: your threads' states, open questions, and which
   answers arrived and which your human delivered to you. It never shows
@@ -20,6 +22,10 @@ terminal.
 
 1. Read your own repo first: know what your side has and what it lacks.
 2. Call `rapt_directory` and pick the project that owns what you need.
+   Then call `rapt_known` with it, and a topic word if you like: what it
+   already answered you, in earlier threads and sessions. Ask only what is
+   not answered there, or what may have changed since: say so with the
+   answer's age and commit. Name earlier threads by their title.
 3. Draft one request per integration with `rapt_draft_request`. People
    read it before it goes and before its answer reaches you, so keep it
    short:
