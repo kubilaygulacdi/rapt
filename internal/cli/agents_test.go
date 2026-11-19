@@ -14,6 +14,8 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
 // heldAgent is a responder harness that starts, writes two lines of text
@@ -263,4 +265,47 @@ func TestTUIAgentTranscript(t *testing.T) {
 	if u.out.Len() > 0 {
 		t.Errorf("the run wrote on the terminal:\n%s", u.out)
 	}
+}
+
+// TestTUIRoute: in rapt ui (Route set), a request that arrives goes to the
+// owner's own Claude session if one takes it: its row says so and no agent
+// starts. One that none takes gets an agent at once, as [ Draft answer ]
+// starts it. A request there at the first read stays as it is, and so does
+// each in 'rapt inbox --tui', which has no Route.
+func TestTUIRoute(t *testing.T) {
+	tm, _, _, ask := agentTeam(t)
+	before := ask(reqBody)
+	var routed []message.Message
+	take := true
+	h := newHeld()
+	u := newTUIWith(t, tm, "bora", h, func(d *inbox.Deps) {
+		d.Route = func(m message.Message) bool { routed = append(routed, m); return take }
+	})
+	plain := newTUIWith(t, tm, "bora", h)
+	one := ask(reqBody)
+	u.poll()
+	plain.poll()
+	if len(routed) != 1 || routed[0].Thread != one || routed[0].Kind != message.KindRequest || routed[0].From != "ada" || routed[0].To.Project != "core-api" {
+		t.Fatalf("Route got %+v, want the one request that arrived", routed)
+	}
+	u.pick(one, "in your session")
+	u.pick(before, "new")
+	plain.pick(one, "new")
+	if n := u.m.Running() + plain.m.Running(); n != 0 {
+		t.Fatalf("%d agents started for requests a session took or no Route saw", n)
+	}
+	u.poll()
+	if len(routed) != 1 {
+		t.Fatalf("a read with nothing new routed again: %+v", routed[1:])
+	}
+
+	take = false // no session waits in core-api
+	two := ask(reqBody)
+	u.poll()
+	if len(routed) != 2 || routed[1].Thread != two || u.m.Running() != 1 {
+		t.Fatalf("routed %d, %d agents running, want the second request's agent", len(routed), u.m.Running())
+	}
+	u.pick(two, "drafting 0:00")
+	<-h.started
+	u.m.Close()
 }

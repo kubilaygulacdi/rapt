@@ -88,7 +88,8 @@ func Dir(shim, pane string) (dir string, ok bool) {
 
 // Arm makes the queue dir, 0700, in its workspace's existing shim directory,
 // and takes its lock: the returned file holds it until closed. ErrArmed:
-// another watcher holds it.
+// another watcher holds it. A lock taken for a moment, by Armed, is tried
+// again once, after retry.
 func Arm(dir string) (*os.File, error) {
 	for _, d := range []string{filepath.Dir(dir), dir} {
 		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -102,7 +103,12 @@ func Arm(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := safefs.Lock(f, safefs.LockEx|safefs.LockNB); err != nil {
+	err = safefs.Lock(f, safefs.LockEx|safefs.LockNB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		time.Sleep(retry)
+		err = safefs.Lock(f, safefs.LockEx|safefs.LockNB)
+	}
+	if err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, ErrArmed
@@ -110,6 +116,53 @@ func Arm(dir string) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// retry is how long Arm waits before it tries a held lock again.
+var retry = 200 * time.Millisecond
+
+// Armed reports whether a watcher holds the lock of the queue dir: a
+// session waits for rapt there. It takes the lock for a moment if it is
+// free, which Arm's retry covers.
+func Armed(dir string) bool {
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDWR|safefs.NoFollow, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(safefs.Lock(f, safefs.LockEx|safefs.LockNB), syscall.EWOULDBLOCK)
+}
+
+// SetRoot records root, the project directory of the session that armed
+// the queue dir ($CLAUDE_PROJECT_DIR), for Root.
+func SetRoot(dir, root string) error {
+	if !filepath.IsAbs(root) {
+		return fmt.Errorf("record the session's project: %q is not an absolute path", root)
+	}
+	f, err := os.CreateTemp(dir, ".new-")
+	if err == nil {
+		_, err = f.WriteString(root)
+		if err = errors.Join(err, f.Close()); err == nil {
+			err = os.Rename(f.Name(), filepath.Join(dir, "root"))
+		}
+		if err != nil {
+			os.Remove(f.Name())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("record the session's project: %w", err)
+	}
+	return nil
+}
+
+// Root is the project directory SetRoot recorded in the queue dir, "" if
+// none.
+func Root(dir string) string {
+	b, err := readSmall(filepath.Join(dir, "root"))
+	if p := string(b); err == nil && filepath.IsAbs(p) {
+		return p
+	}
+	return ""
 }
 
 // Queue adds e to the queue dir of an armed pane.

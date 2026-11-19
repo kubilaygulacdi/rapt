@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,10 +20,12 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
 func uiCmd() *command {
@@ -110,12 +113,23 @@ rapt-research, kept inside the project.
 			defer sh.remove() // after the panes stop
 			argv, penv := sh.start(paneArgv(args, sh.claude()), paneShell(runtime.GOOS, env.Getenv), env.Environ())
 			pinned, _ := filepath.EvalSymlinks(real) // "" for none
-			box := inbox.New(ctx, tuiDeps(env, term))
-			a, err := app.New(app.Config{
+			// A new request goes to the person's own claude session in a
+			// pane of its project, if one waits for rapt, else to an agent.
+			var a *app.App
+			d := tuiDeps(env, term)
+			d.Route = sessionRoute(ctx, env, sh.dir, func() []string {
+				if a == nil {
+					return nil
+				}
+				return a.Claudes()
+			})
+			box := inbox.New(ctx, d)
+			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar: box, Warn: warn, Copy: clipboard(env),
 				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
+				Ruled:   ruledClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
 			})
 			if err != nil {
 				box.Close()
@@ -183,10 +197,24 @@ var interpreters = []string{"node", "bun", "deno", "sh", "bash", "dash", "zsh"}
 // covers the job: the rest run in its sandbox. shim, the claude script
 // about to exec, has them.
 func bareClaude(goos, token string, flags []string, exe, shim string) func([]term.Proc) bool {
+	job := claudeJob(goos, token, flags, exe, shim)
+	return func(fg []term.Proc) bool { bare, _ := job(fg); return bare }
+}
+
+// ruledClaude reports whether fg, a pane's foreground job, runs claude with
+// rapt's rules, as bareClaude tells them: a session rapt ui may wake.
+func ruledClaude(goos, token string, flags []string, exe, shim string) func([]term.Proc) bool {
+	job := claudeJob(goos, token, flags, exe, shim)
+	return func(fg []term.Proc) bool { bare, ruled := job(fg); return ruled && !bare }
+}
+
+// claudeJob is bareClaude's check: whether fg runs claude without rapt's
+// rules (bare) and whether with them (ruled).
+func claudeJob(goos, token string, flags []string, exe, shim string) func([]term.Proc) (bare, ruled bool) {
 	if goos == "windows" {
 		return bareWindows(exe, shim)
 	}
-	return func(fg []term.Proc) bool {
+	return func(fg []term.Proc) (bool, bool) {
 		bare := false
 		for _, p := range fg {
 			a, argv0 := p.Argv, ""
@@ -200,12 +228,12 @@ func bareClaude(goos, token string, flags []string, exe, shim string) func([]ter
 				p.Env == nil && !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(a, f) })
 			switch {
 			case script && a[1] == shim, (named || script) && ruled:
-				return false
+				return false, true
 			case named || script:
 				bare = true
 			}
 		}
-		return bare
+		return bare, false
 	}
 }
 
@@ -216,14 +244,14 @@ func bareClaude(goos, token string, flags []string, exe, shim string) func([]ter
 // or one of its ancestors: claude's own tool runs have them too. Each
 // parent must be created no later than its child, so a process that took
 // a gone shim's PID later can't pass for it.
-func bareWindows(exe, shim string) func([]term.Proc) bool {
-	return func(fg []term.Proc) bool {
+func bareWindows(exe, shim string) func([]term.Proc) (bare, ruled bool) {
+	return func(fg []term.Proc) (bare, ruled bool) {
 		byPID := map[int]term.Proc{}
 		for _, p := range fg {
 			byPID[p.PID] = p
 		}
 		isShim := func(p term.Proc) bool { return shim != "" && strings.EqualFold(p.Exe, shim) }
-		ruled := func(p term.Proc) bool {
+		ruledBy := func(p term.Proc) bool {
 			for range fg { // no chain is longer; PIDs reused in a cycle end here
 				q, ok := byPID[p.Parent]
 				if !ok || q.Started.IsZero() || q.Started.After(p.Started) {
@@ -237,11 +265,14 @@ func bareWindows(exe, shim string) func([]term.Proc) bool {
 			return false
 		}
 		for _, p := range fg {
-			if winClaude(p, exe) && !isShim(p) && !ruled(p) {
-				return true
+			switch {
+			case winClaude(p, exe) && !isShim(p) && !ruledBy(p):
+				return true, false
+			case winClaude(p, exe):
+				ruled = true
 			}
 		}
-		return false
+		return false, ruled
 	}
 }
 
@@ -322,6 +353,12 @@ func clipboard(env Env) func(string) {
 // projectName is the slug of the registered project dir is in, else the
 // dir's name.
 func projectName(ctx context.Context, env Env, dir string) string {
+	return cmp.Or(mappedProject(ctx, env, dir), filepath.Base(dir))
+}
+
+// mappedProject is the slug of the project mapped here that dir is in, ""
+// if none.
+func mappedProject(ctx context.Context, env Env, dir string) string {
 	if p, err := config.Resolve(env.Getenv); err == nil {
 		projects, _ := responder.LoadProjects(p)
 		top, _ := repoTop(ctx, env, dir)
@@ -331,5 +368,25 @@ func projectName(ctx context.Context, env Env, dir string) string {
 			}
 		}
 	}
-	return filepath.Base(dir)
+	return ""
+}
+
+// sessionRoute is rapt ui's inbox.Deps.Route: it queues m, a request or
+// follow-up to my project that just arrived, for the claude session of a
+// pane of this workspace that waits for rapt (wake.Armed) in m's project,
+// the first in the layout whose foreground job is that claude (claudes). It
+// reports whether one took it.
+func sessionRoute(ctx context.Context, env Env, shim string, claudes func() []string) func(message.Message) bool {
+	return func(m message.Message) bool {
+		e := wake.Event{Kind: wake.Request, Thread: m.Thread, From: m.From, Project: m.To.Project, FromProject: m.Ref.Project}
+		for _, id := range claudes() {
+			dir, ok := wake.Dir(shim, id)
+			if root := wake.Root(dir); ok && root != "" && wake.Armed(dir) && mappedProject(ctx, env, root) == m.To.Project {
+				if wake.Queue(dir, e) == nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
 }

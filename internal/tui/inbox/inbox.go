@@ -41,6 +41,12 @@ import (
 // events to event as they come. It returns the draft it saved, and why the
 // agent's run stopped short of an answer if it did (that draft has none).
 // Cancelling ctx stops it with no draft. Nil: r does nothing.
+//
+// Route, which rapt ui sets, gives a request or follow-up to my project
+// that just arrived to my own Claude session in a pane of that project, if
+// one waits for rapt there, and reports whether one took it: its row then
+// says so. One that none takes gets an agent at once, as [ Draft answer ]
+// starts it. Nil: nothing starts by itself.
 type Deps struct {
 	Open     func(context.Context) (*flow.Flow, error)
 	Peek     func(context.Context) (string, error)
@@ -50,6 +56,7 @@ type Deps struct {
 	Tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
 	Now      func() time.Time
 	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
+	Route    func(message.Message) bool
 }
 
 // Every is how often the background loop checks for something new: Peek,
@@ -137,31 +144,32 @@ type Model struct {
 	snap     snapshot
 	synced   bool
 	syncing  bool
-	syncErr  string       // why the last sync failed
-	opening  bool         // a gate screen is being opened
-	gate     *gate        // the open gate screen, or nil
-	cur      int          // the selected row
-	scroll   int          // of the thread view
-	invalid  bool         // the Invalid group is expanded
-	focused  bool         // the model has the input: its selection shows
-	thread   bool         // the selected thread is open, in a narrow box
-	cancel   bool         // the focus left while a gate screen was opening
-	queries  int          // the terminal queries (DA1) sent, one per confirm line
-	answers  int          // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	known    map[row]bool // the rows the last sync listed
-	fresh    map[row]bool // the rows that are new: listed since the first sync, not looked at yet
-	looking  row          // the selected row, while it shows
-	looks    int          // how often looking changed
-	agents   []*agent     // this session's agents, in the order they started
-	ticking  bool         // the agents' loop has a tick scheduled
-	again    bool         // sync again once the running sync ends: one was asked for meanwhile
-	question *question    // a y/n question on the last line, or nil
-	btn      int          // the thread screen's button Enter presses
-	viewed   *agent       // the agent whose transcript shows, or nil
-	shown    int          // the transcript's first line shown, as last drawn
-	tail     bool         // the transcript showed its end, and keeps to it
-	full     string       // the thread that shows its exact text, not a person's view
-	spin     int          // the spinners' frame
+	syncErr  string         // why the last sync failed
+	opening  bool           // a gate screen is being opened
+	gate     *gate          // the open gate screen, or nil
+	cur      int            // the selected row
+	scroll   int            // of the thread view
+	invalid  bool           // the Invalid group is expanded
+	focused  bool           // the model has the input: its selection shows
+	thread   bool           // the selected thread is open, in a narrow box
+	cancel   bool           // the focus left while a gate screen was opening
+	queries  int            // the terminal queries (DA1) sent, one per confirm line
+	answers  int            // the terminal's answers to them so far, in order, and lost queries; never more than queries
+	known    map[row]bool   // the rows the last sync listed
+	fresh    map[row]bool   // the rows that are new: listed since the first sync, not looked at yet
+	looking  row            // the selected row, while it shows
+	looks    int            // how often looking changed
+	agents   []*agent       // this session's agents, in the order they started
+	routed   map[string]int // the seq of each thread's request Route gave to my own session
+	ticking  bool           // the agents' loop has a tick scheduled
+	again    bool           // sync again once the running sync ends: one was asked for meanwhile
+	question *question      // a y/n question on the last line, or nil
+	btn      int            // the thread screen's button Enter presses
+	viewed   *agent         // the agent whose transcript shows, or nil
+	shown    int            // the transcript's first line shown, as last drawn
+	tail     bool           // the transcript showed its end, and keeps to it
+	full     string         // the thread that shows its exact text, not a person's view
+	spin     int            // the spinners' frame
 	note     string
 	bad      bool // note is an error
 
@@ -176,7 +184,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}}
+	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}, routed: map[string]int{}}
 }
 
 // SetSize sets the size of the model's box.
@@ -466,9 +474,12 @@ func (m *Model) rows() []row {
 func (r row) item() bool { return r.kind != 'h' && r.kind != 'i' && r.kind != 'x' }
 
 // state is r with the glyph and status of the agent working on it, if it
-// is a request one works on.
+// is a request one works on, else of my own session if Route gave it one.
 func (m *Model) state(r row) row {
 	a := m.agentOf(r)
+	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
+		r.glyph, r.status, r.full = busy, "in your session", "researching in your session"
+	}
 	if a == nil || r.kind != 'R' {
 		return r
 	}
@@ -590,7 +601,11 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		sel := m.selected()
 		m.mark(msg.secs)
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
+		old, first := m.snap, !m.synced
 		m.snap, m.synced = msg.snapshot, true
+		if !first {
+			cmd = tea.Batch(cmd, m.route(old))
+		}
 		cmd = tea.Batch(cmd, m.agentTick()) // its spinners turn
 		// The same row, else one of the same thread: its draft, once an
 		// agent's lands.
