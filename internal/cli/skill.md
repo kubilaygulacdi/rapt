@@ -37,7 +37,7 @@ terminal.
    - `questions`: few and focused, at most 5 if you can;
      one line each, without numbers; rapt numbers them Q1, Q2, ….
    - `answer_format`: how you want the answer laid out, by default
-     "1-3 sentences per question, with file:line".
+     "1-3 sentences per question, with file:line; specifics in detail".
    - `extra_rules` (optional): rules for their agent on top of rapt's own.
 4. Tell your human the thread id and ask them to run `rapt approve <thread>`
    in their own terminal. They read it, may edit it, and send it.
@@ -62,6 +62,9 @@ terminal.
   Give file:line." beats "How do refunds work?".
 - Say what you will do with the answer, so they can point at the right code.
 - Ask for names, types, shapes and examples, not for opinions.
+- Each answer is 1-3 sentences for the people, plus an optional detail block
+  for you. When you need specifics, say so in the question: "Give the
+  payload fields and an example in detail."
 - Keep each question short; put background in `context`.
 
 ## Never put in a request

@@ -540,6 +540,9 @@ func (g *Git) fetch(ctx context.Context) error {
 	} else if merge := strings.TrimSpace(out); merge != "" {
 		return historyError(fmt.Sprintf("hub history has a merge commit %.12s; a rapt hub is written only by rapt", merge))
 	}
+	if err := g.checkLayout(ctx, old, tip); err != nil {
+		return err
+	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
 		if err == nil {
@@ -551,6 +554,80 @@ func (g *Git) fetch(ctx context.Context) error {
 	}
 	_, err = g.git(ctx, "update-ref", tipRef, tip, old)
 	return err
+}
+
+// checkLayout refuses a tip that, since old ("" for none), adds a file,
+// symlink or submodule where rapt's layout needs a folder (layoutDir):
+// one at threads/2026 would make every later add under it fail, and since
+// nothing on the hub is ever deleted, for good. The error names the first
+// commit in the range that puts one there, and how an admin drops it.
+func (g *Git) checkLayout(ctx context.Context, old, tip string) error {
+	args, rng := []string{"ls-tree", "-r", "-z", "--name-only", tip}, tip
+	if old != "" {
+		args, rng = []string{"diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", old, tip}, old+".."+tip
+	}
+	out, err := g.gitTo(ctx, g.repo, nil, nil, &capped{max: maxOutput, keep: layoutDir}, args...)
+	if err != nil || out == "" {
+		return err
+	}
+	bad := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	c, p := g.firstNonDir(ctx, rng, bad[:min(len(bad), 100)])
+	if c == "" {
+		return historyError(fmt.Sprintf("the hub's new history puts a file at %s, where rapt needs a folder, so nothing could be added there again; rapt does not adopt it. "+
+			"An admin drops it by setting the hub's main back to the commit before the one that added it", pathList(bad[0])))
+	}
+	return historyError(fmt.Sprintf("hub commit %.12s puts a file at %s, where rapt needs a folder, so nothing could be added there again; rapt does not adopt it. "+
+		"An admin drops it by setting the hub's main back to the commit before it, in the hub repo of a rapt home that fetched it ('rapt hub status' shows it): "+
+		"git --git-dir=<repo> push --force <hub URL> %.12s~1:main", c, pathList(p), c))
+}
+
+// firstNonDir is the oldest commit in rng, and its path, whose own change
+// leaves one of paths as something other than a folder; "" if git can't
+// tell. History is one chain, so each commit's change is against its one
+// parent. The paths are hub content: git reads them literally.
+func (g *Git) firstNonDir(ctx context.Context, rng string, paths []string) (commit, path string) {
+	out, err := g.gitIn(ctx, g.repo, nil, []string{"GIT_LITERAL_PATHSPECS=1"},
+		append([]string{"log", "--reverse", "--format=%H", "-z", "--raw", "--no-renames", "--no-abbrev", rng, "--"}, paths...)...)
+	if err != nil {
+		return "", ""
+	}
+	// %H\x00, then per change "\n:<old mode> <new mode> <old> <new> <status>\x00<path>\x00"
+	f := strings.Split(out, "\x00")
+	for i := 0; i < len(f); i++ {
+		tok := strings.TrimPrefix(f[i], "\n")
+		if !strings.HasPrefix(tok, ":") {
+			commit = tok
+			continue
+		}
+		if i++; i >= len(f) {
+			break
+		}
+		if m := strings.Fields(tok); len(m) == 5 && m[1] != "000000" && m[1] != "040000" && slices.Contains(paths, f[i]) {
+			return commit, f[i]
+		}
+	}
+	return "", ""
+}
+
+// layoutDir reports whether rapt's layout (docs/design.md §3.1) needs hub
+// path p to be a folder: people, projects and threads; a handle in people
+// and a slug in projects; a year in threads, and a thread id in a year;
+// and a signature's countersignature folder, <file>.sig.d.
+func layoutDir(p string) bool {
+	s := strings.Split(p, "/")
+	switch {
+	case strings.HasSuffix(s[len(s)-1], ".sig.d"):
+		return true
+	case len(s) == 1:
+		return p == "people" || p == "projects" || p == "threads"
+	case len(s) == 2 && s[0] == "people":
+		return identity.ValidHandle(s[1]) == nil
+	case len(s) == 2 && s[0] == "projects":
+		return message.ValidSlug(s[1])
+	case len(s) <= 3 && s[0] == "threads" && len(s[1]) == 4 && strings.Trim(s[1], "0123456789") == "":
+		return len(s) == 2 || message.ValidThreadID(s[2])
+	}
+	return false
 }
 
 // Read returns a regular file's bytes at the local tip, exactly as stored.

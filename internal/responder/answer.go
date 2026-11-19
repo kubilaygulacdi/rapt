@@ -29,21 +29,25 @@ var rules string
 
 // Answer is the responder's answer to one question.
 type Answer struct {
-	ID      string   `json:"id"`      // Q<n>, one of the request's questions
-	Status  string   `json:"status"`  // one of statuses
-	Answer  string   `json:"answer"`  // the answer, or why there is none
-	Sources []string `json:"sources"` // path:line or path:start-end, relative to the repository root
+	ID      string   `json:"id"`               // Q<n>, one of the request's questions
+	Status  string   `json:"status"`           // one of statuses
+	Answer  string   `json:"answer"`           // the answer, or why there is none
+	Sources []string `json:"sources"`          // path:line or path:start-end, relative to the repository root
+	Detail  string   `json:"detail,omitempty"` // optional specifics for the asking agent
 }
 
 var (
 	statuses   = []string{"answered", "not_found", "needs_human"}
-	answerKeys = []string{"id", "status", "answer", "sources"}
+	answerKeys = []string{"id", "status", "answer", "sources", "detail"}
 )
 
-// Caps on one answer.
+// Caps on one answer, and on the details of all of a message's answers.
 const (
-	maxSources = 50
-	maxAnswer  = 20 << 10 // bytes
+	maxSources     = 50
+	maxAnswer      = 20 << 10 // bytes
+	maxDetail      = 16 << 10 // bytes
+	maxDetailLines = 200
+	maxDetails     = 64 << 10 // bytes, all answers together
 )
 
 // sourcePattern is a source in the schema and in validate. Line numbers
@@ -51,6 +55,10 @@ const (
 const sourcePattern = `^(.+):([1-9][0-9]{0,6})(-([1-9][0-9]{0,6}))?$`
 
 var sourceRe = regexp.MustCompile(sourcePattern)
+
+// DetailHelp says what an answer's detail is for, in the responder's schema;
+// rapt_draft_answer's schema says the same.
+const DetailHelp = "optional, for the asking agent, not the person: the specifics the question asks for or an integration needs, such as fields and types, an example payload with made-up values, error codes, the order of calls, a short excerpt with path:line; plain lines, no headings; empty if the answer says it all, and for needs_human. At most 200 lines and 16384 bytes per answer, and 65536 bytes for all answers together"
 
 func qid(n int) string { return "Q" + strconv.Itoa(n) }
 
@@ -118,6 +126,7 @@ func schema(qs []int) []byte {
 			"type": "array", "items": map[string]any{"type": "string", "pattern": sourcePattern},
 			"description": "path:line or path:start-end, the path relative to the repository root; at least one when answered",
 		},
+		"detail": map[string]any{"type": "string", "maxLength": maxDetail, "description": DetailHelp},
 	}, "id", "status", "answer", "sources")
 	b, _ := json.Marshal(obj(map[string]any{
 		"answers": map[string]any{"type": "array", "items": answer, "minItems": len(qs), "maxItems": len(qs)},
@@ -153,12 +162,15 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 		return nil, nil, fmt.Errorf("open snapshot: %w", err)
 	}
 	defer root.Close()
-	order, seen, lines := map[string]int{}, map[string]bool{}, map[string]int{}
+	order, seen, lines, details := map[string]int{}, map[string]bool{}, map[string]int{}, 0
 	for i, q := range qs {
 		order[qid(q)] = i
 	}
 	for i := range v.Answers {
 		a := &v.Answers[i]
+		if a.Status == "needs_human" {
+			a.Detail = "" // never shown: the human writes that answer
+		}
 		var bad string
 		switch _, asked := order[a.ID]; {
 		case !asked:
@@ -173,6 +185,14 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 			bad = fmt.Sprintf("the answer is over %d bytes", maxAnswer)
 		case message.HasHidden(a.Answer):
 			bad = "the answer holds control, bidi or zero-width characters"
+		case len(a.Detail) > maxDetail:
+			bad = fmt.Sprintf("the detail is over %d bytes", maxDetail)
+		case strings.Count(strings.TrimSpace(a.Detail), "\n") >= maxDetailLines:
+			bad = fmt.Sprintf("the detail is over %d lines", maxDetailLines)
+		case message.HasHidden(a.Detail):
+			bad = "the detail holds control, bidi or zero-width characters"
+		case details+len(a.Detail) > maxDetails:
+			bad = fmt.Sprintf("the details of all answers are over %d bytes", maxDetails)
 		case a.Sources == nil:
 			bad = "sources are missing"
 		case len(a.Sources) > maxSources:
@@ -189,7 +209,7 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 		if bad != "" {
 			return nil, nil, fmt.Errorf("answer %d: %s", i+1, bad)
 		}
-		seen[a.ID] = true
+		seen[a.ID], details = true, details+len(a.Detail)
 	}
 	slices.SortFunc(v.Answers, func(a, b Answer) int { return order[a.ID] - order[b.ID] })
 	b, err := json.Marshal(v)

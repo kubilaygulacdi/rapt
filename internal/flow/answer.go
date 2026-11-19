@@ -24,6 +24,7 @@ import (
 type AgentAnswer struct {
 	ID, Status, Answer string
 	Sources            []string
+	Detail             string // specifics for the asking agent, if any
 }
 
 // AgentRun is what a responder run gave, for AgentReply.
@@ -206,12 +207,14 @@ func (f *Flow) AgentReply(q message.Message, r AgentRun, now time.Time) (message
 // AnswerBody renders the responder's validated answers to q's questions,
 // from the snapshot at commit, as an answer's markdown (docs/design.md §6).
 // It is deterministic, and of the agent's output it copies only each
-// answer's text and sources. Every line of an answer's text after its
-// first is indented four spaces and loses trailing blanks, so no text of
-// the agent's starts a line rapt reads (an **A<n>.** status, a "## "
-// section, a TODO(rapt) line), nor, in Markdown, a heading or a paragraph
-// of its own. A needs_human answer is its **A<n>.** [needs_human] line
-// with no text: the agent's note and sources go on TODO(rapt) lines, with
+// answer's text, sources and detail. Every line of an answer's text after
+// its first, and every line of its detail, in a block after a "  Detail:"
+// line under its sources, is indented four spaces and loses trailing
+// blanks, so no text of the agent's starts a line rapt reads (an **A<n>.**
+// status, a "## " section, a "  Sources:" or "  Detail:" line, a
+// TODO(rapt) line), nor, in Markdown, a heading or a paragraph of its own.
+// A needs_human answer is its **A<n>.** [needs_human] line with no text
+// and no detail: the agent's note and sources go on TODO(rapt) lines, with
 // how to answer, so none of it can go out as the human's answer. With
 // stopped, why the run gave no answer, every question is needs_human,
 // after a TODO(rapt) line that says why.
@@ -248,16 +251,12 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 			fmt.Fprintf(&ans, "TODO(rapt) %s: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add %s to Still open; then delete these TODO(rapt) lines.\n\n", n, a.ID)
 			continue
 		}
-		text := strings.Split(strings.TrimSpace(a.Answer), "\n")
-		for i := range text {
-			text[i] = strings.TrimRight(text[i], " \t")
-			if i > 0 && text[i] != "" {
-				text[i] = "    " + text[i]
-			}
-		}
-		fmt.Fprintf(&ans, "**%s.** [%s] %s\n", n, a.Status, strings.Join(text, "\n"))
+		fmt.Fprintf(&ans, "**%s.** [%s] %s\n", n, a.Status, strings.TrimPrefix(indent(strings.TrimSpace(a.Answer)), "    "))
 		if len(at) > 0 {
 			fmt.Fprintf(&ans, "  Sources: %s\n", strings.Join(at, ", "))
+		}
+		if d := indent(a.Detail); d != "" {
+			fmt.Fprintf(&ans, "%s\n%s\n", detailHead, d)
 		}
 		for _, s := range a.Sources {
 			file := s
@@ -291,6 +290,31 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 	fmt.Fprintf(&b, "## Sources used\n\nEach at commit %s.\n\n%s\n## Read first\n\n%s\n## Answers\n\n%s## Still open\n\n%s\n",
 		short, cmp.Or(srcs.String(), "None.\n"), cmp.Or(read.String(), "None.\n"), ans.String(), cmp.Or(strings.Join(open, ", "), "None."))
 	return b.String()
+}
+
+// detailHead starts an answer's detail block, after its text and sources.
+const detailHead = "  Detail:"
+
+// indent is s without its leading and trailing blank lines, each line
+// losing trailing blanks and, unless empty, indented four spaces, its own
+// indentation kept: so no line of it starts a line rapt reads.
+func indent(s string) string {
+	var lines []string
+	for l := range strings.Lines(s) {
+		lines = append(lines, strings.TrimRight(l, " \t\n"))
+	}
+	for len(lines) > 0 && lines[0] == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	for i, l := range lines {
+		if l != "" {
+			lines[i] = "    " + l
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // sourceRe splits a responder source, path:line or path:start-end.
