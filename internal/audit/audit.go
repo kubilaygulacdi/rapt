@@ -44,25 +44,26 @@ type Event string
 
 // The events, as listed in docs/design.md §5.
 const (
-	RequestReceived        Event = "request.received"          // a request or follow-up for my project arrived
-	ResponderStarted       Event = "responder.started"         // detail: snapshot, harness version, model, flags
-	ResponderTool          Event = "responder.tool"            // one read or search by the responder
-	ResponderFinished      Event = "responder.finished"        // content_sha256: the validated answer; detail: transcript hash, outcome
-	DraftCreated           Event = "draft.created"             // content_sha256: the draft's bytes
-	DraftEdited            Event = "draft.edited"              // content_sha256: the new bytes; detail: the hash they replace
-	FlagAcknowledged       Event = "flag.acknowledged"         // a scanner flag accepted before approval
-	MessageApproved        Event = "message.approved"          // content_sha256: the exact bytes approved
-	MessagePushed          Event = "message.pushed"            // detail: the hub commit
-	AnswerDeliveredToAgent Event = "answer.delivered_to_agent" // the requester handed an answer to their agent
-	AnswerReceived         Event = "answer.received"           // an answer to my request arrived, signature checked
-	DraftDeleted           Event = "draft.deleted"             // content_sha256: the bytes deleted
-	ChainBroken            Event = "audit.chain_broken"        // written by Append only, see Append
+	RequestReceived          Event = "request.received"            // a request or follow-up for my project arrived
+	ResponderStarted         Event = "responder.started"           // detail: snapshot, harness version, model, flags
+	ResponderTool            Event = "responder.tool"              // one read or search by the responder
+	ResponderFinished        Event = "responder.finished"          // content_sha256: the validated answer; detail: transcript hash, outcome
+	DraftCreated             Event = "draft.created"               // content_sha256: the draft's bytes
+	DraftEdited              Event = "draft.edited"                // content_sha256: the new bytes; detail: the hash they replace
+	FlagAcknowledged         Event = "flag.acknowledged"           // a scanner flag accepted before approval
+	MessageApproved          Event = "message.approved"            // content_sha256: the exact bytes approved
+	MessagePushed            Event = "message.pushed"              // detail: the hub commit
+	AnswerDeliveredToAgent   Event = "answer.delivered_to_agent"   // the requester handed an answer to their agent
+	AnswerDeliveredToSession Event = "answer.delivered_to_session" // rapt ui handed an answer, nothing flagged, to the requester's session waiting for it
+	AnswerReceived           Event = "answer.received"             // an answer to my request arrived, signature checked
+	DraftDeleted             Event = "draft.deleted"               // content_sha256: the bytes deleted
+	ChainBroken              Event = "audit.chain_broken"          // written by Append only, see Append
 )
 
 // appendable are the events callers may append.
 var appendable = []Event{
 	RequestReceived, ResponderStarted, ResponderTool, ResponderFinished, DraftCreated, DraftEdited, FlagAcknowledged,
-	MessageApproved, MessagePushed, AnswerDeliveredToAgent, AnswerReceived, DraftDeleted,
+	MessageApproved, MessagePushed, AnswerDeliveredToAgent, AnswerDeliveredToSession, AnswerReceived, DraftDeleted,
 }
 
 // Genesis is the prev_hash of a chain's first entry.

@@ -86,6 +86,16 @@ func Dir(shim, pane string) (dir string, ok bool) {
 	return filepath.Join(shim, ".wake", strings.Replace(pane, ":", "-", 1)), true
 }
 
+// Pane is the RAPT_PANE of the pane whose queue is dir (Dir), "" if dir is
+// none.
+func Pane(dir string) string {
+	id := strings.Replace(filepath.Base(dir), "-", ":", 1)
+	if filepath.Base(filepath.Dir(dir)) != ".wake" || !paneRe.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
 // Arm makes the queue dir, 0700, in its workspace's existing shim directory,
 // and takes its lock: the returned file holds it until closed. ErrArmed:
 // another watcher holds it. A lock taken for a moment, by Armed, is tried
@@ -153,6 +163,39 @@ func SetRoot(dir, root string) error {
 		return fmt.Errorf("record the session's project: %w", err)
 	}
 	return nil
+}
+
+// Asked records in the queue dir, made as Arm makes it, that the session of
+// its pane drafted a request or follow-up in thread: an answer to it goes
+// back to that pane first (AskedFrom).
+func Asked(dir, thread string) error {
+	if !message.ValidThreadID(thread) {
+		return fmt.Errorf("record the asking pane: %.20q is not a thread id", thread)
+	}
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("record the asking pane: %w", err)
+		}
+	}
+	f, err := os.OpenFile(filepath.Join(dir, thread+".asked"), os.O_WRONLY|os.O_CREATE|safefs.NoFollow, 0o600)
+	if err != nil {
+		return fmt.Errorf("record the asking pane: %w", err)
+	}
+	return f.Close()
+}
+
+// AskedFrom are the queue dirs of the panes of the workspace whose shim
+// directory is shim whose session drafted in thread (Asked).
+func AskedFrom(shim, thread string) []string {
+	if !message.ValidThreadID(thread) {
+		return nil
+	}
+	ps, _ := filepath.Glob(filepath.Join(shim, ".wake", "*", thread+".asked"))
+	var dirs []string
+	for _, p := range ps {
+		dirs = append(dirs, filepath.Dir(p))
+	}
+	return dirs
 }
 
 // Root is the project directory SetRoot recorded in the queue dir, "" if

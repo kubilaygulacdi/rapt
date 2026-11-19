@@ -68,6 +68,7 @@ tells, in rapt's words, whether one waits.`,
 					return draftAnswer(ctx, env, thread, answers)
 				}
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
+				d.Drafted = func(thread string) { markAsked(env, thread) }
 			}
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})

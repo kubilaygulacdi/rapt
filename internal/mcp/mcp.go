@@ -43,6 +43,9 @@ type Deps struct {
 	Incoming  func(ctx context.Context, thread string) (Incoming, error)
 	Draft     func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error)
 	Waiting   func(ctx context.Context, thread string) (bool, error) // a draft answer of mine waits in thread
+	// Drafted, if set, learns each thread a request or follow-up was
+	// drafted in: rapt ui hands its answer back to this session.
+	Drafted func(thread string)
 }
 
 // Preface comes before a delivered answer, namesPreface before members' text.
@@ -77,6 +80,12 @@ func New(d Deps) *sdk.Server {
 		d.research(s)
 	}
 	return s
+}
+
+func (d Deps) drafted(thread string) {
+	if d.Drafted != nil {
+		d.Drafted(thread)
+	}
 }
 
 func text(s string) *sdk.CallToolResult {
@@ -227,6 +236,7 @@ func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a reques
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
+	d.drafted(m.Thread)
 	return text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.", m.Thread, m.Thread)), nil, nil
 }
 
@@ -242,6 +252,7 @@ func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a follo
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
+	d.drafted(m.Thread)
 	return text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.",
 		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread)), nil, nil
 }
@@ -398,8 +409,12 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 			return nil, nil, fmt.Errorf("seq %d of thread %s was delivered, but it is no longer a valid answer to your request on the hub, byte for byte as delivered; it is not shown", r.Seq, a.Thread)
 		}
 		m := answers[i].Msg
-		fmt.Fprintf(&b, "answer delivered to you by your human\nfrom: %s\nproject: %s@%s\nsignature: signed by %s, verified with their current member key\nthread: %s\nseq: %d\ndelivered at: %s\n",
-			m.From, m.To.Project, m.Ref.Commit, m.From, m.Thread, m.Seq, r.Delivered.UTC().Format(time.RFC3339))
+		by := "by your human"
+		if r.Arrived {
+			by = "by rapt as it arrived, not read by your human first"
+		}
+		fmt.Fprintf(&b, "answer delivered to you %s\nfrom: %s\nproject: %s@%s\nsignature: signed by %s, verified with their current member key\nthread: %s\nseq: %d\ndelivered at: %s\n",
+			by, m.From, m.To.Project, m.Ref.Commit, m.From, m.Thread, m.Seq, r.Delivered.UTC().Format(time.RFC3339))
 		frame(&b, Preface, nonce, m.Body)
 	}
 	return text(b.String()), nil, nil

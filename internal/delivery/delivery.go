@@ -1,8 +1,11 @@
 // Package delivery records the answers a requester delivered to their own
-// coding agent (docs/design.md §1 step 10, §5). Only 'rapt deliver' marks
-// one, after its human typed the thread id on their terminal. rapt_read, the
-// MCP tool, shows the agent only answers marked here, and only while each is
-// still a valid answer of theirs on the hub, byte for byte as delivered.
+// coding agent (docs/design.md §1 step 10, §5). Two ways mark one: Deliver,
+// after the human typed the thread id on their terminal ('rapt deliver',
+// the inbox's deliver screen); and Arrive, when rapt ui hands an answer
+// that the scanner flags nothing in to the requester's own Claude session
+// waiting for it. rapt_read, the MCP tool, shows the agent only answers
+// marked here, and only while each is still a valid answer of theirs on the
+// hub, byte for byte as delivered.
 package delivery
 
 import (
@@ -25,6 +28,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 // Record is one delivered answer, kept as <dir>/<thread>-<seq>.json (0600).
@@ -34,6 +38,7 @@ type Record struct {
 	Path      string    `json:"path"`   // the hub path
 	SHA256    string    `json:"sha256"` // of the file's bytes as delivered
 	Delivered time.Time `json:"delivered"`
+	Arrived   bool      `json:"arrived,omitempty"` // by Arrive, as the answer arrived, not by its human
 }
 
 // Dir is where the records live: <data>/delivered.
@@ -166,13 +171,43 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 // Deliver delivers a, the answer Pick returned, once its human, shown its
 // bytes, typed its thread id: open syncs the hub again, and what was shown
 // must still be a valid answer to my request there, byte for byte. It
-// audits answer.delivered_to_agent, then records the delivery: it is the
-// one caller of Mark.
+// audits answer.delivered_to_agent, then records the delivery.
 func Deliver(open func() (*flow.Flow, error), a flow.Msg, typed string, now time.Time) error {
-	thread := a.Msg.Thread
-	if typed != thread {
-		return fmt.Errorf("you typed %.20q, not %s: nothing was delivered", typed, thread)
+	if typed != a.Msg.Thread {
+		return fmt.Errorf("you typed %.20q, not %s: nothing was delivered", typed, a.Msg.Thread)
 	}
+	return hand(open, a, false, now)
+}
+
+// Arrive delivers a, the answer Pick returned with raw, its exact bytes, to
+// my own Claude session waiting for it, with no one typing: rapt ui calls
+// it, only for an answer it hands to such a session. It holds the answer
+// for its human, who delivers it on the deliver screen, when the scanner
+// flags anything in raw or raw holds a character a terminal does not show
+// (flow.Printable). Then, as Deliver: open syncs again, and a must still be
+// a valid answer to my request, byte for byte, and not delivered yet. It
+// audits answer.delivered_to_session, then records the delivery as
+// Arrived.
+func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Time) error {
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != a.Sum {
+		return errors.New("the bytes given are not the answer's: nothing was delivered")
+	}
+	if flags := scan.Scan(string(raw)); len(flags) > 0 {
+		return fmt.Errorf("the scanner flagged %d line(s) in it, so its human delivers it: nothing was delivered", len(flags))
+	}
+	if flow.Printable(string(raw)) != string(raw) {
+		return errors.New("it holds characters a terminal does not show, so its human delivers it: nothing was delivered")
+	}
+	return hand(open, a, true, now)
+}
+
+// hand records the delivery of a, by Arrive if arrived, else by Deliver,
+// after checking it is still a valid answer to my request on the hub, byte
+// for byte, and auditing it: the one caller of Mark. Under a lock, so the
+// two can't both deliver it: Arrive refuses an answer delivered already,
+// and Deliver one Arrive delivered.
+func hand(open func() (*flow.Flow, error), a flow.Msg, arrived bool, now time.Time) error {
+	thread := a.Msg.Thread
 	f, err := open()
 	var answers []flow.Msg
 	if err == nil {
@@ -184,9 +219,28 @@ func Deliver(open func() (*flow.Flow, error), a flow.Msg, typed string, now time
 	if err != nil {
 		return fmt.Errorf("the answer changed while you read it (%w), so nothing was delivered; run deliver again to read it as it is now", err)
 	}
-	e := audit.Entry{Event: audit.AnswerDeliveredToAgent, Thread: thread, MsgID: a.Msg.ID, Path: a.Path, ContentSHA256: a.Sum, Detail: fmt.Sprintf("seq %d", a.Msg.Seq)}
+	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
+	if err == nil {
+		defer lock.Close()
+		err = safefs.Lock(lock, safefs.LockEx)
+	}
+	var recs []Record
+	if err == nil {
+		recs, err = Of(Dir(f.Data), thread)
+	}
+	if err != nil {
+		return fmt.Errorf("check the deliveries of %s: %w", thread, err)
+	}
+	if i := slices.IndexFunc(recs, func(r Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }); i >= 0 && (arrived || recs[i].Arrived) {
+		return errors.New("rapt already delivered this answer to your agent: nothing was delivered again")
+	}
+	ev := audit.AnswerDeliveredToAgent
+	if arrived {
+		ev = audit.AnswerDeliveredToSession
+	}
+	e := audit.Entry{Event: ev, Thread: thread, MsgID: a.Msg.ID, Path: a.Path, ContentSHA256: a.Sum, Detail: fmt.Sprintf("seq %d", a.Msg.Seq)}
 	if _, err := f.Log.Append(e); err != nil {
 		return err
 	}
-	return Mark(Dir(f.Data), Record{Thread: thread, Seq: a.Msg.Seq, Path: a.Path, SHA256: a.Sum, Delivered: now})
+	return Mark(Dir(f.Data), Record{Thread: thread, Seq: a.Msg.Seq, Path: a.Path, SHA256: a.Sum, Delivered: now, Arrived: arrived})
 }

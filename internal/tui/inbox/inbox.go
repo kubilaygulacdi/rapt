@@ -47,6 +47,12 @@ import (
 // one waits for rapt there, and reports whether one took it: its row then
 // says so. One that none takes gets an agent at once, as [ Draft answer ]
 // starts it. Nil: nothing starts by itself.
+//
+// Answer, which rapt ui sets too, hands an answer to my request that just
+// arrived to my own Claude session waiting for it, with no deliver screen,
+// unless the scanner flags something in it (delivery.Arrive), off the UI
+// goroutine. It reports whether it did; if not, its row waits for the
+// deliver screen. Nil: every answer does.
 type Deps struct {
 	Open     func(context.Context) (*flow.Flow, error)
 	Peek     func(context.Context) (string, error)
@@ -57,6 +63,7 @@ type Deps struct {
 	Now      func() time.Time
 	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
 	Route    func(message.Message) bool
+	Answer   func(ctx context.Context, thread string, seq int) bool
 }
 
 // Every is how often the background loop checks for something new: Peek,
@@ -618,6 +625,11 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, cmd
 	case agentTicked:
 		return m, m.ticked()
+	case handed:
+		if msg {
+			return m, m.sync() // its row shows it delivered
+		}
+		return m, nil
 	case tea.KeyPressMsg:
 		if m.notice = ""; m.gate != nil {
 			return m, m.gateKey(msg)

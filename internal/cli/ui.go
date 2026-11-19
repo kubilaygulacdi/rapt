@@ -19,6 +19,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
@@ -117,12 +119,13 @@ rapt-research, kept inside the project.
 			// pane of its project, if one waits for rapt, else to an agent.
 			var a *app.App
 			d := tuiDeps(env, term)
-			d.Route = sessionRoute(ctx, env, sh.dir, func() []string {
+			claudes := func() []string {
 				if a == nil {
 					return nil
 				}
 				return a.Claudes()
-			})
+			}
+			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
@@ -369,6 +372,56 @@ func mappedProject(ctx context.Context, env Env, dir string) string {
 		}
 	}
 	return ""
+}
+
+// sessionAnswer is rapt ui's inbox.Deps.Answer: it hands the answer at seq
+// in thread, a request of mine, that just arrived to my own claude session
+// waiting for it (wake.Armed, its pane's foreground job by claudes) in the
+// project I asked from (the request's ref): the session of the pane that
+// drafted in thread (wake.AskedFrom), else of the first pane in the layout
+// with one. A request asked from no project here goes to none. It delivers the answer with delivery.Arrive, which
+// refuses one the scanner flags, then wakes that session to read it with
+// rapt_read. It reports whether it did; if not, the answer waits for the
+// deliver screen.
+func sessionAnswer(env Env, shim string, claudes func() []string) func(context.Context, string, int) bool {
+	return func(ctx context.Context, thread string, seq int) bool {
+		f, err := openFlow(ctx, env)
+		var req message.Message
+		if err == nil {
+			req, _, err = delivery.Answers(f, thread)
+		}
+		var a flow.Msg
+		var raw []byte
+		if err == nil {
+			a, raw, _, err = delivery.Pick(f, thread, seq)
+		}
+		if err != nil {
+			return false
+		}
+		// A waiting session there, still in the project the request was
+		// asked from: a new claude in another repo of the asking pane is not.
+		armed := func(dir string) bool {
+			return slices.Contains(claudes(), wake.Pane(dir)) && wake.Armed(dir) && req.Ref.Project != "" && mappedProject(ctx, env, wake.Root(dir)) == req.Ref.Project
+		}
+		dir := ""
+		for _, d := range wake.AskedFrom(shim, thread) {
+			if armed(d) {
+				dir = d
+				break
+			}
+		}
+		for _, id := range claudes() {
+			if d, ok := wake.Dir(shim, id); dir == "" && ok && armed(d) {
+				dir = d
+			}
+		}
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		if dir == "" || delivery.Arrive(open, a, raw, now()) != nil {
+			return false
+		}
+		_ = wake.Queue(dir, wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project})
+		return true
+	}
 }
 
 // sessionRoute is rapt ui's inbox.Deps.Route: it queues m, a request or

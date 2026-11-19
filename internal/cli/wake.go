@@ -70,14 +70,9 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 			if env.Stdin != nil { // Claude Code's hook input: not needed
 				go io.Copy(io.Discard, env.Stdin)
 			}
-			token := env.Getenv("RAPT_SHIM")
-			if err != nil || !tokenRe.MatchString(token) {
+			dir, ok := paneQueue(env, p)
+			if err != nil || !ok {
 				return nil // not a claude of a rapt ui pane
-			}
-			shim := filepath.Join(p.Data, "shim", token)
-			dir, ok := wake.Dir(shim, env.Getenv("RAPT_PANE"))
-			if !ok || safefs.CheckDir(shim, os.Getuid(), 0o077, false) != nil {
-				return nil
 			}
 			lock, err := wake.Arm(dir)
 			if errors.Is(err, wake.ErrArmed) {
@@ -115,6 +110,31 @@ func parentAlive(goos string, getppid func() int, created func(int) (time.Time, 
 	return func() bool {
 		t, running := created(ppid)
 		return ok && running && t.Equal(start)
+	}
+}
+
+// paneQueue is the queue of the rapt ui pane whose claude env is the
+// environment of (its RAPT_SHIM and RAPT_PANE), in rapt's data directory
+// at p; ok is false if it is none, or its workspace's shim directory is
+// gone or not private.
+func paneQueue(env Env, p config.Paths) (dir string, ok bool) {
+	token := env.Getenv("RAPT_SHIM")
+	if !tokenRe.MatchString(token) {
+		return "", false
+	}
+	shim := filepath.Join(p.Data, "shim", token)
+	dir, ok = wake.Dir(shim, env.Getenv("RAPT_PANE"))
+	return dir, ok && safefs.CheckDir(shim, os.Getuid(), 0o077, false) == nil
+}
+
+// markAsked records that the claude of a rapt ui pane, whose 'rapt mcp'
+// runs with env, drafted in thread: rapt ui hands the answer back to it
+// (sessionAnswer). Elsewhere it does nothing.
+func markAsked(env Env, thread string) {
+	if p, err := config.Resolve(env.Getenv); err == nil {
+		if dir, ok := paneQueue(env, p); ok {
+			_ = wake.Asked(dir, thread)
+		}
 	}
 }
 
