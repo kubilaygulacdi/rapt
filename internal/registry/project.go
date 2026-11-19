@@ -44,7 +44,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/rapt/internal/hub"
@@ -253,11 +252,10 @@ func handles(hs []string) bool {
 	return len(hs) > 0
 }
 
-// printable reports whether s is at most n printable characters: no
-// control, format (bidi, zero-width) or line-break character, since other
-// people's terminals show it.
+// printable reports whether s is at most n characters on one line, none
+// of them message.Hidden, since other people's terminals show it.
 func printable(s string, n int) bool {
-	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= n && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= n && !message.HasHiddenOrBreak(s)
 }
 
 // ProposeProject publishes c, signed by id, as the next version of its card

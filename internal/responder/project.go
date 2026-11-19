@@ -107,10 +107,10 @@ func policyFile(ctx context.Context, o Opts, commit, name string, max int) (stri
 	return string(b), err
 }
 
-// checkText refuses text with a character badRune refuses: the rules go
-// into the agent's system prompt.
+// checkText refuses text with a message.Hidden rune: the rules go into the
+// agent's system prompt.
 func checkText(name, s string) error {
-	if !utf8.ValidString(s) || strings.ContainsFunc(s, badRune) {
+	if !utf8.ValidString(s) || message.HasHidden(s) {
 		return fmt.Errorf("%s holds control characters, bidi or zero-width marks", name)
 	}
 	return nil

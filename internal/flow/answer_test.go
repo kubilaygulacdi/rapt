@@ -187,3 +187,16 @@ func TestNoteIn(t *testing.T) {
 		t.Errorf("noteIn with unreadable notes = %v, want a failure", err)
 	}
 }
+
+// TestAnswerBodyEmoji: an answer with emoji and their style selectors,
+// which the responder accepts, renders to a body the gate accepts too, so
+// the run's draft is saved.
+func TestAnswerBodyEmoji(t *testing.T) {
+	body := AnswerBody(asked, commit, []AgentAnswer{
+		{ID: "Q1", Status: "answered", Answer: "⚠️ Retried twice.\n✔️ Logged.", Sources: []string{"src/refunds/job.go:40"}},
+		{ID: "Q2", Status: "needs_human", Answer: "❤️ Ask Bora?"},
+	}, "")
+	if got := Printable(body); got != body {
+		t.Errorf("Printable changes the body:\n%s", got)
+	}
+}
