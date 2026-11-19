@@ -278,7 +278,7 @@ func claudeFlags(exe, settings string) []string {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
-	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp"}}}})
+	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp", "--research"}}}})
 	return []string{"--mcp-config=" + string(cfg), "--settings=" + wakeSettings(exe, settings), "--agents=" + researchAgent(exe)}
 }
 

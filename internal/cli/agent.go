@@ -24,6 +24,7 @@ import (
 var skill string
 
 func mcpCmd() *command {
+	var research bool
 	return &command{
 		name:  "mcp",
 		short: "Serve rapt's MCP tools to your coding agent on stdin and stdout",
@@ -31,10 +32,19 @@ func mcpCmd() *command {
 rapt_directory lists the hub, rapt_draft_request and rapt_draft_followup
 draft a request or a follow-up on this machine, rapt_status shows your
 threads' states without any message's text, and rapt_read reads the answers
-you delivered to the agent. No tool sends, approves or delivers: you do that
-with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt --skill'
-prints the agent's guide; 'rapt integration install claude' registers this
-server for Claude Code.`,
+you delivered to the agent. No tool sends, approves or delivers: you do
+that with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt
+--skill' prints the agent's guide; 'rapt integration install claude'
+registers this server for Claude Code.
+
+--research, which only rapt ui's claude gets, adds the tools of its
+read-only rapt-research subagent, which rapt's hook lets only that
+subagent call: rapt_request reads an incoming request to the repo's
+project and rapt_draft_answer saves a draft answer to it; rapt_draft_status
+tells, in rapt's words, whether one waits.`,
+		flags: func(fs *flag.FlagSet) {
+			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
+		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -43,12 +53,23 @@ server for Claude Code.`,
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
-			s := raptmcp.New(raptmcp.Deps{
+			d := raptmcp.Deps{
 				Open:      func(ctx context.Context) (*flow.Flow, error) { return openFlow(ctx, env) },
 				Ref:       func(ctx context.Context) (message.Ref, error) { return repoRef(ctx, env, "") },
 				Delivered: delivery.Dir(p.Data),
 				Now:       now,
-			})
+			}
+			if research {
+				d.Incoming = func(ctx context.Context, thread string) (raptmcp.Incoming, error) {
+					in, _, _, err := incoming(ctx, env, thread)
+					return in, err
+				}
+				d.Draft = func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error) {
+					return draftAnswer(ctx, env, thread, answers)
+				}
+				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
+			}
+			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},
 	}

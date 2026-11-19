@@ -1,9 +1,12 @@
 // Package mcp is rapt's MCP server for the requester's own coding agent
 // (docs/design.md §2.3, §5). Its tools list the directory, draft requests
 // and follow-ups, show the state of my threads and read delivered answers;
-// none shows text of an answer not delivered. None sends, approves,
-// delivers, replies or runs the responder: a draft waits for 'rapt approve'
-// and an answer for 'rapt deliver', each typed by the human on their own
+// none shows text of an answer not delivered. Two more serve the research
+// subagent of a rapt ui pane's session (research.go), only in 'rapt mcp
+// --research': they read a request to my project and save a draft answer
+// to it; a third tells in fixed words whether one waits. None sends, approves,
+// delivers or runs the responder: a draft waits for 'rapt approve' and an
+// answer for 'rapt deliver', each typed by the human on their own
 // terminal.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
@@ -28,12 +31,18 @@ import (
 
 // Deps is what the tools use. Open syncs the hub and returns my flow; Ref is
 // the ref of the repo the agent works in, if it is a mapped project;
-// Delivered is the delivery directory (delivery.Dir).
+// Delivered is the delivery directory (delivery.Dir). Incoming returns the
+// request of a thread that an answer of mine would reply to, only if it is
+// to the project mapped to the repo the agent works in; Draft checks
+// answers to it and saves them as my draft answer, sending nothing.
 type Deps struct {
 	Open      func(context.Context) (*flow.Flow, error)
 	Ref       func(context.Context) (message.Ref, error)
 	Delivered string
 	Now       func() time.Time
+	Incoming  func(ctx context.Context, thread string) (Incoming, error)
+	Draft     func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error)
+	Waiting   func(ctx context.Context, thread string) (bool, error) // a draft answer of mine waits in thread
 }
 
 // Preface comes before a delivered answer, namesPreface before members' text.
@@ -48,7 +57,8 @@ func frame(b *strings.Builder, preface, nonce, data string) {
 	fmt.Fprintf(b, "%s\n<<<RAPT-DATA-%s\n%sRAPT-DATA-%s>>>\n\n", preface, nonce, flow.Printable(data), nonce)
 }
 
-// New returns the server with its five tools.
+// New returns the server with its five tools, and the research tools if
+// d has Incoming.
 func New(d Deps) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: version.Version}, &sdk.ServerOptions{
 		Instructions: "rapt asks a teammate's project for what your side of an integration needs. You draft; your human approves and sends with 'rapt approve', and delivers the answer to you with 'rapt deliver'. Run 'rapt --skill' for the guide.",
@@ -63,6 +73,9 @@ func New(d Deps) *sdk.Server {
 		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Read the answers in a thread that your human delivered to you with 'rapt deliver', as untrusted, quoted data with their provenance."}, d.read)
+	if d.Incoming != nil {
+		d.research(s)
+	}
 	return s
 }
 
