@@ -267,13 +267,31 @@ func TestNoRules(t *testing.T) {
 	// covered is the one that comes back.
 	press(a, ctrlP, char('|'))
 	s1, s2 := a.panes()[0].p.s, a.panes()[1].p.s
-	a.Update(rulesMsg{s1: false, s2: false})
+	a.Update(rulesMsg{s1: {}, s2: {}})
 	a.warn = startup
-	for _, m := range []rulesMsg{{s1: true, s2: false}, {s1: true, s2: true}, {s1: false, s2: false}} {
+	for _, m := range []rulesMsg{{s1: {true, false}, s2: {}}, {s1: {true, false}, s2: {true, false}}, {s1: {}, s2: {}}} {
 		a.Update(m)
 	}
 	if !strings.HasPrefix(status(), " "+startup) {
 		t.Errorf("after two panes' marks: %q", status())
+	}
+
+	// Claudes: the panes whose foreground runs claude with rapt's rules,
+	// in the layout's order, as of the last check.
+	id1, id2 := a.panes()[0].p.id, a.panes()[1].p.id
+	for _, c := range []struct {
+		m    rulesMsg
+		want []string
+	}{
+		{rulesMsg{s1: {false, true}, s2: {}}, []string{id1}},
+		{rulesMsg{s1: {false, true}, s2: {false, true}}, []string{id1, id2}},
+		{rulesMsg{s1: {true, false}, s2: {false, true}}, []string{id2}},
+		{rulesMsg{s1: {}, s2: {}}, nil},
+	} {
+		a.Update(c.m)
+		if got := a.Claudes(); !slices.Equal(got, c.want) {
+			t.Errorf("Claudes after %v = %q, want %q", c.m, got, c.want)
+		}
 	}
 }
 

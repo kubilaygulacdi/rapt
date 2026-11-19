@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // armed makes a workspace's shim directory under a temp dir and arms pane
@@ -163,5 +165,49 @@ func TestMessage(t *testing.T) {
 	}
 	if strings.Count(got, "\n") != 3 {
 		t.Errorf("not one line per event: %q", got)
+	}
+}
+
+// TestArmed: Armed tells a held lock from a free one, and a watcher that
+// starts while Armed holds the lock for its moment still arms, once it is
+// let go within retry.
+func TestArmed(t *testing.T) {
+	dir, lock := armed(t)
+	if !Armed(dir) {
+		t.Error("an armed pane reads free")
+	}
+	lock.Close()
+	if Armed(dir) || Armed(filepath.Join(dir, "none")) {
+		t.Error("a free or missing pane reads armed")
+	}
+	probe, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := safefs.Lock(probe, safefs.LockEx|safefs.LockNB); err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(retry / 4); probe.Close() }()
+	again, err := Arm(dir)
+	if err != nil {
+		t.Fatalf("a watcher starting during a probe: %v", err)
+	}
+	again.Close()
+}
+
+func TestRoot(t *testing.T) {
+	dir, _ := armed(t)
+	if got := Root(dir); got != "" {
+		t.Errorf("Root before any = %q", got)
+	}
+	root := filepath.Join(t.TempDir(), "core-api")
+	if err := SetRoot(dir, root); err != nil || Root(dir) != root {
+		t.Errorf("SetRoot: %v, Root %q", err, Root(dir))
+	}
+	if err := SetRoot(dir, "core-api"); err == nil || Root(dir) != root {
+		t.Errorf("a relative root: %v, Root %q", err, Root(dir))
+	}
+	if got := take(dir); got != nil {
+		t.Errorf("the root reads as an event: %+v", got)
 	}
 }

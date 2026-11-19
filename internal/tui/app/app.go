@@ -60,7 +60,13 @@ request, [ Draft answer ] runs an agent on it in the
 background; its row spins, enter shows what it does, live,
 with [ Stop ].
 Its draft waits for your OK. tab moves between buttons.
-Quitting while agents run asks first.`
+Quitting while agents run asks first.
+
+A new request goes by itself to claude in a pane of its
+project, if one runs there: its row says "in your
+session", and claude researches it in a read-only helper.
+With none, an agent starts on it. Either draft waits for
+your OK.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
@@ -111,6 +117,10 @@ type Config struct {
 	// Windows at times). Checked every pollFor, off the UI goroutine; nil:
 	// never.
 	NoRules func(fg []term.Proc) bool
+	// Ruled reports whether a pane's foreground processes run claude with
+	// rapt's rules: rapt ui may then wake that session (Claudes). Checked
+	// with NoRules; nil: never.
+	Ruled func(fg []term.Proc) bool
 	// Cols and Rows are the window size the first pane starts at.
 	Cols, Rows int
 }
@@ -147,6 +157,7 @@ type App struct {
 	click   clickAt    // the last left press that could select
 	note    string     // "copied N chars" or a sidebar's notice, in the status bar for noteFor or noticeFor
 	notes   int        // counts notes, so a note's timer clears only it
+	ruled   claudes    // the panes that run claude with rapt's rules
 }
 
 // New starts the first tab's first pane.
@@ -264,8 +275,25 @@ const noRules = "a pane's claude runs without rapt's rules: an alias, function, 
 type pollMsg struct{}
 
 // rulesMsg is, by session, whether its pane runs claude without rapt's
-// rules.
-type rulesMsg map[*term.Session]bool
+// rules (bare) and whether with them (ruled).
+type rulesMsg map[*term.Session][2]bool
+
+// claudes are the panes whose foreground job runs claude with rapt's
+// rules, by RAPT_PANE, as of the last check: Claudes reads them from any
+// goroutine.
+type claudes struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+// Claudes are the RAPT_PANE ids of the panes whose foreground job ran
+// claude with rapt's rules at the last check (Config.Ruled), in the
+// layout's order. It is safe to call from any goroutine.
+func (a *App) Claudes() []string {
+	a.ruled.mu.Lock()
+	defer a.ruled.mu.Unlock()
+	return slices.Clone(a.ruled.ids)
+}
 
 func (a *App) poll() tea.Cmd {
 	if a.cfg.NoRules == nil {
@@ -313,18 +341,28 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, n := range a.panes() {
 			ss = append(ss, n.p.s)
 		}
-		check := a.cfg.NoRules
+		bare, ruled := a.cfg.NoRules, a.cfg.Ruled
 		return a, func() tea.Msg {
 			out := rulesMsg{}
 			for _, s := range ss {
-				out[s] = check(s.Foreground())
+				fg := s.Foreground()
+				out[s] = [2]bool{bare(fg), ruled != nil && ruled(fg)}
 			}
 			return out
 		}
 	case rulesMsg:
 		anyBare := false
+		var ids []string
 		for _, n := range a.panes() {
-			bare := msg[n.p.s]
+			if msg[n.p.s][1] {
+				ids = append(ids, n.p.id)
+			}
+		}
+		a.ruled.mu.Lock()
+		a.ruled.ids = ids
+		a.ruled.mu.Unlock()
+		for _, n := range a.panes() {
+			bare := msg[n.p.s][0]
 			if bare && !n.p.bare { // once, until it changes
 				if a.warn != "" && a.warn != noRules {
 					a.held = a.warn // a line from the start, shown again after

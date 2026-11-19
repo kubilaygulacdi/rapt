@@ -86,6 +86,8 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 				return fmt.Errorf("arm the pane's queue: %w", err)
 			}
 			defer lock.Close()
+			// rapt ui routes a request to this session by its project.
+			_ = wake.SetRoot(dir, env.Getenv("CLAUDE_PROJECT_DIR"))
 			ppid := os.Getppid() // claude: Unix gives an orphan another parent
 			es, err := wake.Wait(ctx, dir, time.Second, func() bool { return os.Getppid() == ppid })
 			if err != nil {

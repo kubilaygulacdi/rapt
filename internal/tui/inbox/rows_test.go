@@ -207,3 +207,26 @@ func TestSpinTick(t *testing.T) {
 		t.Errorf("ticks %v, want %v", got, want)
 	}
 }
+
+// TestRoutedState: a request Route gave to my own session spins, "in your
+// session", "researching in your session" in full, until an agent works
+// on it or its draft lands; a follow-up after it in the thread is new
+// again.
+func TestRoutedState(t *testing.T) {
+	m := sidebar()
+	m.routed["T-7"], m.routed["T-5"] = 1, 1
+	for _, c := range []struct {
+		r            row
+		glyph        int
+		status, full string
+	}{
+		{m.snap.secs[1][2], busy, "in your session", "researching in your session"}, // T-7
+		{m.snap.secs[1][0], busy, "drafting 0:08", "agent drafting… 0:08"},          // T-5: its agent first
+		{row{kind: 'R', thread: "T-7", seq: 2, status: "new", full: "new follow-up"}, needs, "new", "new follow-up"},
+		{row{kind: 'D', thread: "T-7", seq: 2, glyph: needs, status: "needs your OK"}, needs, "needs your OK", ""},
+	} {
+		if got := m.state(c.r); got.glyph != c.glyph || got.status != c.status || got.full != c.full {
+			t.Errorf("%s seq %d: %d %q %q, want %d %q %q", c.r.thread, c.r.seq, got.glyph, got.status, got.full, c.glyph, c.status, c.full)
+		}
+	}
+}

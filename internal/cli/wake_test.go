@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
@@ -34,7 +35,7 @@ func TestWakeCmd(t *testing.T) {
 	if err := os.MkdirAll(shim, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"RAPT_HOME": home, "RAPT_SHIM": token, "RAPT_PANE": "1:2"}
+	env := map[string]string{"RAPT_HOME": home, "RAPT_SHIM": token, "RAPT_PANE": "1:2", "CLAUDE_PROJECT_DIR": filepath.Join(home, "core-api")}
 	dir, _ := wake.Dir(shim, "1:2")
 	lock, err := wake.Arm(dir)
 	if err != nil {
@@ -53,7 +54,10 @@ func TestWakeCmd(t *testing.T) {
 	if code != 2 || out != "" || errOut != wake.Message([]wake.Event{ev}) {
 		t.Errorf("rapt wake: %d %q, stderr %q", code, out, errOut)
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 1 || ents[0].Name() != "lock" {
+	if got := wake.Root(dir); got != env["CLAUDE_PROJECT_DIR"] {
+		t.Errorf("the watcher recorded the session's project %q, want %q", got, env["CLAUDE_PROJECT_DIR"])
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 2 || ents[0].Name() != "lock" || ents[1].Name() != "root" {
 		t.Errorf("the queue still holds %v", ents)
 	}
 
@@ -283,5 +287,92 @@ func TestWakeSettings(t *testing.T) {
 	}
 	if got, _ := json.Marshal(pre[0].Hooks[0]); string(got) != `{"args":["wake","--guard"],"command":"/opt/rapt bin/rapt","type":"command"}` {
 		t.Errorf("guard hook %s", got)
+	}
+}
+
+// TestSessionRoute: a request goes to the first pane, of those whose
+// foreground runs claude with rapt's rules, whose session waits for rapt
+// (its watcher holds the lock) in the request's project, by the project
+// directory it recorded, a subdirectory too; to no other pane, and to none
+// when none waits there.
+func TestSessionRoute(t *testing.T) {
+	home := t.TempDir()
+	core, billing := repo(t, "core-api", "https://example.com/team/core-api.git"), repo(t, "billing", "https://example.com/team/billing.git")
+	paths := config.Paths{Config: filepath.Join(home, "config")}
+	for slug, dir := range map[string]string{"core-api": core, "billing": billing} {
+		if err := responder.SaveProject(paths, slug, responder.LocalProject{Path: dir, Branch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(core, "internal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(home, "data", "shim", "ABCDEFGHIJKLMNOPQRSTUVWX23")
+	if err := os.MkdirAll(shim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]string{}
+	for id, p := range map[string]struct {
+		root  string
+		armed bool
+	}{"1:2": {core, true}, "1:3": {billing, true}, "1:4": {core, false}, "1:5": {filepath.Join(core, "internal"), true}, "1:6": {"", true}} {
+		dir, _ := wake.Dir(shim, id)
+		lock, err := wake.Arm(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.root != "" {
+			wake.SetRoot(dir, p.root)
+		}
+		if p.armed {
+			t.Cleanup(func() { lock.Close() })
+		} else {
+			lock.Close()
+		}
+		dirs[id] = dir
+	}
+	env := Env{
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+	}
+	req := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, From: "ada", To: message.To{Project: "core-api"}, Ref: message.Ref{Project: "checkout-web"}}
+	queued := func(id string) []string {
+		ents, _ := os.ReadDir(dirs[id])
+		var out []string
+		for _, e := range ents {
+			if strings.HasSuffix(e.Name(), ".event") {
+				b, _ := os.ReadFile(filepath.Join(dirs[id], e.Name()))
+				out = append(out, string(b))
+				os.Remove(filepath.Join(dirs[id], e.Name()))
+			}
+		}
+		return out
+	}
+	const event = `{"kind":"request","thread":"T-7f3k9q","from":"ada","project":"core-api","from_project":"checkout-web"}`
+	for _, c := range []struct {
+		name    string
+		claudes []string
+		to      string // "" none
+	}{
+		{"the armed pane of the project", []string{"1:3", "1:4", "1:6", "1:2"}, "1:2"},
+		{"its session started in a subdirectory", []string{"1:5", "1:2"}, "1:5"},
+		{"none armed in the project", []string{"1:3", "1:4", "1:6"}, ""},
+		{"no claude in front", nil, ""},
+	} {
+		got := sessionRoute(context.Background(), env, shim, func() []string { return c.claudes })(req)
+		for id := range dirs {
+			want := []string(nil)
+			if id == c.to {
+				want = []string{event}
+			}
+			if q := queued(id); !slices.Equal(q, want) {
+				t.Errorf("%s: pane %s holds %q, want %q", c.name, id, q, want)
+			}
+		}
+		if got != (c.to != "") {
+			t.Errorf("%s: routed %v", c.name, got)
+		}
 	}
 }

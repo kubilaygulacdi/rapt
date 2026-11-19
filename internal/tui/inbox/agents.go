@@ -224,6 +224,32 @@ func (m *Model) research(r row) tea.Cmd {
 	return m.agentTick()
 }
 
+// route gives each request or follow-up to answer that the read before,
+// old, did not hold to my own session (Deps.Route), or else to an agent,
+// as [ Draft answer ] does. Without Route nothing starts by itself.
+func (m *Model) route(old snapshot) tea.Cmd {
+	if m.deps.Route == nil {
+		return nil
+	}
+	seen := map[news]bool{}
+	for _, n := range old.news {
+		seen[news{n.thread, n.seq, ""}] = true
+	}
+	var cmds []tea.Cmd
+	for _, r := range m.snap.secs[1] {
+		i := slices.IndexFunc(m.snap.states[r.thread].Messages, func(x message.Message) bool { return x.Seq == r.seq })
+		if r.kind != 'R' || seen[news{r.thread, r.seq, ""}] || i < 0 {
+			continue
+		}
+		if m.deps.Route(m.snap.states[r.thread].Messages[i]) {
+			m.routed[r.thread] = r.seq
+		} else {
+			cmds = append(cmds, m.research(r))
+		}
+	}
+	return tea.Batch(append(cmds, m.agentTick())...)
+}
+
 // agentTicked is the tick of the agents' loop.
 type agentTicked struct{}
 

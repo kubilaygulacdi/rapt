@@ -58,8 +58,9 @@ func newTUI(t *testing.T, tm *team, name string) *tui {
 	return newTUIWith(t, tm, name, nil)
 }
 
-// newTUIWith is newTUI with h as the responder harness r runs.
-func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness) *tui {
+// newTUIWith is newTUI with h as the responder harness r runs, and its
+// deps changed by mods.
+func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness, mods ...func(*inbox.Deps)) *tui {
 	t.Helper()
 	home := tm.homes[name]
 	out := &bytes.Buffer{}
@@ -102,6 +103,9 @@ func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness) *tui {
 		return nil
 	}
 	u.now, d.Now = clock, func() time.Time { return u.now }
+	for _, mod := range mods {
+		mod(&d)
+	}
 	u.m = inbox.New(context.Background(), d)
 	u.m.SetSize(160, 400)
 	u.send(u.m.Init()())

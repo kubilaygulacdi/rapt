@@ -8,6 +8,10 @@
 
 The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, says so in one line, and `rapt integration status` explains what that means and shows an optional fix for your system.
 
+## When a request arrives
+
+A request to one of your projects goes by itself to `claude` running in a pane of that project, if there is one: rapt wakes that session, which hands the request to a read-only helper (`rapt-research`) that researches your repo and saves a draft answer. The request's row says "in your session" meanwhile. With no such session, an agent starts on the request in the background, as [ Draft answer ] does. Either way the draft waits for your OK; nothing is sent by itself.
+
 ## Claude Code outside the workspace
 
 To use rapt from Claude outside `rapt ui`, install it for the repo you are in (`--scope user` for every Claude Code session):

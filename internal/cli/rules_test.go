@@ -91,6 +91,12 @@ func TestBareClaude(t *testing.T) {
 			if got := bareClaude("linux", token, flags, exe, shim)(tt.fg); got != tt.bare {
 				t.Errorf("bare %v, want %v", got, tt.bare)
 			}
+			// A session rapt ui may wake: claude with rapt's rules, and none without.
+			wantRuled := map[string]bool{"claude through the shim": true, "npm's claude through the shim, argv wiped": true,
+				"rapt's flags, environment unreadable": true, "the shim, about to exec": true, "a claude inside a ruled one": true}[tt.name]
+			if got := ruledClaude("linux", token, flags, exe, shim)(tt.fg); got != wantRuled {
+				t.Errorf("ruled %v, want %v", got, wantRuled)
+			}
 		})
 	}
 }
@@ -144,6 +150,12 @@ func TestBareClaudeWindows(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := bareClaude("windows", "T0KEN", []string{"--mcp-config={}"}, exe, shim)(tt.fg); got != tt.bare {
 				t.Errorf("bare %v, want %v", got, tt.bare)
+			}
+			wantRuled := map[string]bool{"the shim, starting claude": true, "claude through the shim": true, "rapt ui -- claude": true,
+				"the pinned binary through the shim": true, "bun runs cli.js through the shim": true, "a claude inside a ruled one": true,
+				"the shim's path in another case": true}[tt.name]
+			if got := ruledClaude("windows", "T0KEN", []string{"--mcp-config={}"}, exe, shim)(tt.fg); got != wantRuled {
+				t.Errorf("ruled %v, want %v", got, wantRuled)
 			}
 		})
 	}
