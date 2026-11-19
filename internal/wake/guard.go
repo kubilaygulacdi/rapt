@@ -24,9 +24,10 @@ var Tools = []string{"mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}
 // session's project directory, outside rapt's own directories (rapt) and
 // outside what denied gives a reason for (the paths the responder's
 // snapshot leaves out), each path taken against the call's cwd and with its symlinks
-// resolved. A glob or pattern may not leave the directory it searches, and
-// Grep shows lines only of one file it may read. Any other tool, and input
-// it can't read, it refuses. The error is what the agent is told.
+// resolved. A glob or pattern may not leave the directory it searches nor
+// hold a .. anywhere, and Grep shows lines only of one file it may read.
+// Any other tool, and input it can't read, it refuses. The error is what
+// the agent is told.
 func Guard(in io.Reader, root string, rapt []string, denied func(path string) (why string)) error {
 	var h struct {
 		Tool  string `json:"tool_name"`
@@ -70,7 +71,10 @@ func Guard(in io.Reader, root string, rapt []string, denied func(path string) (w
 	default:
 		return fmt.Errorf("rapt: the research agent may use only Read, Grep and Glob, not %.60q", h.Tool)
 	}
-	if leaves(pattern) {
+	// A pattern with .. anywhere is refused: inside braces, {..,x}/secret,
+	// it is no path segment dotdot sees, yet a glob that expands braces
+	// reaches the parent directory.
+	if leaves(pattern) || strings.Contains(pattern, "..") {
 		return fmt.Errorf("rapt: the research agent searches only inside its directory: the pattern %.200q is refused", pattern)
 	}
 	// A .. after a symlink leaves where the name seems to stay; on Windows
