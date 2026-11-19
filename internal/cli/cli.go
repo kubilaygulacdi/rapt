@@ -60,6 +60,7 @@ func newRoot() *command {
 		teamCmd(),
 		uiCmd(),
 		versionCmd(),
+		wakeCmd(),
 	)
 	return root
 }

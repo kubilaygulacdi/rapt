@@ -21,10 +21,11 @@ import (
 func TestPaneArgv(t *testing.T) {
 	const exe, settings = "/opt/rapt/bin/rapt", `{"sandbox":{"enabled":true}}`
 	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp"]}}}`
-	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + settings}; !slices.Equal(flags, want) {
+	agents := "--agents=" + researchAgent(exe)
+	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + wakeSettings(exe, settings), agents}; !slices.Equal(flags, want) {
 		t.Errorf("flags %q, want %q", flags, want)
 	}
-	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp}) {
+	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp, "--settings=" + wakeSettings(exe, ""), agents}) {
 		t.Errorf("flags without settings %q", got)
 	}
 	const shim = "/data/shim/1/claude"

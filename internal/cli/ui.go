@@ -57,7 +57,9 @@ can run first and then start rapt's claude unseen, as in any terminal with
 that hook. The sandbox is used where it works; where it can't run, a line
 in the status bar says so once, and 'rapt integration status' explains.
 Each pane's RAPT_PANE is <tab>:<pane>, two numbers unique in this
-workspace.
+workspace. Its claude also gets a hook, 'rapt wake', through which rapt can
+wake that session when something arrives for it, and a read-only subagent,
+rapt-research, kept inside the project.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -265,21 +267,19 @@ func winClaude(p term.Proc, exe string) bool {
 		(name(script) == "claude" || strings.HasSuffix(script, "/claude-code/cli.js"))
 }
 
-// claudeFlags give a claude this rapt binary's MCP server and settings,
-// rapt's rules (integration.Claude.Session), inline, for that process only.
-// The --flag=value form keeps the variadic flag from taking claude's later
-// arguments as more configs.
+// claudeFlags give a claude this rapt binary's MCP server, its settings,
+// rapt's rules (integration.Claude.Session, "" for none) with rapt wake's
+// hooks (wakeSettings), and its research agent, inline, for that process
+// only. The --flag=value form keeps the variadic flag from taking claude's
+// later arguments as more configs. A second --settings or --agents the
+// person gives claude replaces these, as Claude Code 2.1.328 does.
 func claudeFlags(exe, settings string) []string {
 	type server struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
 	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp"}}}})
-	flags := []string{"--mcp-config=" + string(cfg)}
-	if settings != "" {
-		flags = append(flags, "--settings="+settings)
-	}
-	return flags
+	return []string{"--mcp-config=" + string(cfg), "--settings=" + wakeSettings(exe, settings), "--agents=" + researchAgent(exe)}
 }
 
 // paneArgv is args, with claude as the shim's claude, which gives it
