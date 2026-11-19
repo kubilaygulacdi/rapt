@@ -67,9 +67,9 @@ func TestTUISeen(t *testing.T) {
 		os.Remove(path)
 		saveSeen(path, map[string]int{thread: c.seen})
 		bora := newTUI(t, tm, "bora")
-		bora.want("✓ Refund webhook")
+		bora.want("✓ core-api · Refund")
 		// Bold, and reversed: the selected row.
-		if got := strings.Contains(bora.m.View().Content, "\x1b[1;7m Refund webhook"); got != c.bold {
+		if got := strings.Contains(bora.m.View().Content, "\x1b[1;7m core-api · Refund webhook"); got != c.bold {
 			t.Errorf("seen at %d: bold %v, want %v", c.seen, got, c.bold)
 		}
 	}

@@ -53,30 +53,30 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 ### 2.2 Layout
 
 ```
-┌ rapt ─ checkout-web ──────────────────────────────────────────────────────┐
-│ INBOX (0)           │ claude (checkout-web)               │ T-7f3k        │
-│  ⠋ Refund p… ← Ada  │ > …                                 │ request v1 ✓  │
-│ OUTBOX (1)          │                                     │ answer  v1 ●  │
-│  ! Refund w… → Bora │                                     │ Q1 answered   │
-│  ⠋ Order ex… → Bora │                                     │ Q2 not found  │
-│  ✓ Coupons   → Bora ├─────────────────────────────────────┤ Q3 by human   │
-│ core-api: answer    │ responder T-91aa (read-only, live)  │ Q4 answered   │
-│ ready — deliver it… │ Read src/refunds/job.go:40-88 …     │ [ Deliver ]   │
-└─ New request from Ada: Refund page states ────────────────────────────────┘
+┌ rapt ─ checkout-web ───────────────────────────────────────────────────────────────┐
+│ INBOX (0)                    │ claude (checkout-web)               │ T-7f3k        │
+│  ⠋ checkout-web · Ref… · Bora│ > …                                 │ request v1 ✓  │
+│ OUTBOX (1)                   │                                     │ answer  v1 ●  │
+│  ! core-api · Order e… · Bora│                                     │ Q1 answered   │
+│  ⠋ core-api · Payment… · Bora│                                     │ Q2 not found  │
+│  ✓ core-api · Coupons · Bora ├─────────────────────────────────────┤ Q3 by human   │
+│ core-api: answer ready —     │ responder T-91aa (read-only, live)  │ Q4 answered   │
+│ deliver it to your agent     │ Read src/refunds/job.go:40-88 …     │ [ Deliver ]   │
+└─ New request from Bora: Refund page states ─────────────────────────────────────────┘
 ```
 
 A thread, or an approve or deliver screen, opens in a panel beside the panes; the sidebar's slot widens and the panes narrow, but stay in view:
 
 ```
-┌ rapt ─ checkout-web ────────────────────────────────────────────────────────┐
-│ INBOX (0)          │ T-7f3k · partly answered      │ claude (checkout-web)  │
-│ ⠋ Refund p… ← Ada  │                               │ > …                    │
-│ OUTBOX (1)         │ Ada asks about core-api       │                        │
-│ ! Refund w… → Bora │   Refund webhook              │                        │
-│ ⠋ Order ex… → Bora │ Bora answered                 │                        │
-│                    │   1. In advance(), job.go:40. │                        │
-│ [ Deliver ] [ Full text ] [ Back ]                 │                        │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌ rapt ─ checkout-web ─────────────────────────────────────────────────────────────────┐
+│ INBOX (0)                   │ T-7f3k · partly answered      │ claude (checkout-web)  │
+│ ⠋ checkout-web · Ref… · Bora│                               │ > …                    │
+│ OUTBOX (1)                  │ Ada asks about core-api       │                        │
+│ ! core-api · Order e… · Bora│   Refund webhook              │                        │
+│ ⠋ core-api · Payment… · Bora│ Bora answered                 │                        │
+│                             │   1. In advance(), job.go:40. │                        │
+│ [ Deliver ] [ Full text ] [ Back ]                          │                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **Workspace** (`rapt ui [--cwd DIR] [-- <cmd>]`, slice 13): the title bar `rapt ─ <project slug or dir name>`, the sidebar slot with the inbox (32 columns; below 52 the sidebar hides, and the status bar says so), the panes, and a status bar with the key hints. One tab per project, in the dir it was opened in; its panes split evenly, also when the window resizes. `rapt` alone, when stdin and stdout are a terminal, is `rapt ui`; elsewhere it prints the usage. A new pane runs `$SHELL` (else `/bin/sh`; on Windows `$SHELL` if it names a file, as Git Bash sets it, else `pwsh.exe`, else `powershell.exe`, else `%ComSpec%`), or the command after `--`, so the person keeps working, and runs their agent, as in any terminal. On Windows a pane is a pseudo-console (ConPTY, Windows 10 1809 and later) whose process runs in a job object of its own, so closing the pane, or rapt, ends everything the pane started. Windows 10's ConPTY may not pass a program's mouse modes on, so claude's mouse may not work in a pane there; Windows 11 is fine. Each pane's environment has `RAPT_PANE=<tab>:<pane>`, two ids unique in the workspace that stay while the pane lives. `claude` typed in a pane gets rapt's MCP server (`--mcp-config`) and rules (`--settings`, §5) for that process only, through the workspace's shim:
@@ -131,9 +131,9 @@ There is deliberately no `rapt_send`, `rapt_approve` or responder-side tool expo
 
 ### 2.4 Where the inbox, questions and approvals show up
 
-Built in slice 11a (`internal/tui/inbox`): the sidebar, the thread pane, and the approve and deliver screens. The same model runs in `rapt ui`'s sidebar (§2.2) and alone, full screen, as `rapt inbox --tui`, with the same terminal check, drain and `$EDITOR`. In the 30-column sidebar a row has no room for its status: the selected row's goes, in full after its project, below the rows, and the inbox's status line wraps; `enter` opens the thread in a panel beside its rows, and in `rapt ui` beside the panes, and `Esc` closes it. Without a hub, the sidebar says how to join one. Not yet: the diff against the agent's draft (11b).
+Built in slice 11a (`internal/tui/inbox`): the sidebar, the thread pane, and the approve and deliver screens. The same model runs in `rapt ui`'s sidebar (§2.2) and alone, full screen, as `rapt inbox --tui`, with the same terminal check, drain and `$EDITOR`. In the 30-column sidebar, and wherever a title would get fewer than 12 columns beside it, a row has no room for its status: the selected row's goes, in full after its project, below the rows, and the inbox's status line wraps; `enter` opens the thread in a panel beside its rows, and in `rapt ui` beside the panes, and `Esc` closes it. Without a hub, the sidebar says how to join one. Not yet: the diff against the agent's draft (11b).
 
-- **Sidebar** (always visible), built only from what the flow verified, every label through `Printable`: `INBOX` (threads asking my projects), then `OUTBOX` (my threads, a draft of a new request too). One line per thread, never a thread id: a glyph, the request's title (its `# ` line, else its first question), then `→` and the person asked (the project's first owner) or `←` and the asker, by display name, else handle, and, where the row has room, its status in a few words (`OUTBOX` / `! Refund webhook  → Bora  needs your OK`). A thread's row follows its latest state: the first it has of my draft, an answer to deliver, a request or follow-up to answer, else the thread's own state; a follow-up or an answer adds no row. In each section the rows that need me come first, then those where something happens, then those done:
+- **Sidebar** (always visible), built only from what the flow verified, every label through `Printable`: `INBOX` (threads asking my projects), then `OUTBOX` (my threads, a draft of a new request too). One line per thread, never a thread id: a glyph, then the project the request is to (mine in the Inbox, the one I asked in the Outbox), the request's title (its `# ` line, else its first question) and the other person (the asker, or the person asked: the project's first owner), by display name, else handle, at most 14 columns, joined by ` · `; the section says the direction. Where the row is too narrow, the title is cut first, then the project; never the glyph or the person. Where the row has room (the rows take at most 64 columns), its status follows in a few words (`OUTBOX` / `! core-api · Refund webhook · Bora  needs your OK`). A thread's row follows its latest state: the first it has of my draft, an answer to deliver, a request or follow-up to answer, else the thread's own state; a follow-up or an answer adds no row. In each section the rows that need me come first, then those where something happens, then those done:
   - `!` (yellow), needs me: my draft (`needs your OK`, in full `draft ready — your OK`), an answer not yet delivered (no delivery record for that path and SHA-256: `answer ready`), a request or follow-up I haven't answered (`new`), one whose agent failed or stopped (`agent failed`, `agent stopped`; in full `failed: …`, `stopped: …`).
   - a spinner (`⠋`, turning), something happens: an agent of this session works on a request to me (`drafting 0:08`), or a thread waits for the other side (`waiting for answer`). It turns every 150 ms while an agent runs, every 0.8 s while only threads wait (a frame costs the workspace as much as a pane's output does), and not at all when nothing spins.
   - `✓` (green), done: answered (`in your agent` in a thread I asked, whose answers were delivered, else `answered`), answered in part (`answered in part`), closed (`closed`).

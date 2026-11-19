@@ -53,7 +53,7 @@ func TestTUILive(t *testing.T) {
 			}
 		}
 	}
-	ada.pick(thread, "needs your OK") // the note, listed with no notice
+	ada.pick(thread, "! core-api") // the note, listed with no notice
 }
 
 // TestTUISendSyncs: a sync asked for while a check runs follows it, here
@@ -65,7 +65,7 @@ func TestTUISendSyncs(t *testing.T) {
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter", "q")
 	second := r.ask(reqBody)
 	opens := u.opens
@@ -73,9 +73,9 @@ func TestTUISendSyncs(t *testing.T) {
 	if u.opens != opens+2 {
 		t.Errorf("the check and the sync after Back read %d times, want 2", u.opens-opens)
 	}
-	u.pick(second, "needs your OK")
+	u.pick(second, "! core-api")
 
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	opens, waits := u.opens, len(u.waits)
 	u.keys("enter", "a", "y")
 	u.want("Sent threads/", "Your request to Bora was sent", "waiting for answer")
@@ -116,7 +116,7 @@ func TestTUIBackoff(t *testing.T) {
 		t.Errorf("after a good check the next waits %v, want %v", got, inbox.Every)
 	}
 
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	peeks, opens, waits := u.peeks, u.opens, len(u.waits)
 	r.ask(reqBody)
@@ -125,7 +125,7 @@ func TestTUIBackoff(t *testing.T) {
 		t.Errorf("a tick under the gate looked %d times and read %d times, ticked %d times", u.peeks-peeks, u.opens-opens, len(u.waits)-waits)
 	}
 	u.keys("q")
-	if n := strings.Count(u.view(), "→ Bora"); n != 2 {
+	if n := strings.Count(u.view(), "· Bora"); n != 2 {
 		t.Errorf("%d rows, want 2:\n%s", n, u.view())
 	}
 }

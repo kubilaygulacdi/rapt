@@ -127,7 +127,7 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 400)+tail+"\n", 1))
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	readToEnd(t, u, "a", "Send "+thread+" to core-api? [ y ] [ n ]", tail)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
@@ -214,7 +214,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	}
 	thread := r.ask(body)
 	u := newTUI(t, r.tm, "ada")
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	u.want("0 of 60 scanner flags acknowledged")
 	u.keys("A", "y", "a")
@@ -242,7 +242,7 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter", "r", "y", "enter")
 	u.want("Nothing was discarded", "[ Full text ] shows all ")
 	u.keys("r")
@@ -278,7 +278,7 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 		}
 		return evs
 	}
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	u.want("0 of 3 scanner flags acknowledged")
 	u.keys("A", "y", "a", "n")

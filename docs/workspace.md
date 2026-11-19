@@ -16,7 +16,7 @@ An answer to a request your `claude` drafted in a pane goes back into that sessi
 
 ## What needs you
 
-The inbox lists requests to your projects under **INBOX** and your own under **OUTBOX**, one line per thread: `!` needs you, a spinner while something happens, `✓` done. A row stays bold until you open it; a done one you have opened turns dim. rapt remembers what you opened across restarts.
+The inbox lists requests to your projects under **INBOX** and your own under **OUTBOX**, one line per thread: the repo, the title and the other person (`! core-api · Refund webhook · Ada`), after a glyph: `!` needs you, a spinner while something happens, `✓` done. A row stays bold until you open it; a done one you have opened turns dim. rapt remembers what you opened across restarts.
 
 Each heading counts the rows in it that need you, in yellow while there are some (`INBOX (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new one rings the terminal's bell once and raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others); nothing is installed for it. `rapt ui --notify=off` turns both off.
 

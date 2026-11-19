@@ -69,16 +69,16 @@ func sidebar() *Model {
 		return row{kind: kind, thread: thread, seq: 1, title: title, who: who, project: "core-api", glyph: glyph, status: status, full: full}
 	}
 	m.snap.secs[0] = []row{
-		r('t', "T-1", "Order export", "→ Bora", done, "in your agent", "answered, in your agent"),
-		r('t', "T-2", "Refund webhook", "→ Bora", busy, "waiting for answer", "waiting for an answer"),
-		r('D', "T-3", "Payment retries", "→ Bora", needs, "needs your OK", "draft ready — your OK"),
-		r('A', "T-4", "Refund states for the refund page", "→ Bora", needs, "answer ready", "answer ready — deliver it to your agent"),
+		r('t', "T-1", "Order export", "Bora", done, "in your agent", "answered, in your agent"),
+		r('t', "T-2", "Refund webhook", "Bora", busy, "waiting for answer", "waiting for an answer"),
+		r('D', "T-3", "Payment retries", "Bora", needs, "needs your OK", "draft ready — your OK"),
+		r('A', "T-4", "Refund states for the refund page", "Bora", needs, "answer ready", "answer ready — deliver it to your agent"),
 	}
 	m.snap.secs[1] = []row{
-		r('R', "T-5", "Refund page", "← Ada", needs, "new", "new request"),
-		r('R', "T-6", "Order ids", "← Ada", needs, "new", "new request"),
-		r('R', "T-7", "Coupons", "← Ada", needs, "new", "new follow-up"),
-		r('t', "T-8", "Taxes", "← Ada", done, "answered", "answered"),
+		r('R', "T-5", "Refund page", "Ada", needs, "new", "new request"),
+		r('R', "T-6", "Order ids", "Ada", needs, "new", "new request"),
+		r('R', "T-7", "Coupons", "Ada", needs, "new", "new follow-up"),
+		r('t', "T-8", "Taxes", "Ada", done, "answered", "answered"),
 	}
 	failed := &agent{thread: "T-6", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "failed: no draft", done: make(chan struct{})}
 	close(failed.done)
@@ -99,15 +99,15 @@ func TestRows(t *testing.T) {
 	lines := strings.Split(m.View().Content, "\n")
 	want := []string{
 		"INBOX (2)",
-		" ! Order ids         ← Ada   agent failed",
-		" ! Coupons           ← Ada   new",
-		" ⠋ Refund page       ← Ada   drafting 0:08",
-		" ✓ Taxes             ← Ada   answered",
+		" ! core-api · Order ids · Ada",
+		" ! core-api · Coupons · Ada",
+		" ⠋ core-api · Refund page · Ada",
+		" ✓ core-api · Taxes · Ada",
 		"OUTBOX (2)",
-		" ! Payment retries   → Bora  needs your OK",
-		" ! Refund states fo… → Bora  answer ready",
-		" ⠋ Refund webhook    → Bora  waiting for answer",
-		" ✓ Order export      → Bora  in your agent",
+		" ! core-api · Payment retries · Bora",
+		" ! core-api · Refund states for the ref… · Bora",
+		" ⠋ core-api · Refund webhook · Bora",
+		" ✓ core-api · Order export · Bora",
 	}
 	for i, w := range want {
 		row, _, _ := strings.Cut(lines[i], "│")
@@ -130,7 +130,7 @@ func TestRows(t *testing.T) {
 	// A tick turns the spinners; nothing else changes.
 	m.ticked()
 	turned := ansi.Strip(m.View().Content)
-	if !strings.Contains(turned, " ⠙ Refund webhook") || !strings.Contains(turned, " ⠙ Refund page") || strings.Count(turned, "⠋") > 0 {
+	if !strings.Contains(turned, " ⠙ core-api · Refund webhook") || !strings.Contains(turned, " ⠙ core-api · Refund page") || strings.Count(turned, "⠋") > 0 {
 		t.Errorf("after a turn:\n%s", turned)
 	}
 }
@@ -145,11 +145,11 @@ func TestRowsNarrow(t *testing.T) {
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
 		"INBOX (2)                     \n",
-		" ! Order ids           ← Ada  \n",
+		" ! core-api · Order ids · Ada \n",
+		" ⠋ core-api · Refund p… · Ada \n",
 		"OUTBOX (2)                    \n",
-		" ! Payment retries     → Bora \n",
-		" ! Refund states for … → Bora \n",
-		" ⠋ Refund webhook      → Bora \n",
+		" ! core-api · Payment… · Bora \n",
+		" ⠋ core-api · Refund … · Bora \n",
 		"core-api: failed: no draft\n",
 		"synced 00:00:00 · ↑↓ select ·\n",
 	} {
@@ -268,5 +268,43 @@ func run(cmd tea.Cmd) {
 		for _, c := range b {
 			run(c)
 		}
+	}
+}
+
+// TestItem: a row is its project, title and person; where it has no
+// room, the title is cut first, then the project, never the person, and
+// a person over 14 columns is cut to 14. With no person, project and
+// title. Wide enough, the status goes in its own column.
+func TestItem(t *testing.T) {
+	r := row{kind: 'R', thread: "T-9", seq: 1, project: "core-api", title: "Refund webhook", who: "Kubilay", glyph: needs, status: "new"}
+	for _, c := range []struct {
+		r    row
+		w    int
+		want string
+	}{
+		{r, 40, "core-api · Refund webhook · Kubilay"},
+		{r, 30, "core-api · Refund w… · Kubilay"},
+		{r, 23, "core-api · R… · Kubilay"},
+		{r, 22, "core-api · Kubilay"},
+		{r, 15, "core… · Kubilay"},
+		{r, 11, "Kubilay"},
+		{r, 5, "Kubi…"},
+		{row{project: "core-api", title: "Refund webhook", who: "Bartholomew Longname"}, 60, "core-api · Refund webhook · Bartholomew L…"},
+		{row{project: "core-api", title: "Refund webhook"}, 40, "core-api · Refund webhook"},
+	} {
+		if got := item(c.r, c.w); got != c.want || ansi.StringWidth(got) > c.w {
+			t.Errorf("item at %d = %q, want %q", c.w, got, c.want)
+		}
+	}
+	m := sidebar()
+	rows := []row{r}
+	if s := m.cols(rows, 60); s != 3 {
+		t.Errorf("status column %d at 60, want 3", s)
+	}
+	if s := m.cols(rows, 40); s != 0 {
+		t.Errorf("status column %d at 40, want 0", s)
+	}
+	if l := ansi.Strip(m.line(r, 60, 3, false)); strings.TrimRight(l, " ") != " ! core-api · Refund webhook · Kubilay                   new" {
+		t.Errorf("line %q", l)
 	}
 }

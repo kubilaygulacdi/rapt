@@ -50,11 +50,12 @@ claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
 
-The inbox has a line per thread, those to your projects
-under INBOX, yours under OUTBOX: ! needs you, a spinner
-while something happens, ✓ done. A row is bold until you
-open it, and a done one you opened is dim. It checks the
-hub every few seconds; the status bar says what arrived.
+The inbox has a line per thread, its repo, title and the
+other person, those to your projects under INBOX, yours
+under OUTBOX: ! needs you, a spinner while something
+happens, ✓ done. A row is bold until you open it, and a
+done one you opened is dim. It checks the hub every few
+seconds; the status bar says what arrived.
 Each heading counts the rows that need you, INBOX (2),
 yellow while there are some. While any do, the status bar
 ends in a yellow "● 2 need you" and the window's title is

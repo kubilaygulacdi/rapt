@@ -80,7 +80,7 @@ func TestTUIClickApprove(t *testing.T) {
 	ask := "Send " + thread + " to core-api? "
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ] a approve", "context: 65 lines")
 	u.not("more below")
@@ -154,7 +154,7 @@ func TestTUIClickRows(t *testing.T) {
 	}
 	tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api")
 	u := newTUI(t, tm, "ada")
-	u.m.SetSize(120, 20)
+	u.m.SetSize(160, 20) // the rows have room for their status
 	u.pick("", "needs your OK")
 	x, y := u.at("answer ready", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
@@ -232,10 +232,10 @@ func TestTUINewRows(t *testing.T) {
 	r := newReview(t)
 	first := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! Refund webhook")
+	u.want("OUTBOX", " ! core-api · Refund")
 	bold := func() int { // bold rows, selected (reversed) or not
 		v := u.m.View().Content
-		return strings.Count(v, "\x1b[1m Refund webhook") + strings.Count(v, "\x1b[1;7m Refund webhook")
+		return strings.Count(v, "\x1b[1m core-api · Refund webhook") + strings.Count(v, "\x1b[1;7m core-api · Refund webhook")
 	}
 	if n := bold(); n != 0 {
 		t.Fatalf("%d rows bold after the first sync:\n%q", n, u.m.View().Content)
@@ -243,14 +243,14 @@ func TestTUINewRows(t *testing.T) {
 
 	second := r.ask(reqBody)
 	u.poll()
-	if n := strings.Count(u.view(), "→ Bora"); n != 2 {
+	if n := strings.Count(u.view(), "· Bora"); n != 2 {
 		t.Fatalf("%d rows, want 2:\n%s", n, u.view())
 	}
 	if n := bold(); n != 1 {
 		t.Fatalf("%d rows bold, want 1:\n%q", n, u.m.View().Content)
 	}
-	u.pick(first, " ! Refund")
-	u.pick(second, " ! Refund")
+	u.pick(first, " ! core-api")
+	u.pick(second, " ! core-api")
 	if n := bold(); n != 1 {
 		t.Fatalf("selected, %d rows bold, want 1", n)
 	}

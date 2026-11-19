@@ -40,8 +40,8 @@ func TestUnseen(t *testing.T) {
 		if got := m.unseen(c.r); got != c.bold {
 			t.Errorf("%s: unseen %v, want %v", c.name, got, c.bold)
 		}
-		if got := strings.Contains(m.line(c.r, 40, 4, 0, false), bold.String()+" Refund webhook"); got != c.bold {
-			t.Errorf("%s: bold %v, want %v: %q", c.name, got, c.bold, m.line(c.r, 40, 4, 0, false))
+		if got := strings.Contains(m.line(c.r, 40, 0, false), bold.String()+" core-api · Refund webhook"); got != c.bold {
+			t.Errorf("%s: bold %v, want %v: %q", c.name, got, c.bold, m.line(c.r, 40, 0, false))
 		}
 		m.cur = 1
 		m.key("enter")
@@ -51,7 +51,7 @@ func TestUnseen(t *testing.T) {
 		if m.unseen(c.r) {
 			t.Errorf("%s: still unseen once opened", c.name)
 		}
-		if l := m.line(c.r, 40, 4, 0, false); (c.r.glyph == done) != strings.Contains(l, faint.String()+" Refund webhook") {
+		if l := m.line(c.r, 40, 0, false); (c.r.glyph == done) != strings.Contains(l, faint.String()+" core-api · Refund webhook") {
 			t.Errorf("%s: opened, faint only if done: %q", c.name, l)
 		}
 	}
@@ -103,11 +103,11 @@ func TestNeeds(t *testing.T) {
 		t.Errorf("heading %q, Needs %d, want INBOX (0), 0", h, m.Needs())
 	}
 	// The count is yellow while above 0.
-	if l := m.line(m.rows()[0], 30, 0, 0, false); l != bold.Styled("INBOX (0)") {
+	if l := m.line(m.rows()[0], 30, 0, false); l != bold.Styled("INBOX (0)") {
 		t.Errorf("INBOX (0) drawn %q", l)
 	}
 	m.snap.secs[1] = []row{{kind: 'R', thread: "T-9", seq: 1, ver: 1, glyph: needs}}
-	if l := m.line(m.rows()[0], 30, 0, 0, false); l != bold.Styled("INBOX ")+yellow.Bold().Styled("(1)") {
+	if l := m.line(m.rows()[0], 30, 0, false); l != bold.Styled("INBOX ")+yellow.Bold().Styled("(1)") {
 		t.Errorf("INBOX (1) drawn %q", l)
 	}
 }
