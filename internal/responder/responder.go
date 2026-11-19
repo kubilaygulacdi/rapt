@@ -42,6 +42,7 @@ type Opts struct {
 	Request   []byte              // the request or follow-up file, as received
 	Deny      []string            // deny globs on top of DefaultDeny: Policy.Deny
 	Rules     string              // the project's rules, appended after rapt's: Policy.Rules
+	Earlier   string              // what the project answered the same asker before: flow.Flow.Earlier
 	BudgetUSD float64             // the most the run may spend
 	Timeout   time.Duration       // the most the agent may take; harness.DefaultTimeout if zero
 	Env       []string            // git's environment: os.Environ() in production
@@ -134,7 +135,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 
 	var result *harness.Event
 	started := false
-	job := harness.ResponderJob{Dir: dir, Prompt: prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), Rules: rules + projectRules(o.Rules, "project_rules_"+nonce()),
+	job := harness.ResponderJob{Dir: dir, Prompt: append(prompt(o.Request, req.Questions, "untrusted_request_"+nonce()), earlierAnswers(o.Earlier, "earlier_answers_"+nonce())...), Rules: rules + projectRules(o.Rules, "project_rules_"+nonce()),
 		Schema: schema(req.Questions), SessionID: res.RunID, BudgetUSD: o.BudgetUSD, Timeout: o.Timeout, Raw: o.Raw}
 	err = o.Harness.RunResponder(ctx, job, func(ev harness.Event) error {
 		line, err := json.Marshal(ev)

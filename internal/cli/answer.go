@@ -88,7 +88,8 @@ func research(ctx context.Context, env Env, thread string, budget float64, note 
 	}
 	pol, err := responder.LoadPolicy(ctx, l.Path, tip, environ)
 	req, rerr := message.Render(q)
-	if err = errors.Join(err, rerr); err != nil {
+	earlier, eerr := f.Earlier(thread)
+	if err = errors.Join(err, rerr, eerr); err != nil {
 		return r, err
 	}
 	h := env.Harness
@@ -98,7 +99,7 @@ func research(ctx context.Context, env Env, thread string, budget float64, note 
 	note(fmt.Sprintf("The agent answers %s of %s from %s at %.12s, the tip of %s, for at most $%.2f. Nothing is sent.",
 		strings.Join(qNames(q.Questions), ", "), thread, q.To.Project, pol.Commit, l.Branch, budget))
 	res, err := responder.Run(ctx, responder.Opts{Paths: p, Harness: h, Repo: l.Path, Commit: pol.Commit, Request: req, Deny: pol.Deny,
-		Rules: pol.Rules, BudgetUSD: budget, Env: environ, Progress: event})
+		Rules: pol.Rules, Earlier: earlier, BudgetUSD: budget, Env: environ, Progress: event})
 	if res.Transcript != "" {
 		note("Its transcript stays on this machine: " + res.Transcript)
 	}

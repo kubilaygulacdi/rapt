@@ -42,7 +42,7 @@ func Items(answer message.Message, asked []message.Message) []Item {
 		l = strings.TrimSuffix(l, "\n")
 		if a := aText.FindStringSubmatch(l); a != nil {
 			n, _ := strconv.Atoi(a[1])
-			out, in = append(out, Item{Q: n, Question: qs[n], Status: a[2], Answer: a[3]}), true
+			out, in = append(out, Item{Q: n, Question: qs[n], Status: a[2], Answer: strings.TrimRight(a[3], " \t")}), true
 		} else if strings.HasPrefix(l, "## ") {
 			in = false
 		} else if in {
@@ -72,8 +72,13 @@ func (it Item) Word(from string) string {
 }
 
 // Line is the item on one line for a person: the thread's title, the
-// answer's age, the question in short and the answer's first sentence.
+// answer's age, then Short.
 func (it Item) Line(title, age, from string) string {
+	return fmt.Sprintf("%s · %s · %s", short(title, 30), age, it.Short(from))
+}
+
+// Short is the item's question in short and its answer's first sentence.
+func (it Item) Short(from string) string {
 	var first string
 	for _, l := range strings.Split(it.Answer, "\n") {
 		if first = strings.TrimSpace(l); first != "" {
@@ -86,7 +91,7 @@ func (it Item) Line(title, age, from string) string {
 		a = strings.TrimSuffix(w+": "+a, ": ")
 	}
 	q, _ := sentence(it.Question)
-	return fmt.Sprintf("%s · %s · Q%d %s → %s", short(title, 30), age, it.Q, short(q, shortQ), a)
+	return fmt.Sprintf("Q%d %s → %s", it.Q, short(q, shortQ), a)
 }
 
 // Title is the "# " line a valid message's body starts with, without "# ".
