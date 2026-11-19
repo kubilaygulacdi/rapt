@@ -130,6 +130,7 @@ rapt-research, kept inside the project.
 				return a.Claudes()
 			}
 			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
+			d.Attend = sessionAttend(env, sh.dir, claudes)
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
@@ -446,5 +447,34 @@ func sessionRoute(ctx context.Context, env Env, shim string, claudes func() []st
 			}
 		}
 		return false
+	}
+}
+
+// sessionAttend is rapt ui's inbox.Deps.Attend: it queues an attention
+// event for a's thread, which waits for me in rapt, to my own claude
+// session waiting for rapt (wake.Armed, its pane's foreground job by
+// claudes): of the pane that drafted in the thread (wake.AskedFrom), else
+// the first in the layout in the project on my side, else the first. The
+// session tells me in one line; the event holds only ids. A draft a pane's
+// claude made itself (wake.DraftedHere) is not told: that session tells me.
+func sessionAttend(env Env, shim string, claudes func() []string) func(context.Context, inbox.Attention) {
+	return func(ctx context.Context, a inbox.Attention) {
+		if (a.Need == "send" || a.Need == "reply") && wake.DraftedHere(shim, a.Thread, a.Seq) {
+			return
+		}
+		e := wake.Event{Kind: wake.Attention, Need: wake.Need(a.Need), Thread: a.Thread, From: a.Other, Project: a.Project}
+		var mine, rest []string
+		for _, id := range claudes() {
+			if d, ok := wake.Dir(shim, id); ok && a.Mine != "" && wake.Root(d) != "" && mappedProject(ctx, env, wake.Root(d)) == a.Mine {
+				mine = append(mine, d)
+			} else if ok {
+				rest = append(rest, d)
+			}
+		}
+		for _, d := range slices.Concat(wake.AskedFrom(shim, a.Thread), mine, rest) {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && wake.Queue(d, e) == nil {
+				return
+			}
+		}
 	}
 }

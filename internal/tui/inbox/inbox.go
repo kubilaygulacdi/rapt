@@ -58,6 +58,11 @@ import (
 // new to me it showed then (Saw records it); ok false: nothing is kept yet,
 // so the first sync takes all it lists as seen. Saw records what I opened
 // since, merged with what is kept. Nil: nothing is kept.
+//
+// Attend, which rapt ui sets, tells my own Claude session that a row newly
+// needs me to act in rapt, off the UI goroutine, once per thread and seq:
+// my draft waits for my OK, an answer for the deliver screen, a request
+// whose agent stopped without a draft. Nil: no session is told.
 type Deps struct {
 	Open     func(context.Context) (*flow.Flow, error)
 	Peek     func(context.Context) (string, error)
@@ -71,6 +76,17 @@ type Deps struct {
 	Answer   func(ctx context.Context, thread string, seq int) bool
 	Seen     func() (seen map[string]int, ok bool)
 	Saw      func(map[string]int)
+	Attend   func(context.Context, Attention)
+}
+
+// Attention is what Deps.Attend tells: thread and seq, what I must do
+// there (wake.Need's words: "send", "reply", "deliver" or "stopped"), the
+// handle of the other side, the project asked, and the project on my side
+// (the one asked, or the one I asked from; "" for none).
+type Attention struct {
+	Thread, Need         string
+	Seq                  int
+	Other, Project, Mine string
 }
 
 // Every is how often the background loop checks for something new: Peek,
@@ -109,7 +125,9 @@ func (a Alert) Alert() string { return string(a) }
 // and its state: a glyph's (needs, busy or done) and its status, short and
 // in full; all printable already. label is a heading's or an invalid
 // message's text. ver is the seq of its latest state new to me: its own
-// seq, or a thread's last message from the other side; 0 for none.
+// seq, or a thread's last message from the other side; 0 for none. other
+// is the other side's handle, mine the project on my side, as Attention
+// has them.
 type row struct {
 	kind                byte
 	label               string
@@ -118,6 +136,7 @@ type row struct {
 	status, full        string
 	thread              string
 	seq, ver            int
+	other, mine         string
 }
 
 // The glyphs, in the order the rows of a section go: ! what needs me, a
@@ -193,6 +212,7 @@ type Model struct {
 	learn    bool           // nothing was kept: the first sync takes what it lists as seen
 	needing  map[need]bool  // the rows that needed me at the last look; nil before the first sync
 	handing  map[string]int // the seq of each thread's answer Deps.Answer works on
+	told     map[need]bool  // the rows Deps.Attend told my session of, by thread and seq
 	note     string
 	bad      bool // note is an error
 
@@ -207,7 +227,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -340,17 +360,17 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		if _, ok := s.views[thread]; ok {
 			return
 		}
-		sec, who, arrow := 0, "", "→ "
+		sec, who, arrow, mine := 0, "", "→ ", req.Ref.Project
 		if len(req.To.Owners) > 0 {
 			who = req.To.Owners[0]
 		}
 		if t, ok := s.states[thread]; ok {
-			if who, req = other(t, me), t.Messages[0]; req.From != me {
-				sec, arrow = 1, "← "
+			if who, req, mine = other(t, me), t.Messages[0], t.Messages[0].Ref.Project; req.From != me {
+				sec, arrow, mine = 1, "← ", req.To.Project
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
-		r := row{kind: kind, title: title(req), who: arrow + one(req.To.Project), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq}
+		r := row{kind: kind, title: title(req), who: arrow + one(req.To.Project), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
 		if kind == 't' {
 			r.ver = last[thread]
 		}

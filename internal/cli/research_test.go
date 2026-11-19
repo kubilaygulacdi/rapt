@@ -15,6 +15,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
 // mcpSessionAt is mcpSession run in wd, the repo the agent works in, with
@@ -83,7 +84,13 @@ func TestMCPResearch(t *testing.T) {
 		}
 	}
 
-	bora := mcpSessionAt(t, tm, "bora", core)
+	// Bora's claude runs in pane 1:2 of his rapt ui: a draft it saves is
+	// recorded there (wake.DraftedHere), a refused one is not.
+	shim := filepath.Join(tm.homes["bora"], "data", "shim", "ABCDEFGHIJKLMNOPQRSTUVWX23")
+	if err := os.MkdirAll(shim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bora := mcpSessionAt(t, tm, "bora", core, map[string]string{"RAPT_SHIM": "ABCDEFGHIJKLMNOPQRSTUVWX23", "RAPT_PANE": "1:2"})
 	callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: no draft answer to "+thread+" waits in rapt.")
 	out := callTool(t, bora, "rapt_request", map[string]any{"thread": thread}, false,
 		"A request to your project core-api in thread "+thread+", seq 1, from ada. Its questions: Q1, Q2.\nAnswer from branch main at commit "+tip+": rapt checks every source against it.\n")
@@ -147,6 +154,9 @@ func TestMCPResearch(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	held()
+	if wake.DraftedHere(shim, thread, 2) {
+		t.Error("a refused answer is recorded as drafted")
+	}
 	if res := <-early; res == nil || !res.IsError || !strings.Contains(res.Content[0].(*sdk.TextContent).Text, "the answer has 1 entries for 2 questions") {
 		t.Fatalf("the waiting call, once let go: %+v", res)
 	}
@@ -155,6 +165,9 @@ func TestMCPResearch(t *testing.T) {
 		{"id": "Q1", "status": "answered", "answer": "In advance(), which every state change goes through.", "sources": []string{filepath.Join(core, "src", "refunds", "job.go") + ":40"},
 			"detail": "states: pending -> approved -> paid\n\nadvance(r, next) error"},
 	}}, false, "draft answer "+thread+" saved at seq 2; nothing was sent.")
+	if !wake.DraftedHere(shim, thread, 2) {
+		t.Error("the saved answer is not recorded as drafted in its pane")
+	}
 	callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: a draft answer to "+thread+" waits in rapt for your human's OK; nothing was sent.")
 	// A second run replaces nothing and piles no second draft.
 	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": []map[string]any{

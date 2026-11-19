@@ -1,7 +1,6 @@
 package inbox
 
 import (
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -52,18 +51,23 @@ func (m *Model) needs(rs []row) int {
 func (m *Model) Needs() int { return m.needs(m.snap.secs[0]) + m.needs(m.snap.secs[1]) }
 
 // alert notes the rows that need me now, and returns an Alert for those
-// that did not at the last look. The first sync only learns them.
+// that did not at the last look, and tells my session of those I must act
+// on in rapt (attend). The first sync only learns them.
 func (m *Model) alert() tea.Cmd {
 	if !m.synced {
 		return nil
 	}
 	now, old := map[need]bool{}, m.needing
 	var text []string
-	for _, r := range slices.Concat(m.snap.secs[1], m.snap.secs[0]) {
-		if r = m.state(r); r.item() && r.glyph == needs {
-			k := need{r.thread, r.kind, r.seq}
-			if now[k] = true; old != nil && !old[k] {
-				text = append(text, r.project+": "+r.status)
+	var cmds []tea.Cmd
+	for i, sec := range m.snap.secs[:2] {
+		for _, r := range sec {
+			if r = m.state(r); r.item() && r.glyph == needs {
+				k := need{r.thread, r.kind, r.seq}
+				if now[k] = true; old != nil && !old[k] && !m.quiet(r) {
+					text = append(text, r.project+": "+r.status)
+					cmds = append(cmds, m.attend(r, i == 1))
+				}
 			}
 		}
 	}
@@ -71,5 +75,36 @@ func (m *Model) alert() tea.Cmd {
 		return nil
 	}
 	a := Alert(strings.Join(text, " · "))
-	return func() tea.Msg { return a }
+	return tea.Batch(append(cmds, func() tea.Msg { return a })...)
+}
+
+// quiet reports whether r needs me for what I know already: a request
+// whose agent's draft is ready, which lands as its own row, or whose agent
+// I stopped.
+func (m *Model) quiet(r row) bool {
+	a := m.agentOf(r)
+	if r.kind != 'R' || a == nil || a.end.IsZero() {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.stopped || a.status == "draft ready"
+}
+
+// attend tells my session, through Deps.Attend, that r, which newly needs
+// me, waits for me in rapt, once per thread and seq: my draft (in the
+// Inbox, in), an answer to deliver, a request whose agent stopped.
+func (m *Model) attend(r row, in bool) tea.Cmd {
+	n := map[byte]string{'D': map[bool]string{false: "send", true: "reply"}[in], 'A': "deliver"}[r.kind]
+	if a := m.agentOf(r); r.kind == 'R' && a != nil && !a.end.IsZero() {
+		n = "stopped" // failed, or stopped short of a draft (quiet)
+	}
+	k := need{thread: r.thread, seq: r.seq}
+	if n == "" || m.told[k] || m.deps.Attend == nil {
+		return nil
+	}
+	m.told[k] = true
+	attend, ctx := m.deps.Attend, m.ctx
+	at := Attention{Thread: r.thread, Need: n, Seq: r.seq, Other: r.other, Project: r.project, Mine: r.mine}
+	return func() tea.Msg { attend(ctx, at); return nil }
 }

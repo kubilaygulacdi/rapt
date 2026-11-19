@@ -41,23 +41,37 @@ const Agent = "rapt-research"
 type Kind string
 
 const (
-	Request Kind = "request" // a new request to the pane's project: the session starts Agent on it
-	Answer  Kind = "answer"  // an answer to a request asked from the pane: the session reads it
+	Request   Kind = "request"   // a new request to the pane's project: the session starts Agent on it
+	Answer    Kind = "answer"    // an answer to a request asked from the pane: the session reads it
+	Attention Kind = "attention" // the person must act in rapt: the session tells them, and does nothing else
+)
+
+// Need is what an Attention event says the person must do in rapt.
+type Need string
+
+const (
+	Send    Need = "send"    // OK my draft of a request or follow-up, in the Outbox
+	Reply   Need = "reply"   // OK my draft answer, in the Inbox
+	Deliver Need = "deliver" // deliver an answer the scanner flagged or no session took, in the Outbox
+	Stopped Need = "stopped" // a request whose agent stopped without a draft, in the Inbox
 )
 
 // Event is one thing rapt ui queues for a pane.
 type Event struct {
 	Kind        Kind   `json:"kind"`
+	Need        Need   `json:"need,omitempty"` // an Attention event's
 	Thread      string `json:"thread"`
-	From        string `json:"from"`                   // the sender's handle
+	From        string `json:"from"`                   // the sender's handle; for Attention the other side's
 	Project     string `json:"project"`                // the project asked
 	FromProject string `json:"from_project,omitempty"` // a request's: the asker's project, if they work in one
 }
 
 func (e Event) check() error {
 	switch {
-	case e.Kind != Request && e.Kind != Answer:
+	case e.Kind != Request && e.Kind != Answer && e.Kind != Attention:
 		return fmt.Errorf("unknown kind %.20q", e.Kind)
+	case (e.Kind == Attention) != slices.Contains([]Need{Send, Reply, Deliver, Stopped}, e.Need):
+		return fmt.Errorf("need %.20q does not fit kind %s", e.Need, e.Kind)
 	case !message.ValidThreadID(e.Thread):
 		return fmt.Errorf("thread %.20q is not a thread id", e.Thread)
 	case identity.ValidHandle(e.From) != nil:
@@ -172,14 +186,44 @@ func Asked(dir, thread string) error {
 	if !message.ValidThreadID(thread) {
 		return fmt.Errorf("record the asking pane: %.20q is not a thread id", thread)
 	}
+	if err := touch(dir, thread+".asked"); err != nil {
+		return fmt.Errorf("record the asking pane: %w", err)
+	}
+	return nil
+}
+
+// Drafted records in the queue dir, made as Arm makes it, that the session
+// of its pane drafted the message at seq in thread: DraftedHere.
+func Drafted(dir, thread string, seq int) error {
+	if !message.ValidThreadID(thread) || seq < 1 {
+		return fmt.Errorf("record the drafting pane: %.20q at %d is no thread id and seq", thread, seq)
+	}
+	if err := touch(dir, fmt.Sprintf("%s.%d.drafted", thread, seq)); err != nil {
+		return fmt.Errorf("record the drafting pane: %w", err)
+	}
+	return nil
+}
+
+// DraftedHere reports whether the session of a pane of the workspace whose
+// shim directory is shim drafted the message at seq in thread (Drafted).
+func DraftedHere(shim, thread string, seq int) bool {
+	if !message.ValidThreadID(thread) {
+		return false
+	}
+	ps, _ := filepath.Glob(filepath.Join(shim, ".wake", "*", fmt.Sprintf("%s.%d.drafted", thread, seq)))
+	return len(ps) > 0
+}
+
+// touch makes the file name, 0600, in the queue dir, made as Arm makes it.
+func touch(dir, name string) error {
 	for _, d := range []string{filepath.Dir(dir), dir} {
 		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("record the asking pane: %w", err)
+			return err
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, thread+".asked"), os.O_WRONLY|os.O_CREATE|safefs.NoFollow, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err != nil {
-		return fmt.Errorf("record the asking pane: %w", err)
+		return err
 	}
 	return f.Close()
 }
@@ -300,6 +344,14 @@ func Message(es []Event) string {
 		case Answer:
 			fmt.Fprintf(&b, "rapt: %s answered your request %s to %s. Call rapt_read with thread %s, then tell the person in one line what the answer says.\n",
 				e.From, e.Thread, e.Project, e.Thread)
+		case Attention:
+			what := map[Need]string{
+				Send:    "your OK is needed in rapt's Outbox for thread %s (%s, to %s).",
+				Reply:   "your OK is needed in rapt's Inbox for thread %s (%s, from %s).",
+				Deliver: "an answer waits in rapt's Outbox for the person to deliver it, thread %s (%s, from %s).",
+				Stopped: "the agent on thread %s (%s, from %s) stopped without a draft; it waits in rapt's Inbox.",
+			}[e.Need]
+			fmt.Fprintf(&b, "rapt: "+what+" Tell the person in one line; do nothing else.\n", e.Thread, e.Project, e.From)
 		}
 	}
 	return b.String()
