@@ -881,11 +881,18 @@ func (c Claude) Uninstall() (Plan, error) {
 				})
 			})
 		}
-		if s, _, err := c.registered(); a.MCP != "" && err == nil && s.Command != "" {
+		// Only the server rapt registered goes, and only then does an
+		// earlier one of the user's come back: one they put there since is
+		// theirs.
+		s, _, err := c.registered()
+		changed := a.MCP != "" && err == nil && s.Command != "" && (!c.ours(s) || len(s.Env) > 0)
+		if a.MCP != "" && err == nil && s.Command != "" && !changed {
 			p.step("Remove Claude Code's MCP server rapt: claude mcp remove --scope "+a.MCP+" rapt",
 				func(ctx context.Context) error { return c.claude(ctx, "mcp", "remove", "--scope", a.MCP, "rapt") })
+		} else if changed {
+			p.Text += fmt.Sprintf("Note: Claude Code's MCP server rapt (%s) changed since rapt registered it; rapt leaves it.\n", s)
 		}
-		if a.Theirs != nil {
+		if a.Theirs != nil && !changed {
 			var t server
 			json.Unmarshal(a.Theirs, &t)
 			p.step(fmt.Sprintf("Put back your earlier MCP server rapt (%s): claude mcp add-json --scope %s rapt <its JSON>", t, a.MCP),

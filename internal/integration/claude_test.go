@@ -757,6 +757,35 @@ func TestReviewUninstallDropsTheirServer(t *testing.T) {
 	}
 }
 
+// TestUninstallKeepsChangedServer: after install, the user puts their own
+// server named rapt in place of rapt's (another command, or rapt's with
+// env tokens). Uninstall leaves it, with a note, and puts back no earlier
+// one over it.
+func TestUninstallKeepsChangedServer(t *testing.T) {
+	for name, theirs := range map[string]string{
+		"another command": `{"type":"stdio","command":"/opt/tools/bin/rapt-proxy","args":["mcp"]}`,
+		"rapt's with env": `{"type":"stdio","command":"EXE","args":["mcp"],"env":{"TOKEN":"x"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, ran := fakeClaude(t, "user")
+			writeFile(t, c.State, `{"mcpServers":{"rapt":{"type":"stdio","command":"/opt/rapt/bin/rapt","args":["mcp"]}}}`)
+			c.Replace = true
+			apply(t, plan(t, c, true, "Replace Claude Code's MCP server rapt"))
+			theirs = strings.ReplaceAll(theirs, "EXE", filepath.ToSlash(c.Exe))
+			writeFile(t, c.State, `{"mcpServers":{"rapt":`+theirs+`}}`)
+			*ran = nil
+			p := plan(t, c, false, "changed since rapt registered it; rapt leaves it")
+			if strings.Contains(p.Text, "mcp remove") || strings.Contains(p.Text, "Put back") {
+				t.Errorf("uninstall touches the user's own server:\n%s", p.Text)
+			}
+			apply(t, p)
+			if len(*ran) > 0 || !strings.Contains(readFile(t, c.State), theirs) {
+				t.Errorf("uninstall ran %q; the server is now %s", *ran, readFile(t, c.State))
+			}
+		})
+	}
+}
+
 // TestStatusWarning (TL decision): a user-level sandbox.excludedCommands is
 // a warning line in status, not a sandbox that fails; a repo's still fails
 // it as installed.
