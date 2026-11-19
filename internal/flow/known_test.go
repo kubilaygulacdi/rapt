@@ -22,6 +22,7 @@ func TestItems(t *testing.T) {
 		{"a follow-up's question; a note asks nothing", "## Answers\n\n**A3.** [by_human] Only id and state.\n**A4.** [answered] x\n",
 			[]Item{{3, "Which are safe?", "by_human", "Only id and state."}, {4, "", "answered", "x"}}},
 		{"no answer lines", "## Answers\n\nnothing\n", nil},
+		{"blanks after the status", "## Answers\n\n**A2.** [not_found]  \t\n    Looked in src/.\n", []Item{{2, "Which fields?", "not_found", "\n    Looked in src/."}}},
 	} {
 		if got := Items(message.Message{Kind: message.KindAnswer, Body: c.body}, []message.Message{req, fu, note}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: Items =\n%#v\nwant\n%#v", c.name, got, c.want)

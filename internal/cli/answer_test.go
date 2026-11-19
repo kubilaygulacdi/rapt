@@ -106,17 +106,24 @@ func raptAs(tm *team, name string, h harness.Harness, typed io.Reader, env map[s
 // without them. ask has Ada send a request with body and returns its
 // thread.
 func agentTeam(t *testing.T) (tm *team, core, tip string, ask func(body string) string) {
-	tm = newTeam(t, "ada", "bora")
+	return agentTeamOf(t)
+}
+
+// agentTeamOf is agentTeam with more members, who may ask core-api too.
+func agentTeamOf(t *testing.T, more ...string) (tm *team, core, tip string, ask func(body string) string) {
+	tm = newTeam(t, append([]string{"ada", "bora"}, more...)...)
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
-	tm.run("bora", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
-	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
+	for _, name := range append([]string{"bora"}, more...) {
+		tm.run(name, "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+		tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp(name), name)
+	}
 	core = repo(t, "core-api", "https://example.com/team/core-api.git")
 	job := "package refunds\n" + strings.Repeat("\n", 38) + "func advance(r *Refund, to State) error { return nil }\n" + strings.Repeat("\n", 20)
 	writeRepo(t, core, map[string]string{"src/refunds/job.go": job, "src/refunds/model.go": "package refunds\n\ntype Refund struct{ ID, State string }\n"})
 	gitDo(t, core, "add", ".")
 	gitDo(t, core, "commit", "-q", "-m", "refunds")
 	tm.wd["bora"] = core
-	tm.run("bora", "", exitOK, `(branch "main")`, "", "register", "project", "--allow", "ada,bora")
+	tm.run("bora", "", exitOK, `(branch "main")`, "", "register", "project", "--allow", strings.Join(append([]string{"ada", "bora"}, more...), ","))
 	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
 	tip = strings.TrimSpace(gitIn(t, core, "rev-parse", "main"))
 	gitDo(t, core, "checkout", "-q", "-b", "elsewhere")

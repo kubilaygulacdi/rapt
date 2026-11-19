@@ -42,7 +42,7 @@ func Items(answer message.Message, asked []message.Message) []Item {
 		l = strings.TrimSuffix(l, "\n")
 		if a := aText.FindStringSubmatch(l); a != nil {
 			n, _ := strconv.Atoi(a[1])
-			out, in = append(out, Item{Q: n, Question: qs[n], Status: a[2], Answer: a[3]}), true
+			out, in = append(out, Item{Q: n, Question: qs[n], Status: a[2], Answer: strings.TrimRight(a[3], " \t")}), true
 		} else if strings.HasPrefix(l, "## ") {
 			in = false
 		} else if in {

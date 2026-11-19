@@ -13,8 +13,9 @@ const maxEarlier, maxEarlierBytes = 8, 6 << 10
 
 // Earlier is what the project thread asks already answered the same asker,
 // so its answering agent stays consistent (docs/design.md §5): each valid
-// answer on the hub in a thread to that project from the same asking
-// project, or from the same person when the request names none, this
+// answer on the hub in a thread to that project asked from the same
+// project by one of its owners, when the asker owns the project the
+// request names (ref.project), else asked by the same person; this
 // thread's earlier answers too. Newest first, each as its thread's title,
 // thread, date and commit, then one line per question: the question in
 // short and the answer's first sentence (Item.Short). At most maxEarlier
@@ -30,10 +31,21 @@ func (f *Flow) Earlier(thread string) (string, error) {
 		return "", fmt.Errorf("no valid thread %s on the hub", thread)
 	}
 	req := ts[i].Messages[0]
+	// ref.project is the asker's claim, checked by no one: it stands for
+	// the asker only when an owner of that project's current card wrote it.
+	var owners []string
+	if req.Ref.Project != "" {
+		owners, _ = f.owners(req.Ref.Project)
+	}
+	byProject := slices.Contains(owners, req.From)
 	var all []earlier
 	for _, t := range ts {
 		r := t.Messages[0]
-		if r.To.Project != req.To.Project || req.Ref.Project != "" && r.Ref.Project != req.Ref.Project || req.Ref.Project == "" && r.From != req.From {
+		same := r.From == req.From
+		if byProject {
+			same = r.Ref.Project == req.Ref.Project && slices.Contains(owners, r.From)
+		}
+		if r.To.Project != req.To.Project || !same {
 			continue
 		}
 		for _, m := range t.Messages {

@@ -20,9 +20,9 @@ import (
 // text it shows, each counted as the agent reads it, after Printable.
 const knownPage, knownItem = 16 << 10, 2 << 10
 
-// knownRoom is what an entry keeps free of its data for the frame's
-// preface and delimiters and the cut notes after it.
-const knownRoom = 512
+// lastNote is the most bytes of the note that names the answers an entry
+// leaves out, with the blank line after the notes.
+const lastNote = 128
 
 type knownArgs struct {
 	Project string `json:"project" jsonschema:"the slug of the project, from rapt_directory"`
@@ -110,39 +110,50 @@ func (d Deps) learned(l delivery.Learned, nonce string) string {
 	var b, data strings.Builder
 	fmt.Fprintf(&b, "answer delivered to you %s\nfrom: %s\ncommit: %s\nsignature: signed by %s, verified with their current member key\nthread: %s\nseq: %d\ndelivered at: %s, %s\n",
 		by, l.From, l.Commit, l.From, l.Thread, l.Seq, l.Delivered.UTC().Format(time.RFC3339), l.Age(d.Now()))
-	room := knownPage - knownRoom - b.Len()
+	// What the entry may give its data and its notes: the page less the
+	// header, the frame around the data and the last note.
+	room := knownPage - b.Len() - (len(Preface) + 30 + 2*len(nonce)) - lastNote
+	note := func(what string) string {
+		return fmt.Sprintf("cut: %s; rapt_read with thread %s and seq %d has all of it\n", what, l.Thread, l.Seq)
+	}
 	data.WriteString(line("title:", l.Title, 200) + "\n")
-	var notes []string
+	var notes string
 	for _, it := range l.Items {
-		ans := flow.Printable(it.Answer)
+		ans, n := flow.Printable(it.Answer), ""
 		if c := cut(ans, knownItem); c != ans {
-			ans = c + " …"
-			notes = append(notes, fmt.Sprintf("cut: A%d is cut here", it.Q))
+			ans, n = c+" …", note(fmt.Sprintf("A%d is cut here", it.Q))
 		}
 		if w := it.Word(l.From); w != "" {
-			ans = strings.TrimSpace("(" + w + ") " + ans)
+			ans = join("("+w+")", ans)
 		}
 		e := "\n" + line(fmt.Sprintf("Q%d.", it.Q), it.Question, 500) + "\n" + line(fmt.Sprintf("A%d.", it.Q), ans, knownItem+100) + "\n"
-		if data.Len()+len(e) > room {
-			notes = append(notes, fmt.Sprintf("cut: A%d to A%d are not shown here", it.Q, l.Items[len(l.Items)-1].Q))
+		if data.Len()+len(notes)+len(e)+len(n) > room {
+			notes += note(fmt.Sprintf("A%d to A%d are not shown here", it.Q, l.Items[len(l.Items)-1].Q))
 			break
 		}
 		data.WriteString(e)
+		notes += n
 	}
 	frame(&b, Preface, nonce, data.String())
-	for _, n := range notes {
-		fmt.Fprintf(&b, "%s; rapt_read with thread %s and seq %d has all of it\n", n, l.Thread, l.Seq)
-	}
-	if len(notes) > 0 {
-		b.WriteString("\n")
+	if notes != "" {
+		b.WriteString(notes + "\n")
 	}
 	return b.String()
+}
+
+// join is head, then s after a blank unless s is empty or starts a new
+// line, so no line ends in a blank.
+func join(head, s string) string {
+	if s == "" || s[0] == '\n' {
+		return head + s
+	}
+	return head + " " + s
 }
 
 // line is head and s, through Printable, cut to n bytes, with no blank at
 // its end.
 func line(head, s string, n int) string {
-	return strings.TrimRight(cut(strings.TrimRight(head+" "+flow.Printable(s), " "), n), " ")
+	return strings.TrimRight(cut(join(head, strings.TrimRight(flow.Printable(s), " ")), n), " ")
 }
 
 // cut is s cut to at most n bytes, at a rune, and never inside a <U+XXXX>
