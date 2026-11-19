@@ -376,10 +376,10 @@ func mappedProject(ctx context.Context, env Env, dir string) string {
 
 // sessionAnswer is rapt ui's inbox.Deps.Answer: it hands the answer at seq
 // in thread, a request of mine, that just arrived to my own claude session
-// waiting for it (wake.Armed, its pane's foreground job by claudes): the
-// session of the pane that drafted in thread (wake.AskedFrom), else of the
-// first pane in the layout whose session works in the project I asked from
-// (the request's ref). It delivers the answer with delivery.Arrive, which
+// waiting for it (wake.Armed, its pane's foreground job by claudes) in the
+// project I asked from (the request's ref): the session of the pane that
+// drafted in thread (wake.AskedFrom), else of the first pane in the layout
+// with one. A request asked from no project here goes to none. It delivers the answer with delivery.Arrive, which
 // refuses one the scanner flags, then wakes that session to read it with
 // rapt_read. It reports whether it did; if not, the answer waits for the
 // deliver screen.
@@ -398,7 +398,11 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 		if err != nil {
 			return false
 		}
-		armed := func(dir string) bool { return slices.Contains(claudes(), wake.Pane(dir)) && wake.Armed(dir) }
+		// A waiting session there, still in the project the request was
+		// asked from: a new claude in another repo of the asking pane is not.
+		armed := func(dir string) bool {
+			return slices.Contains(claudes(), wake.Pane(dir)) && wake.Armed(dir) && req.Ref.Project != "" && mappedProject(ctx, env, wake.Root(dir)) == req.Ref.Project
+		}
 		dir := ""
 		for _, d := range wake.AskedFrom(shim, thread) {
 			if armed(d) {
@@ -407,7 +411,7 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 			}
 		}
 		for _, id := range claudes() {
-			if d, ok := wake.Dir(shim, id); dir == "" && ok && req.Ref.Project != "" && armed(d) && mappedProject(ctx, env, wake.Root(d)) == req.Ref.Project {
+			if d, ok := wake.Dir(shim, id); dir == "" && ok && armed(d) {
 				dir = d
 			}
 		}

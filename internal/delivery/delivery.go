@@ -181,11 +181,13 @@ func Deliver(open func() (*flow.Flow, error), a flow.Msg, typed string, now time
 
 // Arrive delivers a, the answer Pick returned with raw, its exact bytes, to
 // my own Claude session waiting for it, with no one typing: rapt ui calls
-// it, only for an answer it hands to such a session. The scanner must flag
-// nothing in raw; a flagged answer waits for its human on the deliver
-// screen, which shows each flag. Then, as Deliver: open syncs again, and a
-// must still be a valid answer to my request, byte for byte. It audits
-// answer.delivered_to_session, then records the delivery as Arrived.
+// it, only for an answer it hands to such a session. It holds the answer
+// for its human, who delivers it on the deliver screen, when the scanner
+// flags anything in raw or raw holds a character a terminal does not show
+// (flow.Printable). Then, as Deliver: open syncs again, and a must still be
+// a valid answer to my request, byte for byte, and not delivered yet. It
+// audits answer.delivered_to_session, then records the delivery as
+// Arrived.
 func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Time) error {
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != a.Sum {
 		return errors.New("the bytes given are not the answer's: nothing was delivered")
@@ -193,12 +195,17 @@ func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Ti
 	if flags := scan.Scan(string(raw)); len(flags) > 0 {
 		return fmt.Errorf("the scanner flagged %d line(s) in it, so its human delivers it: nothing was delivered", len(flags))
 	}
+	if flow.Printable(string(raw)) != string(raw) {
+		return errors.New("it holds characters a terminal does not show, so its human delivers it: nothing was delivered")
+	}
 	return hand(open, a, true, now)
 }
 
 // hand records the delivery of a, by Arrive if arrived, else by Deliver,
 // after checking it is still a valid answer to my request on the hub, byte
-// for byte, and auditing it: the one caller of Mark.
+// for byte, and auditing it: the one caller of Mark. Under a lock, so the
+// two can't both deliver it: Arrive refuses an answer delivered already,
+// and Deliver one Arrive delivered.
 func hand(open func() (*flow.Flow, error), a flow.Msg, arrived bool, now time.Time) error {
 	thread := a.Msg.Thread
 	f, err := open()
@@ -211,6 +218,21 @@ func hand(open func() (*flow.Flow, error), a flow.Msg, arrived bool, now time.Ti
 	}
 	if err != nil {
 		return fmt.Errorf("the answer changed while you read it (%w), so nothing was delivered; run deliver again to read it as it is now", err)
+	}
+	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
+	if err == nil {
+		defer lock.Close()
+		err = safefs.Lock(lock, safefs.LockEx)
+	}
+	var recs []Record
+	if err == nil {
+		recs, err = Of(Dir(f.Data), thread)
+	}
+	if err != nil {
+		return fmt.Errorf("check the deliveries of %s: %w", thread, err)
+	}
+	if i := slices.IndexFunc(recs, func(r Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }); i >= 0 && (arrived || recs[i].Arrived) {
+		return errors.New("rapt already delivered this answer to your agent: nothing was delivered again")
 	}
 	ev := audit.AnswerDeliveredToAgent
 	if arrived {

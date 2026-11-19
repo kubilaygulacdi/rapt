@@ -238,8 +238,11 @@ func (m *Model) route(old snapshot) tea.Cmd {
 		seen[news{n.thread, n.seq, ""}] = true
 	}
 	var cmds []tea.Cmd
+	// Not while a deliver screen is open or opening: its own answer there
+	// waits for its human's y.
+	delivering := m.opening || m.gate != nil && m.gate.deliver
 	for _, r := range m.snap.secs[0] {
-		if answer, ctx := m.deps.Answer, m.ctx; answer != nil && r.kind == 'A' && !seen[news{r.thread, r.seq, ""}] {
+		if answer, ctx := m.deps.Answer, m.ctx; answer != nil && r.kind == 'A' && !seen[news{r.thread, r.seq, ""}] && !(delivering && (m.gate == nil || m.gate.ans.Msg.Thread == r.thread)) {
 			cmds = append(cmds, func() tea.Msg { return handed(answer(ctx, r.thread, r.seq)) })
 		}
 	}

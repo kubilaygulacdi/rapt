@@ -411,7 +411,7 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 		m := answers[i].Msg
 		by := "by your human"
 		if r.Arrived {
-			by = "by rapt as it arrived, its scanner having flagged nothing"
+			by = "by rapt as it arrived, not read by your human first"
 		}
 		fmt.Fprintf(&b, "answer delivered to you %s\nfrom: %s\nproject: %s@%s\nsignature: signed by %s, verified with their current member key\nthread: %s\nseq: %d\ndelivered at: %s\n",
 			by, m.From, m.To.Project, m.Ref.Commit, m.From, m.Thread, m.Seq, r.Delivered.UTC().Format(time.RFC3339))

@@ -40,7 +40,7 @@ func TestSessionAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirs := map[string]string{}
-	for _, id := range []string{"1:2", "1:3", "1:4"} {
+	for _, id := range []string{"1:2", "1:3", "1:4", "1:5"} {
 		dir, _ := wake.Dir(shim, id)
 		lock, err := wake.Arm(dir)
 		if err != nil {
@@ -54,6 +54,8 @@ func TestSessionAnswer(t *testing.T) {
 		dirs[id] = dir
 	}
 	wake.SetRoot(dirs["1:2"], web) // a session in checkout-web, the project Ada asks from
+	wake.SetRoot(dirs["1:3"], web)
+	wake.SetRoot(dirs["1:5"], t.TempDir()) // a claude started in another repo since
 
 	// Ada's agent in pane 1:3 drafts the request: rapt mcp records the pane.
 	cs := mcpSessionAt(t, r.tm, "ada", web, map[string]string{"RAPT_SHIM": token, "RAPT_PANE": "1:3"})
@@ -85,6 +87,9 @@ func TestSessionAnswer(t *testing.T) {
 	behind, _, _ := r.send(reqBody) // asked from pane 1:3, whose claude is no longer in front
 	wake.Asked(dirs["1:3"], behind)
 	answerTo(behind, ansBody)
+	moved, _, _ := r.send(reqBody) // asked from pane 1:5, whose session now works in another repo
+	wake.Asked(dirs["1:5"], moved)
+	answerTo(moved, ansBody)
 
 	env := Env{
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": ada}[k] },
@@ -104,15 +109,16 @@ func TestSessionAnswer(t *testing.T) {
 		}
 		return out
 	}
-	all := func() []string { return []string{"1:2", "1:3", "1:4"} }
+	all := func() []string { return []string{"1:2", "1:3", "1:4", "1:5"} }
 	for _, c := range []struct {
 		name, thread string
 		claudes      func() []string
 		to           string // "": not delivered
 	}{
 		{"to the pane that asked", asked, all, "1:3"},
-		{"to a session of the project asked from", byProject, func() []string { return []string{"1:3", "1:2"} }, "1:2"},
+		{"to a session of the project asked from", byProject, func() []string { return []string{"1:5", "1:2"} }, "1:2"},
 		{"the asking pane's claude not in front", behind, func() []string { return []string{"1:2"} }, "1:2"},
+		{"the asking pane's session in another repo now", moved, func() []string { return []string{"1:5", "1:2"} }, "1:2"},
 		{"flagged by the scanner", flagged, all, ""},
 		{"no session in front", lonely, func() []string { return nil }, ""},
 	} {
@@ -138,23 +144,46 @@ func TestSessionAnswer(t *testing.T) {
 			to = append(to, e.Thread)
 		}
 	}
-	if err != nil || !slices.Equal(to, []string{asked, byProject, behind}) {
-		t.Errorf("answer.delivered_to_session for %q (%v), want %q", to, err, []string{asked, byProject, behind})
+	if err != nil || !slices.Equal(to, []string{asked, byProject, behind, moved}) {
+		t.Errorf("answer.delivered_to_session for %q (%v), want %q", to, err, []string{asked, byProject, behind, moved})
 	}
 	// Arrive delivers only the bytes Pick read.
 	f, err := openFlow(context.Background(), env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, raw, _, err := delivery.Pick(f, lonely, 0)
+	// The deliver screen's y after rapt handed the answer delivers nothing
+	// again: no second audit entry, and the record stays the arrived one.
 	open := func() (*flow.Flow, error) { return openFlow(context.Background(), env) }
-	if err != nil || delivery.Arrive(open, a, append(raw, '\n'), now()) == nil {
+	handedAnswer, _, _, err := delivery.Pick(f, asked, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.Deliver(open, handedAnswer, asked, now()); err == nil || !strings.Contains(err.Error(), "already delivered this answer") {
+		t.Errorf("Deliver after Arrive: %v", err)
+	}
+	if recs, _ := delivery.Of(delivery.Dir(filepath.Join(ada, "data")), asked); len(recs) != 1 || !recs[0].Arrived {
+		t.Errorf("after Deliver refused, the record is %+v", recs)
+	}
+	es, _ = audit.New(audit.Path(config.Paths{Data: filepath.Join(ada, "data")})).Read()
+	if n := slices.IndexFunc(es, func(e audit.Entry) bool { return e.Thread == asked && e.Event == audit.AnswerDeliveredToAgent }); n >= 0 {
+		t.Errorf("Deliver after Arrive audited %+v", es[n])
+	}
+	// And an answer its human delivered is not handed after.
+	lonelyAnswer, lonelyRaw, _, err := delivery.Pick(f, lonely, 0)
+	if err != nil || delivery.Deliver(open, lonelyAnswer, lonely, now()) != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.Arrive(open, lonelyAnswer, lonelyRaw, now()); err == nil || !strings.Contains(err.Error(), "already delivered this answer") {
+		t.Errorf("Arrive after Deliver: %v", err)
+	}
+	if recs, _ := delivery.Of(delivery.Dir(filepath.Join(ada, "data")), lonely); len(recs) != 1 || recs[0].Arrived {
+		t.Errorf("after Arrive refused, the record is %+v", recs)
+	}
+	if err := delivery.Arrive(open, lonelyAnswer, append(lonelyRaw, '\n'), now()); err == nil || !strings.Contains(err.Error(), "not the answer's") {
 		t.Errorf("Arrive took other bytes than the answer's (%v)", err)
 	}
-	if recs, _ := delivery.Of(delivery.Dir(filepath.Join(ada, "data")), lonely); len(recs) != 0 {
-		t.Errorf("a refused Arrive recorded %+v", recs)
-	}
-	callTool(t, cs, "rapt_read", map[string]any{"thread": asked}, false, "answer delivered to you by rapt as it arrived, its scanner having flagged nothing\nfrom: bora\n")
+	callTool(t, cs, "rapt_read", map[string]any{"thread": asked}, false, "answer delivered to you by rapt as it arrived, not read by your human first\nfrom: bora\n")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": flagged}, true, "")
 }
 

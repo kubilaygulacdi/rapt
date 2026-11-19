@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
@@ -227,6 +229,44 @@ func TestRoutedState(t *testing.T) {
 	} {
 		if got := m.state(c.r); got.glyph != c.glyph || got.status != c.status || got.full != c.full {
 			t.Errorf("%s seq %d: %d %q %q, want %d %q %q", c.r.thread, c.r.seq, got.glyph, got.status, got.full, c.glyph, c.status, c.full)
+		}
+	}
+}
+
+// TestRouteAnswerNotWhileDelivering: an answer that arrives while its own
+// thread's deliver screen is open, or a gate screen is opening, is not
+// handed to my session: it waits for the y there. Another thread's is.
+func TestRouteAnswerNotWhileDelivering(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		gate    *gate
+		opening bool
+		want    []string
+	}{
+		{"no screen", nil, false, []string{"T-4"}},
+		{"its deliver screen", &gate{deliver: true, ans: flow.Msg{Msg: message.Message{Thread: "T-4"}}}, false, nil},
+		{"another thread's", &gate{deliver: true, ans: flow.Msg{Msg: message.Message{Thread: "T-9"}}}, false, []string{"T-4"}},
+		{"a screen opening", nil, true, nil},
+	} {
+		m := sidebar()
+		var handed []string
+		m.deps.Answer = func(_ context.Context, thread string, _ int) bool { handed = append(handed, thread); return false }
+		m.gate, m.opening = c.gate, c.opening
+		run(m.route(snapshot{}))
+		if !slices.Equal(handed, c.want) {
+			t.Errorf("%s: handed %q, want %q", c.name, handed, c.want)
+		}
+	}
+}
+
+// run runs cmd and, for a batch, each of its commands.
+func run(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if b, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range b {
+			run(c)
 		}
 	}
 }
