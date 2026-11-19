@@ -487,9 +487,9 @@ their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
 listed as invalid, with the reason, and never acted on.
 
---tui opens the inbox full screen: your requests (ASKED) and those to
-your projects (FOR ME), one line per thread: ! needs you, a spinner while
-something happens, ✓ done. Each thread opens, with approve and deliver
+--tui opens the inbox full screen: requests to your projects (INBOX) and
+yours (OUTBOX), one line per thread: ! needs you, a spinner while
+something happens, ✓ done; bold until you open it. Each thread opens, with approve and deliver
 screens with the rules of 'rapt approve' and 'rapt deliver'. It checks
 the hub every few seconds and says what arrived ("New request from Ada:
 Refund webhook"). Arrows select, enter opens a row, tab moves between a

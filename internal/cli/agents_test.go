@@ -76,8 +76,7 @@ func gone(t *testing.T, dir string) {
 // TestTUIAgents: [ Draft answer ] on a request in Bora's Incoming runs the
 // agent in the background, as 'rapt reply --agent' does, writing nothing on
 // the terminal. While it works, the request's row says so, with the time,
-// and its screen is the live transcript with [ Stop ]; its end marks the
-// row new. A draft it made lands on the request's row, which stays
+// and its screen is the live transcript with [ Stop ]. A draft it made lands on the request's row, which stays
 // selected, with [ Send ]; with none, [ Draft answer ] tries again.
 func TestTUIAgents(t *testing.T) {
 	for _, c := range []struct {
@@ -102,7 +101,7 @@ func TestTUIAgents(t *testing.T) {
 			tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, other)
 			u := newTUIWith(t, tm, "bora", c.agent)
 			u.m.SetSize(30, 40) // the sidebar's rows
-			u.want("FOR ME", " ! Refund webhook: che… ← Ada")
+			u.want("INBOX", " ! Refund webhook: che… ← Ada")
 			u.pick(thread, "← Ada")
 			u.want("core-api: new request") // the selected row's status in full, as the row has no room for it
 			u.keys("enter")
@@ -110,8 +109,7 @@ func TestTUIAgents(t *testing.T) {
 			u.keys("enter")                        // presses the first button
 			u.now = clock.Add(8 * time.Second)
 			u.want("core-api: agent drafting… 0:08", "[ Stop ] [ Back ]")
-			u.not("●")
-			u.until("●! Refund webhook")
+			u.until(map[bool]string{true: "core-api: draft ready", false: "core-api: failed:"}[c.draft]) // the run ended
 			if th, _ := u.m.Selected(); th != thread {
 				t.Fatalf("the selection left the agent's thread for %s", th)
 			}

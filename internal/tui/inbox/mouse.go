@@ -2,7 +2,6 @@ package inbox
 
 import (
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -149,39 +148,4 @@ func (m *Model) wheel(c tea.Mouse) {
 	default:
 		m.move(d)
 	}
-}
-
-// looked ends the second a new row was selected for, the looks-th.
-type looked int
-
-// mark keeps the rows of secs that no sync listed before, or that are new
-// still, as new; the first sync only learns what is there.
-func (m *Model) mark(secs [3][]row) {
-	known, fresh := map[row]bool{}, map[row]bool{}
-	for _, sec := range secs[:2] {
-		for _, r := range sec {
-			known[r] = true
-			if m.synced && (m.fresh[r] || !m.known[r]) {
-				fresh[r] = true
-			}
-		}
-	}
-	m.known, m.fresh = known, fresh
-}
-
-// watch notes the row selected where it shows; one that stays selected for
-// a second, while new, is new no more.
-func (m *Model) watch() tea.Cmd {
-	r := m.selected()
-	if !m.focused || !m.synced || m.gate != nil {
-		r = row{}
-	}
-	if r == m.looking {
-		return nil
-	}
-	m.looking, m.looks = r, m.looks+1
-	if n := m.looks; m.fresh[r] {
-		return m.deps.Tick(time.Second, func(time.Time) tea.Msg { return looked(n) })
-	}
-	return nil
 }

@@ -248,7 +248,7 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	u.keys("r")
 	u.typed("discard")
 	u.keys("enter")
-	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "ASKED")
+	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "OUTBOX")
 	u.not("→ Bora")
 }
 

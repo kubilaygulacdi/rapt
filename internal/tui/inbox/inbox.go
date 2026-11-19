@@ -1,5 +1,5 @@
 // Package inbox is rapt's inbox in the terminal (docs/design.md §2.4): a
-// sidebar of what needs me, my inbox and my outbox, the selected thread's
+// sidebar of what needs me, my Inbox and my Outbox, the selected thread's
 // messages, and the gate screens, approve and deliver (gate.go), which keep
 // the rules of 'rapt approve' and 'rapt deliver' (§5) by calling the same
 // flow and delivery functions.
@@ -53,6 +53,11 @@ import (
 // unless the scanner flags something in it (delivery.Arrive), off the UI
 // goroutine. It reports whether it did; if not, its row waits for the
 // deliver screen. Nil: every answer does.
+//
+// Seen is what I opened, kept across sessions: by thread, the latest seq
+// new to me it showed then (Saw records it); ok false: nothing is kept yet,
+// so the first sync takes all it lists as seen. Saw records what I opened
+// since, merged with what is kept. Nil: nothing is kept.
 type Deps struct {
 	Open     func(context.Context) (*flow.Flow, error)
 	Peek     func(context.Context) (string, error)
@@ -64,6 +69,8 @@ type Deps struct {
 	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
 	Route    func(message.Message) bool
 	Answer   func(ctx context.Context, thread string, seq int) bool
+	Seen     func() (seen map[string]int, ok bool)
+	Saw      func(map[string]int)
 }
 
 // Every is how often the background loop checks for something new: Peek,
@@ -86,6 +93,13 @@ type Notice string
 
 func (n Notice) Notice() string { return string(n) }
 
+// Alert says that rows need me that did not at the last look, for the
+// workspace's bell and desktop notification (app.Alerter): rapt's words
+// and project slugs only, "core-api: needs your OK".
+type Alert string
+
+func (a Alert) Alert() string { return string(a) }
+
 // row is one item of the sidebar. Its kind: 'h' a section heading, 'D' my
 // draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
 // a request or follow-up to answer, 't' a thread with nothing for me to
@@ -94,7 +108,8 @@ func (n Notice) Notice() string { return string(n) }
 // thread's title, the other person after → (I asked) or ← (I am asked),
 // and its state: a glyph's (needs, busy or done) and its status, short and
 // in full; all printable already. label is a heading's or an invalid
-// message's text.
+// message's text. ver is the seq of its latest state new to me: its own
+// seq, or a thread's last message from the other side; 0 for none.
 type row struct {
 	kind                byte
 	label               string
@@ -102,7 +117,7 @@ type row struct {
 	glyph               int
 	status, full        string
 	thread              string
-	seq                 int
+	seq, ver            int
 }
 
 // The glyphs, in the order the rows of a section go: ! what needs me, a
@@ -114,8 +129,8 @@ const (
 	done
 )
 
-// snapshot is what one sync read, at Peek's ver: the sections Asked (my
-// threads), For me (to my projects) and Invalid, each listed thread's checked
+// snapshot is what one sync read, at Peek's ver: the sections Outbox (my
+// threads), Inbox (to my projects) and Invalid, each listed thread's checked
 // messages and state, the thread panes laid out so far, and a notice for
 // each message of my threads, by thread and seq.
 type snapshot struct {
@@ -138,9 +153,10 @@ type news struct {
 }
 
 var (
-	bold = ansi.Style{}.Bold()
-	rev  = ansi.Style{}.Reverse(true)
-	red  = ansi.Style{}.ForegroundColor(ansi.Red)
+	bold  = ansi.Style{}.Bold()
+	faint = ansi.Style{}.Faint()
+	rev   = ansi.Style{}.Reverse(true)
+	red   = ansi.Style{}.ForegroundColor(ansi.Red)
 )
 
 // Model is the inbox.
@@ -162,10 +178,6 @@ type Model struct {
 	cancel   bool           // the focus left while a gate screen was opening
 	queries  int            // the terminal queries (DA1) sent, one per confirm line
 	answers  int            // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	known    map[row]bool   // the rows the last sync listed
-	fresh    map[row]bool   // the rows that are new: listed since the first sync, not looked at yet
-	looking  row            // the selected row, while it shows
-	looks    int            // how often looking changed
 	agents   []*agent       // this session's agents, in the order they started
 	routed   map[string]int // the seq of each thread's request Route gave to my own session
 	ticking  bool           // the agents' loop has a tick scheduled
@@ -177,6 +189,10 @@ type Model struct {
 	tail     bool           // the transcript showed its end, and keeps to it
 	full     string         // the thread that shows its exact text, not a person's view
 	spin     int            // the spinners' frame
+	seen     map[string]int // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
+	learn    bool           // nothing was kept: the first sync takes what it lists as seen
+	needing  map[need]bool  // the rows that needed me at the last look; nil before the first sync
+	handing  map[string]int // the seq of each thread's answer Deps.Answer works on
 	note     string
 	bad      bool // note is an error
 
@@ -191,7 +207,16 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	return &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, fresh: map[row]bool{}, routed: map[string]int{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}}
+	if d.Seen != nil {
+		ok := false
+		m.seen, ok = d.Seen()
+		m.learn = !ok
+	}
+	if m.seen == nil {
+		m.seen = map[string]int{}
+	}
+	return m
 }
 
 // SetSize sets the size of the model's box.
@@ -287,6 +312,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		return s
 	}
 	me := f.Me.Handle
+	last := map[string]int{} // by thread, its last message's seq from the other side
 	name := func(h string) string {
 		if _, ok := s.names[h]; !ok {
 			s.names[h] = h
@@ -300,12 +326,14 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		s.states[t.ID] = t
 		name(other(t, me))
 		for _, x := range t.Messages {
-			name(x.From)
+			if name(x.From); x.From != me {
+				last[t.ID] = max(last[t.ID], x.Seq)
+			}
 			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
 		}
 	}
-	// An item goes to For me if its thread asks one of my projects, else
-	// to Asked, a draft of a new request too. A thread's item is the first
+	// An item goes to the Inbox if its thread asks one of my projects, else
+	// to the Outbox, a draft of a new request too. A thread's item is the first
 	// it has of my draft, an answer to deliver, a request or follow-up to
 	// answer, and the thread itself.
 	item := func(kind byte, thread string, seq int, req message.Message, glyph int, status, full string) {
@@ -322,7 +350,10 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
-		r := row{kind: kind, title: title(req), who: arrow + one(req.To.Project), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq}
+		r := row{kind: kind, title: title(req), who: arrow + one(req.To.Project), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq}
+		if kind == 't' {
+			r.ver = last[thread]
+		}
 		if who != "" {
 			r.who = arrow + name(who)
 		}
@@ -459,14 +490,16 @@ func (m *Model) arrived(ns []news) tea.Cmd {
 // one is s as one printable line.
 func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
-// rows is the sidebar's rows: each section's heading and items, those that
-// need me first, then those busy, then those done.
+// rows is the sidebar's rows: the Inbox, then the Outbox, each its heading,
+// with how many of its rows need me ("INBOX (2)"), and its items, those
+// that need me first, then those busy, then those done.
 func (m *Model) rows() []row {
 	var out []row
-	for i, sec := range m.snap.secs[:2] {
-		sec = slices.Clone(sec)
+	for _, i := range []int{1, 0} {
+		sec := slices.Clone(m.snap.secs[i])
 		slices.SortStableFunc(sec, func(a, b row) int { return cmp.Compare(m.state(a).glyph, m.state(b).glyph) })
-		out = append(append(out, row{kind: 'h', label: [2]string{"ASKED", "FOR ME"}[i]}), sec...)
+		h := row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"OUTBOX", "INBOX"}[i], m.needs(sec))}
+		out = append(append(out, h), sec...)
 	}
 	if n := len(m.snap.secs[2]); n > 0 {
 		out = append(out, row{kind: 'i', label: fmt.Sprintf("INVALID (%d), never acted on %s", n, map[bool]string{false: "▸", true: "▾"}[m.invalid])})
@@ -481,11 +514,15 @@ func (m *Model) rows() []row {
 func (r row) item() bool { return r.kind != 'h' && r.kind != 'i' && r.kind != 'x' }
 
 // state is r with the glyph and status of the agent working on it, if it
-// is a request one works on, else of my own session if Route gave it one.
+// is a request one works on, else of my own session if Route gave it one,
+// or, for an answer, while Answer hands it to my session.
 func (m *Model) state(r row) row {
 	a := m.agentOf(r)
 	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
 		r.glyph, r.status, r.full = busy, "in your session", "researching in your session"
+	}
+	if s, ok := m.handing[r.thread]; ok && s == r.seq && r.kind == 'A' {
+		r.glyph, r.status, r.full = busy, "to your session", "going to your session"
 	}
 	if a == nil || r.kind != 'R' {
 		return r
@@ -523,24 +560,30 @@ func (m *Model) cols(rows []row, w int) (name, status int) {
 }
 
 // line is what r shows, w columns wide: a heading or an invalid message;
-// an item as ● while new, its glyph, its title, the other person and, if
-// status > 0, its status, in columns name and status wide. sel: r is the
-// selected row, shown reversed.
+// an item as its glyph after a blank column, its title, the other person and, if
+// status > 0, its status, in columns name and status wide; bold while its
+// latest state is new to me (unseen), faint once done and seen. sel: r is
+// the selected row, shown reversed.
 func (m *Model) line(r row, w, name, status int, sel bool) string {
 	if !r.item() {
-		if l := fit(r.label, w); sel {
+		l := fit(r.label, w)
+		switch name, n, ok := strings.Cut(l, " "); {
+		case sel:
 			return rev.Styled(pad(l, w))
-		} else if r.kind == 'x' {
+		case r.kind == 'x':
 			return l
-		} else {
+		case r.kind == 'h' && ok && n != "(0)":
+			return bold.Styled(name+" ") + yellow.Bold().Styled(n)
+		default:
 			return bold.Styled(l)
 		}
 	}
-	mark, g, gs := " ", string(spin[m.spin%len(spin)]), ansi.Style{}
-	if m.fresh[r] {
-		mark = "●"
+	mark, g, gs, rs := " ", string(spin[m.spin%len(spin)]), ansi.Style{}, ansi.Style{}
+	if r = m.state(r); m.unseen(r) {
+		rs = bold
+	} else if r.glyph == done {
+		rs = faint
 	}
-	r = m.state(r)
 	switch r.glyph {
 	case needs:
 		g, gs = "!", yellow
@@ -552,9 +595,9 @@ func (m *Model) line(r row, w, name, status int, sel bool) string {
 		rest += "  " + r.status
 	}
 	if rest = pad(rest, w-2); sel {
-		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + rev.Styled(rest)
+		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + slices.Clone(rs).Reverse(true).Styled(rest)
 	}
-	return mark + gs.Styled(g) + rest
+	return mark + gs.Styled(g) + rs.Styled(rest)
 }
 
 // top is the first row shown in a body of n lines: the selected row and
@@ -580,7 +623,7 @@ func (m *Model) move(d int) {
 }
 
 func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
-	defer func() { cmd = tea.Batch(cmd, m.watch()) }()
+	defer func() { cmd = tea.Batch(cmd, m.alert()) }()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
@@ -606,7 +649,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, cmd
 		}
 		sel := m.selected()
-		m.mark(msg.secs)
+		if m.learn {
+			m.learn = false
+			m.saw(slices.Concat(msg.secs[0], msg.secs[1])...)
+		}
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
 		old, first := m.snap, !m.synced
 		m.snap, m.synced = msg.snapshot, true
@@ -626,9 +672,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case agentTicked:
 		return m, m.ticked()
 	case handed:
-		if msg {
+		if msg.ok {
 			return m, m.sync() // its row shows it delivered
 		}
+		delete(m.handing, msg.thread) // it waits for the deliver screen
 		return m, nil
 	case tea.KeyPressMsg:
 		if m.notice = ""; m.gate != nil {
@@ -653,10 +700,6 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 	case tea.MouseWheelMsg:
 		m.wheel(msg.Mouse())
-	case looked:
-		if int(msg) == m.looks && m.focused && m.gate == nil && m.selected() == m.looking {
-			delete(m.fresh, m.looking)
-		}
 	default:
 		return m, m.gateMsg(msg)
 	}
@@ -702,11 +745,11 @@ func (m *Model) key(k string) tea.Cmd {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
 		case !m.opening && (r.kind == 'D' || r.kind == 'A'):
-			delete(m.fresh, r)
+			m.saw(r)
 			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
 		case k != "open" && r.thread != "":
-			delete(m.fresh, r)
+			m.saw(r)
 			m.thread, m.btn = true, 0
 		}
 	}

@@ -72,6 +72,9 @@ func TestUIArgs(t *testing.T) {
 		{[]string{"help", "ui"}, exitOK, "RAPT_PANE", ""},
 		{[]string{"help", "ui"}, exitOK, "ctrl+p |", ""},
 		{[]string{"help", "ui"}, exitOK, "never send", ""},
+		{[]string{"help", "ui"}, exitOK, "--notify", ""},
+		{[]string{"ui", "--notify=loud"}, exitUsage, "", `--notify is on or off, not "loud"`},
+		{[]string{"ui", "--notify=off"}, exitError, "", "needs an interactive terminal"},
 	}
 	for _, tt := range tests {
 		code, stdout, stderr := run(t, nil, tt.args...)

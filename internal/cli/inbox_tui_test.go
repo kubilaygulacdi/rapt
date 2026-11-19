@@ -208,7 +208,7 @@ func TestTUISidebar(t *testing.T) {
 	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(30, 40) // the rows alone
-	ada.want("ASKED", " ! Refund webhook: ch… → Bora", "FOR ME", "core-api: draft ready — your\nOK", "synced 12:00:00")
+	ada.want("OUTBOX", " ! Refund webhook: ch… → Bora", "INBOX", "core-api: draft ready — your\nOK", "synced 12:00:00")
 	ada.not(thread, "partly", "note", "answer ready")
 	if n := strings.Count(ada.view(), "→ Bora"); n != 1 {
 		t.Errorf("%d rows for the thread, want 1:\n%s", n, ada.view())
@@ -224,7 +224,7 @@ func TestTUISidebar(t *testing.T) {
 	ada.keys("f")
 	ada.want(thread + " · partly answered")
 	bora := newTUI(t, tm, "bora")
-	bora.want("ASKED", "FOR ME", " ✓ Refund webhook: che… ← Ada  answered in part")
+	bora.want("OUTBOX", "INBOX", " ✓ Refund webhook: che… ← Ada  answered in part")
 	bora.not("→ ")
 	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
@@ -253,7 +253,7 @@ func TestTUIApprove(t *testing.T) {
 	thread := r.ask(flagged)
 	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
 	u := newTUI(t, r.tm, "ada")
-	u.want("ASKED", " ! Refund webhook: check… → Bora  needs your OK", "FOR ME", "synced 12:00:00")
+	u.want("OUTBOX", " ! Refund webhook: check… → Bora  needs your OK", "INBOX", "synced 12:00:00")
 
 	// Unacknowledged flags block approval.
 	u.pick(thread, "needs your OK")
