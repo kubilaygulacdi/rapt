@@ -401,15 +401,27 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 			return err
 		}
 		// --porcelain marks each rejected ref with "!", in any language.
-		if !strings.Contains("\n"+out, "\n!\t") {
+		_, line, rejected := strings.Cut("\n"+out, "\n!\t")
+		if !rejected {
 			return err
 		}
 		g.rejects.Add(1)
-		if attempt == maxPushes {
-			return fmt.Errorf("the hub rejected %d pushes in a row, try again: %w", maxPushes, err)
-		}
 		if err := g.fetch(ctx); err != nil {
 			return err
+		}
+		// Only another push landing first is worth a retry. It may come
+		// back as [rejected] or, caught by the hub itself, as [remote
+		// rejected]; either way the hub's main moved. If it didn't, the
+		// hub refuses this push for good (a protected branch, a hook).
+		if now, terr := g.tip(ctx); terr != nil {
+			return terr
+		} else if now == tip {
+			line, _, _ = strings.Cut(line, "\n")
+			why := strings.Map(dropControl, line[strings.LastIndex(line, "\t")+1:])
+			return fmt.Errorf("the hub refused the push %.200s; its main did not move, so another try would fail too: %w", why, err)
+		}
+		if attempt == maxPushes {
+			return fmt.Errorf("the hub rejected %d pushes in a row, try again: %w", maxPushes, err)
 		}
 	}
 }

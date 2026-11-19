@@ -375,6 +375,29 @@ func TestAddRetry(t *testing.T) {
 	}
 }
 
+// TestAddRefused: a push the hub refuses for good (here a stale lock on
+// its main; on a host, a protected branch or a hook) fails at once with
+// git's reason, not after maxPushes tries, since the hub's main didn't
+// move. Once it is gone, the add lands.
+func TestAddRefused(t *testing.T) {
+	remote, ada, _ := newHub(t)
+	lock := filepath.Join(remote, "refs", "heads", "main.lock")
+	writeFile(t, lock, "", 0o600)
+	err := ada.add(ctx, map[string][]byte{"threads/a.md": []byte("a\n")}, "a")
+	want := "the hub refused the push [remote rejected] (failed to update ref); its main did not move, so another try would fail too"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("add = %v, want %q", err, want)
+	}
+	if n := ada.rejects.Load(); n != 1 {
+		t.Errorf("ada's push was tried %d times, want 1", n)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	add(t, ada, "threads/a.md")
+	checkHistory(t, remote, 2, ada)
+}
+
 // TestAddConcurrent races both clients, three Adds each, all at once. Each
 // client's Adds take turns on its lock; the two clients race on the hub.
 // Every Add must land, with a linear history.
