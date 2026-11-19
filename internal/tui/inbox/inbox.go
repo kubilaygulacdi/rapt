@@ -192,9 +192,12 @@ func (m *Model) Focus(on bool) {
 	m.focused, m.cancel = on, m.cancel || m.opening && !on
 }
 
-// Takeover reports whether a gate screen or an open thread wants the
-// whole window and all input.
-func (m *Model) Takeover() bool { return m.gate != nil || m.thread }
+// Wide reports whether the inbox shows a panel beside its rows, an open
+// thread or a gate screen: the workspace widens its slot beside the panes.
+func (m *Model) Wide() bool { return m.gate != nil || m.thread }
+
+// Takeover reports whether a gate screen is open: it keeps all input.
+func (m *Model) Takeover() bool { return m.gate != nil }
 
 // Close releases the approve lock an open gate screen holds, and stops the
 // agents that still run, waiting for them to end.

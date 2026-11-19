@@ -210,7 +210,7 @@ func TestUIAgentQuit(t *testing.T) {
 	u := newUIWith(t, tm, "bora", h, "cat")
 	u.until("← Ada")
 	u.keys("ctrl+p", "i", "enter", "enter") // the request's screen, then [ Draft answer ]
-	u.until("drafting 0:00")
+	u.until("agent drafting… 0:00")
 	u.keys("esc")
 	snap := <-h.started
 	u.keys("ctrl+p", "q")

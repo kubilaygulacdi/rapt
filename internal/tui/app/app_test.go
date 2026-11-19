@@ -38,10 +38,16 @@ func TestMain(m *testing.M) {
 // newApp opens a 100×30 workspace whose panes run the hex-echo child.
 func newApp(t *testing.T, setup string) *App {
 	t.Helper()
+	return newAppWith(t, setup, nil, 100)
+}
+
+// newAppWith is newApp with side in the sidebar slot, cols wide.
+func newAppWith(t *testing.T, setup string, side Sidebar, cols int) *App {
+	t.Helper()
 	a, err := New(Config{
 		Argv: []string{"sh", "-c", `stty raw -echo && exec "$0"`, os.Args[0]},
 		Env:  append(os.Environ(), "RAPT_TEST_HEXECHO="+setup+"ready\r\n"),
-		Dir:  t.TempDir(), Cols: 100, Rows: 30,
+		Dir:  t.TempDir(), Cols: cols, Rows: 30, Sidebar: side,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,4 +319,57 @@ func TestCloseAtOnce(t *testing.T) {
 	if took < 2*time.Second || took > 3*time.Second {
 		t.Fatalf("Close took %v, want the 2 s grace once: everything at once", took)
 	}
+}
+
+// TestPanel: a sidebar that shows a panel (Wide) gets a wider slot beside
+// the panes, which stay in view and keep their keys; Esc in the sidebar is
+// then the sidebar's, to close the panel. One that takes over (a gate
+// screen) keeps every key and paste, a click on a pane neither focuses it
+// nor reaches it, and ctrl+p offers only q, while the pane stays in view.
+func TestPanel(t *testing.T) {
+	side := &fakeSide{text: "PANEL"}
+	a := newAppWith(t, "", side, 120)
+	p := a.tabs[0].focus
+	at := func(sidebar, pane rect) {
+		t.Helper()
+		if f := a.layout(a.tabs[0]); f.sidebar != sidebar || f.panes[p] != pane {
+			t.Fatalf("sidebar %v, pane %v; want %v, %v", f.sidebar, f.panes[p], sidebar, pane)
+		}
+		if v := ansi.Strip(a.View().Content); !strings.Contains(v, "│PANEL") || !strings.Contains(v, "│ready") {
+			t.Fatalf("want the sidebar and the pane in view:\n%s", v)
+		}
+	}
+	at(rect{0, 1, 32, 28}, rect{32, 1, 88, 28})
+	side.take = true // a gate, though the sidebar never had the focus
+	a.relayout()
+	press(a, char('x'))
+	a.Update(tea.PasteMsg{Content: "y"})
+	if v := a.View(); v.Cursor != nil || strings.Count(v.Content, focusStyle.Render("╭─")) != 1 || !slices.Equal(side.keys, []string{"x", "paste y"}) {
+		t.Fatalf("under a gate the pane looks focused (cursor %v) or the sidebar got %q", v.Cursor, side.keys)
+	}
+	side.take, side.wide, side.keys = false, true, nil
+	a.relayout()
+	at(rect{0, 1, 75, 28}, rect{75, 1, 45, 28})
+	press(a, char('a')) // the pane has the focus
+	received(t, p, "61")
+	a.Update(lclick(10, 5)) // the sidebar's
+	press(a, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !a.inbox || !slices.Equal(side.keys, []string{"esc"}) {
+		t.Fatalf("esc with a panel open: the sidebar has the focus %v and got %q", a.inbox, side.keys)
+	}
+
+	side.take = true
+	a.relayout()
+	at(rect{0, 1, 75, 28}, rect{75, 1, 45, 28})
+	a.Update(lclick(90, 10)) // on the pane
+	press(a, char('b'), ctrlP, char('|'))
+	a.Update(tea.PasteMsg{Content: "zz"})
+	if got := side.keys[1:]; !slices.Equal(got, []string{"b", "paste zz"}) || len(a.tabs[0].root.leaves()) != 1 || !a.inbox || side.last() != lclick(89, 8) {
+		t.Fatalf("under a gate the sidebar got %q and %v, %d panes, the sidebar focused %v", got, side.last(), len(a.tabs[0].root.leaves()), a.inbox)
+	}
+	received(t, p, "61")
+
+	side.take, side.wide = false, false
+	a.relayout()
+	at(rect{0, 1, 32, 28}, rect{32, 1, 88, 28})
 }
