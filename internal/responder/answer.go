@@ -120,7 +120,7 @@ func schema(qs []int) []byte {
 	answer := obj(map[string]any{
 		"id":     map[string]any{"enum": qids(qs)},
 		"status": map[string]any{"enum": statuses},
-		"answer": map[string]any{"type": "string", "minLength": 1},
+		"answer": map[string]any{"type": "string", "minLength": 1, "description": "1 to 3 plain sentences, the most important first: the answer, or why there is none"},
 		"sources": map[string]any{
 			"type": "array", "items": map[string]any{"type": "string", "pattern": sourcePattern},
 			"description": "path:line or path:start-end, the path relative to the repository root; at least one when answered",
