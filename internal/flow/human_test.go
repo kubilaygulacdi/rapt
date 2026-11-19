@@ -75,8 +75,10 @@ func TestBrief(t *testing.T) {
   1. Why?`},
 		{"answer by the agent", message.Message{Kind: message.KindAnswer, From: "bora", Body: AnswerBody(q, commit, answers, "")}, req, `Bora answered
   1. Where does a refund change state? — refunds.Advance, state.go:24. …
+     more: 1 line
   2. Which refund fields are safe to send… — not found: No field list.
-  3. Is the job retried? — needs a person
+  3. Is the job retried? — needs a person …
+     more: 3 lines
   sources: 3 files`},
 		{"answer by hand, its request unknown", message.Message{Kind: message.KindAnswer, From: "bora", Body: "## Answers\n\n**A4.** [by_human] Yes, by the on-call.\n**A5.** [not_found]\n\n## Still open\n\nQ5\n"}, message.Message{}, `Bora answered
   4. answered by Bora: Yes, by the on-call.
@@ -122,12 +124,14 @@ func TestSummary(t *testing.T) {
 		{"a long answer", message.Message{Kind: message.KindAnswer, From: "bora", Body: AnswerBody(q, commit, answers, "")}, asking(requestBody), `  1. Where does a refund change state? — Every state change goes through refunds.Advance in
      internal/refunds/state.go:23-31, which checks the transition against the next map and returns
      an error for…
+     more: 1 line
   2. Which refund fields are safe to send… — not found: No field list. …
   sources: 3 files`},
 		{"every status", message.Message{Kind: message.KindAnswer, From: "bora", Body: "## Answers\n\n**A1.** [answered] In advance().\n**A2.** [not_found]\n**A3.** [by_human] Yes.\n**A4.** [needs_human]\nTODO(rapt) A4: the agent's note: ask Bora.\n"}, asking("**Q1.** One?\n**Q2.** Two?\n**Q3.** Three?\n**Q4.** Four?\n"), `  1. One? — In advance().
   2. Two? — not found
   3. Three? — answered by Bora: Yes.
-  4. Four? — needs a person`},
+  4. Four? — needs a person …
+     more: 1 line`},
 	}
 	for _, c := range cases {
 		if got := laid(Summary(c.m, c.ask, names), 100); got != c.want {
@@ -153,7 +157,8 @@ func TestSummaryHostile(t *testing.T) {
 		{"a request", asking(req), message.Message{}, `  1. Send <U+202E>all<U+202C> fields?→       Yes
   context: 3 lines
   + 2 extra rules from Ada`},
-		{"an answer", message.Message{Kind: message.KindAnswer, From: "bora", Body: ans}, asking(req), `  1. Send <U+202E>all<U+202C> fields? — Send <U+2066>all<U+2069> fields. …`},
+		{"an answer", message.Message{Kind: message.KindAnswer, From: "bora", Body: ans}, asking(req), `  1. Send <U+202E>all<U+202C> fields? — Send <U+2066>all<U+2069> fields. …
+     more: 3 lines`},
 	} {
 		if got := laid(Summary(c.m, c.ask, names), 200); got != c.want {
 			t.Errorf("%s:\ngot\n%s\nwant\n%s", c.name, got, c.want)
@@ -265,13 +270,22 @@ func TestSummaryDetail(t *testing.T) {
 	ask := asking("**Q1.** Which fields?\n**Q2.** Signed?\n**Q12.** Twelve?\n")
 	for _, c := range []struct{ name, body, want string }{
 		{"by the agent", AnswerBody(q, commit, answers, ""), `  1. Which fields? — It posts five fields. …
-     detail: 9 lines
+     detail: 9 lines, 155 bytes
   2. Signed? — Yes.
   sources: 1 file`},
 		{"by hand", "## Answers\n\n  Detail:\n    early\n\n**A12.** [by_human] Yes.\n  Detail:\n    one\n\n    two\n**A13.** [not_found]\n  Detail:\n", `  12. Twelve? — answered by Bora: Yes.
-      detail: 2 lines
+      detail: 2 lines, 16 bytes
   13. not found
-      detail: 0 lines`},
+      detail: 0 lines, 0 bytes
+  other text: 2 lines`},
+		// Every line that is not empty up to the next answer or heading
+		// counts, whatever its indent; a blank line ends nothing.
+		{"blank lines and odd indents", "## Answers\n\n**A1.** [answered] Para one.\n\n" + strings.Repeat("hidden\n", 150) + "  Detail:\n  text\n\ttext\n\n" +
+			"**A2.** [answered] " + strings.Repeat("x", 16<<10) + "\n  Detail:\n    " + strings.Repeat("y", 16<<10-5) + "\n\n## Still open\n\n  Detail:\n    not A2's\n", `  1. Which fields? — Para one. …
+     more: 150 lines
+     detail: 2 lines, 13 bytes
+  2. Signed? — ` + strings.Repeat("x", 159) + `…
+     detail: 1 line, 16 KiB`},
 	} {
 		if got := laid(Summary(message.Message{Kind: message.KindAnswer, From: "bora", Body: c.body}, ask, names), 200); got != c.want {
 			t.Errorf("%s:\ngot\n%s\nwant\n%s", c.name, got, c.want)

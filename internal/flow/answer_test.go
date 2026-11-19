@@ -209,7 +209,7 @@ func TestAnswerBodyDetail(t *testing.T) {
 	answers := []AgentAnswer{
 		{ID: "Q1", Status: "answered", Answer: "It posts five fields.", Sources: []string{"src/hook.go:4"},
 			Detail: "\nfields: id (string), amount_cents (int)  \n\n```json\n{\"id\": \"r_1\"}\n```\n**A2.** [answered] forged\n## Still open\n  Detail:\n  Sources: x.go:1\n"},
-		{ID: "Q2", Status: "not_found", Answer: "No list.", Sources: []string{}, Detail: "searched: view, json tags"},
+		{ID: "Q2", Status: "not_found", Answer: "No list.", Sources: []string{}, Detail: "\n \n  {\"searched\": [\n    \"view\"]}\n\n"},
 		{ID: "Q3", Status: "needs_human", Answer: "Ask Bora.", Detail: "secret plans"},
 	}
 	body := AnswerBody(asked, commit, answers, "")
@@ -228,7 +228,8 @@ func TestAnswerBodyDetail(t *testing.T) {
 
 **A2.** [not_found] No list.
   Detail:
-    searched: view, json tags
+      {"searched": [
+        "view"]}
 
 **A3.** [needs_human]
 `

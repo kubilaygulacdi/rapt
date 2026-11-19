@@ -58,7 +58,7 @@ var sourceRe = regexp.MustCompile(sourcePattern)
 
 // DetailHelp says what an answer's detail is for, in the responder's schema;
 // rapt_draft_answer's schema says the same.
-const DetailHelp = "optional, for the asking agent, not the person: the specifics the question asks for or an integration needs, such as fields and types, an example payload with made-up values, error codes, the order of calls, a short excerpt with path:line; plain lines, no headings; empty if the answer says it all"
+const DetailHelp = "optional, for the asking agent, not the person: the specifics the question asks for or an integration needs, such as fields and types, an example payload with made-up values, error codes, the order of calls, a short excerpt with path:line; plain lines, no headings; empty if the answer says it all, and for needs_human. At most 200 lines and 16384 bytes per answer, and 65536 bytes for all answers together"
 
 func qid(n int) string { return "Q" + strconv.Itoa(n) }
 
@@ -168,6 +168,9 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 	}
 	for i := range v.Answers {
 		a := &v.Answers[i]
+		if a.Status == "needs_human" {
+			a.Detail = "" // never shown: the human writes that answer
+		}
 		var bad string
 		switch _, asked := order[a.ID]; {
 		case !asked:

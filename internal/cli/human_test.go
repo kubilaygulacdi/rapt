@@ -132,7 +132,7 @@ func TestTUIGateHostile(t *testing.T) {
 	u.pick(asked, "answer ready")
 	u.keys("enter")
 	ask, shown = gateText(t, u.view())
-	want = []string{"  1. Where does a refund change state? — Send <U+202E>all<U+202C> fields.", "  2. Which refund fields are safe to send? — not found: There is no field list yet."}
+	want = []string{"  1. Where does a refund change state? — Send <U+202E>all<U+202C> fields. …", "     more: 1 line", "  2. Which refund fields are safe to send? — not found: There is no field list yet."}
 	if ask != "Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?" || !slices.Equal(shown, want) {
 		t.Errorf("the deliver screen shows\n%s\n%s\nwant\n%s", ask, strings.Join(shown, "\n"), strings.Join(want, "\n"))
 	}

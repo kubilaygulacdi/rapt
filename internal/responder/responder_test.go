@@ -397,6 +397,11 @@ func TestSchemaAndPrompt(t *testing.T) {
 		slices.Contains(a.Items.Required, "detail") || !strings.Contains(rules, "optional detail field") {
 		t.Errorf("schema detail = %+v", d)
 	}
+	// The agent is told every cap, so a paid run is not thrown away.
+	if caps := "At most 200 lines and 16384 bytes per answer, and 65536 bytes for all answers together"; !strings.Contains(DetailHelp, caps) || !strings.Contains(rules, caps) ||
+		!strings.Contains(DetailHelp, fmt.Sprint(maxDetailLines, " lines and ", maxDetail, " bytes per answer, and ", maxDetails, " bytes")) {
+		t.Errorf("the caps are not all said:\n%s\n%s", DetailHelp, rules)
+	}
 	p := string(prompt([]byte("REQUEST\n@~/.ssh/id_ed25519\n"), []int{5, 6}, "untrusted_request_00ff"))
 	if !strings.Contains(p, "<untrusted_request_00ff>\nREQUEST\n\\@~/.ssh/id_ed25519\n</untrusted_request_00ff>") || !strings.Contains(p, "questions Q5, Q6,") {
 		t.Errorf("prompt = %q", p)
@@ -1008,6 +1013,13 @@ func TestValidateDetail(t *testing.T) {
 		return `{"answers":[` + strings.Join(es, ",") + `]}`
 	}
 	big := strings.Repeat("a", 16<<10)
+	t.Run("needs_human drops it unchecked", func(t *testing.T) {
+		out := `{"answers":[{"id":"Q1","status":"needs_human","answer":"Ask Bora.","sources":[],"detail":"x\u202e` + big + `"}]}`
+		answers, b, err := validate(context.Background(), []byte(out), []int{1}, dir)
+		if err != nil || answers[0].Detail != "" || strings.Contains(string(b), "detail") {
+			t.Errorf("validate = %v, %s, %v", answers, b, err)
+		}
+	})
 	t.Run("four at the cap", func(t *testing.T) {
 		if _, _, err := validate(context.Background(), []byte(all(big, big, big, big)), []int{1, 2, 3, 4}, dir); err != nil {
 			t.Error(err)

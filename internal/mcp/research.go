@@ -33,7 +33,7 @@ const howTo = `How to answer, by rapt's rules:
 - Research the repository read-only, then call rapt_draft_answer once, with one entry for each question above.
 - status answered: what the repository shows, with at least one source.
 - answer: 1 to 3 plain sentences, the most important first: your human reads it. No headings, lists or sections such as "Sources used" or "Read first".
-- detail (optional): the specifics the question asks for or an integration needs, for the asking agent: fields and types, an example payload with made-up values, error codes, the order of calls, a short excerpt with path:line. Plain lines, no essays. Your human sees its line count and can read it in full.
+- detail (optional): the specifics the question asks for or an integration needs, for the asking agent: fields and types, an example payload with made-up values, error codes, the order of calls, a short excerpt with path:line. Plain lines, no essays. At most 200 lines and 16384 bytes per answer, 65536 bytes for all answers together. Your human sees its size and can read it in full.
 - status not_found: the repository does not answer it; say what you looked for.
 - status needs_human: only the owner knows (plans, intentions, how things are run); say why.
 - sources: path:line or path:start-end, the path relative to the repository root.

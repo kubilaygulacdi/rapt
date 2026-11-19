@@ -251,7 +251,7 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 			fmt.Fprintf(&ans, "TODO(rapt) %s: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add %s to Still open; then delete these TODO(rapt) lines.\n\n", n, a.ID)
 			continue
 		}
-		fmt.Fprintf(&ans, "**%s.** [%s] %s\n", n, a.Status, strings.TrimPrefix(indent(a.Answer), "    "))
+		fmt.Fprintf(&ans, "**%s.** [%s] %s\n", n, a.Status, strings.TrimPrefix(indent(strings.TrimSpace(a.Answer)), "    "))
 		if len(at) > 0 {
 			fmt.Fprintf(&ans, "  Sources: %s\n", strings.Join(at, ", "))
 		}
@@ -295,15 +295,24 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 // detailHead starts an answer's detail block, after its text and sources.
 const detailHead = "  Detail:"
 
-// indent is s trimmed, each line losing trailing blanks and, unless empty,
-// indented four spaces: so no line of it starts a line rapt reads.
+// indent is s without its leading and trailing blank lines, each line
+// losing trailing blanks and, unless empty, indented four spaces, its own
+// indentation kept: so no line of it starts a line rapt reads.
 func indent(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
+	var lines []string
+	for l := range strings.Lines(s) {
+		lines = append(lines, strings.TrimRight(l, " \t\n"))
+	}
+	for len(lines) > 0 && lines[0] == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
 	for i, l := range lines {
-		if l = strings.TrimRight(l, " \t"); l != "" {
-			l = "    " + l
+		if l != "" {
+			lines[i] = "    " + l
 		}
-		lines[i] = l
 	}
 	return strings.Join(lines, "\n")
 }
