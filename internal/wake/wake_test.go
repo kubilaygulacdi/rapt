@@ -211,3 +211,33 @@ func TestRoot(t *testing.T) {
 		t.Errorf("the root reads as an event: %+v", got)
 	}
 }
+
+// TestAsked: Asked records the asking pane's thread in its queue, made if
+// need be; AskedFrom finds it, and Pane names the pane of a queue.
+func TestAsked(t *testing.T) {
+	shim := filepath.Join(t.TempDir(), "shim", "TOKEN")
+	if err := os.MkdirAll(shim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := Dir(shim, "1:3")
+	if err := Asked(dir, "T-7f3k9q"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Asked(dir, "T-7f3k9q/../x"); err == nil {
+		t.Error("recorded a thread that is no thread id")
+	}
+	if got := AskedFrom(shim, "T-7f3k9q"); !slices.Equal(got, []string{dir}) {
+		t.Errorf("AskedFrom = %q, want %q", got, dir)
+	}
+	if got := AskedFrom(shim, "T-2b8m4x"); got != nil {
+		t.Errorf("AskedFrom another thread = %q", got)
+	}
+	if got := take(dir); got != nil {
+		t.Errorf("the record reads as an event: %+v", got)
+	}
+	for d, want := range map[string]string{dir: "1:3", filepath.Join(shim, ".wake", "x"): "", filepath.Join(shim, "1-3"): ""} {
+		if got := Pane(d); got != want {
+			t.Errorf("Pane(%s) = %q, want %q", d, got, want)
+		}
+	}
+}

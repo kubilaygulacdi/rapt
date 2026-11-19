@@ -13,11 +13,14 @@ import (
 	"testing"
 )
 
-// TestMarkOnlyInDeliver (review of PR #11): only 'rapt deliver' and the
-// inbox TUI's deliver screen record a delivery, after their human typed the
-// thread id on their terminal: Mark is used only in Deliver, and Deliver
-// only in those two, tests aside, even as a value, and no file dot-imports
-// this package. In internal/tui/inbox, confirm, which delivers the gate's
+// TestMarkOnlyInDeliver (review of PR #11): a delivery is recorded in two
+// ways only. 'rapt deliver' and the inbox TUI's deliver screen record one
+// after their human typed the thread id on their terminal (Deliver); rapt
+// ui's session router records one for an answer it hands to the
+// requester's own session waiting for it, which the scanner flags nothing
+// in (Arrive). Mark is used only in hand, hand only in Deliver and Arrive,
+// Deliver only in those two, and Arrive only in that router, tests aside,
+// even as a value, and no file dot-imports this package. In internal/tui/inbox, confirm, which delivers the gate's
 // bytes, is used only in gateKey, the key handler, which only Update calls,
 // and only Update builds a key press, a click on a button as its key, and
 // calls Update with it; what lets
@@ -63,7 +66,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 						got[u] = append(got[u], where)
 					}
 				}
-				for _, name := range []string{"Mark", "Deliver"} {
+				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive"} {
 					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
 						got[name] = append(got[name], where)
 					} else if id, ok := n.(*ast.Ident); ok && id.Name == name && where != "internal/delivery."+name && filepath.ToSlash(dir) == "internal/delivery" {
@@ -78,7 +81,8 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]string{"Mark": {"internal/delivery.Deliver"}, "Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, ".": nil,
+	want := map[string][]string{"Mark": {"internal/delivery.hand"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
+		"Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, "Arrive": {"internal/cli.sessionAnswer"}, ".": nil,
 		"confirm": {"internal/tui/inbox.gateKey"}, "gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
 	for k, v := range gateWant {
 		want[k] = v

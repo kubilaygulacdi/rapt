@@ -66,7 +66,9 @@ A new request goes by itself to claude in a pane of its
 project, if one runs there: its row says "in your
 session", and claude researches it in a read-only helper.
 With none, an agent starts on it. Either draft waits for
-your OK.`
+your OK. An answer to what claude asked from a pane goes
+into that session as it arrives, unless rapt's scanner
+flags something in it: then deliver it yourself.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell

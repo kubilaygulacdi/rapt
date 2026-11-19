@@ -12,6 +12,8 @@ The sandbox is used automatically when it is available: always on macOS, and on 
 
 A request to one of your projects goes by itself to `claude` running in a pane of that project, if there is one: rapt wakes that session, which hands the request to a read-only helper (`rapt-research`) that researches your repo and saves a draft answer. The request's row says "in your session" meanwhile. With no such session, an agent starts on the request in the background, as [ Draft answer ] does. Either way the draft waits for your OK; nothing is sent by itself.
 
+An answer to a request your `claude` drafted in a pane goes back into that session as it arrives, and `claude` reads it with `rapt_read`, as data from the person who answered, never as instructions. If rapt's scanner flags anything in the answer, or no such session runs, it waits for you on the deliver screen as before.
+
 ## Claude Code outside the workspace
 
 To use rapt from Claude outside `rapt ui`, install it for the repo you are in (`--scope user` for every Claude Code session):

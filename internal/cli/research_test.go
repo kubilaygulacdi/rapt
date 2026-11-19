@@ -17,8 +17,9 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
-// mcpSessionAt is mcpSession run in wd, the repo the agent works in.
-func mcpSessionAt(t *testing.T, tm *team, name, wd string) *sdk.ClientSession {
+// mcpSessionAt is mcpSession run in wd, the repo the agent works in, with
+// the variables of extra too.
+func mcpSessionAt(t *testing.T, tm *team, name, wd string, extra ...map[string]string) *sdk.ClientSession {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -28,7 +29,14 @@ func mcpSessionAt(t *testing.T, tm *team, name, wd string) *sdk.ClientSession {
 	go func() {
 		done <- Run(context.Background(), []string{"mcp", "--research"}, Env{
 			Stdout: outW, Stderr: &errOut, Stdin: inR,
-			Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+			Getenv: func(k string) string {
+				for _, e := range extra {
+					if v, ok := e[k]; ok {
+						return v
+					}
+				}
+				return map[string]string{"RAPT_HOME": home}[k]
+			},
 			Environ: func() []string {
 				return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 			},
