@@ -20,16 +20,21 @@ terminal.
 
 1. Read your own repo first: know what your side has and what it lacks.
 2. Call `rapt_directory` and pick the project that owns what you need.
-3. Draft one request per integration with `rapt_draft_request`:
-   - `title`: one line, such as "Refund webhook: checkout-web and core-api".
-   - `context`: your side, and how it works with theirs today.
-   - `plan`: what you will build.
-   - `needs`: what you need from their project.
-   - `questions`: one line each, without numbers; rapt numbers them Q1, Q2, ….
-   - `answer_format`: how you want the answer laid out.
+3. Draft one request per integration with `rapt_draft_request`. People
+   read it before it goes and before its answer reaches you, so keep it
+   short:
+   - `title`: at most 6 words, such as "Refund webhook".
+   - `context`: your side, and how it works with theirs today, in at most
+     5 lines.
+   - `plan`: what you will build, in a sentence or two.
+   - `needs`: what you need from their project, in a sentence or two.
+   - `questions`: few and focused, at most 5 if you can;
+     one line each, without numbers; rapt numbers them Q1, Q2, ….
+   - `answer_format`: how you want the answer laid out, by default
+     "1-3 sentences per question, with file:line".
    - `extra_rules` (optional): rules for their agent on top of rapt's own.
 4. Tell your human the thread id and ask them to run `rapt approve <thread>`
-   in their own terminal. They read the exact text, may edit it, and send it.
+   in their own terminal. They read it, may edit it, and send it.
    Do not run `rapt approve` yourself: it refuses any process that is not the
    foreground job of the human's terminal, and that is the point.
 5. `rapt_status` tells you when an answer has arrived. Your human reads it
@@ -45,7 +50,8 @@ terminal.
 
 ## Phrasing questions
 
-- One thing per question, answerable from their repo.
+- One thing per question, answerable from their repo. Ask only what you
+  need now: you can follow up.
 - Ask for `file:line` for every claim: "Where does a refund change state?
   Give file:line." beats "How do refunds work?".
 - Say what you will do with the answer, so they can point at the right code.

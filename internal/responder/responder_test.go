@@ -359,6 +359,7 @@ func TestSchemaAndPrompt(t *testing.T) {
 					Properties struct {
 						ID      struct{ Enum []string }
 						Status  struct{ Enum []string }
+						Answer  struct{ Description string }
 						Sources struct{ Items struct{ Pattern string } }
 					}
 					Required             []string
@@ -376,6 +377,10 @@ func TestSchemaAndPrompt(t *testing.T) {
 		!reflect.DeepEqual(a.Items.Properties.Status.Enum, statuses) || a.Items.Properties.Sources.Items.Pattern != sourcePattern ||
 		len(a.Items.Required) != 4 || a.Items.AdditionalProperties || s.AdditionalProperties {
 		t.Errorf("schema = %+v", s)
+	}
+	// Short answers: a person reads each one before it is sent.
+	if short := "1 to 3 plain sentences"; !strings.HasPrefix(a.Items.Properties.Answer.Description, short) || !strings.Contains(rules, "- Answer each question in "+short) || !strings.Contains(rules, `"Read first"`) {
+		t.Errorf("the schema or the rules do not ask for short answers:\n%s\n%s", a.Items.Properties.Answer.Description, rules)
 	}
 	p := string(prompt([]byte("REQUEST\n@~/.ssh/id_ed25519\n"), []int{5, 6}, "untrusted_request_00ff"))
 	if !strings.Contains(p, "<untrusted_request_00ff>\nREQUEST\n\\@~/.ssh/id_ed25519\n</untrusted_request_00ff>") || !strings.Contains(p, "questions Q5, Q6,") {

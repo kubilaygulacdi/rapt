@@ -117,14 +117,18 @@ func notListed(n int) string {
 
 type requestArgs struct {
 	Project      string   `json:"project" jsonschema:"the slug of the project to ask, from rapt_directory"`
-	Title        string   `json:"title" jsonschema:"one line: what the integration is about"`
-	Context      string   `json:"context" jsonschema:"markdown: your side, and how it works with the project now"`
-	Plan         string   `json:"plan" jsonschema:"markdown: what you plan to build"`
-	Needs        string   `json:"needs" jsonschema:"markdown: what you need from the project"`
-	Questions    []string `json:"questions" jsonschema:"one line per question, without a number: rapt numbers them Q1, Q2, …"`
-	AnswerFormat string   `json:"answer_format" jsonschema:"markdown: how the answer should be laid out"`
+	Title        string   `json:"title" jsonschema:"what the integration is about, at most 6 words, such as 'Refund webhook'"`
+	Context      string   `json:"context" jsonschema:"markdown, at most 5 lines: your side, and how it works with the project now"`
+	Plan         string   `json:"plan" jsonschema:"markdown, a sentence or two: what you plan to build"`
+	Needs        string   `json:"needs" jsonschema:"markdown, a sentence or two: what you need from the project"`
+	Questions    []string `json:"questions" jsonschema:"few and focused, at most 5 if you can: one line per question, without a number: rapt numbers them Q1, Q2, …"`
+	AnswerFormat string   `json:"answer_format" jsonschema:"markdown: how the answer should be laid out, such as '1-3 sentences per question, with file:line'"`
 	ExtraRules   []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of rapt's mandatory rules"`
 }
+
+// maxTitle is the most words a request's title may have: a person reads
+// it on every screen that names the thread.
+const maxTitle = 6
 
 // body checks a's fields and renders the request's markdown, its sections
 // in the order of docs/design.md §6.
@@ -134,6 +138,9 @@ func (a requestArgs) body() (string, error) {
 	}
 	if len(a.Questions) == 0 {
 		return "", fmt.Errorf("questions is empty: ask at least one")
+	}
+	if n := len(strings.Fields(a.Title)); n > maxTitle {
+		return "", fmt.Errorf("title has %d words: keep it to %d or fewer, such as 'Refund webhook'", n, maxTitle)
 	}
 	var c fields
 	var b strings.Builder
