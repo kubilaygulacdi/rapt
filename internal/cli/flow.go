@@ -256,7 +256,7 @@ deletes it.`,
 					if flags = scan.Scan(string(o.Bytes)); len(flags) > 0 {
 						prompt = fmt.Sprintf("The scanner flagged %d places, each marked ⚑ after its line: check each. Type ack %d to acknowledge them, anything else to stop: ", len(flags), len(flags))
 					}
-					err = show(ctx, env, term, "rapt will sign and push exactly these bytes as "+o.Path, o.Bytes, o.Msg, f.QuestionsOf(o.Msg), full, prompt, flags...)
+					err = show(ctx, env, term, f, "rapt will sign and push exactly these bytes as "+o.Path, o.Bytes, o.Msg, false, full, prompt, flags...)
 				}
 				if err == nil {
 					line, err = readLine(term, in)
@@ -343,40 +343,49 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 	return term, nil
 }
 
-// show writes header and data's exact bytes, m's file, to the terminal,
-// laid out by flow.Screen and marked by flow.Printable (a no-op on a draft
-// Prepare passed), or unless full as a person reads them (flow.ForPerson)
-// after the questions asked, each scanner flag on a line of its own after
-// the line it is on, with no gutter, as the TUI's gate shows them; through
-// $PAGER if set; then their size and SHA-256, and prompt.
-func show(ctx context.Context, env Env, term io.ReadWriter, header string, data []byte, m message.Message, asked []flow.Line, full bool, prompt string, flags ...scan.Flag) error {
+// show writes data's exact bytes, m's file, to the terminal, as the TUI's
+// gate shows them: unless full, short (flow.Ask, each line with a scanner
+// flag in full, flow.Summary, with the names and questions of m's thread
+// in f), else header and every line, laid out by flow.Screen and marked by
+// flow.Printable (a no-op on a draft Prepare passed); each scanner flag on
+// a line of its own after the line it is on, with no gutter; through
+// $PAGER if set; then their size and SHA-256, and prompt. With deliver it
+// delivers m, an answer.
+func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header string, data []byte, m message.Message, deliver, full bool, prompt string, flags ...scan.Flag) error {
 	var b bytes.Buffer
-	lines, ok := flow.ForPerson(m, data, func(n int) bool { return slices.ContainsFunc(flags, func(f scan.Flag) bool { return f.Line == n }) })
-	if full || !ok {
-		lines = flow.Exact(data)
-		fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, flow.Gutter, flow.More)
-	} else {
-		fmt.Fprintf(&b, "%s\n", header)
-		for _, l := range flow.Lay(asked, width(term)) {
-			fmt.Fprintln(&b, l)
+	lines, brief := flow.Exact(data), !full && flow.Matches(m, data)
+	var asked message.Message
+	if brief {
+		var req message.Message
+		req, asked = f.About(m)
+		var ns []int
+		for _, fl := range flags {
+			ns = append(ns, fl.Line)
 		}
-		fmt.Fprintf(&b, "%s --full shows the exact bytes:\n", flow.PersonNote)
+		fmt.Fprintln(&b, flow.Ask(m, req, deliver, f.Name))
+		if lines = flow.Flagged(data, ns); len(lines) > 0 {
+			fmt.Fprintln(&b, "Each line with a scanner flag, in full:")
+		}
+	} else {
+		fmt.Fprintf(&b, "%s; each line follows %q, a wrapped one goes on after %q, and a tab shows as →:\n", header, flow.Gutter, flow.More)
 	}
 	for _, l := range lines {
-		if l.N == 0 { // a fold of rapt's fixed text: rapt's own line, no gutter
-			fmt.Fprintln(&b, l.Text)
-			continue
-		}
-		if full || !ok {
-			b.WriteString(flow.Screen(l.Text+"\n", width(term)))
-		} else {
+		if brief {
 			b.WriteString(strings.Join(l.Wrap(width(term)), "\n") + "\n")
+		} else {
+			b.WriteString(flow.Screen(l.Text+"\n", width(term)))
 		}
 		for _, fl := range flags {
 			if fl.Line == l.N {
 				fmt.Fprintf(&b, "  ⚑ %s %s at line %d col %d: %s\n", fl.Kind, fl.Rule, fl.Line, fl.Col, flow.Printable(fl.Excerpt))
 			}
 		}
+	}
+	if brief {
+		for _, l := range flow.Lay(flow.Summary(m, asked, f.Name), width(term)) {
+			fmt.Fprintln(&b, l)
+		}
+		fmt.Fprintf(&b, "--full shows all %d lines, exactly.\n", len(flow.Exact(data)))
 	}
 	var err error
 	if pager := env.Getenv("PAGER"); pager != "" {
@@ -544,7 +553,8 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 			brief := !full && env.OutIsTerminal != nil && env.OutIsTerminal()
 			for _, m := range msgs {
 				if brief {
-					lines := flow.Brief(m.Msg, func(h string) string { return h })
+					_, asked := flow.About(m.Msg, msgs)
+					lines := flow.Brief(m.Msg, asked, func(h string) string { return h })
 					if m.Err != nil {
 						one := func(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: one(m.Err.Error())}, {Lead: "  ", Text: one(m.Path)}}

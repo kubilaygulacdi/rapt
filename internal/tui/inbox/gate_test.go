@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,24 +14,30 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
-// TestGateKeepsFlagged: in a person's view a scanner flag shows after the
-// line it is on, even a line it would leave out: one of rapt's front
-// matter, or of a section of rapt's fixed text, which then shows whole.
-func TestGateKeepsFlagged(t *testing.T) {
-	m, b := request(t, "c")
-	rules := strings.Count(string(b[:strings.Index(string(b), "None beyond")]), "\n") + 1
-	g := &gate{out: flow.Outgoing{Msg: m, Bytes: b}, data: b, flags: []scan.Flag{{Line: 3, Rule: "r1"}, {Line: rules, Rule: "r2"}}, acked: []bool{false, false}}
-	lines, at := g.lines(100)
+// plain is g's lines w columns wide without their styles.
+func plain(g *gate, w int) ([]string, []int) {
+	lines, at := g.lines(w)
 	for i := range lines {
 		lines[i] = ansi.Strip(lines[i])
 	}
-	for i, want := range []string{flow.Gutter + "id: " + m.ID, flow.Gutter + "  None beyond rapt's mandatory rules."} {
-		if len(at) != 2 || at[i] < 1 || lines[at[i]-1] != want || !strings.Contains(lines[at[i]], " r"+string(rune('1'+i))+" at line ") {
-			t.Errorf("flag %d is not after %q:\n%s", i, want, strings.Join(lines, "\n"))
-		}
-	}
-	if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "+ ") }) {
-		t.Errorf("a section with a flag folded:\n%s", strings.Join(lines, "\n"))
+	return lines, at
+}
+
+// TestGateKeepsFlagged: the short view shows each line with a scanner
+// flag first, in full after the gutter, its flag after it, even a line it
+// would leave out: one of rapt's front matter, or of rapt's fixed rules.
+// Then the summary, and how many lines the full text has.
+func TestGateKeepsFlagged(t *testing.T) {
+	m, b := request(t, "c")
+	rules := strings.Count(string(b[:strings.Index(string(b), "None beyond")]), "\n") + 1
+	g := &gate{out: flow.Outgoing{Msg: m, Bytes: b}, data: b, ask: "Ask bora about core-api?", sum: flow.Summary(m, message.Message{}, func(h string) string { return h }),
+		flags: []scan.Flag{{Line: 3, Rule: "r1"}, {Line: rules, Rule: "r2"}, {Line: rules, Rule: "r3"}}, acked: []bool{false, false, true}}
+	lines, at := plain(g, 100)
+	want := []string{"Ask bora about core-api?", "Each line with a scanner flag, in full:", flow.Gutter + "id: " + m.ID, "  ⚑ [ ]  r1 at line 3 col 0: ",
+		flow.Gutter + "None beyond rapt's mandatory rules.", fmt.Sprintf("  ⚑ [ ]  r2 at line %d col 0: ", rules), fmt.Sprintf("  ⚑ [x]  r3 at line %d col 0: ", rules),
+		"  1. Why?", "  context: 4 lines", fmt.Sprintf("[ Full text ] shows all %d lines, exactly.", len(flow.Exact(b)))}
+	if !slices.Equal(lines, want) || !slices.Equal(at, []int{3, 5, 6}) {
+		t.Errorf("got %v\n%s\nwant\n%s", at, strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -48,17 +55,44 @@ func request(t *testing.T, context string) (message.Message, []byte) {
 	return m, b
 }
 
-// TestGateWraps: a person's view wraps a long line at spaces, under its
-// text; the exact bytes wrap at the screen's edge, as before.
-func TestGateWraps(t *testing.T) {
-	m, b := request(t, strings.Repeat("checkout-web polls core-api ", 4)+"for refund states.")
-	g := &gate{out: flow.Outgoing{Msg: m, Bytes: b}, data: b}
-	lines, _ := g.lines(80)
-	if !slices.Contains(lines, flow.More+"  polls core-api checkout-web polls core-api for refund states.") {
-		t.Errorf("a person's view did not wrap at a space:\n%s", strings.Join(lines, "\n"))
+// TestGateLongAnswer: on the deliver screen a long answer shows short, its
+// first sentence after its question; a line deep in it with a scanner flag
+// shows in full, wrapped at spaces under its text, before the summary.
+// The exact bytes wrap at the screen's edge, as before. Bytes that are not
+// the message's file show only as they are.
+func TestGateLongAnswer(t *testing.T) {
+	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Body: "**Q1.** Where does a refund change state?\n", Questions: []int{1}}
+	secret := `Set token = "x9Kq2mVb7LpR4tZw8NcY3hJd" in the job's environment, as the deploy notes for core-api say, before you run it.`
+	body := flow.AnswerBody(q, "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a", []flow.AgentAnswer{{ID: "Q1", Status: "answered",
+		Answer: "In refunds.Advance. It is called from the job.\n\n" + strings.Repeat("More on the job. ", 20) + "\n\n" + secret, Sources: []string{"internal/refunds/state.go:24"}}}, "")
+	m := message.Message{ID: message.NewID(now), Thread: "T-7f3k9q", Kind: message.KindAnswer, Seq: 2, Version: 1, From: "bora", To: message.To{Project: "core-api", Owners: []string{"bora"}},
+		Created: now, Ref: message.Ref{Project: "core-api", Commit: "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a"}, InReplyTo: message.NewID(now), Answers: map[int]message.AnswerStatus{1: message.Answered}, Body: body}
+	b, err := message.Render(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gate{deliver: true, ans: flow.Msg{Msg: m}, data: b, header: "The answer", flags: scan.Scan(string(b)), ask: "Deliver bora's answer to your agent?",
+		sum: flow.Summary(m, q, func(h string) string { return h })}
+	g.acked = make([]bool, len(g.flags))
+	lines, at := plain(g, 80)
+	n := len(flow.Exact(b))
+	want := []string{"Deliver bora's answer to your agent?", "Each line with a scanner flag, in full:",
+		flow.Gutter + `    Set token = "x9Kq2mVb7LpR4tZw8NcY3hJd" in the job's environment, as the`,
+		flow.More + "    deploy notes for core-api say, before you run it."}
+	if len(g.flags) == 0 || !slices.Equal(lines[:len(want)], want) || at[0] != len(want) || !strings.Contains(lines[len(want)], "secret-assignment") {
+		t.Fatalf("the flagged line is not first, in full, its flag after it (%v):\n%s", g.flags, strings.Join(lines, "\n"))
+	}
+	rest := lines[len(want)+len(g.flags):]
+	if want := []string{"  1. Where does a refund change state? — In refunds.Advance. …", "  sources: 1 file", fmt.Sprintf("[ Full text ] shows all %d lines, exactly.", n)}; !slices.Equal(rest, want) {
+		t.Errorf("the summary:\n%s\nwant\n%s", strings.Join(rest, "\n"), strings.Join(want, "\n"))
 	}
 	g.full = true
-	if lines, _ = g.lines(80); !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, flow.More+"re-api checkout-web polls") }) {
+	if lines, _ = plain(g, 80); !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, flow.More+"re on the job. More") }) {
 		t.Errorf("the exact bytes did not wrap at the edge:\n%s", strings.Join(lines, "\n"))
+	}
+	g.full, g.data = false, append(b, "x\n"...)
+	if lines, _ = plain(g, 80); lines[0] != "The answer" || slices.Contains(lines, rest[0]) {
+		t.Errorf("bytes that are not the message's file showed short:\n%s", strings.Join(lines, "\n"))
 	}
 }

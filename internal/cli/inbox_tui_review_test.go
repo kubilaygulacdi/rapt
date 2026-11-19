@@ -153,14 +153,17 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	}
 }
 
-// readToEnd checks a gate screen 40 rows high that opened on the first of
-// many lines: the size, SHA-256 and "more below" are on screen; y does
-// nothing; key does not prompt but goes to the last screen, holding tail;
-// y still does nothing; then key prompts.
+// readToEnd checks a gate screen 40 rows high whose text has many lines:
+// the short view fits it, without tail, and says how many lines the full
+// text has. Its exact bytes open on the first of them: the size, SHA-256
+// and "more below" are on screen; y does nothing; key does not prompt but
+// goes to the last screen, holding tail; y still does nothing; then key
+// prompts.
 func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	t.Helper()
-	u.want(tail) // blank lines hide nothing in a person's view
-	u.keys("f")  // the exact bytes
+	u.want("[ Full text ] shows all 4") // 400 blank lines and more
+	u.not(tail, "more below")
+	u.keys("f") // the exact bytes
 	u.want("lines 1-36 of ", "more below: pgdn, end")
 	u.not(tail)
 	if !sizeRe.MatchString(u.view()) {
@@ -241,7 +244,7 @@ func TestReview17DiscardNeedsWord(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "draft ready")
 	u.keys("enter", "r", "y", "enter")
-	u.want("Nothing was discarded", "rapt will sign and push exactly these bytes")
+	u.want("Nothing was discarded", "[ Full text ] shows all ")
 	u.keys("r")
 	u.typed("discard")
 	u.keys("enter")

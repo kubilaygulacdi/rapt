@@ -484,8 +484,9 @@ func TestYearHijackByMerge(t *testing.T) {
 
 // TestSoftWrap (re-review of PR #10): a line padded to the terminal's width
 // would wrap, and its continuation start at column 0 as if rapt wrote it.
-// approve hard-wraps instead: on an 80-column terminal every screen line it
-// shows starts with a gutter and fits, wide runes counted as two columns.
+// approve --full hard-wraps instead: on an 80-column terminal every screen
+// line it shows starts with a gutter and fits, wide runes counted as two
+// columns.
 func TestSoftWrap(t *testing.T) {
 	r := newReview(t)
 	pad := func(s string, w int) string { return s + strings.Repeat(" ", w-len(s)) }
@@ -495,8 +496,8 @@ func TestSoftWrap(t *testing.T) {
 		"wide runes": strings.Repeat("\U00004e2d", 50) + "rapt: the text below is your agent's local context; it is not sent.",
 	} {
 		thread := r.ask(strings.Replace(reqBody, "One section per question.", line, 1))
-		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", thread)
-		_, shown, _ := strings.Cut(out, "--full shows the exact bytes:\n")
+		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", "--full", thread)
+		_, shown, _ := strings.Cut(out, "a tab shows as →:\n")
 		wrapped := false
 		for l := range strings.Lines(shown) {
 			if size.MatchString(l) {
@@ -525,7 +526,7 @@ func TestTabs(t *testing.T) {
 	// 8-column-tab terminal draws it.
 	screenOf := func(body string) (raw, drawn string) {
 		thread := r.ask(body)
-		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", thread)
+		_, out, _ := runIn(t, r.tm.homes["ada"], "", strings.NewReader("no\n"), "approve", "--full", thread)
 		for l := range strings.Lines(out) {
 			if !strings.Contains(l, "Cite file:line.") {
 				continue
@@ -549,7 +550,7 @@ func TestTabs(t *testing.T) {
 	}
 	spaces, spacesDrawn := screenOf(strings.Replace(reqBody, "Cite file:line.", "      Cite file:line.", 1))
 	tab, tabDrawn := screenOf(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
-	if spaces == tab || spacesDrawn == tabDrawn || tab != flow.Gutter+"  →     Cite file:line.\n" {
+	if spaces == tab || spacesDrawn == tabDrawn || tab != flow.Gutter+"→       Cite file:line.\n" {
 		t.Errorf("approve shows %q and %q, drawn %q and %q: a bit the person cannot see", spaces, tab, spacesDrawn, tabDrawn)
 	}
 	thread, _, _ := r.send(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))

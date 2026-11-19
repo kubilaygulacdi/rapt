@@ -121,7 +121,7 @@ func TestTUIBackoff(t *testing.T) {
 	peeks, opens, waits := u.peeks, u.opens, len(u.waits)
 	r.ask(reqBody)
 	u.poll()
-	if u.peeks != peeks || u.opens != opens || len(u.waits) != waits+1 || !strings.Contains(u.view(), "rapt will sign") {
+	if u.peeks != peeks || u.opens != opens || len(u.waits) != waits+1 || !strings.Contains(u.view(), "[ Full text ] shows all ") {
 		t.Errorf("a tick under the gate looked %d times and read %d times, ticked %d times", u.peeks-peeks, u.opens-opens, len(u.waits)-waits)
 	}
 	u.keys("q")

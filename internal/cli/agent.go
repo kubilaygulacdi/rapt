@@ -95,7 +95,7 @@ foreground of: your agent can't deliver to itself.`,
 			if err != nil {
 				return err
 			}
-			if err := show(ctx, env, term, header, raw, a.Msg, f.QuestionsOf(a.Msg), full, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
+			if err := show(ctx, env, term, f, header, raw, a.Msg, true, full, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
 				return err
 			}
 			in := bufio.NewReader(term)

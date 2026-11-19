@@ -220,10 +220,11 @@ func TestFlow(t *testing.T) {
 	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
 }
 
-// sent checks that approve showed the bytes it sent: between its note and
-// the size line, a person's view of the file now on the hub's main
-// (flow.ForPerson), every line after a gutter but rapt's folds, and that
-// file's size and SHA-256. It returns the file.
+// sent checks that approve showed the bytes it sent: a short view of the
+// file now on the hub's main, every line of it at column 0 rapt's own (its
+// question, its note on the flagged lines, a flag, its last line), the
+// rest indented or after a gutter; then that file's line count, size and
+// SHA-256. It returns the file.
 func sent(t *testing.T, tm *team, out string) string {
 	t.Helper()
 	m := sentRe.FindStringSubmatch(out)
@@ -231,36 +232,28 @@ func sent(t *testing.T, tm *team, out string) string {
 		t.Fatalf("approve stdout:\n%s", out)
 	}
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
-	_, rest, _ := strings.Cut(out, "--full shows the exact bytes:\n")
-	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\n", len(blob), sha256.Sum256([]byte(blob))))
-	if !ok || shown != person(t, []byte(blob)) {
+	end := fmt.Sprintf("--full shows all %d lines, exactly.\n%d bytes, sha256 %x\n", strings.Count(blob, "\n"), len(blob), sha256.Sum256([]byte(blob)))
+	view, _, ok := strings.Cut(out, end)
+	if !ok {
 		t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)
 	}
-	for line := range strings.Lines(shown) {
-		if !strings.HasPrefix(line, flow.Gutter) && !strings.HasPrefix(line, flow.More) && !strings.HasPrefix(line, "+ rapt's ") {
-			t.Errorf("approve showed a line without a gutter: %q", line)
+	lines := strings.Split(view, "\n")
+	for i := len(lines) - 1; i > 0 && ok; i-- {
+		if l := lines[i-1]; regexp.MustCompile(`^(Ask|Follow up with|Send|Close) .*\?$`).MatchString(l) {
+			break
+		} else if !strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, flow.Gutter) && !strings.HasPrefix(l, flow.More) && l != "Each line with a scanner flag, in full:" {
+			t.Errorf("approve showed a line of the message at column 0: %q", l)
 		}
 	}
 	return blob
 }
 
-// person is a person's view of blob, a message file, as approve and
-// deliver show it on an 80-column terminal: flow.ForPerson's lines, rapt's
-// folds as they are and the rest wrapped by Wrap.
-func person(t *testing.T, blob []byte) string {
-	t.Helper()
-	m, err := message.Parse(blob)
-	lines, ok := flow.ForPerson(m, blob, func(int) bool { return false })
-	if err != nil || !ok {
-		t.Fatalf("no person's view of %q: %v", blob, err)
-	}
+// exact is blob, a message file, as approve and deliver show it with
+// --full on an 80-column terminal: each line after the gutter.
+func exact(blob []byte) string {
 	var b strings.Builder
-	for _, l := range lines {
-		if l.N == 0 {
-			b.WriteString(l.Text + "\n")
-		} else {
-			b.WriteString(strings.Join(l.Wrap(80), "\n") + "\n")
-		}
+	for _, l := range flow.Exact(blob) {
+		b.WriteString(flow.Screen(l.Text+"\n", 80))
 	}
 	return b.String()
 }

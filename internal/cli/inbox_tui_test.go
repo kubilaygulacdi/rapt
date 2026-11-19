@@ -208,7 +208,7 @@ func TestTUISidebar(t *testing.T) {
 	ada.m.SetSize(160, 400)
 	ada.pick(thread, "answer ready")
 	ada.want(thread+" · partly answered", "Ada asks about core-api", "  1. Where does a refund change state?", "Bora answered",
-		"  1. In advance(), src/refunds/job.go:40.", "  2. not found")
+		"  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.", "  2. Which refund fields are safe to send? — not found")
 	ada.not("valid, signed by", "**A1.**")
 	ada.keys("f") // [ Full text ]: each message checked, its exact text
 	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
@@ -249,13 +249,13 @@ func TestTUIApprove(t *testing.T) {
 	// Unacknowledged flags block approval.
 	u.pick(thread, "draft ready")
 	u.keys("enter")
-	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"  1. Where does a refund change state?",
+	u.want("\nEach line with a scanner flag, in full:\n", "\n  1. Where does a refund change state?\n", "[ Full text ] shows all ",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
 	u.keys("a", "y")
 	u.want("Acknowledge every flag first")
 	u.not(ask)
-	u.m.SetSize(160, 12) // the flag is off screen: space goes to it first
-	u.keys("space")
+	u.m.SetSize(160, 7) // the flag is off screen: space goes to it first
+	u.keys("end", "space")
 	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
 	u.m.SetSize(160, 400)
 	u.keys("space")
@@ -291,7 +291,7 @@ func TestTUIApprove(t *testing.T) {
 		u.want(ask)
 		u.keys(k)
 		u.not(ask)
-		u.want("rapt will sign and push exactly these bytes", "a approve · e edit")
+		u.want("[ Full text ] shows all ", "a approve · e edit")
 		u.keys("a")
 	}
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
@@ -354,11 +354,14 @@ func TestTUIRenumber(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "draft ready")
 	u.keys("enter")
-	u.want("/002-note.v1.md\n")
+	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n")
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
 	u.keys("a", "y")
-	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "/003-note.v1.md\n", "a approve · e edit")
+	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "a approve · e edit")
+	u.keys("f")
+	u.want("/003-note.v1.md\n")
+	u.keys("f")
 	u.not("? [ y ] [ n ]", "Sent ")
 	u.keys("y")
 	u.not("Sent ")
@@ -374,7 +377,11 @@ func TestTUIDeliver(t *testing.T) {
 	u.want("SENT (1)", "Bora · core-api", "answer ready")
 	u.pick(thread, "answer ready")
 	u.keys("enter")
-	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"  1. In advance(), src/refunds/job.go:40.")
+	u.want("Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?\n",
+		"\n  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n", "[ Full text ] shows all ")
+	u.keys("f")
+	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
+	u.keys("f")
 	u.keys("d")
 	u.want("Deliver " + thread + " answer 2 from bora to your agent? [ y ] [ n ]")
 	u.keys("n")

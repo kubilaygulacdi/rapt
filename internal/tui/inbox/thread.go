@@ -20,6 +20,7 @@ type pane struct {
 	name  func(string) string
 	lines []string
 	msgs  []flow.Msg // not laid out yet
+	all   []flow.Msg // the thread's messages, for what each replies to
 	rest  string     // the part of a body not laid out yet
 }
 
@@ -28,7 +29,7 @@ var states = map[message.State]string{message.StateOpen: "waiting for an answer"
 	message.StateAnswered: "answered", message.StateClosed: "closed"}
 
 func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(string) string) *pane {
-	p := &pane{w: w, full: full, name: name, msgs: msgs}
+	p := &pane{w: w, full: full, name: name, msgs: msgs, all: msgs}
 	switch {
 	case len(t.Messages) == 0:
 	case !full:
@@ -61,7 +62,8 @@ func (p *pane) fill(n int) {
 		case x.Err != nil:
 			p.lines = append(p.lines, "", bold.Styled("INVALID, never acted on"), fit("  "+one(x.Err.Error()), p.w), fit("  "+one(x.Path), p.w))
 		default:
-			p.lines = append(append(p.lines, ""), lay(flow.Brief(x.Msg, p.name), p.w)...)
+			_, asked := flow.About(x.Msg, p.all)
+			p.lines = append(append(p.lines, ""), lay(flow.Brief(x.Msg, asked, p.name), p.w)...)
 		}
 	}
 }

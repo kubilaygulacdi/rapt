@@ -23,13 +23,13 @@ import (
 
 // gate is the approve or the deliver screen. It shows data, the exact bytes
 // of one flow.Prepare (approve) or one delivery.Pick (deliver), held here
-// until the screen closes: nothing else changes them. It shows them as a
-// person reads them (flow.ForPerson), or with full as they are. Their size
-// and SHA-256 stay on screen. Only y on the confirm line sends or delivers
-// them, and only once the last line of the view shown has been on screen,
-// every scanner flag is acknowledged, and the terminal has answered the
-// query sent with that line (fence). A Cmd never changes a gate: what it
-// returns replaces it.
+// until the screen closes: nothing else changes them. It shows them short
+// (flow.Ask, the lines with a scanner flag in full, flow.Summary), or with
+// full as they are. Their size and SHA-256 stay on screen. Only y on the
+// confirm line sends or delivers them, and only once the last line of the
+// view shown has been on screen, every scanner flag is acknowledged, and
+// the terminal has answered the query sent with that line (fence). A Cmd
+// never changes a gate: what it returns replaces it.
 type gate struct {
 	deliver bool
 	f       *flow.Flow
@@ -37,14 +37,15 @@ type gate struct {
 	ans     flow.Msg      // deliver
 	data    []byte
 	header  string
-	asked   []flow.Line // the questions an answer replies to, for a person's view
+	ask     string      // what confirming does, in plain words (flow.Ask)
+	sum     []flow.Line // what the bytes say, short (flow.Summary)
 	unlock  func()      // the approve lock of the thread
 	flags   []scan.Flag
 	acked   []bool
 	sel     int     // the selected flag
 	top     int     // the first line shown
-	full    bool    // the exact bytes show, not a person's view of them
-	seen    [2]bool // the last line of a person's view, of the exact bytes, has been on screen
+	full    bool    // the exact bytes show, not the short view of them
+	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
 	mode    byte    // 0 reading, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
@@ -103,7 +104,7 @@ func (m *Model) open(deliver bool, thread string, seq int) tea.Cmd {
 		g := &gate{deliver: deliver, f: f, unlock: func() {}}
 		if err == nil && deliver {
 			g.ans, g.data, g.header, err = delivery.Pick(f, thread, seq)
-			g.asked = f.QuestionsOf(g.ans.Msg)
+			g.short(g.ans.Msg)
 		} else if err == nil {
 			g.unlock, err = f.Lock(thread)
 		}
@@ -146,8 +147,15 @@ func (g *gate) show(dr message.Message) error {
 	}
 	g.data, g.flags = g.out.Bytes, scan.Scan(string(g.out.Bytes))
 	g.acked, g.header = make([]bool, len(g.flags)), "rapt will sign and push exactly these bytes as "+g.out.Path
-	g.asked = g.f.QuestionsOf(g.out.Msg)
+	g.short(g.out.Msg)
 	return err
+}
+
+// short sets what g's short view says of m, its message, with the names
+// and the questions its thread on the hub has.
+func (g *gate) short(m message.Message) {
+	req, asked := g.f.About(m)
+	g.ask, g.sum = flow.Ask(m, req, g.deliver, g.f.Name), flow.Summary(m, asked, g.f.Name)
 }
 
 func (m *Model) closeGate(note string, err error) {
@@ -348,7 +356,7 @@ func (g *gate) window(n, body int) {
 	g.seen[g.which()] = g.seen[g.which()] || g.top+body >= n
 }
 
-// which is the view g shows: 0 a person's, 1 the exact bytes.
+// which is the view g shows: 0 the short view, 1 the exact bytes.
 func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
 
 // discard deletes g's draft, after the word discard was typed.
@@ -437,40 +445,36 @@ func (execFn) SetStdin(io.Reader)  {}
 func (execFn) SetStdout(io.Writer) {}
 func (execFn) SetStderr(io.Writer) {}
 
-// lines lays out what the gate shows, w columns wide: its header, then
-// the bytes as 'rapt approve' shows them, or a person's view of them after
-// the questions an answer replies to, each scanner flag on its own line
-// after the line it is on. at is each flag's line.
+// lines lays out what the gate shows, w columns wide: by default its short
+// view (docs/design.md §2.4), rapt's question, the lines with a scanner
+// flag, each in full after the gutter, then what the bytes say, short;
+// with full, or bytes that are not its message's file, its header and the
+// bytes as 'rapt approve --full' shows them. Each scanner flag shows on its
+// own line after the line it is on. at is each flag's line.
 func (g *gate) lines(w int) (lines []string, at []int) {
-	lines = strings.Split(flow.Printable(g.header), "\n")
-	flagged := func(n int) bool { return slices.ContainsFunc(g.flags, func(f scan.Flag) bool { return f.Line == n }) }
 	m := g.out.Msg
 	if g.deliver {
 		m = g.ans.Msg
 	}
-	shown, ok := flow.ForPerson(m, g.data, flagged)
-	if g.full || !ok {
-		lines = append(lines, fmt.Sprintf("Each line follows %q, a wrapped one goes on after %q, and a tab shows as →:", flow.Gutter, flow.More))
-		shown = flow.Exact(g.data)
+	shown, brief := flow.Exact(g.data), !g.full && flow.Matches(m, g.data)
+	if brief {
+		var ns []int
+		for _, f := range g.flags {
+			ns = append(ns, f.Line)
+		}
+		lines, shown = []string{bold.Styled(fit(g.ask, w))}, flow.Flagged(g.data, ns)
+		if len(shown) > 0 {
+			lines = append(lines, "Each line with a scanner flag, in full:")
+		}
 	} else {
-		lines = append(append(lines, lay(g.asked, w)...), strings.Split(ansi.Wrap(flow.PersonNote+" [ Full text ] shows the exact bytes:", w, ""), "\n")...)
+		lines = append(strings.Split(flow.Printable(g.header), "\n"), fmt.Sprintf("Each line follows %q, a wrapped one goes on after %q, and a tab shows as →:", flow.Gutter, flow.More))
 	}
 	for _, l := range shown {
-		text := l.Text
-		if l.N == 0 { // a fold of rapt's fixed text: rapt's own line, no gutter
-			lines = append(lines, fit(text, w))
-			continue
-		}
 		screen := l.Wrap(w)
-		if g.full || !ok {
-			screen = strings.Split(strings.TrimSuffix(flow.Screen(text+"\n", w), "\n"), "\n")
+		if !brief {
+			screen = strings.Split(strings.TrimSuffix(flow.Screen(l.Text+"\n", w), "\n"), "\n")
 		}
-		for _, s := range screen {
-			if l.Head {
-				s = bold.Styled(s)
-			}
-			lines = append(lines, s)
-		}
+		lines = append(lines, screen...)
 		for i, fl := range g.flags {
 			if fl.Line == l.N {
 				mark := map[bool]string{false: "[ ]", true: "[x]"}[g.acked[i]]
@@ -481,6 +485,9 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 				at, lines = append(at, len(lines)), append(lines, s)
 			}
 		}
+	}
+	if brief {
+		lines = append(append(lines, lay(g.sum, w)...), fit(fmt.Sprintf("[ Full text ] shows all %d lines, exactly.", len(flow.Exact(g.data))), w))
 	}
 	return lines, at
 }

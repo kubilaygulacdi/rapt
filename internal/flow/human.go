@@ -3,8 +3,8 @@ package flow
 import (
 	"bytes"
 	"fmt"
-	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -27,19 +27,21 @@ var (
 	qText   = regexp.MustCompile(`^\*\*Q([0-9]+)\.\*\* ?(.*)$`)
 	aText   = regexp.MustCompile(`^\*\*A([0-9]+)\.\*\* \[(answered|not_found|by_human|needs_human)\] ?(.*)$`)
 	srcText = regexp.MustCompile(`^  Sources: (.+)$`)
+	// sentenceEnd ends a sentence: a '.', '?' or '!' before a blank.
+	sentenceEnd = regexp.MustCompile(`[.?!][ \t]`)
 )
 
 // status says an answer status in plain words; answered says nothing.
 var status = map[string]string{"not_found": "not found", "needs_human": "needs a person", "by_human": "answered by "}
 
-// fixed is the text rapt writes for a section every time, by its heading:
-// the requester added no rules, nothing is still open. folds names each on
-// the one line that stands for it on a gate.
-var (
-	fixed = map[string]string{"Rules for the answering agent": "None beyond rapt's mandatory rules.", "Still open": "None."}
-	folds = map[string]string{"Rules for the answering agent": "+ rapt's standard rules for the answering agent, none added",
-		"Still open": "+ rapt's standard line: nothing is still open"}
-)
+// rulesHead is the heading of a request's rules for the answering agent,
+// and noRules what rapt writes under it when its sender adds none.
+const rulesHead, noRules = "Rules for the answering agent", "None beyond rapt's mandatory rules."
+
+// shortQ, shortA and shortT are, in columns, the most a summary shows of
+// a question before its answer and of an answer's first sentence, and a
+// gate's question of a thread's title.
+const shortQ, shortA, shortT = 40, 160, 50
 
 // section is a "## " section of a body, its heading without "## " ("" for
 // the lines before the first), and its lines that are not empty.
@@ -61,106 +63,220 @@ func sections(body string) []section {
 	return secs
 }
 
-// isFixed reports whether s is all rapt's fixed text.
-func (s section) isFixed() bool {
-	t, ok := fixed[s.head]
-	return ok && len(s.lines) == 1 && s.lines[0] == t
+// title is the "# " line m's body starts with, if it does, without "# ".
+func title(m message.Message) string {
+	if first := sections(m.Body)[0].lines; len(first) > 0 {
+		t, _ := strings.CutPrefix(first[0], "# ")
+		return map[bool]string{true: t}[t != first[0]]
+	}
+	return ""
 }
 
 // clean is s, a line of a message, as a person's view shows it.
 func clean(s string) string { return Tabs(Printable(s)) }
 
-// Brief is a person's short view of m, a valid message: who did what, then
-// its questions or answers in plain words, each section otherwise cut to
-// its first line, and none of the text rapt writes every time. The exact
-// text stays one key away. name gives a handle's display name, printable.
-func Brief(m message.Message, name func(string) string) []Line {
-	who, secs := name(m.From), sections(m.Body)
-	out := []Line{{Head: true, Text: who + map[message.Kind]string{
+// short is s cleaned and cut to n columns, at a space if one is past the
+// middle, "…" marking the cut.
+func short(s string, n int) string {
+	if s = clean(s); ansi.StringWidth(s) <= n {
+		return s
+	}
+	cut := ansi.Truncate(s, n-1, "")
+	if i := strings.LastIndex(cut, " "); i > len(cut)/2 {
+		cut = strings.TrimRight(cut[:i], " ")
+	}
+	return cut + "…"
+}
+
+// sentence is s's first sentence, and whether more follows it.
+func sentence(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if at := sentenceEnd.FindStringIndex(s); at != nil {
+		return s[:at[0]+1], true
+	}
+	return s, false
+}
+
+// count is n of a thing, its plural after any n but 1.
+func count(n int, thing string) string {
+	return fmt.Sprintf("%d %s%s", n, thing, map[bool]string{true: "s"}[n != 1])
+}
+
+// Brief is a person's short view of m, a valid message, in the thread
+// view and 'rapt show': who did what, a request's or a follow-up's title,
+// then its Summary. The exact text stays one key away. asked is the message
+// m replies to, if known; name gives a handle's display name, printable.
+func Brief(m, asked message.Message, name func(string) string) []Line {
+	out := []Line{{Head: true, Text: name(m.From) + map[message.Kind]string{
 		message.KindRequest: " asks about " + m.To.Project, message.KindFollowup: " follows up",
 		message.KindAnswer: " answered", message.KindNote: " wrote", message.KindClose: " closed the thread"}[m.Kind]}}
 	if m.Kind == message.KindRequest && m.Ref.Project != "" {
 		out[0].Text += ", for " + m.Ref.Project
 	}
-	add := func(lead, text string, cut bool) { out = append(out, Line{Lead: lead, Text: clean(text), Cut: cut}) }
-	more := func(lines []string) string { return map[bool]string{true: " …"}[len(lines) > 1] }
+	if t := title(m); t != "" && (m.Kind == message.KindRequest || m.Kind == message.KindFollowup) {
+		out = append(out, Line{Lead: "  ", Text: clean(t), Cut: true})
+	}
+	return append(out, Summary(m, asked, name)...)
+}
+
+// Summary is what m, a valid message, says, short, as a gate's short view
+// and the thread view show it (docs/design.md §2.4). A request or a
+// follow-up: each question on one line, how many other lines of text it
+// has, and how many rules for the answering agent its sender added. An
+// answer: each answer as its question in short, its status unless
+// answered, and its first sentence, then how many files its sources cite.
+// A note or a close: its first line. " …" ends what has more. asked is the
+// message m answers, for its questions; name gives a handle's display
+// name, printable.
+func Summary(m, asked message.Message, name func(string) string) (out []Line) {
+	add := func(lead, text string, cut bool) { out = append(out, Line{Lead: lead, Text: text, Cut: cut}) }
+	more := map[bool]string{true: " …"}
 	switch m.Kind {
 	case message.KindRequest, message.KindFollowup:
-		for _, l := range secs[0].lines {
-			if t, ok := strings.CutPrefix(l, "# "); ok {
-				add("  ", t, true)
-				break
+		other, rules, titled := 0, 0, title(m) != ""
+		for i, s := range sections(m.Body) {
+			for j, l := range s.lines {
+				switch q := qText.FindStringSubmatch(l); {
+				case q != nil:
+					add("  "+q[1]+". ", clean(q[2]), true)
+				case s.head == rulesHead:
+					if len(s.lines) > 1 || l != noRules {
+						rules++
+					}
+				case i > 0 || j > 0 || !titled:
+					other++
+				}
 			}
 		}
-		out = append(out, Questions(m)...)
-		for _, s := range secs[1:] {
-			if !s.isFixed() && !strings.EqualFold(s.head, "Questions") && len(s.lines) > 0 {
-				add("  ", s.head+": "+s.lines[0]+more(s.lines), true)
-			}
+		if other > 0 {
+			add("  ", "context: "+count(other, "line"), true)
+		}
+		if rules > 0 {
+			add("  ", "+ "+count(rules, "extra rule")+" from "+name(m.From), true)
 		}
 	case message.KindAnswer:
+		qs := map[string]string{}
+		for l := range strings.Lines(asked.Body) {
+			if q := qText.FindStringSubmatch(strings.TrimSuffix(l, "\n")); q != nil {
+				qs[q[1]] = q[2]
+			}
+		}
+		var files []string
 		lines := strings.Split(m.Body, "\n")
 		for i, l := range lines {
-			sm := aText.FindStringSubmatch(l)
-			if sm == nil {
+			if src := srcText.FindStringSubmatch(l); src != nil {
+				for _, s := range strings.Split(src[1], ", ") {
+					s, _, _ = strings.Cut(s, "@")
+					if f := sourceRe.FindStringSubmatch(s); f != nil && !slices.Contains(files, f[1]) {
+						files = append(files, f[1])
+					}
+				}
+			}
+			a := aText.FindStringSubmatch(l)
+			if a == nil {
 				continue
 			}
-			text, rest := sm[3], lines[i+1:]
-			if w, ok := status[sm[2]]; ok {
-				if sm[2] == "by_human" {
-					w += who
+			first, rest := sentence(a[3])
+			text := short(first, shortA)
+			rest = (rest || i+1 < len(lines) && strings.HasPrefix(lines[i+1], "    ")) && text == clean(first)
+			if w, ok := status[a[2]]; ok {
+				if a[2] == "by_human" {
+					w += name(m.From)
 				}
 				text = strings.TrimSuffix(w+": "+text, ": ")
 			}
-			if len(rest) > 0 && strings.HasPrefix(rest[0], "    ") {
-				text += " …"
+			if q, ok := qs[a[1]]; ok {
+				q, _ = sentence(q)
+				text = short(q, shortQ) + " — " + text
 			}
-			lead := fmt.Sprintf("  %s. ", sm[1])
-			add(lead, text, false)
-			for _, r := range rest { // its text goes on indented, blank lines and all
-				if src := srcText.FindStringSubmatch(r); src != nil {
-					add(strings.Repeat(" ", len(lead)), sources(src[1]), true)
-				}
-				if r != "" && !strings.HasPrefix(r, "    ") {
-					break
-				}
-			}
+			add("  "+a[1]+". ", text+more[rest], false)
 		}
-	}
-	if len(out) == 1 { // a note, a close, or a message with nothing above: its first line
-		for _, s := range secs {
-			if len(s.lines) > 0 {
-				add("  ", s.lines[0]+more(s.lines), false)
-				break
-			}
+		if len(files) > 0 {
+			add("  ", "sources: "+count(len(files), "file"), true)
+		}
+	default:
+		var lines []string
+		for _, s := range sections(m.Body) {
+			lines = append(lines, s.lines...)
+		}
+		if len(lines) > 0 {
+			add("  ", clean(lines[0])+more[len(lines) > 1], false)
 		}
 	}
 	return out
 }
 
-// Questions are m's **Q<n>.** lines, as a person reads them.
-func Questions(m message.Message) (qs []Line) {
-	for l := range strings.Lines(m.Body) {
-		if sm := qText.FindStringSubmatch(strings.TrimSuffix(l, "\n")); sm != nil {
-			qs = append(qs, Line{Lead: fmt.Sprintf("  %s. ", sm[1]), Text: clean(sm[2])})
+// Ask is what a gate asks a person to confirm about m, in plain words:
+// what confirming does, with whom, and the thread's title, from req, its
+// request (m itself for a request). With deliver it delivers m, an answer,
+// to the person's agent. name gives a handle's display name, printable.
+func Ask(m, req message.Message, deliver bool, name func(string) string) string {
+	if req.From == "" {
+		req = m
+	}
+	t, who := title(req), name(req.From)
+	if t != "" {
+		t = " — " + short(t, shortT)
+	}
+	if m.From == req.From {
+		var owners []string
+		for _, o := range m.To.Owners {
+			owners = append(owners, name(o))
+		}
+		who = strings.Join(owners, ", ")
+		if n := len(owners); n > 1 {
+			who = strings.Join(owners[:n-1], ", ") + " and " + owners[n-1]
 		}
 	}
-	return qs
+	p := " (" + m.To.Project + ")"
+	switch {
+	case deliver && t != "":
+		return "Deliver " + name(m.From) + "'s answer" + t + " — to your agent?"
+	case deliver:
+		return "Deliver " + name(m.From) + "'s answer to your agent?"
+	case m.Kind == message.KindRequest:
+		return "Ask " + who + " about " + m.To.Project + t + "?"
+	case m.Kind == message.KindFollowup:
+		return "Follow up with " + who + " on " + m.To.Project + t + "?"
+	case m.Kind == message.KindAnswer:
+		return "Send your answer to " + who + t + p + "?"
+	case m.Kind == message.KindNote:
+		return "Send a note to " + who + t + p + "?"
+	}
+	return "Close the thread with " + who + t + p + "?"
 }
 
-// sources is a Sources line's list kept short: each file's name and lines
-// without its commit, the first three, then how many more.
-func sources(list string) string {
-	var short []string
-	all := strings.Split(list, ", ")
-	for _, s := range all[:min(3, len(all))] {
-		s, _, _ = strings.Cut(s, "@")
-		short = append(short, path.Base(s))
+// About is, of msgs, a thread's messages, its valid request (m itself for
+// a request) and the valid message m replies to: what a person's view of
+// m names.
+func About(m message.Message, msgs []Msg) (req, asked message.Message) {
+	if m.Kind == message.KindRequest {
+		req = m
 	}
-	if n := len(all) - len(short); n > 0 {
-		short = append(short, fmt.Sprintf("and %d more", n))
+	for _, x := range msgs {
+		if x.Err == nil && x.Msg.Kind == message.KindRequest && req.ID == "" {
+			req = x.Msg
+		}
+		if x.Err == nil && m.InReplyTo != "" && x.Msg.ID == m.InReplyTo {
+			asked = x.Msg
+		}
 	}
-	return "sources: " + strings.Join(short, ", ")
+	return req, asked
+}
+
+// About is About of m in its thread on the hub, as far as it reads.
+func (f *Flow) About(m message.Message) (req, asked message.Message) {
+	_, msgs, _ := f.Thread(m.Thread)
+	return About(m, msgs)
+}
+
+// Name is handle's display name, from its people card on the hub, else
+// the handle: printable, one line.
+func (f *Flow) Name(handle string) string {
+	if p, err := f.Reg.Person(handle); err == nil && p.Current != nil && p.Current.Card.Name != "" {
+		return strings.ReplaceAll(Printable(p.Current.Card.Name), "\n", " ")
+	}
+	return handle
 }
 
 // Lay lays lines out width columns wide: a head or a cut line on one
@@ -181,88 +297,34 @@ func Lay(lines []Line, width int) []string {
 	return out
 }
 
-// Shown is a line of a person's view of the exact bytes on a gate: line N
-// of the file, its marks made plain, or, with N 0, the fold that stands for
-// a section of rapt's fixed text.
+// Shown is line N of a message file, through Printable, as a gate shows
+// it.
 type Shown struct {
 	N    int
 	Text string
-	Head bool // a title or a section heading
 }
 
-// ForPerson is a person's view of data, a message file's exact bytes, and
-// m, its message, as a gate shows them: every line of the body that is not
-// empty, in order, through Printable, with its markdown marks made plain
-// ("## Context" is Context, "**Q3.** " is "3. ", "**A1.** [not_found] "
-// is "1. not found: ") and the rest indented; and, as one line, each
-// section that is all rapt's fixed text, unless keep keeps a line of it. Of
-// the front matter, rapt's own lines, it shows only the kept ones. So every
-// byte an agent or a person wrote shows, and none of it can pass for
-// rapt's own words: on a gate each line of it follows the gutter. ok is
-// false unless data is m's file, byte for byte.
-func ForPerson(m message.Message, data []byte, keep func(n int) bool) (lines []Shown, ok bool) {
-	if b, err := message.Render(m); err != nil || !bytes.Equal(b, data) {
-		return nil, false
-	}
-	front := data[:len(data)-len(m.Body)]
-	off := bytes.Count(front, []byte("\n"))
-	for n, l := range strings.Split(string(front), "\n")[:off] {
-		if keep(n + 1) {
-			lines = append(lines, Shown{N: n + 1, Text: Printable(l)})
-		}
-	}
-	var sec []Shown // a section: its heading, if any, and its lines not empty
-	end := func() {
-		var text []string
-		kept := false
-		for _, l := range sec {
-			text, kept = append(text, l.Text), kept || keep(l.N)
-		}
-		if head, ok := strings.CutPrefix(strings.Join(text[:min(1, len(text))], ""), "## "); ok && !kept && (section{head, text[1:]}).isFixed() {
-			lines = append(lines, Shown{Text: folds[head]})
-			return
-		}
-		for _, l := range sec {
-			lines = append(lines, plain(l, m.From))
-		}
-	}
-	for i, l := range strings.Split(strings.TrimSuffix(m.Body, "\n"), "\n") {
-		if strings.HasPrefix(l, "## ") {
-			end()
-			sec = nil
-		}
-		if l != "" {
-			sec = append(sec, Shown{N: off + i + 1, Text: l})
-		}
-	}
-	end()
-	return lines, true
+// Matches reports whether data is m's file, byte for byte: only then does
+// a short view of m stand for data.
+func Matches(m message.Message, data []byte) bool {
+	b, err := message.Render(m)
+	return err == nil && bytes.Equal(b, data)
 }
 
-// plain is l, a line of the body of a message from who, with its marks
-// made plain, through Printable.
-func plain(l Shown, who string) Shown {
-	t := l.Text
-	switch q, a := qText.FindStringSubmatch(t), aText.FindStringSubmatch(t); {
-	case strings.HasPrefix(t, "# ") || strings.HasPrefix(t, "## "):
-		l.Head, t = true, Printable(t[strings.Index(t, " ")+1:])
-	case q != nil:
-		t = "  " + q[1] + ". " + Printable(q[2])
-	case a != nil:
-		w := status[a[2]]
-		if a[2] == "by_human" {
-			w += who
+// Flagged is the lines of data numbered in ns, through Printable, each
+// once, in the order of ns: on a gate's short view, the lines with a
+// scanner flag, shown in full.
+func Flagged(data []byte, ns []int) (lines []Shown) {
+	all := Exact(data)
+	for _, n := range ns {
+		if n >= 1 && n <= len(all) && !slices.Contains(lines, all[n-1]) {
+			lines = append(lines, all[n-1])
 		}
-		t = "  " + a[1] + ". " + strings.TrimSuffix(strings.TrimPrefix(w+": "+Printable(a[3]), ": "), ": ")
-	default:
-		t = "  " + Printable(t)
 	}
-	l.Text = strings.TrimRight(t, " ")
-	return l
+	return lines
 }
 
-// lead is the indent, and the number, a line of a person's view starts
-// with.
+// lead is the indent, and the number, a line starts with.
 var lead = regexp.MustCompile(`^ *(?:[0-9]+\. )?`)
 
 // Wrap lays l out w columns wide as Screen lays out a line, after the
@@ -287,9 +349,6 @@ func (l Shown) Wrap(w int) []string {
 	return out
 }
 
-// PersonNote says, before a gate's person's view, how to read it.
-var PersonNote = fmt.Sprintf("As a person reads it: every line an agent or a person wrote follows %q (wrapped: %q), its marks made plain; a + line stands for rapt's fixed text.", Gutter, More)
-
 // Exact is each line of data, through Printable, as a gate shows the exact
 // bytes.
 func Exact(data []byte) (lines []Shown) {
@@ -297,16 +356,4 @@ func Exact(data []byte) (lines []Shown) {
 		lines = append(lines, Shown{N: n + 1, Text: Printable(l)})
 	}
 	return lines
-}
-
-// QuestionsOf is a person's view of the questions m replies to, if it is an
-// answer: of the message it replies to on the hub, valid.
-func (f *Flow) QuestionsOf(m message.Message) []Line {
-	_, msgs, err := f.Thread(m.Thread)
-	for _, x := range msgs {
-		if err == nil && m.Kind == message.KindAnswer && x.Err == nil && x.Msg.ID == m.InReplyTo {
-			return append([]Line{{Head: true, Text: x.Msg.From + " asked:"}}, Questions(x.Msg)...)
-		}
-	}
-	return nil
 }

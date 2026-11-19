@@ -357,7 +357,7 @@ func TestApproveScannerFlags(t *testing.T) {
 			t.Fatalf("rapt %v, typed %q: code %d, stderr %q, want %q", args, run.typed, code, stderr, run.want)
 		}
 		if !run.edit {
-			wantAll(t, "approve stdout", stdout, fmt.Sprintf("\n%s      api_key = %q\n  ⚑ secret secret-assignment at line ", "│ ", keys[0]),
+			wantAll(t, "approve stdout", stdout, fmt.Sprintf("\n%s    api_key = %q\n  ⚑ secret secret-assignment at line ", "│ ", keys[0]),
 				": Zx9Q…(22)\n", "The scanner flagged 2 places, each marked ⚑ after its line: check each. Type ack 2 to acknowledge them, anything else to stop: ")
 		}
 	}
