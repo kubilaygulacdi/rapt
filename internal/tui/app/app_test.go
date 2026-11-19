@@ -109,6 +109,25 @@ func TestKeyRouting(t *testing.T) {
 	}
 }
 
+// TestCloseLastPane: closing the last pane quits, and nothing that comes
+// before the quit lands (a frame, a key, a click, a resize) panics.
+func TestCloseLastPane(t *testing.T) {
+	a := newApp(t, "")
+	press(a, ctrlP, char('x'))
+	_, cmd := a.Update(char('y'))
+	if len(a.tabs) != 0 || cmd == nil {
+		t.Fatalf("after closing the last pane: %d tabs, command %v", len(a.tabs), cmd)
+	}
+	a.View()
+	press(a, char('a'), ctrlP, char('|'))
+	a.Update(tea.MouseClickMsg{X: 10, Y: 5, Button: tea.MouseLeft})
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	a.View()
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Error("closing the last pane does not quit")
+	}
+}
+
 func TestMouseRelative(t *testing.T) {
 	a := newApp(t, "\x1b[?1000h\x1b[?1006h")
 	l := a.tabs[0].focus
