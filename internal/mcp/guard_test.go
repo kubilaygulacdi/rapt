@@ -40,7 +40,7 @@ var (
 		sdkPath,
 		"github.com/kubilaygulacdi/rapt/internal/delivery", "github.com/kubilaygulacdi/rapt/internal/flow",
 		"github.com/kubilaygulacdi/rapt/internal/message", "github.com/kubilaygulacdi/rapt/internal/version"}
-	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Of", "message.ValidSlug", "message.ValidThreadID",
+	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Known", "delivery.Of", "delivery.Learned.Age", "flow.Item.Word", "message.ValidSlug", "message.ValidThreadID",
 		"flow.Flow.Ask", "flow.Flow.FollowupTo", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",

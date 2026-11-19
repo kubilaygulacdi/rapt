@@ -31,8 +31,9 @@ func mcpCmd() *command {
 		long: `Serve rapt's MCP tools to your coding agent on stdin and stdout:
 rapt_directory lists the hub, rapt_draft_request and rapt_draft_followup
 draft a request or a follow-up on this machine, rapt_status shows your
-threads' states without any message's text, and rapt_read reads the answers
-you delivered to the agent. No tool sends, approves or delivers: you do
+threads' states without any message's text, rapt_read reads the answers
+you delivered to the agent, and rapt_known lists all a project answered it
+so far. No tool sends, approves or delivers: you do
 that with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt
 --skill' prints the agent's guide; 'rapt integration install claude'
 registers this server for Claude Code.

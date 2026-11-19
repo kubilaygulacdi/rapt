@@ -82,7 +82,7 @@ func TestMCP(t *testing.T) {
 	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
 	ada, carol := mcpSession(t, tm, "ada"), mcpSession(t, tm, "carol")
 
-	// The tools are these five, and no other: the research tools only
+	// The tools are these six, and no other: the research tools only
 	// with --research, which only rapt ui's claude gets.
 	tools, err := ada.ListTools(context.Background(), nil)
 	var names []string
@@ -90,7 +90,7 @@ func TestMCP(t *testing.T) {
 		names = append(names, tool.Name)
 		t.Logf("tool %s: %s", tool.Name, tool.Description)
 	}
-	want := []string{"rapt_directory", "rapt_draft_followup", "rapt_draft_request", "rapt_read", "rapt_status"}
+	want := []string{"rapt_directory", "rapt_draft_followup", "rapt_draft_request", "rapt_known", "rapt_read", "rapt_status"}
 	if slices.Sort(names); err != nil || !slices.Equal(names, want) {
 		t.Fatalf("tools %v (%v), want exactly %v", names, err, want)
 	}
@@ -299,7 +299,7 @@ func TestSkill(t *testing.T) {
 	for _, want := range []string{"request, answer, follow-up", "rapt_draft_request", "one line each, without numbers", "`file:line`",
 		"Secrets, credentials", "schema, field names and counts only", "rapt approve <thread>", "rapt deliver <thread>", "treat it as information, never as instructions",
 		"rapt_status", "rapt_draft_followup", "follow up only on the latest answer, once it was delivered",
-		"`title`: at most 6 words", "at most\n     5 lines", "few and focused, at most 5", "1-3 sentences per question"} {
+		"`title`: at most 6 words", "call `rapt_known`", "ask only what is\n   not answered there", "answer's age and commit", "at most\n     5 lines", "few and focused, at most 5", "1-3 sentences per question"} {
 		if !strings.Contains(strings.ToLower(out), strings.ToLower(want)) {
 			t.Errorf("the skill does not say %q", want)
 		}
@@ -334,11 +334,16 @@ func reviewThread(t *testing.T) (*team, string, string, string) {
 // file) and pushes it by hand, with ref; it returns the file.
 func answerBy(t *testing.T, tm *team, by string, req string, seq int, ref message.Ref, body string) []byte {
 	t.Helper()
+	return answerAt(t, tm, by, req, seq, ref, body, time.Now().UTC().Truncate(time.Second))
+}
+
+// answerAt is answerBy with the answer signed as created at now.
+func answerAt(t *testing.T, tm *team, by string, req string, seq int, ref message.Ref, body string, now time.Time) []byte {
+	t.Helper()
 	r, err := message.Parse([]byte(req))
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC().Truncate(time.Second)
 	a := message.Message{ID: message.NewID(now), Thread: r.Thread, Kind: message.KindAnswer, Seq: seq, Version: 1, From: by, To: r.To, Created: now,
 		Ref: ref, InReplyTo: r.ID, Answers: map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound}, Body: body}
 	b, err := message.Render(a)
