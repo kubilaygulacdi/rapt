@@ -208,13 +208,13 @@ func TestTUISidebar(t *testing.T) {
 	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(30, 40) // the rows alone
-	ada.want("OUTBOX", " ! Refund webhook: ch… → Bora", "INBOX", "core-api: draft ready — your\nOK", "synced 12:00:00")
+	ada.want("OUTBOX", " ! core-api · Refund … · Bora", "INBOX", "core-api: draft ready — your\nOK", "synced 12:00:00")
 	ada.not(thread, "partly", "note", "answer ready")
-	if n := strings.Count(ada.view(), "→ Bora"); n != 1 {
+	if n := strings.Count(ada.view(), "· Bora"); n != 1 {
 		t.Errorf("%d rows for the thread, want 1:\n%s", n, ada.view())
 	}
 	ada.m.SetSize(160, 400)
-	ada.pick(thread, "needs your OK")
+	ada.pick(thread, "! core-api")
 	ada.want(thread+" · partly answered", "Ada asks about core-api", "  1. Where does a refund change state?", "Bora answered",
 		"  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.", "  2. Which refund fields are safe to send? — not found")
 	ada.not("valid, signed by", "**A1.**")
@@ -224,8 +224,8 @@ func TestTUISidebar(t *testing.T) {
 	ada.keys("f")
 	ada.want(thread + " · partly answered")
 	bora := newTUI(t, tm, "bora")
-	bora.want("OUTBOX", "INBOX", " ✓ Refund webhook: che… ← Ada  answered in part")
-	bora.not("→ ")
+	bora.want("OUTBOX", "INBOX", " ✓ core-api · Refund webhook: checkout… · Ada  answered in part")
+	bora.not("→ ", "← ")
 	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
 	ada.now = clock.Add(time.Hour)
@@ -253,10 +253,10 @@ func TestTUIApprove(t *testing.T) {
 	thread := r.ask(flagged)
 	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! Refund webhook: check… → Bora  needs your OK", "INBOX", "synced 12:00:00")
+	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-w… · Bora  needs your OK", "INBOX", "synced 12:00:00")
 
 	// Unacknowledged flags block approval.
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	u.want("\nEach line with a scanner flag, in full:\n", "\n  1. Where does a refund change state?\n", "[ Full text ] shows all ",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
@@ -291,7 +291,7 @@ func TestTUIApprove(t *testing.T) {
 	u.keys("y")
 	u.want("reads your confirmation only on the terminal it runs in the foreground of")
 	u.noTTY = false
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter", "space", "a")
 
 	// Enter, Esc and n stop the confirm line: nothing is sent, the screen
@@ -330,7 +330,7 @@ func TestTUIApprove(t *testing.T) {
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
-	u.want("→ Bora  waiting for answer")
+	u.want("· Bora  waiting for answer")
 }
 
 // TestTUIRefreshUnderGate: neither a tick nor a sync that started before
@@ -340,7 +340,7 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	shown, opens := u.view(), u.opens
 	second := r.ask(reqBody)
@@ -349,7 +349,7 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 		t.Fatalf("a refresh under the approve screen (%d syncs, want %d) changed it from:\n%s\nto:\n%s", u.opens, opens+1, shown, v)
 	}
 	u.keys("q")
-	u.pick(second, "needs your OK")
+	u.pick(second, "! core-api")
 }
 
 // TestTUIRenumber: Bora's note takes seq 2 while Ada's approve screen
@@ -360,7 +360,7 @@ func TestTUIRenumber(t *testing.T) {
 	thread, _, _ := r.send(reqBody)
 	r.tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Ada.\n"), thread)
 	u := newTUI(t, r.tm, "ada")
-	u.pick(thread, "needs your OK")
+	u.pick(thread, "! core-api")
 	u.keys("enter")
 	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n")
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
@@ -382,7 +382,7 @@ func TestTUIRenumber(t *testing.T) {
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
-	u.want("→ Bora  answer ready")
+	u.want("· Bora  answer ready")
 	u.pick(thread, "answer ready")
 	u.keys("enter")
 	u.want("Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?\n",
@@ -458,7 +458,7 @@ func TestTUISmoke(t *testing.T) {
 		t.Fatalf("tmux never showed %q:\n%s", want, screen)
 		return ""
 	}
-	t.Logf("sidebar:\n%s", wait("needs your OK"))
+	t.Logf("sidebar:\n%s", wait("! core-api"))
 	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("approve screen:\n%s", wait("⚑ [ ] pii email"))
 	run("send-keys", "-t", "rapt", "Space")

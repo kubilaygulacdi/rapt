@@ -101,8 +101,8 @@ func TestTUIAgents(t *testing.T) {
 			tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, other)
 			u := newTUIWith(t, tm, "bora", c.agent)
 			u.m.SetSize(30, 40) // the sidebar's rows
-			u.want("INBOX", " ! Refund webhook: che… ← Ada")
-			u.pick(thread, "← Ada")
+			u.want("INBOX", " ! core-api · Refund w… · Ada")
+			u.pick(thread, "· Ada")
 			u.want("core-api: new request") // the selected row's status in full, as the row has no room for it
 			u.keys("enter")
 			u.want("[ Draft answer ] [ Full text") // cut at the sidebar's 30 columns
@@ -208,7 +208,7 @@ func TestUIAgentQuit(t *testing.T) {
 	ask(reqBody)
 	h := newHeld()
 	u := newUIWith(t, tm, "bora", h, "cat")
-	u.until("← Ada")
+	u.until("· Ada")
 	u.keys("ctrl+p", "i", "enter", "enter") // the request's screen, then [ Draft answer ]
 	u.until("agent drafting… 0:00")
 	u.keys("esc")

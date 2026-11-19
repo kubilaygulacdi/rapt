@@ -42,7 +42,7 @@ func TestReview29OutsideClicks(t *testing.T) {
 	ada := u
 	u = newTUI(t, tm, "bora") // Ada's one row opens a gate: Bora's opens the thread screen
 	u.m.SetSize(120, 20)
-	u.pick(thread, "answered in part")
+	u.pick(thread, "✓ core-api")
 	u.keys("enter")
 	u.want("[ Back ]")
 	still("the thread screen")

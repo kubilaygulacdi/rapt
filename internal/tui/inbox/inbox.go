@@ -360,22 +360,22 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		if _, ok := s.views[thread]; ok {
 			return
 		}
-		sec, who, arrow, mine := 0, "", "→ ", req.Ref.Project
+		sec, who, mine := 0, "", req.Ref.Project
 		if len(req.To.Owners) > 0 {
 			who = req.To.Owners[0]
 		}
 		if t, ok := s.states[thread]; ok {
 			if who, req, mine = other(t, me), t.Messages[0], t.Messages[0].Ref.Project; req.From != me {
-				sec, arrow, mine = 1, "← ", req.To.Project
+				sec, mine = 1, req.To.Project
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
-		r := row{kind: kind, title: title(req), who: arrow + one(req.To.Project), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
+		r := row{kind: kind, title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
 		if kind == 't' {
 			r.ver = last[thread]
 		}
 		if who != "" {
-			r.who = arrow + name(who)
+			r.who = name(who)
 		}
 		s.secs[sec] = append(s.secs[sec], r)
 	}
@@ -564,36 +564,60 @@ var (
 	spin   = []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 )
 
-// cols is how wide the items' name and status columns are in w columns:
-// the widest, the name at most 14 columns; status 0, none, when the
-// title would get fewer than 12.
-func (m *Model) cols(rows []row, w int) (name, status int) {
+// cols is how wide the items' status column is in w columns: the widest
+// status; 0, none, when a title would get fewer than 12 columns beside
+// the widest project and person.
+func (m *Model) cols(rows []row, w int) (status int) {
+	fixed := 0
 	for _, r := range rows {
 		if r.item() {
-			name, status = max(name, ansi.StringWidth(r.who)), max(status, ansi.StringWidth(m.state(r).status))
+			fixed = max(fixed, ansi.StringWidth(r.project)+min(ansi.StringWidth(r.who), 14))
+			status = max(status, ansi.StringWidth(m.state(r).status))
 		}
 	}
-	if name = min(name, 14); w-4-name-2-status < 12 {
+	if w-3-fixed-6-2-status < 12 {
 		status = 0
 	}
-	return name, status
+	return status
+}
+
+// item is r's project, title and person, "core-api · Refund webhook · Ada",
+// at most w columns wide: the person at most 14, then the title cut first,
+// then the project, never the person.
+func item(r row, w int) string {
+	who := fit(r.who, 14)
+	join := func(p, t string) string {
+		return strings.Join(slices.DeleteFunc([]string{p, t, who}, func(s string) bool { return s == "" }), " · ")
+	}
+	over := func(s string) int { return ansi.StringWidth(s) - w }
+	switch s := join(r.project, r.title); {
+	case over(s) <= 0:
+		return s
+	case ansi.StringWidth(r.title)-over(s) >= 2: // at least "R…"
+		return join(r.project, fit(r.title, ansi.StringWidth(r.title)-over(s)))
+	case ansi.StringWidth(r.project)-over(join(r.project, "")) >= 2:
+		return join(fit(r.project, ansi.StringWidth(r.project)-over(join(r.project, ""))), "")
+	default:
+		return fit(who, w)
+	}
 }
 
 // line is what r shows, w columns wide: a heading or an invalid message;
-// an item as its glyph after a blank column, its title, the other person and, if
-// status > 0, its status, in columns name and status wide; bold while its
-// latest state is new to me (unseen), faint once done and seen. sel: r is
-// the selected row, shown reversed.
-func (m *Model) line(r row, w, name, status int, sel bool) string {
+// an item as its glyph after a blank column, then its project, title and
+// person (item) and, if status > 0, its status, in a column status wide;
+// bold while its latest state is new to me (unseen), faint once done and
+// seen. The section says whether I asked or am asked. sel: r is the
+// selected row, shown reversed.
+func (m *Model) line(r row, w, status int, sel bool) string {
 	if !r.item() {
 		l := fit(r.label, w)
-		switch name, n, ok := strings.Cut(l, " "); {
+		switch head, n, ok := strings.Cut(l, " "); {
 		case sel:
 			return rev.Styled(pad(l, w))
 		case r.kind == 'x':
 			return l
 		case r.kind == 'h' && ok && n != "(0)":
-			return bold.Styled(name+" ") + yellow.Bold().Styled(n)
+			return bold.Styled(head+" ") + yellow.Bold().Styled(n)
 		default:
 			return bold.Styled(l)
 		}
@@ -610,7 +634,8 @@ func (m *Model) line(r row, w, name, status int, sel bool) string {
 	case done:
 		g, gs = "✓", green
 	}
-	rest := " " + pad(r.title, w-4-name-min(status, 1)*(2+status)) + " " + pad(r.who, name)
+	iw := w - 3 - min(status, 1)*(2+status)
+	rest := " " + pad(item(r, iw), iw)
 	if status > 0 {
 		rest += "  " + r.status
 	}
@@ -813,12 +838,12 @@ func (m *Model) View() tea.View {
 		m.viewed = nil // a transcript opens at its end
 	}
 	top := m.top(body)
-	name, status := m.cols(rows, side-1)
+	status := m.cols(rows, side-1)
 	var b strings.Builder
 	for i := range body {
 		l := ""
 		if n := top + i; n < len(rows) {
-			l = m.line(rows[n], side-1, name, status, n == m.cur && m.focused && m.synced)
+			l = m.line(rows[n], side-1, status, n == m.cur && m.focused && m.synced)
 		}
 		b.WriteString(pad(l, side))
 		if i < len(right) {
@@ -833,7 +858,7 @@ func (m *Model) View() tea.View {
 // side is how wide the rows are: the box's width when there is no room for
 // the thread beside them.
 func (m *Model) side() int {
-	if side := min(max(m.w*2/5, 20), 48); m.w-side > 20 {
+	if side := min(max(m.w*2/5, 20), 64); m.w-side > 20 {
 		return side
 	}
 	return m.w
@@ -851,7 +876,7 @@ func (m *Model) foot() []string {
 	}
 	var foot []string
 	// Rows too narrow for their status: the selected row's, in full.
-	if _, w := m.cols(m.rows(), m.side()-1); w == 0 && m.synced && m.selected().item() {
+	if w := m.cols(m.rows(), m.side()-1); w == 0 && m.synced && m.selected().item() {
 		r := m.state(m.selected())
 		foot = strings.Split(ansi.Wrap(r.project+": "+r.full, m.w, ""), "\n")
 		foot = foot[:min(len(foot), 2)]
