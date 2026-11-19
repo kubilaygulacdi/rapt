@@ -286,6 +286,9 @@ func TestValidate(t *testing.T) {
 		if _, _, err := validate(context.Background(), []byte(both(entry("Q3", "not_found", `line one\n\tline two`, `[]`))), qs, dir); err != nil {
 			t.Errorf("an answer with a newline and a tab: %v", err)
 		}
+		if _, b, err := validate(context.Background(), []byte(both(entry("Q3", "not_found", "⚠️ Not here ✔️", `[]`))), qs, dir); err != nil || !strings.Contains(string(b), "⚠️ Not here ✔️") {
+			t.Errorf("an answer with emoji and their style selectors: %s, %v", b, err)
+		}
 		answers, b, err := validate(context.Background(), []byte(out), qs, dir)
 		if err != nil {
 			t.Fatal(err)
@@ -331,6 +334,9 @@ func TestValidate(t *testing.T) {
 		{"zero-width space in the answer", both(entry("Q3", "not_found", `x\u200by`, `[]`)), "control, bidi or zero-width"},
 		{"tag characters in the answer", both(entry("Q3", "not_found", `x\udb40\udc49y`, `[]`)), "control, bidi or zero-width"},
 		{"line separator in the answer", both(entry("Q3", "not_found", `x\u2028y`, `[]`)), "control, bidi or zero-width"},
+		{"selector run in the answer", both(entry("Q3", "not_found", `⚠\udb40\udd00\udb40\udd01`, `[]`)), "control, bidi or zero-width"},
+		{"selector after a letter in the answer", both(entry("Q3", "not_found", `x\ufe0fy`, `[]`)), "control, bidi or zero-width"},
+		{"Hangul filler in the answer", both(entry("Q3", "not_found", `x\u3164y`, `[]`)), "control, bidi or zero-width"},
 		{"bidi override in a source", both(entry("Q3", "answered", "Yes.", `["src/a.go\u202e:1"]`)), "not path:line"},
 		{"tab in a source", both(entry("Q3", "answered", "Yes.", `["src/a.go\t:1"]`)), "not path:line"},
 		{"ESC in an id", both(entry(`Q3\u001b`, "not_found", "No.", `[]`)), "is not a question"},
@@ -808,13 +814,13 @@ func TestSourcePaths(t *testing.T) {
 }
 
 func TestEscapeJSON(t *testing.T) {
-	in := []byte("{\"a\":\"x\u009by\u202ez\u200b é ✓\U000E0049\"}")
-	want := `{"a":"x\u009by\u202ez\u200b é ✓\udb40\udc49"}`
+	in := []byte("{\"a\":\"x\u009by\u202ez\u200b é ⚠️✓\U000E0049\"}")
+	want := `{"a":"x\u009by\u202ez\u200b é ⚠️✓\udb40\udc49"}`
 	if got := escapeJSON(in); string(got) != want {
 		t.Errorf("escapeJSON = %s, want %s", got, want)
 	}
 	var v map[string]string
-	if err := json.Unmarshal(escapeJSON(in), &v); err != nil || v["a"] != "x\u009by\u202ez\u200b é ✓\U000E0049" {
+	if err := json.Unmarshal(escapeJSON(in), &v); err != nil || v["a"] != "x\u009by\u202ez\u200b é ⚠️✓\U000E0049" {
 		t.Errorf("the escaped JSON decodes to %q, %v", v, err)
 	}
 }
