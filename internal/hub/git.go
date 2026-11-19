@@ -540,6 +540,9 @@ func (g *Git) fetch(ctx context.Context) error {
 	} else if merge := strings.TrimSpace(out); merge != "" {
 		return historyError(fmt.Sprintf("hub history has a merge commit %.12s; a rapt hub is written only by rapt", merge))
 	}
+	if err := g.checkLayout(ctx, old, tip); err != nil {
+		return err
+	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
 		if err == nil {
@@ -551,6 +554,50 @@ func (g *Git) fetch(ctx context.Context) error {
 	}
 	_, err = g.git(ctx, "update-ref", tipRef, tip, old)
 	return err
+}
+
+// checkLayout refuses a tip that, since old ("" for none), adds a file,
+// symlink or submodule where rapt's layout needs a folder (layoutDir):
+// one at threads/2026 would make every later add under it fail, and since
+// nothing on the hub is ever deleted, for good. The error names the commit
+// and how an admin drops it.
+func (g *Git) checkLayout(ctx context.Context, old, tip string) error {
+	args, rng := []string{"ls-tree", "-r", "-z", "--name-only", tip}, tip
+	if old != "" {
+		args, rng = []string{"diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", old, tip}, old+".."+tip
+	}
+	out, err := g.gitTo(ctx, g.repo, nil, nil, &capped{max: maxOutput, keep: layoutDir}, args...)
+	if err != nil || out == "" {
+		return err
+	}
+	p, _, _ := strings.Cut(out, "\x00")
+	if out, err = g.git(ctx, "rev-list", "--reverse", rng, "--", p); err != nil {
+		return err
+	}
+	c, _, _ := strings.Cut(out, "\n")
+	return historyError(fmt.Sprintf("hub commit %.12s puts a file at %s, where rapt needs a folder, so nothing could be added there again; rapt does not adopt it. "+
+		"An admin drops it by setting the hub's main back to the commit before it: git push --force <hub URL> %.12s~1:main", c, p, c))
+}
+
+// layoutDir reports whether rapt's layout (docs/design.md §3.1) needs hub
+// path p to be a folder: people, projects and threads; a handle in people
+// and a slug in projects; a year in threads, and a thread id in a year;
+// and a signature's countersignature folder, <file>.sig.d.
+func layoutDir(p string) bool {
+	s := strings.Split(p, "/")
+	switch {
+	case strings.HasSuffix(s[len(s)-1], ".sig.d"):
+		return true
+	case len(s) == 1:
+		return p == "people" || p == "projects" || p == "threads"
+	case len(s) == 2 && s[0] == "people":
+		return identity.ValidHandle(s[1]) == nil
+	case len(s) == 2 && s[0] == "projects":
+		return message.ValidSlug(s[1])
+	case len(s) <= 3 && s[0] == "threads" && len(s[1]) == 4 && strings.Trim(s[1], "0123456789") == "":
+		return len(s) == 2 || message.ValidThreadID(s[2])
+	}
+	return false
 }
 
 // Read returns a regular file's bytes at the local tip, exactly as stored.

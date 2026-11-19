@@ -516,7 +516,7 @@ func TestSymlinkGitlink(t *testing.T) {
 	main := gitOut(t, remote, "rev-parse", "main")
 	push(t, remote, func(dir string) {
 		stage(t, dir, "120000", "threads/link.md", "../hub.json")
-		stage(t, dir, "120000", "people", "/etc")
+		stage(t, dir, "120000", "threads/etc", "/etc")
 		stage(t, dir, "160000", "threads/sub", main)
 		stage(t, dir, "100644", "threads/ok.md", "ok\n")
 		stage(t, dir, "100644", "big.md", strings.Repeat("x", MaxFileSize+1))
@@ -524,7 +524,7 @@ func TestSymlinkGitlink(t *testing.T) {
 	if err := bora.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"threads/link.md", "threads/sub", "people/passwd"} {
+	for _, p := range []string{"threads/link.md", "threads/sub", "threads/etc/passwd"} {
 		if b, err := bora.Read(p); err == nil {
 			t.Errorf("Read(%s) = %q, want an error", p, b)
 		}
@@ -538,11 +538,83 @@ func TestSymlinkGitlink(t *testing.T) {
 	if names, err := bora.List("threads"); err != nil || !slices.Equal(names, []string{"ok.md"}) {
 		t.Errorf("List(threads) = %q, %v; want [ok.md]", names, err)
 	}
-	if names, err := bora.List("people"); err != nil || names != nil {
-		t.Errorf("List(people) = %q, %v; want empty", names, err)
+	if names, err := bora.List("threads/etc"); err != nil || names != nil {
+		t.Errorf("List(threads/etc) = %q, %v; want empty", names, err)
 	}
 	if err := bora.add(ctx, map[string][]byte{"threads/link.md": nil}, "x"); !errors.Is(err, ErrPathTaken) {
 		t.Errorf("Add over a symlink = %v, want ErrPathTaken", err)
+	}
+}
+
+// TestLayoutFile: a file, symlink or submodule where rapt's layout needs a
+// folder would block every add under it for good, so sync never adopts it
+// and join refuses the hub; the error names the commit and how to drop it,
+// and once an admin resets main the hub works again. Junk anywhere else is
+// adopted as before.
+func TestLayoutFile(t *testing.T) {
+	for _, tt := range []struct {
+		mode, path string
+		refused    bool
+	}{
+		{"100644", "threads", true},
+		{"100644", "people", true},
+		{"100644", "projects", true},
+		{"100644", "people/bora", true},
+		{"100644", "projects/core-api", true},
+		{"100644", "threads/2026", true},
+		{"120000", "threads/2026", true},
+		{"160000", "threads/2026", true},
+		{"100644", "threads/2026/T-7f3k9q", true},
+		{"100644", "people/bora/v1.json.sig.d", true},
+		{"100644", "threads/a.md", false},
+		{"100644", "threads/20266", false},
+		{"100644", "threads/2026/notes.md", false},
+		{"100644", "people/Bora!", false},
+		{"100644", "projects/x", false},
+		{"100644", "README.md", false},
+	} {
+		t.Run(tt.mode+" "+tt.path, func(t *testing.T) {
+			remote, ada, bora := newHub(t)
+			add(t, ada, "notes/a.md")
+			if err := bora.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := bora.Head(ctx)
+			good := gitOut(t, remote, "rev-parse", "main")
+			push(t, remote, func(dir string) {
+				content := "junk\n"
+				if tt.mode == "160000" {
+					content = good
+				}
+				stage(t, dir, tt.mode, tt.path, content)
+			})
+			bad := gitOut(t, remote, "rev-parse", "--short=12", "main")
+			err := bora.Sync(ctx)
+			if !tt.refused {
+				if err != nil {
+					t.Fatalf("Sync after junk at %s: %v", tt.path, err)
+				}
+				return
+			}
+			want := "hub commit " + bad + " puts a file at " + tt.path + ", where rapt needs a folder"
+			if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), bad+"~1:main") {
+				t.Errorf("Sync = %v, want ErrHistory with %q", err, want)
+			}
+			if head, _ := bora.Head(ctx); head != before {
+				t.Errorf("bora's tip moved from %s to %s", before, head)
+			}
+			carol := person(t, "carol")
+			if _, err := Join(ctx, carol, remote, none); !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
+				t.Errorf("Join = %v, want ErrHistory with %q", err, want)
+			}
+			noJoin(t, carol, "a join of a hub with a file at "+tt.path)
+
+			gitOut(t, remote, "update-ref", "refs/heads/main", bad+"~1")
+			if err := bora.Sync(ctx); err != nil {
+				t.Fatalf("Sync after main was reset: %v", err)
+			}
+			add(t, bora, "threads/2026/T-bbbbbb/001-request.v1.md", "people/bora/v1.json")
+		})
 	}
 }
 
