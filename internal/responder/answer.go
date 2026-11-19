@@ -203,6 +203,34 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 	return v.Answers, escapeJSON(b), err
 }
 
+// Validate checks out, an agent's {"answers": [...]} to the questions qs, as
+// Run checks its own agent's: against a snapshot of o.Repo at o.Commit
+// without the paths DefaultDeny and o.Deny name. A draft from the person's
+// own Claude session (rapt_draft_answer) gets the same checks. It uses
+// o.Paths, o.Repo, o.Commit, o.Deny and o.Env only.
+func Validate(ctx context.Context, o Opts, out []byte, qs []int) ([]Answer, error) {
+	deny := slices.Concat(DefaultDeny, o.Deny)
+	if err := checkGlobs(deny); err != nil {
+		return nil, err
+	}
+	commit, err := resolve(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	dir, _, release, err := snapshot(ctx, o, commit, deny)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	answers, _, err := validate(ctx, out, qs, dir)
+	return answers, err
+}
+
+// Denied reports whether p, a slash-separated path relative to the
+// repository root, is one no snapshot holds: DefaultDeny or deny names it
+// or a directory above it.
+func Denied(p string, deny []string) bool { return denied(p, slices.Concat(DefaultDeny, deny)) }
+
 // exactKeys reports a key not spelled as the schema spells it, which
 // encoding/json would accept, since it matches keys case-insensitively.
 func exactKeys(out []byte) error {

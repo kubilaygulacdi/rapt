@@ -11,7 +11,7 @@ import (
 func TestGuard(t *testing.T) {
 	tmp := t.TempDir()
 	root, out, home := filepath.Join(tmp, "core-api"), filepath.Join(tmp, "elsewhere"), filepath.Join(tmp, "core-api", ".rapt-home")
-	for _, d := range []string{filepath.Join(root, "internal", "refunds"), out, filepath.Join(home, "data")} {
+	for _, d := range []string{filepath.Join(root, "internal", "refunds"), filepath.Join(root, "config"), out, filepath.Join(home, "data")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -33,6 +33,11 @@ func TestGuard(t *testing.T) {
 		}
 	}
 	rapt := []string{filepath.Join(home, "config"), filepath.Join(home, "data")}
+	// What the responder's snapshot would leave out: config/ here.
+	denied := func(p string) bool {
+		rel, err := filepath.Rel(resolve(root), p)
+		return err == nil && (rel == "config" || strings.HasPrefix(rel, "config"+string(filepath.Separator)))
+	}
 	call := func(tool, cwd, input string) string {
 		return `{"tool_name":"` + tool + `","cwd":` + quote(cwd) + `,"tool_input":` + input + `}`
 	}
@@ -76,13 +81,24 @@ func TestGuard(t *testing.T) {
 		{"no root", "", call("Read", root, in("file_path", filepath.Join(root, "new.go"))), false, false},
 		{"a relative root", "core-api", call("Read", root, in("file_path", filepath.Join(root, "new.go"))), false, false},
 		{"not JSON", root, `Read /etc/passwd`, false, false},
+		{"Read a denied file", root, call("Read", root, in("file_path", filepath.Join(root, "config", "app.yml"))), false, false},
+		{"Read in a denied dir, relative", root, call("Read", filepath.Join(root, "config"), in("file_path", "app.yml")), false, false},
+		{"Grep a denied dir", root, call("Grep", root, `{"pattern":"x","path":"config"}`), false, false},
+		{"Grep lines in a dir", root, call("Grep", root, `{"pattern":"x","path":"internal","output_mode":"content"}`), false, false},
+		{"Grep lines in cwd", root, call("Grep", root, `{"pattern":"x","output_mode":"content"}`), false, false},
+		{"Grep lines in a file", root, call("Grep", root, `{"pattern":"x","path":`+quote(filepath.Join("internal", "refunds", "refund.go"))+`,"output_mode":"content"}`), false, true},
+		{"Grep counts in a dir", root, call("Grep", root, `{"pattern":"x","path":"internal","output_mode":"count"}`), false, true},
+		{"rapt_request in the research agent", root, `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`, false, true},
+		{"rapt_draft_answer in the research agent", "", `{"tool_name":"mcp__rapt__rapt_draft_answer","agent_type":"rapt-research","tool_input":{}}`, false, true},
+		{"rapt_request in the main session", root, `{"tool_name":"mcp__rapt__rapt_request","tool_input":{"thread":"T-7f3k9q"}}`, false, false},
+		{"rapt_draft_answer in another agent", root, `{"tool_name":"mcp__rapt__rapt_draft_answer","agent_type":"Explore","tool_input":{}}`, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.links && !links {
 				t.Skip("no symlinks")
 			}
-			err := Guard(strings.NewReader(tt.input), tt.root, rapt)
+			err := Guard(strings.NewReader(tt.input), tt.root, rapt, denied)
 			if (err == nil) != tt.ok {
 				t.Errorf("Guard = %v, want ok %v", err, tt.ok)
 			}

@@ -31,7 +31,10 @@ func mcpCmd() *command {
 rapt_directory lists the hub, rapt_draft_request and rapt_draft_followup
 draft a request or a follow-up on this machine, rapt_status shows your
 threads' states without any message's text, and rapt_read reads the answers
-you delivered to the agent. No tool sends, approves or delivers: you do that
+you delivered to the agent. In a rapt ui pane, its rapt-research subagent
+also reads an incoming request to the repo's project with rapt_request and
+saves a draft answer with rapt_draft_answer. No tool sends, approves or
+delivers: you do that
 with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt --skill'
 prints the agent's guide; 'rapt integration install claude' registers this
 server for Claude Code.`,
@@ -48,6 +51,13 @@ server for Claude Code.`,
 				Ref:       func(ctx context.Context) (message.Ref, error) { return repoRef(ctx, env, "") },
 				Delivered: delivery.Dir(p.Data),
 				Now:       now,
+				Incoming: func(ctx context.Context, thread string) (raptmcp.Incoming, error) {
+					in, _, _, err := incoming(ctx, env, thread)
+					return in, err
+				},
+				Draft: func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error) {
+					return draftAnswer(ctx, env, thread, answers)
+				},
 			})
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},

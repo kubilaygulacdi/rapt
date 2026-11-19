@@ -6,32 +6,48 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 )
 
-// Guard is the research subagent's PreToolUse check ('rapt wake --guard').
-// It reads Claude Code's hook input from in and allows a Read, Grep or Glob
-// only inside root, the session's project directory, and outside rapt's own
-// directories (rapt), each path taken against the call's cwd and with its
-// symlinks resolved. A glob or pattern may not leave the directory it
-// searches. Any other tool, and input it can't read, it refuses. The error
-// is what the subagent is told.
-func Guard(in io.Reader, root string, rapt []string) error {
+// Tools are rapt's MCP tools that read an incoming request and save a draft
+// answer: only Agent may call them, so a teammate's text reaches no
+// session with more than read-only tools.
+var Tools = []string{"mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}
+
+// Guard is the PreToolUse check of a pane's Claude session ('rapt wake
+// --guard'). It reads Claude Code's hook input from in. It allows Tools
+// only inside Agent. It allows a Read, Grep or Glob only inside root, the
+// session's project directory, outside rapt's own directories (rapt) and
+// outside what denied reports (the paths the responder's snapshot leaves
+// out), each path taken against the call's cwd and with its symlinks
+// resolved. A glob or pattern may not leave the directory it searches, and
+// Grep shows lines only of one file it may read. Any other tool, and input
+// it can't read, it refuses. The error is what the agent is told.
+func Guard(in io.Reader, root string, rapt []string, denied func(path string) bool) error {
 	var h struct {
 		Tool  string `json:"tool_name"`
+		Agent string `json:"agent_type"`
 		Cwd   string `json:"cwd"`
 		Input struct {
 			FilePath string `json:"file_path"`
 			Path     string `json:"path"`
 			Pattern  string `json:"pattern"`
 			Glob     string `json:"glob"`
+			Mode     string `json:"output_mode"`
 		} `json:"tool_input"`
 	}
 	if err := json.NewDecoder(io.LimitReader(in, 1<<20)).Decode(&h); err != nil {
-		return fmt.Errorf("rapt: the research agent's tool call could not be checked, so it is refused: %w", err)
+		return fmt.Errorf("rapt: the tool call could not be checked, so it is refused: %w", err)
+	}
+	if slices.Contains(Tools, h.Tool) {
+		if h.Agent != Agent {
+			return fmt.Errorf("rapt: only the %s subagent reads incoming requests and drafts their answers: start it and give it only the thread id", Agent)
+		}
+		return nil
 	}
 	if !filepath.IsAbs(root) {
 		return errors.New("rapt: the session has no project directory to keep the research agent in, so its tool calls are refused")
@@ -71,6 +87,12 @@ func Guard(in io.Reader, root string, rapt []string) error {
 	}
 	if slices.ContainsFunc(rapt, func(d string) bool { return d != "" && inside(p, resolve(d)) }) {
 		return fmt.Errorf("rapt: the research agent never reads rapt's own files: %.200q is refused", path)
+	}
+	if denied(p) {
+		return fmt.Errorf("rapt: the project keeps %.200q from rapt's answering agents (rapt's secret paths and .rapt/deny)", path)
+	}
+	if st, err := os.Stat(p); h.Tool == "Grep" && t.Mode == "content" && (err != nil || !st.Mode().IsRegular()) {
+		return errors.New("rapt: Grep shows lines only within one file for the research agent: use output_mode files_with_matches, then Read the files")
 	}
 	return nil
 }
