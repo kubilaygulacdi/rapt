@@ -199,7 +199,7 @@ func Message(es []Event) string {
 			if e.FromProject != "" {
 				from += " (" + e.FromProject + ")"
 			}
-			fmt.Fprintf(&b, "rapt: a new request arrived for your project %s in thread %s, from %s. Start the %s subagent and give it only the thread id %s: it reads the request and saves a draft answer itself. Do not read the request yourself. Then tell the person in one line that a draft is waiting in rapt.\n",
+			fmt.Fprintf(&b, "rapt: a new request arrived for your project %s in thread %s, from %s. Start the %s subagent and give it only the thread id %s: it reads the request and saves a draft answer itself. Do not read the request yourself. When it reports back, tell the person in one line whether a draft is waiting in rapt.\n",
 				e.Project, e.Thread, from, Agent, e.Thread)
 		case Answer:
 			fmt.Fprintf(&b, "rapt: %s answered your request %s to %s. Call rapt_read with thread %s, then tell the person in one line what the answer says.\n",
