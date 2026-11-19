@@ -254,12 +254,12 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.want("agent: Read src/refunds/job.go\n", "agent: Grep refund<U+001B>[2J src\n", "agent: finished: success after 3 turns, $0.0123\n",
 		thread+" core-api draft ready 0:00 $0.01\n", "[ Send ] [ Back ]")
 	u.keys("a")
-	u.not("rapt will sign")
+	u.not("[ Full text ] shows all ")
 	u.keys("enter") // [ Send ]
-	u.want("rapt will sign and push exactly these bytes as threads/", flow.Gutter+"  1. In advance(), which every state change goes through.")
+	u.want("Send your answer to Ada — ", " — In advance(), which every state change goes through.")
 	u.keys("q")
 	u.click("[ Send ]", true)
-	u.want("rapt will sign and push exactly these bytes as threads/")
+	u.want("Send your answer to Ada — ")
 	if u.out.Len() > 0 {
 		t.Errorf("the run wrote on the terminal:\n%s", u.out)
 	}

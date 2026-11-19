@@ -155,7 +155,7 @@ func TestReview28QueryAfterLine(t *testing.T) {
 	}
 	wait("draft ready")
 	_, _ = keys.Write([]byte("\r"))
-	wait("rapt will sign")
+	wait("[ Full text ] shows all ")
 	mark := len(out.String())
 	_, _ = keys.Write([]byte("a"))
 	wait(ansi.RequestPrimaryDeviceAttributes)

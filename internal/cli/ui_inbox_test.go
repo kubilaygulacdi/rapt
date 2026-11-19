@@ -200,15 +200,15 @@ func TestUIInboxFocus(t *testing.T) {
 	u.keys("enter")
 	u.until("first")
 	u.settle(time.Second)
-	if v := u.view(); u.box.Gated() || strings.Contains(v, "rapt will sign") {
+	if v := u.view(); u.box.Gated() || strings.Contains(v, "[ Full text ] shows all ") {
 		t.Fatalf("a key typed in the pane reached the inbox:\n%s", v)
 	}
 	u.keys("ctrl+p", "i", "enter")
-	u.until("rapt will sign and push exactly these bytes")
+	u.until("[ Full text ] shows all ")
 	u.keys("q", "esc")
 	u.typed("second")
 	u.keys("enter")
-	if v := u.until("second"); strings.Contains(v, "rapt will sign") {
+	if v := u.until("second"); strings.Contains(v, "[ Full text ] shows all ") {
 		t.Fatalf("the gate is still open:\n%s", v)
 	}
 }
@@ -216,9 +216,9 @@ func TestUIInboxFocus(t *testing.T) {
 // uiSizeRe finds the gate's size and SHA-256 lines inside the shell's box.
 var uiSizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\n│sha256 ([0-9a-f]{64})`)
 
-// TestUIGatePaneOutput: while the approve screen is open, a pane prints
-// and exits, and ctrl+p | is pressed: the screen is unchanged, its last
-// line still counts as unread, and no pane was split.
+// TestUIGatePaneOutput: while the approve screen shows the exact bytes, a
+// pane prints and exits, and ctrl+p | is pressed: the screen is unchanged,
+// its last line still counts as unread, and no pane was split.
 func TestUIGatePaneOutput(t *testing.T) {
 	r := newReview(t)
 	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"The end.\n", 1))
@@ -226,6 +226,8 @@ func TestUIGatePaneOutput(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.05; done; seq 1 50; touch "$0.done"; exit 3`, go_)
 	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
+	u.until("[ Full text ] shows all ")
+	u.keys("f")
 	shown := u.until("more below: pgdn, end")
 	if err := os.WriteFile(go_, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -261,7 +263,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
-	u.until("rapt will sign and push exactly these bytes")
+	u.until("[ Full text ] shows all ")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 	u.keys("ctrl+p", "q")
 	u.until("quit? the open inbox screen sends nothing y/n")
@@ -305,7 +307,7 @@ func TestUIGateInput(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
-	u.until("rapt will sign and push exactly these bytes")
+	u.until("[ Full text ] shows all ")
 	u.keys("r")
 	u.until("esc to stop: █")
 	u.typed("T-xy")
@@ -328,7 +330,7 @@ func TestUIApprove(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
-	u.until("rapt will sign and push exactly these bytes")
+	u.until("[ Full text ] shows all ")
 	u.keys("end", "a")
 	shown := u.until("Send " + thread + " to core-api? [ y ] [ n ]")
 	u.keys("y")
@@ -377,7 +379,7 @@ func TestUIInboxSmoke(t *testing.T) {
 	t.Logf("rapt ui:\n%s", wait("draft ready — your OK"))
 	run("send-keys", "-t", "rapt", "C-p", "i")
 	run("send-keys", "-t", "rapt", "Enter")
-	t.Logf("approve screen:\n%s", wait("rapt will sign and push exactly these bytes"))
+	t.Logf("approve screen:\n%s", wait("[ Full text ] shows all "))
 	run("send-keys", "-t", "rapt", "End", "a")
 	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
 	run("send-keys", "-t", "rapt", "y")
@@ -401,7 +403,9 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("draft ready — your OK")
 	u.keys("ctrl+p", "i", "enter")
-	u.until("rapt will sign and push exactly these bytes")
+	u.until("[ Full text ] shows all ")
+	u.keys("f")
+	u.until("more below: pgdn, end")
 	u.deliver(tea.WindowSizeMsg{Width: 20, Height: 5})
 	u.keys("end", "a", "a")
 	if v := u.box.View().Content; !strings.Contains(v, "window too small for this screen") {

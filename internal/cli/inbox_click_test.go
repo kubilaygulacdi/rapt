@@ -69,8 +69,8 @@ func approvals(t *testing.T, r *review, thread string) int {
 	return n
 }
 
-// TestTUIClickApprove: on the approve screen, a click on [ Send ] does
-// what a does: before the last line was on screen it goes there, after it
+// TestTUIClickApprove: on the approve screen's exact bytes, a click on
+// [ Send ] does what a does: before the last line was on screen it goes there, after it
 // shows the confirm line and sends nothing. [ y ] shows only once the
 // terminal answered the line's query, so a click there before does
 // nothing; [ n ] stops the line; a double click on [ y ] sends once.
@@ -82,7 +82,10 @@ func TestTUIClickApprove(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick(thread, "draft ready")
 	u.keys("enter")
-	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ] a approve", "more below")
+	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ] a approve", "context: 65 lines")
+	u.not("more below")
+	u.click("[ Full text ]", true)
+	u.want("[ Send ] [ Edit ] [ Short view ] [ Back ] a approve", "more below")
 	u.not("LAST-LINE")
 	u.click("[ Send ]", true)
 	u.want("Read to the end first", "LAST-LINE")
@@ -100,7 +103,7 @@ func TestTUIClickApprove(t *testing.T) {
 	}
 	u.click("[ n ]", true)
 	u.not(ask)
-	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ]")
+	u.want("[ Send ] [ Edit ] [ Short view ] [ Back ]")
 
 	// A click where [ y ] goes, before the terminal answered, does nothing.
 	_, drain := u.m.Update(click(u.at("[ Send ]", true)))
@@ -178,7 +181,7 @@ func TestTUIClickRows(t *testing.T) {
 	u.wheel(x, y, tea.MouseWheelDown)
 
 	u.send(click(x, y-1)) // the selected row's first line
-	u.want("rapt will deliver exactly these bytes", "[ Deliver ] [ Full text ] [ Back ]")
+	u.want("Deliver Bora's answer", "[ Deliver ] [ Full text ] [ Back ]")
 	for !strings.Contains(u.view(), "to your agent? [ y ] [ n ]") {
 		u.click("[ Deliver ]", true) // the first goes to the last line
 	}
