@@ -58,7 +58,9 @@ type shim struct {
 	// token is this workspace's RAPT_SHIM, which only its claude script
 	// exports, right before exec: rapt ui tells a claude started through
 	// the shim by it (bareClaude); on Windows, which can't read it, by the
-	// shim's claude.exe as its parent. Never in a pane's own environment.
+	// shim's claude.exe as its parent. Never set in a pane's own
+	// environment. It names the shim's directory, where 'rapt wake' finds
+	// the pane's queue from it (wake.Dir).
 	token string
 	lock  *os.File // flocked while the workspace runs
 }
@@ -93,11 +95,12 @@ func newShim(goos, data string, uid int, exe, real string, flags []string) (*shi
 		return nil, fmt.Errorf("check the shim directory: %w", err)
 	}
 	sweep(base, uid)
-	dir, err := os.MkdirTemp(base, "")
-	if err != nil {
+	s := &shim{goos: goos, token: rand.Text()}
+	s.dir = filepath.Join(base, s.token)
+	if err := os.Mkdir(s.dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create the shim directory: %w", err)
 	}
-	s := &shim{dir: dir, goos: goos, token: rand.Text()}
+	dir := s.dir
 	q := shQuote(dir)
 	first := "PATH=" + q + ":$PATH\n"
 	if goos == "windows" { // Git Bash's PATH holds /c/… names
@@ -146,6 +149,7 @@ func newShim(goos, data string, uid int, exe, real string, flags []string) (*shi
 			return nil, fmt.Errorf("write the shim's claude.exe: %w", err)
 		}
 	}
+	var err error
 	if s.lock, err = openLock(filepath.Join(dir, ".lock.new")); err == nil {
 		if err = safefs.Lock(s.lock, safefs.LockEx|safefs.LockNB); err == nil {
 			err = os.Rename(filepath.Join(dir, ".lock.new"), filepath.Join(dir, ".lock"))

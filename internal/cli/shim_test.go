@@ -59,7 +59,7 @@ func TestShim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(s.dir) != filepath.Join(data, "shim") || !locked(t, s.dir) {
+	if filepath.Dir(s.dir) != filepath.Join(data, "shim") || filepath.Base(s.dir) != s.token || !tokenRe.MatchString(s.token) || !locked(t, s.dir) {
 		t.Errorf("shim dir %s, locked %v", s.dir, locked(t, s.dir))
 	}
 	for _, p := range []string{filepath.Join(data, "shim"), s.dir, filepath.Join(s.dir, "claude"), filepath.Join(s.dir, "bashrc"), filepath.Join(s.dir, "zsh", ".zshenv")} {

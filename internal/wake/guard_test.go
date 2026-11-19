@@ -1,0 +1,117 @@
+package wake
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestGuard(t *testing.T) {
+	tmp := t.TempDir()
+	root, out, home := filepath.Join(tmp, "core-api"), filepath.Join(tmp, "elsewhere"), filepath.Join(tmp, "core-api", ".rapt-home")
+	for _, d := range []string{filepath.Join(root, "internal", "refunds"), out, filepath.Join(home, "data")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(root, "internal", "refunds", "refund.go"), filepath.Join(out, "secret.txt"), filepath.Join(home, "data", "key.pem")} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := runtime.GOOS != "windows" // symlinks need a privilege there
+	if links {
+		for link, to := range map[string]string{"out-file": filepath.Join(out, "secret.txt"), "out-dir": out, "in-dir": filepath.Join(root, "internal")} {
+			if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(root, filepath.Join(tmp, "root-link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rapt := []string{filepath.Join(home, "config"), filepath.Join(home, "data")}
+	call := func(tool, cwd, input string) string {
+		return `{"tool_name":"` + tool + `","cwd":` + quote(cwd) + `,"tool_input":` + input + `}`
+	}
+	in := func(name, path string) string { return `{"` + name + `":` + quote(path) + `}` }
+	sub := filepath.Join(root, "internal")
+	tests := []struct {
+		name, root, input string
+		links, ok         bool
+	}{
+		{"Read in the repo", root, call("Read", root, in("file_path", filepath.Join(root, "internal", "refunds", "refund.go"))), false, true},
+		{"Read relative to cwd", root, call("Read", sub, in("file_path", filepath.Join("refunds", "refund.go"))), false, true},
+		{"Read a file not there yet", root, call("Read", root, in("file_path", filepath.Join(root, "new.go"))), false, true},
+		{"Read the root", root, call("Read", root, in("file_path", root)), false, true},
+		{"Read outside", root, call("Read", root, in("file_path", filepath.Join(out, "secret.txt"))), false, false},
+		{"Read outside by ..", root, call("Read", root, in("file_path", filepath.Join(root, "internal")+string(filepath.Separator)+filepath.Join("..", "..", "elsewhere", "secret.txt"))), false, false},
+		{"Read a .. that stays inside", root, call("Read", sub, in("file_path", strings.Join([]string{"refunds", "..", "refunds", "refund.go"}, string(filepath.Separator)))), false, false},
+		{"Read relative from a cwd outside", root, call("Read", out, in("file_path", "secret.txt")), false, false},
+		{"Read rapt's data inside the repo", root, call("Read", root, in("file_path", filepath.Join(home, "data", "key.pem"))), false, false},
+		{"Read rapt's data, relative", root, call("Read", home, in("file_path", filepath.Join("data", "key.pem"))), false, false},
+		{"Read from home", root, call("Read", root, in("file_path", "~/.ssh/id_ed25519")), false, false},
+		{"Read without a path", root, call("Read", root, `{}`), false, false},
+		{"Read a symlink out", root, call("Read", root, in("file_path", filepath.Join(root, "out-file"))), true, false},
+		{"Read through a dir symlink out", root, call("Read", root, in("file_path", filepath.Join(root, "out-dir", "secret.txt"))), true, false},
+		{"Read a .. after a dir symlink out", root, call("Read", root, in("file_path", strings.Join([]string{root, "out-dir", "..", "core-api", "README.md"}, string(filepath.Separator)))), true, false},
+		{"Read an absolute path with ..", root, call("Read", root, in("file_path", strings.Join([]string{root, "internal", "..", "internal", "refunds", "refund.go"}, string(filepath.Separator)))), false, false},
+		{"Read through a dir symlink in", root, call("Read", root, in("file_path", filepath.Join(root, "in-dir", "refunds", "refund.go"))), true, true},
+		{"root through a symlink", filepath.Join(tmp, "root-link"), call("Read", root, in("file_path", filepath.Join(root, "internal", "refunds", "refund.go"))), true, true},
+		{"Grep in cwd", root, call("Grep", sub, `{"pattern":"Refund"}`), false, true},
+		{"Grep with a glob", root, call("Grep", root, `{"pattern":"x","path":"internal","glob":"*.{go,md}"}`), false, true},
+		{"Grep from a cwd outside", root, call("Grep", out, `{"pattern":"x"}`), false, false},
+		{"Grep outside", root, call("Grep", root, `{"pattern":"x","path":`+quote(out)+`}`), false, false},
+		{"Grep with a glob that leaves", root, call("Grep", root, `{"pattern":"x","glob":"../elsewhere/*"}`), false, false},
+		{"Grep with an absolute glob", root, call("Grep", root, `{"pattern":"x","glob":"/etc/*"}`), false, false},
+		{"Glob in the repo", root, call("Glob", root, `{"pattern":"**/*.go"}`), false, true},
+		{"Glob an absolute pattern", root, call("Glob", root, `{"pattern":"/etc/**"}`), false, false},
+		{"Glob a pattern from home", root, call("Glob", root, `{"pattern":"~/.ssh/*"}`), false, false},
+		{"Glob a pattern with ..", root, call("Glob", root, `{"pattern":"**/../../*"}`), false, false},
+		{"Glob outside", root, call("Glob", root, `{"pattern":"*","path":`+quote(out)+`}`), false, false},
+		{"Bash", root, call("Bash", root, `{"command":"cat /etc/passwd"}`), false, false},
+		{"Write", root, call("Write", root, in("file_path", filepath.Join(root, "x.go"))), false, false},
+		{"no root", "", call("Read", root, in("file_path", filepath.Join(root, "new.go"))), false, false},
+		{"a relative root", "core-api", call("Read", root, in("file_path", filepath.Join(root, "new.go"))), false, false},
+		{"not JSON", root, `Read /etc/passwd`, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.links && !links {
+				t.Skip("no symlinks")
+			}
+			err := Guard(strings.NewReader(tt.input), tt.root, rapt)
+			if (err == nil) != tt.ok {
+				t.Errorf("Guard = %v, want ok %v", err, tt.ok)
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "rapt: ") {
+				t.Errorf("the reason %q doesn't say it is rapt's", err)
+			}
+		})
+	}
+}
+
+func TestLeaves(t *testing.T) {
+	for p, want := range map[string]bool{
+		"": false, "**/*.go": false, "*.{go,md}": false, "a..b/*": false, "internal/**": false,
+		"/etc/*": true, `\x`: true, "~/x": true, "../x": true, `a\..\x`: true, "a/../../x": true,
+	} {
+		if got := leaves(p); got != want {
+			t.Errorf("leaves(%q) = %v, want %v", p, got, want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, p := range []string{`C:x`, `C:\x`, `\\server\share\x`} {
+			if !leaves(p) {
+				t.Errorf("leaves(%q) = false", p)
+			}
+		}
+	}
+}
+
+// quote is s as a JSON string.
+func quote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}

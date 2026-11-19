@@ -62,6 +62,9 @@ type command struct {
 	args  string // positional args in the usage line, e.g. "<handle>"
 	short string // one line, shown in the parent's command list
 	long  string // shown by `rapt help <command>`; defaults to short
+	// hidden leaves the command out of its parent's command list: one
+	// that rapt itself runs, such as rapt ui's hook 'rapt wake'.
+	hidden bool
 
 	// flags, if set, defines the command's flags on fs. Constructors bind
 	// them to variables that run reads.
@@ -77,6 +80,12 @@ type command struct {
 type usageError struct{ msg string }
 
 func (e usageError) Error() string { return e.msg }
+
+// exitWith ends a command with that status, having printed what it had to
+// say itself: Claude Code's hooks read stderr and exit 2.
+type exitWith int
+
+func (e exitWith) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 func (c *command) add(subs ...*command) {
 	for _, s := range subs {
@@ -160,6 +169,9 @@ func (c *command) exec(ctx context.Context, env Env, args []string) int {
 }
 
 func (c *command) fail(env Env, err error) int {
+	if x, ok := errors.AsType[exitWith](err); ok {
+		return int(x)
+	}
 	fmt.Fprintf(env.Stderr, "%s: %v\n", c.path(), err)
 	if errors.As(err, new(usageError)) {
 		fmt.Fprintf(env.Stderr, "Run '%s' for usage.\n", c.helpPath())
@@ -193,6 +205,9 @@ func (c *command) printHelp(w io.Writer) {
 		fmt.Fprintf(w, "\nCommands:\n")
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		for _, s := range c.subs {
+			if s.hidden {
+				continue
+			}
 			fmt.Fprintf(tw, "  %s\t%s\n", s.name, s.short)
 		}
 		tw.Flush()
