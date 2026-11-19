@@ -15,7 +15,7 @@ func TestTUIEarlier(t *testing.T) {
 	writeRepo(t, filepath.Dir(req), map[string]string{"req.md": reqBody})
 	second := threadRe.FindString(tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api"))
 	tm.run("ada", second+"\n", exitOK, "Sent threads/", "", "approve", second)
-	const line = "Earlier with core-api: 1 thread · rapt known core-api"
+	const line = "Earlier with core-api: 1 thread"
 
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(160, 400)

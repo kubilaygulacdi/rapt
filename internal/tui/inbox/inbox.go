@@ -364,7 +364,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	for _, t := range threads {
 		r := t.Messages[0]
 		if n := len(slices.DeleteFunc(slices.Clone(delivered[r.To.Project]), func(id string) bool { return id == t.ID })); r.From == me && n > 0 {
-			s.earlier[t.ID] = fmt.Sprintf("Earlier with %s: %d thread%s · rapt known %s", r.To.Project, n, map[bool]string{true: "s"}[n != 1], r.To.Project)
+			s.earlier[t.ID] = fmt.Sprintf("Earlier with %s: %d thread%s", r.To.Project, n, map[bool]string{true: "s"}[n != 1])
 		}
 	}
 	// An item goes to the Inbox if its thread asks one of my projects, else
