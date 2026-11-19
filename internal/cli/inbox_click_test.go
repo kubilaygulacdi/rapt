@@ -80,7 +80,7 @@ func TestTUIClickApprove(t *testing.T) {
 	ask := "Send " + thread + " to core-api? "
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick(thread, "draft ready")
+	u.pick(thread, "needs your OK")
 	u.keys("enter")
 	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ] a approve", "context: 65 lines")
 	u.not("more below")
@@ -142,28 +142,28 @@ func TestTUIClickApprove(t *testing.T) {
 	}
 }
 
-// TestTUIClickRows: a release or a drag does nothing. A click on a row,
-// on either of its lines, selects it; a click on the selected row opens it
-// as Enter does, here the deliver screen. The wheel moves the selection over
-// the rows and scrolls the thread beside them.
+// TestTUIClickRows: a release or a drag does nothing. A click on a row
+// selects it; a click on the selected row opens it as Enter does, here the
+// deliver screen. The wheel moves the selection over the rows and scrolls
+// the thread beside them.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
-	note := filepath.Join(t.TempDir(), "note.md")
-	if err := os.WriteFile(note, []byte("Thanks.\n"), 0o600); err != nil {
+	req := filepath.Join(t.TempDir(), "req.md")
+	if err := os.WriteFile(req, []byte(reqBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
+	tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api")
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(120, 20)
-	u.pick(thread, "draft ready")
+	u.pick("", "needs your OK")
 	x, y := u.at("answer ready", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "draft ready") {
+	if sel := u.selected(); !strings.Contains(sel, "needs your OK") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
 	if sel := u.selected(); !strings.Contains(sel, "answer ready") || u.m.Takeover() || u.m.Gated() {
-		t.Fatalf("a click on a row's second line selected %q; opened: %v", sel, u.m.Takeover() || u.m.Gated())
+		t.Fatalf("a click on a row selected %q; opened: %v", sel, u.m.Takeover() || u.m.Gated())
 	}
 	u.want(thread + " · partly answered")
 	u.keys("f") // the exact text, longer than the screen
@@ -175,12 +175,12 @@ func TestTUIClickRows(t *testing.T) {
 	u.want(head)
 	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
-	if sel := u.selected(); !strings.Contains(sel, "draft ready") {
+	if sel := u.selected(); !strings.Contains(sel, "needs your OK") {
 		t.Fatalf("the wheel up selected %q", sel)
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
 
-	u.send(click(x, y-1)) // the selected row's first line
+	u.send(click(x, y)) // the selected row
 	u.want("Deliver Bora's answer", "[ Deliver ] [ Full text ] [ Back ]")
 	for !strings.Contains(u.view(), "to your agent? [ y ] [ n ]") {
 		u.click("[ Deliver ]", true) // the first goes to the last line
@@ -232,31 +232,33 @@ func TestTUINewRows(t *testing.T) {
 	r := newReview(t)
 	first := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.want("SENT (1)")
+	u.want("ASKED", " ! Refund webhook")
 	u.not("●")
 
 	second := r.ask(reqBody)
 	u.poll()
-	u.want("SENT (2)")
+	if n := strings.Count(u.view(), "→ Bora"); n != 2 {
+		t.Fatalf("%d rows, want 2:\n%s", n, u.view())
+	}
 	if n := strings.Count(u.view(), "●"); n != 1 {
 		t.Fatalf("%d rows marked new, want 1:\n%s", n, u.view())
 	}
-	u.pick(second, "● Bora")
+	u.pick(second, "●!")
 	stay := u.looks[len(u.looks)-1]
-	u.pick(first, "  Bora")
+	u.pick(first, " ! Refund")
 	u.send(stay(clock)) // it did not stay selected
-	u.pick(second, "● Bora")
+	u.pick(second, "●!")
 	stay = u.looks[len(u.looks)-1]
 	u.m.Focus(false) // still selected, but the selection does not show
 	u.send(stay(clock))
 	u.m.Focus(true)
-	u.pick(second, "● Bora")
+	u.pick(second, "●!")
 	u.send(u.looks[len(u.looks)-1](clock))
 	u.not("●")
 
 	third := r.ask(reqBody)
 	u.poll()
-	u.pick(third, "● Bora")
+	u.pick(third, "●!")
 	u.keys("enter", "q")
 	u.not("●")
 }

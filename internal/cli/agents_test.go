@@ -75,9 +75,8 @@ func gone(t *testing.T, dir string) {
 // agent in the background, as 'rapt reply --agent' does, writing nothing on
 // the terminal. While it works, the request's row says so, with the time,
 // and its screen is the live transcript with [ Stop ]; its end marks the
-// row new. A draft it made lands as a row of its own, which the selection
-// moves to, with [ Send ], though another draft comes first; with none,
-// [ Draft answer ] tries again.
+// row new. A draft it made lands on the request's row, which stays
+// selected, with [ Send ]; with none, [ Draft answer ] tries again.
 func TestTUIAgents(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -101,25 +100,26 @@ func TestTUIAgents(t *testing.T) {
 			tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, other)
 			u := newTUIWith(t, tm, "bora", c.agent)
 			u.m.SetSize(30, 40) // the sidebar's rows
-			u.want("INCOMING (2)", "  Ada · core-api", "  draft ready — your OK", "  new ")
-			u.pick(thread, "new")
+			u.want("FOR ME", " ! Refund webhook: che… ← Ada")
+			u.pick(thread, "← Ada")
+			u.want("core-api: new request") // the selected row's status in full, as the row has no room for it
 			u.keys("enter")
 			u.want("[ Draft answer ] [ Full text") // cut at the sidebar's 30 columns
 			u.keys("enter")                        // presses the first button
 			u.now = clock.Add(8 * time.Second)
-			u.want("  agent drafting… 0:08", "[ Stop ] [ Back ]")
+			u.want("core-api: agent drafting… 0:08", "[ Stop ] [ Back ]")
 			u.not("●")
-			u.until("● Ada · core-api")
+			u.until("●! Refund webhook")
 			if th, _ := u.m.Selected(); th != thread {
 				t.Fatalf("the selection left the agent's thread for %s", th)
 			}
 			u.m.SetSize(300, 400) // the transcript beside the rows: its header has it all
 			u.want(thread+" core-api "+c.status, c.about)
 			if c.draft {
-				u.want("draft ready — your OK", "[ Send ] [ Back ]")
+				u.want("  needs your OK", "[ Send ] [ Back ]")
 				u.not("  new ")
 			} else {
-				u.want("  failed: no draft", "[ Draft answer ] [ Back ]")
+				u.want("  agent failed", "[ Draft answer ] [ Back ]")
 			}
 			if d := draftOf(t, tm, "bora", thread); c.draft != (d != "") {
 				t.Fatalf("draft %q, want one: %v", d, c.draft)
@@ -149,24 +149,24 @@ func TestTUIAgentStop(t *testing.T) {
 	u.want("[ Stop ] [ Back ]")
 	u.not("[ Draft answer ]")
 	u.keys("esc")
-	if n := strings.Count(u.view(), "agent drafting… 0:00"); n != 2 {
+	if n := strings.Count(u.view(), "drafting 0:00"); n != 2 {
 		t.Fatalf("%d rows say an agent drafts, want 2:\n%s", n, u.view())
 	}
 	snaps := []string{<-h.started, <-h.started}
 
 	h.next <- struct{}{} // one of them answers
-	u.until("draft ready — your OK")
+	u.until("needs your OK")
 	running := one
 	if draftOf(t, tm, "bora", one) != "" {
 		running = two
 	}
-	stop := "Stop the agent for Ada · core-api? [ y ] [ n ]"
-	u.pick(running, "agent drafting")
+	stop := "Stop the agent for Refund webhook: checkout-web and core-api? [ y ] [ n ]"
+	u.pick(running, "drafting")
 	u.keys("enter", "enter") // its screen, then [ Stop ]
 	u.want(stop)
 	u.keys("n")
 	u.not(stop)
-	u.want("agent drafting")
+	u.want("drafting 0:00")
 	u.click("[ Stop ]", true)
 	u.click("[ y ]", true)
 	u.until("stopped: by you")
@@ -176,7 +176,7 @@ func TestTUIAgentStop(t *testing.T) {
 	for _, s := range snaps {
 		gone(t, s)
 	}
-	u.want("INCOMING (2)", "[ Draft answer ] [ Back ]") // the stopped request, and the other's draft
+	u.want("agent stopped", "needs your OK", "[ Draft answer ] [ Back ]") // the stopped request, and the other's draft
 
 	// Quitting while an agent runs asks first, then stops it.
 	thread := ask(reqBody)
@@ -208,9 +208,9 @@ func TestUIAgentQuit(t *testing.T) {
 	ask(reqBody)
 	h := newHeld()
 	u := newUIWith(t, tm, "bora", h, "cat")
-	u.until("Ada · core-api")
+	u.until("← Ada")
 	u.keys("ctrl+p", "i", "enter", "enter") // the request's screen, then [ Draft answer ]
-	u.until("agent drafting")
+	u.until("drafting 0:00")
 	u.keys("esc")
 	snap := <-h.started
 	u.keys("ctrl+p", "q")
@@ -245,7 +245,7 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.m.SetSize(300, 4) // two lines of transcript
 	u.want("Looking at refunds.", "Then <U+001B>[2Jthe model.")
 	h.next <- struct{}{}
-	u.until("draft ready — your OK")
+	u.until("needs your OK")
 	u.want("Its transcript stays on this machine: ")
 	u.keys("pgup")
 	u.want("agent: Read src/refunds/job.go")

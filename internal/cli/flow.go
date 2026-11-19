@@ -487,13 +487,14 @@ their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
 listed as invalid, with the reason, and never acted on.
 
---tui opens the inbox full screen: requests to your projects (INCOMING)
-and your own (SENT), each thread, and approve and deliver screens with
-the rules of 'rapt approve' and 'rapt deliver'. It checks the hub every
-few seconds and says what arrived ("New request from Ada (core-api)").
-Arrows select, enter opens a row, tab moves between a screen's buttons.
-[ Draft answer ] on a request runs 'rapt reply --agent' on it in the
-background; its row shows the progress, enter shows what it does, live,
+--tui opens the inbox full screen: your requests (ASKED) and those to
+your projects (FOR ME), one line per thread: ! needs you, a spinner while
+something happens, ✓ done. Each thread opens, with approve and deliver
+screens with the rules of 'rapt approve' and 'rapt deliver'. It checks
+the hub every few seconds and says what arrived ("New request from Ada:
+Refund webhook"). Arrows select, enter opens a row, tab moves between a
+screen's buttons. [ Draft answer ] on a request runs 'rapt reply --agent'
+on it in the background; its row spins, enter shows what it does, live,
 with [ Stop ]; its draft waits for your OK. q quits, asking first while
 agents run.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },

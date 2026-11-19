@@ -124,13 +124,12 @@ func (m *Model) click(c tea.Mouse) string {
 		return m.threadBar().at(c.X, m.w)
 	}
 	rows, body := m.rows(), m.h-len(m.foot())
-	_, at, top := m.layout(rows, body)
-	switch n := top + c.Y; {
-	case !m.synced || c.X >= m.side() || c.Y >= body || n >= len(at) || rows[at[n]].kind == 'h':
-	case at[n] == m.cur:
+	switch n := m.top(body) + c.Y; {
+	case !m.synced || c.X >= m.side() || c.Y >= body || n >= len(rows) || rows[n].kind == 'h':
+	case n == m.cur:
 		return "row"
 	default:
-		m.cur, m.scroll = at[n], 0
+		m.cur, m.scroll = n, 0
 	}
 	return ""
 }

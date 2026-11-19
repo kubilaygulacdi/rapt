@@ -44,7 +44,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 		u.want(ask + "…")
 	}
 	sent := func() bool { return strings.Contains(hubFiles(t, r.tm), "threads/") }
-	u.pick(thread, "draft ready")
+	u.pick(thread, "needs your OK")
 	u.keys("enter")
 
 	u.send(answer) // stray
@@ -73,7 +73,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 	}
 	u.want(ask + "…")
 	u.keys("esc", "q") // its answer is lost
-	u.pick(thread, "draft ready")
+	u.pick(thread, "needs your OK")
 	u.keys("enter")
 	line()
 	u.send(wait(clock)) // its line gone: lost
@@ -97,7 +97,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	query := func() {
 		t.Helper()
-		u.pick(thread, "draft ready")
+		u.pick(thread, "needs your OK")
 		u.keys("enter")
 		_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 		_, after := u.m.Update(drain())
@@ -153,7 +153,7 @@ func TestReview28QueryAfterLine(t *testing.T) {
 		}
 		t.Fatalf("never wrote %q:\n%s", want, ansi.Strip(out.String()))
 	}
-	wait("draft ready")
+	wait("needs your OK")
 	_, _ = keys.Write([]byte("\r"))
 	wait("[ Full text ] shows all ")
 	mark := len(out.String())

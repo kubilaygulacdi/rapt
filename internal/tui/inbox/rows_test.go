@@ -1,0 +1,209 @@
+package inbox
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+)
+
+// TestSettled: a thread with nothing for me to do is busy while it waits
+// for an answer, else done; one I asked says its answers are in my agent.
+func TestSettled(t *testing.T) {
+	for _, c := range []struct {
+		st           message.State
+		asked        bool
+		glyph        int
+		status, full string
+	}{
+		{message.StateOpen, true, busy, "waiting for answer", "waiting for an answer"},
+		{message.StateOpen, false, busy, "waiting for answer", "waiting for an answer"},
+		{message.StatePartly, true, done, "answered in part", "answered in part, in your agent"},
+		{message.StatePartly, false, done, "answered in part", "answered in part"},
+		{message.StateAnswered, true, done, "in your agent", "answered, in your agent"},
+		{message.StateAnswered, false, done, "answered", "answered"},
+		{message.StateClosed, true, done, "closed", "closed"},
+		{message.StateClosed, false, done, "closed", "closed"},
+	} {
+		if g, s, f := settled(c.st, c.asked); g != c.glyph || s != c.status || f != c.full {
+			t.Errorf("%s, asked %v: %d %q %q, want %d %q %q", c.st, c.asked, g, s, f, c.glyph, c.status, c.full)
+		}
+	}
+}
+
+// TestTitle: a row calls a thread by its request's "# " line, else its
+// first question, else the project asked; printable, on one line.
+func TestTitle(t *testing.T) {
+	to := message.To{Project: "core-api"}
+	for _, c := range []struct{ body, want string }{
+		{"# Refund webhook\n\n## Questions\n\n**Q1.** Where?\n", "Refund webhook"},
+		{"## Context\n\nx\n\n# Late title\n", "Late title"},
+		{"#  \n## Questions\n\n**Q1.** Where does a refund change state?\n", "Where does a refund change state?"},
+		{"## Context\n\nNothing asked.\n", "core-api"},
+		{"# Refund\x1b[2J webhook\n", "Refund<U+001B>[2J webhook"},
+	} {
+		if got := title(message.Message{Kind: message.KindRequest, To: to, Body: c.body}); got != c.want {
+			t.Errorf("title of %q = %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
+var clock = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+
+// sidebar is an inbox with a row of each kind and state: in Asked my
+// draft, an answer to deliver, a thread waiting for an answer and one
+// answered; in For me a request an agent works on, one whose agent failed,
+// one with none, and one answered.
+func sidebar() *Model {
+	m := New(context.Background(), Deps{Now: func() time.Time { return clock.Add(8 * time.Second) }})
+	m.synced, m.focused = true, true
+	r := func(kind byte, thread, title, who string, glyph int, status, full string) row {
+		return row{kind: kind, thread: thread, seq: 1, title: title, who: who, project: "core-api", glyph: glyph, status: status, full: full}
+	}
+	m.snap.secs[0] = []row{
+		r('t', "T-1", "Order export", "→ Bora", done, "in your agent", "answered, in your agent"),
+		r('t', "T-2", "Refund webhook", "→ Bora", busy, "waiting for answer", "waiting for an answer"),
+		r('D', "T-3", "Payment retries", "→ Bora", needs, "needs your OK", "draft ready — your OK"),
+		r('A', "T-4", "Refund states for the refund page", "→ Bora", needs, "answer ready", "answer ready — deliver it to your agent"),
+	}
+	m.snap.secs[1] = []row{
+		r('R', "T-5", "Refund page", "← Ada", needs, "new", "new request"),
+		r('R', "T-6", "Order ids", "← Ada", needs, "new", "new request"),
+		r('R', "T-7", "Coupons", "← Ada", needs, "new", "new follow-up"),
+		r('t', "T-8", "Taxes", "← Ada", done, "answered", "answered"),
+	}
+	failed := &agent{thread: "T-6", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "failed: no draft", shown: "failed: no draft", done: make(chan struct{})}
+	close(failed.done)
+	m.agents = []*agent{{thread: "T-5", seq: 1, start: clock, shown: "running", done: make(chan struct{})}, failed}
+	return m
+}
+
+// TestRows: one line per thread, the glyph first: ! (yellow) what needs
+// me, a spinner while an agent works or the other side answers, ✓ (green)
+// what is done; in each section those that need me first, then the busy,
+// then the done. Each row has its title, the other person after → (I
+// asked) or ← (I am asked), and its status where there is room; the
+// selected one is reversed.
+func TestRows(t *testing.T) {
+	m := sidebar()
+	m.SetSize(120, 14)
+	m.cur = 1 // Payment retries
+	lines := strings.Split(m.View().Content, "\n")
+	want := []string{
+		"ASKED",
+		" ! Payment retries   → Bora  needs your OK",
+		" ! Refund states fo… → Bora  answer ready",
+		" ⠋ Refund webhook    → Bora  waiting for answer",
+		" ✓ Order export      → Bora  in your agent",
+		"FOR ME",
+		" ! Order ids         ← Ada   agent failed",
+		" ! Coupons           ← Ada   new",
+		" ⠋ Refund page       ← Ada   drafting 0:08",
+		" ✓ Taxes             ← Ada   answered",
+	}
+	for i, w := range want {
+		row, _, _ := strings.Cut(lines[i], "│")
+		if got := strings.TrimRight(ansi.Strip(row), " "); got != w {
+			t.Errorf("line %d = %q, want %q", i, got, w)
+		}
+	}
+	for i, glyph := range map[int]string{1: yellow.Reverse(true).Styled("!"), 2: yellow.Styled("!"), 4: green.Styled("✓"), 3: " ⠋ "} {
+		if !strings.Contains(lines[i], glyph) {
+			t.Errorf("line %d lacks the glyph %q: %q", i, glyph, lines[i])
+		}
+	}
+	if !strings.HasPrefix(lines[1], "\x1b[7m") || strings.HasPrefix(lines[2], "\x1b[7m") {
+		t.Errorf("want only line 1 reversed:\n%q\n%q", lines[1], lines[2])
+	}
+	if th, _ := m.Selected(); th != "T-3" {
+		t.Errorf("selected %s, want T-3", th)
+	}
+
+	// A tick turns the spinners; nothing else changes.
+	m.ticked()
+	turned := ansi.Strip(m.View().Content)
+	if !strings.Contains(turned, " ⠙ Refund webhook") || !strings.Contains(turned, " ⠙ Refund page") || strings.Count(turned, "⠋") > 0 {
+		t.Errorf("after a turn:\n%s", turned)
+	}
+}
+
+// TestRowsNarrow: in the workspace's 30-column sidebar a row has no room
+// for its status; the selected row's goes, in full with its project, on
+// the lines above the inbox's status line.
+func TestRowsNarrow(t *testing.T) {
+	m := sidebar()
+	m.SetSize(30, 16)
+	m.cur = 6 // Order ids, whose agent failed
+	v := ansi.Strip(m.View().Content)
+	for _, w := range []string{
+		"ASKED                         \n",
+		" ! Payment retries     → Bora \n",
+		" ! Refund states for … → Bora \n",
+		" ⠋ Refund webhook      → Bora \n",
+		"FOR ME                        \n",
+		" ! Order ids           ← Ada  \n",
+		"core-api: failed: no draft\n",
+		"synced 00:00:00 · ↑↓ select ·\n",
+	} {
+		if !strings.Contains(v, w) {
+			t.Errorf("the sidebar lacks %q:\n%s", w, v)
+		}
+	}
+	for _, n := range []string{"needs your OK", "waiting for answer", "agent failed"} {
+		if strings.Contains(v, n) {
+			t.Errorf("a 30-column row shows its status %q:\n%s", n, v)
+		}
+	}
+}
+
+// TestRowsKeep: the selection stays on its thread when the rows' order
+// changes: an agent that starts on a request moves its row among the busy
+// ones, and one that ends moves it back.
+func TestRowsKeep(t *testing.T) {
+	m := sidebar()
+	m.deps.Research = func(ctx context.Context, _ string, _ func(string), _ func(harness.Event)) (message.Message, string, error) {
+		<-ctx.Done()
+		return message.Message{}, "", ctx.Err()
+	}
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.SetSize(30, 20)
+	m.cur = 7 // Coupons, after Order ids
+	if th, _ := m.Selected(); th != "T-7" {
+		t.Fatalf("selected %s, want T-7", th)
+	}
+	m.research(m.selected())
+	if th, _ := m.Selected(); th != "T-7" || m.cur != 8 {
+		t.Fatalf("after the agent started, selected %s at %d, want T-7 at 8", th, m.cur)
+	}
+	m.agents[len(m.agents)-1].stop()
+	<-m.agents[len(m.agents)-1].done
+	m.ticked()
+	if th, _ := m.Selected(); th != "T-7" || m.cur != 7 {
+		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 7", th, m.cur)
+	}
+}
+
+// TestSpinTick: the spinners turn every AgentEvery while an agent of this
+// session runs, every SpinEvery while only a thread waits, and not at all
+// when no row spins.
+func TestSpinTick(t *testing.T) {
+	m := sidebar()
+	var got []time.Duration
+	m.deps.Tick = func(d time.Duration, _ func(time.Time) tea.Msg) tea.Cmd { got = append(got, d); return nil }
+	m.agentTick()
+	m.agentTick() // one at a time
+	m.ticking, m.agents = false, nil
+	m.agentTick()
+	m.ticking = false
+	m.snap.secs[0], m.snap.secs[1] = m.snap.secs[0][:1], nil // only Order export: done
+	m.agentTick()
+	if want := []time.Duration{AgentEvery, SpinEvery}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("ticks %v, want %v", got, want)
+	}
+}

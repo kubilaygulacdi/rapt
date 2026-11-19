@@ -84,7 +84,7 @@ func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...s
 		return peek(ctx)
 	}
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
-		if d == inbox.AgentEvery {
+		if d == inbox.AgentEvery || d == inbox.SpinEvery {
 			return tea.Tick(d, f)
 		}
 		return nil
@@ -194,7 +194,7 @@ func TestUIInboxFocus(t *testing.T) {
 	r := newReview(t)
 	r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("a", "d", "enter")
 	u.typed("first")
 	u.keys("enter")
@@ -224,7 +224,7 @@ func TestUIGatePaneOutput(t *testing.T) {
 	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"The end.\n", 1))
 	go_ := filepath.Join(t.TempDir(), "go")
 	u := newUI(t, r.tm, "ada", "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.05; done; seq 1 50; touch "$0.done"; exit 3`, go_)
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
 	u.keys("f")
@@ -261,7 +261,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
@@ -305,7 +305,7 @@ func TestUIGateInput(t *testing.T) {
 	r := newReview(t)
 	r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
 	u.keys("r")
@@ -328,7 +328,7 @@ func TestUIApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
 	u.keys("end", "a")
@@ -376,7 +376,7 @@ func TestUIInboxSmoke(t *testing.T) {
 		return ""
 	}
 	wait("$ ")
-	t.Logf("rapt ui:\n%s", wait("draft ready — your OK"))
+	t.Logf("rapt ui:\n%s", wait("! Refund webhook"))
 	run("send-keys", "-t", "rapt", "C-p", "i")
 	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("approve screen:\n%s", wait("[ Full text ] shows all "))
@@ -401,7 +401,7 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 	r := newReview(t)
 	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
 	u.keys("f")
@@ -426,7 +426,7 @@ func TestReview20OpenAfterEsc(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("draft ready — your OK")
+	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "a", "esc") // back to the pane before the screen opens
 	u.settle(3 * time.Second)
 	u.typed("ok")
