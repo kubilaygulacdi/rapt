@@ -618,6 +618,72 @@ func TestLayoutFile(t *testing.T) {
 	}
 }
 
+// TestLayoutFileRange: in a sync of several commits, the error names the
+// first commit that puts a file where a folder must be, not an earlier one
+// that made the folder or that a path read as a pathspec would match, and
+// shows the path without control characters. Main reset to the commit
+// before it, the commits ahead of it are adopted.
+func TestLayoutFileRange(t *testing.T) {
+	file := func(p string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) { stage(t, dir, "100644", p, "junk\n") }
+	}
+	for _, tt := range []struct {
+		name    string
+		commits []func(t *testing.T, dir string)
+		bad     int    // the commit to name
+		shown   string // the path as the error shows it
+	}{
+		{"after good commits", []func(*testing.T, string){file("notes/b.md"), file("notes/c.md"), file("threads/2026"), file("notes/d.md")}, 2, "threads/2026"},
+		{"a folder first", []func(*testing.T, string){
+			file("threads/2026/x.md"),
+			func(t *testing.T, dir string) {
+				gitOut(t, dir, "rm", "-q", "--cached", "threads/2026/x.md")
+				stage(t, dir, "100644", "threads/2026", "junk\n")
+			},
+			file("notes/b.md"),
+		}, 1, "threads/2026"},
+		{"pathspec magic", []func(*testing.T, string){file("notes/z.sig.d.md"), file(":(exclude)z.sig.d")}, 1, ":(exclude)z.sig.d"},
+		{"control characters", []func(*testing.T, string){file("notes/b.md"), file("x\x1b]0;owned\x07\nnext.sig.d")}, 1, "x]0;ownednext.sig.d"},
+		{"two bad paths", []func(*testing.T, string){file("notes/b.md"), file("projects/core-api"), file("people/bora")}, 1, "projects/core-api"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			remote, ada, bora := newHub(t)
+			add(t, ada, "notes/a.md")
+			if err := bora.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := bora.Head(ctx)
+			dir := filepath.Join(t.TempDir(), "w")
+			gitOut(t, "", "clone", "-q", "--branch", "main", remote, dir)
+			var shas []string
+			for i, c := range tt.commits {
+				c(t, dir)
+				gitOut(t, dir, "commit", "-q", "-m", fmt.Sprint("by hand ", i))
+				shas = append(shas, gitOut(t, dir, "rev-parse", "--short=12", "HEAD"))
+			}
+			gitOut(t, dir, "push", "-q", "origin", "HEAD:main")
+			err := bora.Sync(ctx)
+			want := "hub commit " + shas[tt.bad] + " puts a file at " + tt.shown + ", where rapt needs a folder"
+			if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), shas[tt.bad]+"~1:main") {
+				t.Errorf("Sync = %v\nwant ErrHistory with %q", err, want)
+			}
+			if err != nil && strings.ContainsFunc(err.Error(), func(r rune) bool { return r < 0x20 }) {
+				t.Errorf("the error holds control characters: %q", err)
+			}
+			if head, _ := bora.Head(ctx); head != before {
+				t.Errorf("bora's tip moved from %s to %s", before, head)
+			}
+			gitOut(t, remote, "update-ref", "refs/heads/main", shas[tt.bad]+"~1")
+			if err := bora.Sync(ctx); err != nil {
+				t.Fatalf("Sync after main was reset: %v", err)
+			}
+			if head, _ := bora.Head(ctx); tt.bad > 0 && !strings.HasPrefix(head, shas[tt.bad-1]) {
+				t.Errorf("after the reset bora's tip is %s, want %s", head, shas[tt.bad-1])
+			}
+		})
+	}
+}
+
 // TestCaseCollision: names differing only in case stay two files, on any
 // file system.
 func TestCaseCollision(t *testing.T) {
