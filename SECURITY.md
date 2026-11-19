@@ -10,7 +10,7 @@ Say what you did, what happened and what you expected, with the output of `rapt 
 
 rapt's job is to let a teammate's agent answer from your repo without anything leaving your machine, or reaching your agent, until a person approves the exact bytes. In scope is anything that breaks that:
 
-- **the approval gate:** `rapt approve`, `rapt deliver` and the approve and deliver screens of the inbox and `rapt ui`; anything that sends repo content or answers to another person, or hands an answer to your agent, without that approval;
+- **the approval gate:** `rapt approve`, `rapt deliver` and the approve and deliver screens of the inbox and `rapt ui`; anything that sends repo content or answers to another person without that approval, or hands an answer to your agent other than as the docs describe;
 - **identity and signatures:** keys, people and project cards, the hub's admins, message signatures and how they are checked;
 - **the responder's read-only sandbox and deny rules:** what the answering agent can read or change, and the deny and sandbox rules rapt gives Claude Code;
 - **the scanner:** secrets or personal data in an outgoing message that it should flag and doesn't;
