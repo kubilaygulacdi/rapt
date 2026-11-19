@@ -14,11 +14,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // rules are rapt's mandatory responder rules (docs/design.md §5), appended
@@ -79,34 +79,27 @@ var mentionRe = regexp.MustCompile(`(^|\s)(\\*@)`)
 // before such an @ get one more.
 func escapeMentions(b []byte) []byte { return mentionRe.ReplaceAll(b, []byte(`${1}\${2}`)) }
 
-// badRune reports a rune no answer, and no project rule, may hold: any rune
-// but newline and tab that unicode.IsPrint refuses, the rule project cards'
-// printable uses. That is every control (C0, DEL, C1), format character
-// (bidi and zero-width marks, the soft hyphen, tag characters), private-use
-// and surrogate code point, line and paragraph separator, space other than
-// U+0020, and unassigned code point: text that reads differently from what
-// it is.
-func badRune(r rune) bool { return r != '\n' && r != '\t' && !unicode.IsPrint(r) }
+// badToken reports whether an id or source holds a rune it may not: a
+// message.Hidden rune, a newline or a tab.
+func badToken(s string) bool { return message.HasHiddenOrBreak(s) }
 
-// badToken reports a rune an id or source may not hold: a badRune, newline
-// or tab.
-func badToken(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return badRune(r) || r == '\n' || r == '\t' })
-}
-
-// escapeJSON rewrites the non-ASCII badRunes that encoding/json leaves raw
-// as \u escapes (a surrogate pair above U+FFFF), so the JSON is safe to
-// print. validate already rejects them in answers; this is a second layer.
+// escapeJSON rewrites the non-ASCII message.Hidden runes that
+// encoding/json leaves raw as \u escapes (a surrogate pair above U+FFFF),
+// so the JSON is safe to print. validate already rejects them in answers;
+// this is a second layer.
 func escapeJSON(b []byte) []byte {
 	out := make([]byte, 0, len(b))
+	prev := rune(0)
 	for _, r := range string(b) {
-		if r1, r2 := utf16.EncodeRune(r); r > 0xffff && badRune(r) {
+		bad := r >= 0x80 && message.Hidden(prev, r)
+		if r1, r2 := utf16.EncodeRune(r); r > 0xffff && bad {
 			out = fmt.Appendf(out, `\u%04x\u%04x`, r1, r2)
-		} else if r >= 0x80 && badRune(r) {
+		} else if bad {
 			out = fmt.Appendf(out, `\u%04x`, r)
 		} else {
 			out = utf8.AppendRune(out, r)
 		}
+		prev = r
 	}
 	return out
 }
@@ -178,7 +171,7 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 			bad = "the answer is empty"
 		case len(a.Answer) > maxAnswer:
 			bad = fmt.Sprintf("the answer is over %d bytes", maxAnswer)
-		case strings.ContainsFunc(a.Answer, badRune):
+		case message.HasHidden(a.Answer):
 			bad = "the answer holds control, bidi or zero-width characters"
 		case a.Sources == nil:
 			bad = "sources are missing"

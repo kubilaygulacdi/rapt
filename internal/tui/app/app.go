@@ -307,8 +307,12 @@ func (a *App) poll() tea.Cmd {
 }
 
 // Update routes input to the shell (after ctrl+p) or the focused pane, and
-// everything else to all panes and the sidebar.
+// everything else to all panes and the sidebar. After the last pane closed
+// it does nothing: the quit is on its way.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if len(a.tabs) == 0 {
+		return a, nil
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.w, a.h, a.sel = msg.Width, msg.Height, nil
@@ -580,6 +584,9 @@ func (a *App) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
+	if len(a.tabs) == 0 { // the last pane closed: quitting
+		return v
+	}
 	if a.layout(a.tabs[a.cur]).small {
 		v.Content = fmt.Sprintf("rapt ui needs a window of at least %d×%d", minW, minH)
 		return v

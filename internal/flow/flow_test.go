@@ -14,6 +14,10 @@ func TestPrintable(t *testing.T) {
 		"trailing  \t\nnext":                  "trailing<U+0020><U+0020><U+0009>\nnext",
 		"khitan filler \U00016fe4\n":          "khitan filler <U+16FE4>\n",
 		"escape \x1b[2J and nbsp \u00a0\n":    "escape <U+001B>[2J and nbsp <U+00A0>\n",
+		"emoji ⚠️ ✔︎ 1️⃣ ❤️\n":                "emoji ⚠️ ✔︎ 1️⃣ ❤️\n",
+		"twice ⚠\ufe0f\ufe0f\n":               "twice ⚠\ufe0f<U+FE0F>\n",
+		"after a letter x\ufe0f\n":            "after a letter x<U+FE0F>\n",
+		"\ufe0fat the start\n⚠\n\ufe0f":       "<U+FE0F>at the start\n⚠\n<U+FE0F>",
 	} {
 		if got := Printable(in); got != want {
 			t.Errorf("Printable(%q) = %q, want %q", in, got, want)

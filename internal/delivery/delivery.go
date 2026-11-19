@@ -127,6 +127,9 @@ func Answers(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
 	return req, slices.DeleteFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind != message.KindAnswer }), err
 }
 
+// errNotMine is mine's error for a thread with no valid request of mine.
+var errNotMine = errors.New("has no valid request of yours on the hub")
+
 // mine reads thread with f and returns its request and valid messages, in
 // file name order, if the request is valid and mine.
 func mine(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
@@ -138,7 +141,7 @@ func mine(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
 		return dir != "" && m.Err == nil && m.Path == dir+"/001-request.v1.md" && m.Msg.From == f.Me.Handle
 	})
 	if i < 0 {
-		return message.Message{}, nil, fmt.Errorf("thread %s has no valid request of yours on the hub", thread)
+		return message.Message{}, nil, fmt.Errorf("thread %s %w", thread, errNotMine)
 	}
 	req := msgs[i].Msg
 	return req, slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil }), nil

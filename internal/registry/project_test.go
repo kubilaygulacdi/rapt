@@ -146,6 +146,9 @@ func TestProjectValidity(t *testing.T) {
 		{"allow empty", bad(func(c *ProjectCard) { c.Allow = Allow{} }), 0, nil, Invalid, "field"},
 		{"allow not a handle", bad(func(c *ProjectCard) { c.Allow = Allow{"Ada"} }), 0, nil, Invalid, "field"},
 		{"bidi mark in description", bad(func(c *ProjectCard) { c.Description = "refunds ‮" }), 0, nil, Invalid, "field"},
+		{"emoji with its style selector in description", bad(func(c *ProjectCard) { c.Description = "refunds ⚠️" }), 1, []string{"bora"}, Approved, ""},
+		{"selector run in description", bad(func(c *ProjectCard) { c.Description = "refunds ⚠\U000e0100\U000e0101" }), 0, nil, Invalid, "field"},
+		{"Hangul filler in description", bad(func(c *ProjectCard) { c.Description = "refunds \u3164" }), 0, nil, Invalid, "field"},
 		{"description too long", bad(func(c *ProjectCard) { c.Description = strings.Repeat("x", MaxDescription+1) }), 0, nil, Invalid, "field"},
 		{"newline in remote", bad(func(c *ProjectCard) { c.Remote = "https://example.com/x\nok" }), 0, nil, Invalid, "field"},
 		{"allow in another case", func(t *testing.T, f *fakeHub) {

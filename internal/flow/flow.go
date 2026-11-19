@@ -24,7 +24,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
@@ -990,29 +989,21 @@ func numbered(m *message.Message) error {
 	return nil
 }
 
-// hidden reports a rune a terminal does not show as written: a control or
-// other non-printing rune, a default-ignorable one (format characters such
-// as bidi controls and zero-width ones, variation selectors, the combining
-// grapheme joiner, the Hangul fillers), the blank braille pattern U+2800 or
-// the Khitan filler U+16FE4.
-func hidden(r rune) bool {
-	return r != '\n' && r != '\t' && (!unicode.IsPrint(r) || r == 0x2800 || r == 0x16FE4 ||
-		unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point))
-}
-
 // Printable is s with each rune a terminal does not show as written
-// replaced by <U+XXXX>: the hidden runes, and the spaces and tabs that end a
-// line. Prepare refuses any text Printable changes.
+// replaced by <U+XXXX>: the message.Hidden runes, and the spaces and tabs
+// that end a line. Prepare refuses any text Printable changes.
 func Printable(s string) string {
 	var b strings.Builder
+	prev := rune(0)
 	for line := range strings.Lines(s) {
 		end := len(strings.TrimRight(strings.TrimSuffix(line, "\n"), " \t"))
 		for i, r := range line {
-			if hidden(r) || i >= end && r != '\n' {
+			if message.Hidden(prev, r) || i >= end && r != '\n' {
 				fmt.Fprintf(&b, "<%U>", r)
 			} else {
 				b.WriteRune(r)
 			}
+			prev = r
 		}
 	}
 	return b.String()

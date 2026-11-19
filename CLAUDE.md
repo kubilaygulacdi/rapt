@@ -2,11 +2,11 @@
 
 rapt (Repo Agent Proxy for Teammates: "Borrow your teammate's agent.") is an agent-to-agent channel for integrations between people on the same team or company. A person registers themselves and their repo (`rapt register user`, `rapt register project`). When my side of an integration needs something from a teammate's side, my agent asks, their agent answers from their own repo, any question it can't answer goes to the teammate in the rapt terminal UI, and only after the teammate approves does the answer come back to my agent as context.
 
-Status: design done (`docs/design.md`); implementation in Go is starting, core flow first (slices 1–11), then the pane workspace.
+Status: public preview, v0.1.0. The core flow and the pane workspace work on Linux and macOS; Windows is experimental. The design is `docs/design.md`; the README lists the known limits.
 
 ## Open source
-- rapt is a generic open-source project under Apache-2.0. The repo stays private until the first usable version (after slice 11), then goes public.
-- Write everything as if it were already public. No company names, work-project names, hosts, IPs or personal paths in code, docs, tests, fixtures, branch names, commits or PRs. Use generic examples (Ada/Bora, `checkout-web`/`core-api`, `example.com`).
+- rapt is a generic open-source project under Apache-2.0. The repo is public (preview since v0.1.0); outside reports and contributions follow `SECURITY.md` and `CONTRIBUTING.md`.
+- Everything is public. No company names, work-project names, hosts, IPs or personal paths in code, docs, tests, fixtures, branch names, commits or PRs. Use generic examples (Ada/Bora, `checkout-web`/`core-api`, `example.com`).
 - Users bring their own hub repo on any git host; nothing is hosted for them.
 - Installing and setting up rapt must stay easy for anyone: it must work right after install with no extra system packages or system changes, one command per step, no hand-editing of config files. Optional hardening is detected and explained with exact copy-paste commands, never required. rapt never runs sudo itself.
 

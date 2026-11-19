@@ -16,11 +16,17 @@
 rapt (Repo Agent Proxy for Teammates) is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, your coding agent asks, their agent answers read-only from their own repo, and the answer reaches your agent only after your teammate has approved the exact text.
 
 > [!NOTE]
-> **Pre-alpha, no release yet.** On Linux and macOS, built from source, the core flow works: register, ask, the read-only responder, both approvals and delivery to your agent, from the CLI or rapt's terminal workspace. On Windows rapt builds, and approving and delivering work in a console, but the workspace and the Claude Code setup don't run there yet. Expect breaking changes.
+> **Preview (v0.1.0):** the core flow works: register, ask, the read-only responder, both approvals and delivery to your agent, from the CLI or rapt's terminal workspace. Expect changes.
+>
+> **Supported:** Linux and macOS. **Windows: experimental.** rapt builds there, but `rapt ui` and the responder are not yet verified end to end. See [Known limits](#known-limits).
+
+## Requirements
+
+- git
+- Claude Code (`claude`), installed and logged in
+- a hub: any git repo your team can push to, on any host, or a local folder to try rapt alone. Nothing is hosted for you.
 
 ## Install
-
-There is no release yet, so for now [build from source](#build-from-source). From the first release on, one line installs rapt.
 
 Linux and macOS:
 
@@ -28,13 +34,13 @@ Linux and macOS:
 curl -fsSL https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.sh | sh
 ```
 
-Windows, in PowerShell or cmd:
+Windows (experimental), in PowerShell or cmd:
 
 ```powershell
 powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.ps1 | iex"
 ```
 
-Both check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
+Both install the latest release (v0.1.0), check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
 
 ### Build from source
 
@@ -65,9 +71,21 @@ Teammates join with the `rapt hub join …` line that `hub init` prints, and an 
 2. **Ask.** Your agent (Claude Code for now) drafts numbered questions through rapt's MCP tools. You approve the exact text before it is sent.
 3. **Answer.** Your teammate's rapt runs their agent headless and read-only on a snapshot of their repo. What it can't answer goes to them.
 4. **Approve.** Nothing leaves their machine until they approve the exact answer. Every message is signed, and every step is logged.
-5. **Deliver.** You hand the answer to your agent as quoted, untrusted context. Follow-ups continue the same thread.
+5. **Deliver.** You hand the answer to your agent as quoted, untrusted context. In `rapt ui`, one the scanner doesn't flag goes straight into a `claude` session waiting for it. Follow-ups continue the same thread.
 
 The full design, with the security model and the message format, is in [docs/design.md](docs/design.md).
+
+## Known limits
+
+rapt is a preview. The full lists, with the reasons, are in [design §5](docs/design.md#5-security-and-privacy). In short:
+
+- **Answers reach a waiting session unread.** In `rapt ui`, an answer to your request goes into a `claude` session of the project you asked from that waits for it, as it arrives, framed as untrusted data. Only if the scanner flags it (it looks for secrets and personal data, not prompt injection), or it holds characters a terminal does not show, does it wait for you on the deliver screen.
+- **The session's research agent** (`rapt-research`, in `rapt ui`) reads your working tree, so uncommitted edits to tracked files are readable, while its sources are checked at the branch tip. Grep and Glob can still list, or probe by pattern, untracked files and the files the deny globs name, and its `.git` check is literal. Its drafts carry no `agent:` field. Managed settings that turn off hooks turn off its guard too. The background responder reads a snapshot of the tip and has none of these gaps.
+- **Without Claude Code's sandbox** (bubblewrap missing or blocked on Linux, and always on native Windows), a script your agent runs can read your signing key, an unencrypted file, and rapt's data; Claude Code's permission prompt is the guard left. `rapt integration status` says what holds on your system.
+- **Windows.** rapt doesn't yet check the owner and ACLs of its key and data files (on Linux and macOS it refuses files others can read or write). Turning off git hooks in its hub commands (`core.hooksPath`) isn't adapted to Windows yet.
+- **Admin tooling** is not done yet: admin keys can't be rotated or revoked, and there is no admin recovery of a project or a flooded thread. It is planned for a later release ([design §4.2](docs/design.md#42-hub-trust-root-and-people-cards)).
+
+Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
