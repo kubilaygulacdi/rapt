@@ -13,7 +13,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -68,7 +67,7 @@ const (
 type TickMsg time.Time
 
 // Notice is a line about what arrived, for the workspace's status bar
-// (app.Noticer): "New request from Ada (core-api)", once per arrival.
+// (app.Noticer): "New request from Ada: Refund webhook", once per arrival.
 type Notice string
 
 func (n Notice) Notice() string { return string(n) }
@@ -77,17 +76,32 @@ func (n Notice) Notice() string { return string(n) }
 // draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
 // a request or follow-up to answer, 't' a thread with nothing for me to
 // do, 'i' the Invalid heading, 'x' an invalid message, never actionable.
-// An item's label is the other person and the project asked, its status
-// what is going on; both are printable already.
+// A thread has one item, the first of those it has. An item shows its
+// thread's title, the other person after → (I asked) or ← (I am asked),
+// and its state: a glyph's (needs, busy or done) and its status, short and
+// in full; all printable already. label is a heading's or an invalid
+// message's text.
 type row struct {
-	kind          byte
-	label, status string
-	thread        string
-	seq           int
+	kind                byte
+	label               string
+	title, who, project string
+	glyph               int
+	status, full        string
+	thread              string
+	seq                 int
 }
 
-// snapshot is what one sync read, at Peek's ver: the sections Incoming
-// (to my projects), Sent (mine) and Invalid, each listed thread's checked
+// The glyphs, in the order the rows of a section go: ! what needs me, a
+// spinner while something happens (an agent works, the other side
+// answers), ✓ what is done.
+const (
+	needs = iota
+	busy
+	done
+)
+
+// snapshot is what one sync read, at Peek's ver: the sections Asked (my
+// threads), For me (to my projects) and Invalid, each listed thread's checked
 // messages and state, the thread panes laid out so far, and a notice for
 // each message of my threads, by thread and seq.
 type snapshot struct {
@@ -147,6 +161,7 @@ type Model struct {
 	shown    int          // the transcript's first line shown, as last drawn
 	tail     bool         // the transcript showed its end, and keeps to it
 	full     string       // the thread that shows its exact text, not a person's view
+	spin     int          // the spinners' frame
 	note     string
 	bad      bool // note is an error
 
@@ -271,47 +286,45 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
 		}
 	}
-	// An item goes to Incoming if its thread asks one of my projects, else
-	// to Sent, a draft of a new request too. Those that need me come
-	// first: drafts, answers, requests; a thread with one of those has no
-	// other item, and a request with my draft of its answer none.
-	busy := map[string]bool{}
-	item := func(kind byte, thread string, seq int, to message.To, status string) {
-		sec, who, p := 1, "", to.Project
-		if len(to.Owners) > 0 {
-			who = to.Owners[0]
+	// An item goes to For me if its thread asks one of my projects, else
+	// to Asked, a draft of a new request too. A thread's item is the first
+	// it has of my draft, an answer to deliver, a request or follow-up to
+	// answer, and the thread itself.
+	item := func(kind byte, thread string, seq int, req message.Message, glyph int, status, full string) {
+		if _, ok := s.views[thread]; ok {
+			return
+		}
+		sec, who, arrow := 0, "", "→ "
+		if len(req.To.Owners) > 0 {
+			who = req.To.Owners[0]
 		}
 		if t, ok := s.states[thread]; ok {
-			if who, p = other(t, me), t.Messages[0].To.Project; t.Messages[0].From != me {
-				sec = 0
+			if who, req = other(t, me), t.Messages[0]; req.From != me {
+				sec, arrow = 1, "← "
 			}
 		}
-		label := one(p)
+		_, s.views[thread], _ = f.Thread(thread)
+		r := row{kind: kind, title: title(req), who: arrow + one(req.To.Project), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq}
 		if who != "" {
-			label = name(who) + " · " + label
+			r.who = arrow + name(who)
 		}
-		s.secs[sec], busy[thread] = append(s.secs[sec], row{kind, label, status, thread, seq}), true
+		s.secs[sec] = append(s.secs[sec], r)
 	}
 	for _, d := range ds {
-		item('D', d.Thread, d.Seq, d.To, "draft ready — your OK")
+		item('D', d.Thread, d.Seq, d, needs, "needs your OK", "draft ready — your OK")
 	}
 	for _, a := range answers {
 		recs, _ := delivery.Of(delivery.Dir(f.Data), a.Msg.Thread)
 		if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }) {
-			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg.To, "answer ready")
+			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, "answer ready", "answer ready — deliver it to your agent")
 		}
 	}
-	drafted := maps.Clone(busy)
 	for _, r := range reqs {
-		if !drafted[r.Msg.Thread] {
-			item('R', r.Msg.Thread, r.Msg.Seq, r.Msg.To, "new")
-		}
+		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "new", "new "+map[bool]string{false: "request", true: "follow-up"}[r.Msg.Kind == message.KindFollowup])
 	}
 	for _, t := range threads {
-		if !busy[t.ID] {
-			item('t', t.ID, 0, t.Messages[0].To, map[message.State]string{message.StateClosed: "closed", message.StateAnswered: "answered",
-				message.StatePartly: "answered in part"}[t.State])
-		}
+		g, status, full := settled(t.State, t.Messages[0].From == me)
+		item('t', t.ID, 0, t.Messages[0], g, status, full)
 	}
 	seen := map[string]bool{}
 	for _, x := range append(invalid, invalid2...) {
@@ -320,15 +333,45 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			s.secs[2] = append(s.secs[2], row{kind: 'x', label: l})
 		}
 	}
-	for _, sec := range s.secs[:2] {
-		for i, r := range sec {
-			sec[i].status = cmp.Or(r.status, "waiting for answer")
-			if _, ok := s.views[r.thread]; !ok {
-				_, s.views[r.thread], _ = f.Thread(r.thread)
-			}
+	return s
+}
+
+// settled is the glyph and status, short and in full, of a thread in
+// state st with nothing for me to do; asked: I asked it, so its answers
+// were delivered to my agent, else it would have one to deliver.
+func settled(st message.State, asked bool) (glyph int, status, full string) {
+	switch st {
+	case message.StateOpen:
+		return busy, "waiting for answer", "waiting for an answer"
+	case message.StatePartly:
+		status = "answered in part"
+	case message.StateAnswered:
+		status = "answered"
+	default:
+		return done, "closed", "closed"
+	}
+	if !asked {
+		return done, status, status
+	} else if st == message.StateAnswered {
+		return done, "in your agent", "answered, in your agent"
+	}
+	return done, status, status + ", in your agent"
+}
+
+// title is what a row calls req's thread: its "# " title line, else its
+// first question, else the project asked.
+func title(req message.Message) string {
+	for l := range strings.Lines(req.Body) {
+		if t, ok := strings.CutPrefix(l, "# "); ok && strings.TrimSpace(t) != "" {
+			return one(strings.TrimSpace(t))
 		}
 	}
-	return s
+	for _, l := range flow.Summary(req, message.Message{}, func(h string) string { return h }) {
+		if l.Lead != "  " { // a question: "  1. "
+			return l.Text
+		}
+	}
+	return one(req.To.Project)
 }
 
 // name is handle's display name, as its people card has it, else the
@@ -349,9 +392,9 @@ func other(t message.Thread, me string) string {
 }
 
 // notice is what x, a message of t, says when it arrives: who sent what,
-// and the project asked.
+// and, unless I did, the thread's title.
 func (s snapshot) notice(t message.Thread, x message.Message, me string) string {
-	who, p := s.name(other(t, me)), one(t.Messages[0].To.Project)
+	who, ti := s.name(other(t, me)), title(t.Messages[0])
 	if x.From == me {
 		what := map[message.Kind]string{message.KindFollowup: "follow-up", message.KindClose: "closing note"}[x.Kind]
 		return fmt.Sprintf("Your %s to %s was sent", cmp.Or(what, string(x.Kind)), who)
@@ -359,15 +402,15 @@ func (s snapshot) notice(t message.Thread, x message.Message, me string) string 
 	who = s.name(x.From)
 	switch x.Kind {
 	case message.KindRequest:
-		return fmt.Sprintf("New request from %s (%s)", who, p)
+		return fmt.Sprintf("New request from %s: %s", who, ti)
 	case message.KindFollowup:
-		return fmt.Sprintf("Follow-up from %s (%s)", who, p)
+		return fmt.Sprintf("Follow-up from %s: %s", who, ti)
 	case message.KindAnswer:
-		return fmt.Sprintf("%s answered (%s)", who, p)
+		return fmt.Sprintf("%s answered: %s", who, ti)
 	case message.KindClose:
-		return fmt.Sprintf("%s closed the thread (%s)", who, p)
+		return fmt.Sprintf("%s closed the thread: %s", who, ti)
 	}
-	return fmt.Sprintf("Note from %s (%s)", who, p)
+	return fmt.Sprintf("Note from %s: %s", who, ti)
 }
 
 // arrived notes what ns holds that the last read did not: in the status
@@ -398,10 +441,14 @@ func (m *Model) arrived(ns []news) tea.Cmd {
 // one is s as one printable line.
 func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
+// rows is the sidebar's rows: each section's heading and items, those that
+// need me first, then those busy, then those done.
 func (m *Model) rows() []row {
 	var out []row
 	for i, sec := range m.snap.secs[:2] {
-		out = append(append(out, row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"INCOMING", "SENT"}[i], len(sec))}), sec...)
+		sec = slices.Clone(sec)
+		slices.SortStableFunc(sec, func(a, b row) int { return cmp.Compare(m.state(a).glyph, m.state(b).glyph) })
+		out = append(append(out, row{kind: 'h', label: [2]string{"ASKED", "FOR ME"}[i]}), sec...)
 	}
 	if n := len(m.snap.secs[2]); n > 0 {
 		out = append(out, row{kind: 'i', label: fmt.Sprintf("INVALID (%d), never acted on %s", n, map[bool]string{false: "▸", true: "▾"}[m.invalid])})
@@ -412,37 +459,86 @@ func (m *Model) rows() []row {
 	return out
 }
 
-// lines is what r shows: a heading or an invalid message on one line; an
-// item on two, marked ● while new, its status below, or the status of the
-// agent working on it.
-func (m *Model) lines(r row) []string {
-	if r.kind == 'h' || r.kind == 'i' || r.kind == 'x' {
-		return []string{r.label}
+// item reports whether r is an item: a thread's row.
+func (r row) item() bool { return r.kind != 'h' && r.kind != 'i' && r.kind != 'x' }
+
+// state is r with the glyph and status of the agent working on it, if it
+// is a request one works on.
+func (m *Model) state(r row) row {
+	a := m.agentOf(r)
+	if a == nil || r.kind != 'R' {
+		return r
 	}
-	status, mark := r.status, "  "
-	if a := m.agentOf(r); a != nil && r.kind == 'R' {
-		status = m.progress(a)
+	switch s := a.state(); {
+	case s == "running":
+		r.glyph, r.status, r.full = busy, "drafting "+m.elapsed(a), "agent drafting… "+m.elapsed(a)
+	case s == "draft ready":
+		r.status, r.full = "needs your OK", "draft ready — your OK"
+	default: // "failed: …" or "stopped: …"
+		r.status, r.full = "agent "+strings.TrimSuffix(strings.Fields(s)[0], ":"), one(s)
 	}
-	if m.fresh[r] {
-		mark = "● "
-	}
-	return []string{mark + r.label, "  " + status}
+	return r
 }
 
-// layout is the sidebar's lines, the row of each, and the first line
-// shown in a body of n: the selected row's lines and one more on screen.
-func (m *Model) layout(rows []row, n int) (lines []string, at []int, top int) {
-	end := 0
-	for i, r := range rows {
-		for _, l := range m.lines(r) {
-			lines, at = append(lines, l), append(at, i)
-		}
-		if i == m.cur {
-			end = len(lines)
+var (
+	yellow = ansi.Style{}.ForegroundColor(ansi.Yellow)
+	green  = ansi.Style{}.ForegroundColor(ansi.Green)
+	spin   = []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+)
+
+// cols is how wide the items' name and status columns are in w columns:
+// the widest, the name at most 14 columns; status 0, none, when the
+// title would get fewer than 12.
+func (m *Model) cols(rows []row, w int) (name, status int) {
+	for _, r := range rows {
+		if r.item() {
+			name, status = max(name, ansi.StringWidth(r.who)), max(status, ansi.StringWidth(m.state(r).status))
 		}
 	}
-	return lines, at, max(end+1-n, 0)
+	if name = min(name, 14); w-4-name-2-status < 12 {
+		status = 0
+	}
+	return name, status
 }
+
+// line is what r shows, w columns wide: a heading or an invalid message;
+// an item as ● while new, its glyph, its title, the other person and, if
+// status > 0, its status, in columns name and status wide. sel: r is the
+// selected row, shown reversed.
+func (m *Model) line(r row, w, name, status int, sel bool) string {
+	if !r.item() {
+		if l := fit(r.label, w); sel {
+			return rev.Styled(pad(l, w))
+		} else if r.kind == 'x' {
+			return l
+		} else {
+			return bold.Styled(l)
+		}
+	}
+	mark, g, gs := " ", string(spin[m.spin%len(spin)]), ansi.Style{}
+	if m.fresh[r] {
+		mark = "●"
+	}
+	r = m.state(r)
+	switch r.glyph {
+	case needs:
+		g, gs = "!", yellow
+	case done:
+		g, gs = "✓", green
+	}
+	rest := " " + pad(r.title, w-4-name-min(status, 1)*(2+status)) + " " + pad(r.who, name)
+	if status > 0 {
+		rest += "  " + r.status
+	}
+	if rest = pad(rest, w-2); sel {
+		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + rev.Styled(rest)
+	}
+	return mark + gs.Styled(g) + rest
+}
+
+// top is the first row shown in a body of n lines: the selected row and
+// one more on screen.
+func (m *Model) top(n int) int { return max(m.cur+2-n, 0) }
 
 // Selected is the thread and seq of the selected row, "" and 0 if it has
 // none: what the rows' text does not name, for tests.
@@ -492,6 +588,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.mark(msg.secs)
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
 		m.snap, m.synced = msg.snapshot, true
+		cmd = tea.Batch(cmd, m.agentTick()) // its spinners turn
 		// The same row, else one of the same thread: its draft, once an
 		// agent's lands.
 		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
@@ -565,7 +662,7 @@ func (m *Model) key(k string) tea.Cmd {
 		}
 	case "stop":
 		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {
-			m.question = &question{"Stop the agent for " + r.label + "?", func() tea.Cmd { a.stop(); return nil }}
+			m.question = &question{"Stop the agent for " + r.title + "?", func() tea.Cmd { a.stop(); return nil }}
 		}
 	case "enter", "row", "open": // row: a click on the selected row; open: [ Send ] or [ Deliver ]
 		switch {
@@ -576,7 +673,7 @@ func (m *Model) key(k string) tea.Cmd {
 			m.invalid = !m.invalid
 		case !m.opening && (r.kind == 'D' || r.kind == 'A'):
 			delete(m.fresh, r)
-			m.opening, m.cancel, m.note = true, false, "opening "+r.label+"…"
+			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
 			return m.open(r.kind == 'A', r.thread, r.seq)
 		case k != "open" && r.thread != "":
 			delete(m.fresh, r)
@@ -622,18 +719,13 @@ func (m *Model) View() tea.View {
 	} else {
 		m.viewed = nil // a transcript opens at its end
 	}
-	lines, at, top := m.layout(rows, body)
+	top := m.top(body)
+	name, status := m.cols(rows, side-1)
 	var b strings.Builder
 	for i := range body {
 		l := ""
-		if n := top + i; n < len(lines) {
-			l = fit(lines[n], side-1)
-			switch r := rows[at[n]]; {
-			case at[n] == m.cur && m.focused && m.synced:
-				l = rev.Styled(pad(l, side-1))
-			case r.kind == 'h' || r.kind == 'i':
-				l = bold.Styled(l)
-			}
+		if n := top + i; n < len(rows) {
+			l = m.line(rows[n], side-1, name, status, n == m.cur && m.focused && m.synced)
 		}
 		b.WriteString(pad(l, side))
 		if i < len(right) {
@@ -664,22 +756,33 @@ func (m *Model) foot() []string {
 	if m.syncErr != "" {
 		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
 	}
+	var foot []string
+	// Rows too narrow for their status: the selected row's, in full.
+	if _, w := m.cols(m.rows(), m.side()-1); w == 0 && m.synced && m.selected().item() {
+		r := m.state(m.selected())
+		foot = strings.Split(ansi.Wrap(r.project+": "+r.full, m.w, ""), "\n")
+		foot = foot[:min(len(foot), 2)]
+	}
+	// What my last action did comes first, then what arrived, then the
+	// keys: a line too long is cut.
+	if note := one(m.note); m.bad {
+		status += " · " + red.Styled(note)
+	} else if note != "" {
+		status += " · " + note
+	}
 	if m.notice != "" {
 		status += " · " + bold.Styled(m.notice)
 	}
-	hint := "↑↓ select · enter open · pgup/pgdn scroll"
-	if m.thread {
-		hint = "tab next button · enter press it · esc back"
+	if hint := "↑↓ select · enter open · pgup/pgdn scroll"; m.note == "" && !m.thread {
+		status += " · " + hint
+	} else if m.note == "" {
+		status += " · tab next button · enter press it · esc back"
 	}
-	if note := one(cmp.Or(m.note, hint)); m.bad {
-		status += " · " + red.Styled(note)
-	} else {
-		status += " · " + note
-	}
-	foot := []string{fit(status, m.w)}
 	if m.side() == m.w { // a narrow box: the status wraps onto up to 4 lines
-		foot = strings.Split(ansi.Wrap(status, m.w, ""), "\n")
-		foot = foot[:min(len(foot), 4)]
+		lines := strings.Split(ansi.Wrap(status, m.w, ""), "\n")
+		foot = append(foot, lines[:min(len(lines), 4)]...)
+	} else {
+		foot = append(foot, fit(status, m.w))
 	}
 	if m.question != nil {
 		foot = append(foot, fit(bold.Styled(m.question.bar().String()), m.w))

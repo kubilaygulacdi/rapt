@@ -69,7 +69,7 @@ func TestTUIFullText(t *testing.T) {
 	second, _, _ := r.send(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(40, 30) // the sidebar's width: enter opens the thread screen
-	u.pick(first, "waiting for answer")
+	u.pick(first, "→ Bora")
 	u.keys("enter")
 	u.m.SetSize(120, 30) // the shell gives it the whole area
 	u.want("Ada asks about core-api", "[ Full text ] [ Back ]")
@@ -80,7 +80,7 @@ func TestTUIFullText(t *testing.T) {
 	u.want("Ada asks about core-api", "[ Full text ] [ Back ]")
 	u.keys("f", "esc")
 	u.m.SetSize(40, 30)
-	u.pick(second, "waiting for answer")
+	u.pick(second, "→ Bora")
 	u.keys("enter")
 	u.m.SetSize(120, 30)
 	u.want("Ada asks about core-api", "[ Full text ] [ Back ]")
@@ -113,7 +113,7 @@ func TestTUIGateHostile(t *testing.T) {
 	thread := r.ask(body)
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 60)
-	u.pick(thread, "draft ready")
+	u.pick(thread, "needs your OK")
 	u.keys("enter")
 	ask, shown := gateText(t, u.view())
 	want := []string{"  1. Where does a refund change state?", "  2. Which refund fields are safe to send?", "  context: 7 lines", "  + 2 extra rules from Ada"}
@@ -149,7 +149,7 @@ func TestTUIGateFullText(t *testing.T) {
 	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40) // a person's view fits; the exact bytes do not
-	u.pick(thread, "draft ready")
+	u.pick(thread, "needs your OK")
 	u.keys("enter")
 	u.want("\n  1. Where does a refund change state?\n", "[ Send ] [ Edit ] [ Full text ] [ Back ]")
 	u.not(flow.Gutter+"rapt: 1", "more below")
@@ -172,7 +172,7 @@ func TestTUIGateFullText(t *testing.T) {
 	r2.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r2.file(ansBody), other)
 	b := newTUI(t, r2.tm, "bora")
 	b.m.SetSize(120, 40)
-	b.pick(other, "draft ready")
+	b.pick(other, "needs your OK")
 	b.keys("enter")
 	b.want("Send your answer to Ada — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n",
 		"\n  2. Which refund fields are safe to send? — not found: There is no field list yet.\n", "\n[ Full text ] shows all 33 lines, exactly.\n")

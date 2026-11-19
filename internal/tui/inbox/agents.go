@@ -18,12 +18,17 @@ import (
 
 // Agents (docs/design.md §2.4): [ Draft answer ] on a request to answer
 // runs the responder on it in the background, as 'rapt reply --agent' does
-// (Deps.Research), and its draft lands as a row of its own for the gate.
-// While it works, the request's row shows its progress, Enter there its
-// live transcript, and [ Stop ] stops it.
+// (Deps.Research), and its draft lands on the request's row for the gate.
+// While it works, the request's row spins and shows its time, Enter there
+// its live transcript, and [ Stop ] stops it.
 
-// AgentEvery is how often the sidebar reads its running agents.
-const AgentEvery = 500 * time.Millisecond
+// AgentEvery is how often the sidebar reads its running agents and turns
+// its spinners while one runs; SpinEvery how often it turns them while
+// none runs, so a thread that waits for days costs little.
+const (
+	AgentEvery = 150 * time.Millisecond
+	SpinEvery  = 800 * time.Millisecond
+)
 
 // agent is one run of this session. Its goroutine writes the fields under
 // mu; the rest are the UI goroutine's.
@@ -166,18 +171,6 @@ func (m *Model) label(a *agent) string {
 	return one(s)
 }
 
-// progress is the status a's request row shows.
-func (m *Model) progress(a *agent) string {
-	switch s := a.state(); s {
-	case "running":
-		return "agent drafting… " + m.elapsed(a)
-	case "draft ready":
-		return "draft ready — your OK"
-	default:
-		return one(s)
-	}
-}
-
 // agentOf is the agent whose work r shows, the last started on r's
 // request or the one whose draft r is, or nil.
 func (m *Model) agentOf(r row) *agent {
@@ -226,6 +219,7 @@ func (m *Model) research(r row) tea.Cmd {
 		a.project = t.Messages[0].To.Project
 	}
 	m.agents = append(m.agents, a)
+	m.keep(r) // its row spins now, among the busy ones
 	go a.run(ctx, m.deps.Research)
 	return m.agentTick()
 }
@@ -233,20 +227,29 @@ func (m *Model) research(r row) tea.Cmd {
 // agentTicked is the tick of the agents' loop.
 type agentTicked struct{}
 
-// agentTick schedules the next look at the agents while one runs.
+// agentTick schedules the next look at the agents while one runs, or the
+// next turn of the spinners while a row spins.
 func (m *Model) agentTick() tea.Cmd {
-	if m.ticking || m.Running() == 0 {
+	d := AgentEvery
+	if m.ticking {
 		return nil
+	} else if m.Running() == 0 {
+		if !slices.ContainsFunc(m.rows(), func(r row) bool { return r.item() && m.state(r).glyph == busy }) {
+			return nil
+		}
+		d = SpinEvery
 	}
 	m.ticking = true
-	return m.deps.Tick(AgentEvery, func(time.Time) tea.Msg { return agentTicked{} })
+	return m.deps.Tick(d, func(time.Time) tea.Msg { return agentTicked{} })
 }
 
-// ticked notes the agents that ended, marks the rows whose status changed
-// new, and syncs once a run ended, so its draft shows.
+// ticked turns the spinners, notes the agents that ended, marks the rows
+// whose status changed new, and syncs once a run ended, so its draft shows.
+// The selection stays on its row, which may have moved.
 func (m *Model) ticked() tea.Cmd {
-	m.ticking = false
-	ended := false
+	m.ticking, m.spin = false, m.spin+1
+	ended, sel := false, m.selected()
+	defer m.keep(sel)
 	for _, a := range m.agents {
 		select {
 		case <-a.done:
@@ -289,3 +292,10 @@ type question struct {
 }
 
 func (a *question) bar() bar { return bar{{a.q + " ", ""}, {"[ y ]", "y"}, {" ", ""}, {"[ n ]", "n"}} }
+
+// keep selects sel's thread's row again, after the rows' order changed.
+func (m *Model) keep(sel row) {
+	if i := slices.IndexFunc(m.rows(), func(r row) bool { return sel.thread != "" && r.thread == sel.thread }); i >= 0 {
+		m.cur = i
+	}
+}

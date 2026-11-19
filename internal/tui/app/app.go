@@ -49,12 +49,15 @@ claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
 
-The inbox checks the hub every few seconds; the status bar
-says what arrived. Arrows select, enter opens a row: a
-draft or an answer opens its approve or deliver screen,
-anything else its thread. On a request, [ Draft answer ]
-runs an agent on it in the background; its row shows the
-progress, enter shows what it does, live, with [ Stop ].
+The inbox has a line per thread, yours under ASKED, those
+to your projects under FOR ME: ! needs you, a spinner
+while something happens, ✓ done. It checks the hub every
+few seconds; the status bar says what arrived. Arrows
+select, enter opens a row: a draft or an answer opens its
+approve or deliver screen, anything else its thread. On a
+request, [ Draft answer ] runs an agent on it in the
+background; its row spins, enter shows what it does, live,
+with [ Stop ].
 Its draft waits for your OK. tab moves between buttons.
 Quitting while agents run asks first.`
 
@@ -85,7 +88,7 @@ type Sidebar interface {
 }
 
 // Noticer is a message a sidebar's Cmd may return, such as the inbox's
-// "New request from Ada (core-api)": the status bar shows its Notice for
+// "New request from Ada: Refund webhook": the status bar shows its Notice for
 // noticeFor.
 type Noticer interface{ Notice() string }
 
