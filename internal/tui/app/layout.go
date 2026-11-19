@@ -5,6 +5,10 @@ import "slices"
 // Sizes, in cells.
 const (
 	sidebarW = 32 // the sidebar slot, border included
+	// While the sidebar shows a panel beside its rows (Sidebar.Wide), its
+	// slot is 3/5 of the window, at least panelMin, so a gate screen's 71
+	// columns fit inside the border, and at most sidebarW+panelMax.
+	panelMin, panelMax = 75, 120
 	// A window smaller than minW × minH shows only a message.
 	minW, minH = 20, 5
 	// When the splits would make a pane smaller than minPaneW × minPaneH
@@ -115,15 +119,30 @@ type frame struct {
 	panes   map[*node]rect // the visible panes, border included
 }
 
-func layout(t *tab, w, h int, sidebar bool) frame {
+// wideW is the sidebar slot's width in a w-column window while it shows a
+// panel: never so wide the panes get fewer than minW columns, nor narrower
+// than sidebarW.
+func wideW(w int) int { return max(min(max(w*3/5, panelMin), sidebarW+panelMax, w-minW), sidebarW) }
+
+// layout places the sidebar, side columns wide (0: hidden), and t's panes
+// in a w×h window. Where the sidebar takes over (a gate screen) and has no
+// room beside the panes, it gets the whole area and the panes none.
+func layout(t *tab, w, h, side int, taken bool) frame {
 	f := frame{small: w < minW || h < minH, panes: map[*node]rect{}}
+	all := rect{0, 1, w, h - 2}
 	if f.small {
+		if taken {
+			f.sidebar = all
+		}
 		return f
 	}
-	f.main = rect{0, 1, w, h - 2}
-	if sidebar && w >= sidebarW+minW {
-		f.sidebar = rect{0, 1, sidebarW, h - 2}
-		f.main = rect{sidebarW, 1, w - sidebarW, h - 2}
+	f.main = all
+	switch {
+	case side > 0 && w-side >= minW:
+		f.sidebar, f.main = rect{0, 1, side, h - 2}, rect{side, 1, w - side, h - 2}
+	case taken:
+		f.sidebar, f.main = all, rect{}
+		return f
 	}
 	if !t.zoom {
 		t.root.place(f.main, f.panes)

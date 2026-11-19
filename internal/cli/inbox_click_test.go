@@ -162,8 +162,8 @@ func TestTUIClickRows(t *testing.T) {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
-	if sel := u.selected(); !strings.Contains(sel, "answer ready") || u.m.Takeover() || u.m.Gated() {
-		t.Fatalf("a click on a row selected %q; opened: %v", sel, u.m.Takeover() || u.m.Gated())
+	if sel := u.selected(); !strings.Contains(sel, "answer ready") || u.m.Wide() || u.m.Gated() {
+		t.Fatalf("a click on a row selected %q; opened: %v", sel, u.m.Wide() || u.m.Gated())
 	}
 	u.want(thread + " · partly answered")
 	u.keys("f") // the exact text, longer than the screen
@@ -208,8 +208,8 @@ func TestTUIThreadButtons(t *testing.T) {
 	u.keys("enter")
 	u.want("[ Draft answer ] [ Full text ] [ Back ]")
 	u.keys(letters...)
-	if u.m.Running() > 0 || u.m.Gated() || !u.m.Takeover() || !focused("[ Draft answer ]") {
-		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Takeover(), u.view())
+	if u.m.Running() > 0 || u.m.Gated() || !u.m.Wide() || !focused("[ Draft answer ]") {
+		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Wide(), u.view())
 	}
 	u.keys("tab")
 	if !focused("[ Full text ]") {
@@ -220,7 +220,7 @@ func TestTUIThreadButtons(t *testing.T) {
 		t.Fatal("tab did not move the focus to [ Back ]")
 	}
 	u.keys("tab", "tab", "tab", "enter")
-	if u.m.Takeover() {
+	if u.m.Wide() {
 		t.Fatal("enter on the focused [ Back ] left the screen open")
 	}
 }

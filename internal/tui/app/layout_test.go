@@ -51,7 +51,7 @@ func TestLayout(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			leaves := tt.root.leaves()
-			f := layout(&tab{root: tt.root, focus: leaves[tt.focus], zoom: tt.zoom}, tt.w, tt.h, tt.sidebar)
+			f := layout(&tab{root: tt.root, focus: leaves[tt.focus], zoom: tt.zoom}, tt.w, tt.h, map[bool]int{true: sidebarW}[tt.sidebar], false)
 			if f.sidebar != tt.wantSidebar {
 				t.Errorf("sidebar %v, want %v", f.sidebar, tt.wantSidebar)
 			}
@@ -112,7 +112,7 @@ func TestSplitRemove(t *testing.T) {
 func TestNeighbour(t *testing.T) {
 	a, b, c := leaf(), leaf(), leaf()
 	tb := &tab{root: v(a, h(b, c)), focus: a}
-	panes := layout(tb, 100, 30, false).panes
+	panes := layout(tb, 100, 30, 0, false).panes
 	tests := []struct {
 		from   *node
 		dx, dy int
@@ -125,6 +125,40 @@ func TestNeighbour(t *testing.T) {
 	for i, tt := range tests {
 		if got := neighbour(panes, tb.root.leaves(), tt.from, tt.dx, tt.dy); got != tt.want {
 			t.Errorf("%d: neighbour %v of %p = %p, want %p", i, [2]int{tt.dx, tt.dy}, tt.from, got, tt.want)
+		}
+	}
+}
+
+// TestLayoutPanel: while the sidebar shows a panel its slot is 3/5 of the
+// window, wide enough for a gate screen and never past 152 columns, and
+// the panes keep at least 20 columns beside it. A sidebar that takes over
+// with no room beside the panes gets the whole area; one that does not
+// is hidden.
+func TestLayoutPanel(t *testing.T) {
+	for _, c := range []struct {
+		w, wide int
+	}{{52, 32}, {90, 70}, {95, 75}, {100, 75}, {120, 75}, {160, 96}, {200, 120}, {300, 152}} {
+		if got := wideW(c.w); got != c.wide {
+			t.Errorf("wideW(%d) = %d, want %d", c.w, got, c.wide)
+		}
+	}
+	tb := &tab{root: leaf()}
+	tb.focus = tb.root
+	for _, c := range []struct {
+		name          string
+		w, side       int
+		taken         bool
+		sidebar, pane rect
+	}{
+		{"a panel beside the pane", 120, wideW(120), false, rect{0, 1, 75, 28}, rect{75, 1, 45, 28}},
+		{"a gate beside the pane", 120, wideW(120), true, rect{0, 1, 75, 28}, rect{75, 1, 45, 28}},
+		{"no room: a gate gets the area", 40, wideW(40), true, rect{0, 1, 40, 28}, rect{}},
+		{"no room: a panel hides", 40, wideW(40), false, rect{}, rect{0, 1, 40, 28}},
+		{"a gate in a window too small", 19, wideW(19), true, rect{0, 1, 19, 28}, rect{}},
+	} {
+		f := layout(tb, c.w, 30, c.side, c.taken)
+		if f.sidebar != c.sidebar || f.panes[tb.root] != c.pane {
+			t.Errorf("%s: sidebar %v, pane %v; want %v, %v", c.name, f.sidebar, f.panes[tb.root], c.sidebar, c.pane)
 		}
 	}
 }

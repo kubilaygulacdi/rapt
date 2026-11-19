@@ -106,7 +106,7 @@ func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 		s.move(m.X, m.Y)
 	}
 	t := a.tabs[a.cur]
-	f := layout(t, a.w, a.h, a.side)
+	f := a.layout(t)
 	start := func(r rect) { // a left press in r starts a selection; a second one copies the word
 		if click && m.Button == tea.MouseLeft && r.has(m.X, m.Y) {
 			last := a.click
@@ -121,9 +121,7 @@ func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 	side := f.sidebar.has(m.X, m.Y)
 	if a.taken || side && !release || a.inbox && !click && !wheel {
 		r := f.sidebar.inner()
-		if a.taken {
-			r = rect{0, 1, a.w, a.h - 2}.inner()
-		} else if !a.inbox && (click || wheel) {
+		if !a.taken && !a.inbox && (click || wheel) {
 			a.inbox = true
 			a.relayout()
 		}

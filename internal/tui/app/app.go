@@ -43,8 +43,9 @@ the mouse, and in the inbox, a drag selects text and the
 release copies it. Where it does (claude, vim), Shift+drag
 selects in most terminals.
 
-An approve or deliver screen, or a thread, takes the window
-and all input until it closes; ctrl+p then offers only q.
+A thread opens beside the panes, which stay in view; esc
+closes it. An approve or deliver screen opens there too and
+takes all input until it closes; ctrl+p then offers only q.
 claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
@@ -63,27 +64,30 @@ Quitting while agents run asks first.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
 // takes its size and the focus, the inbox (internal/tui/inbox). The shell
-// calls Init once, then SetSize with the size inside the border of where it
-// draws View's content, clipped: the slot, or, while Takeover reports true
-// (a gate screen or a thread is open), the whole area between the bars,
-// panes hidden. It passes Update every message that is not input or a
-// window size; keys and paste only while the sidebar has the focus or
-// Takeover is true, and then none reach a pane. Focus says whether the
-// sidebar has it. The shell keeps the model Update returns if that is
-// still a Sidebar.
+// calls Init once, then SetSize with the size inside the border of the
+// slot, where it draws View's content, clipped. While Wide reports true (a
+// thread or a gate screen is open) the slot is wider, beside the panes,
+// which stay in view: nothing covers them. It passes Update every message
+// that is not input or a window size; keys and paste only while the
+// sidebar has the focus or Takeover reports true (a gate screen), and then
+// none reach a pane. Focus says whether the sidebar has it. The shell keeps
+// the model Update returns if that is still a Sidebar. A window with no
+// room for the slot beside the panes hides it, unless it takes over: then
+// it gets the whole area between the bars.
 //
-// Mouse events come relative to that area: 0,0 is its top-left cell, the
-// first of SetSize's w×h. An event off the area (on its border or a bar)
-// keeps its place, so X or Y may be negative or past w-1, h-1. While
-// Takeover is true the sidebar gets every mouse event. Otherwise it gets
-// a click or the wheel over its slot, which focuses it first; motion over
-// its slot; and, while it has the focus, motion and releases anywhere, so
-// a drag that leaves it ends there. A left drag also selects text in the
-// area for copying: act on the click, and let a drag be a drag.
+// Mouse events come relative to the slot's inside: 0,0 is its top-left
+// cell, the first of SetSize's w×h. An event off it (on its border, a bar
+// or a pane) keeps its place, so X or Y may be negative or past w-1, h-1.
+// While Takeover is true the sidebar gets every mouse event. Otherwise it
+// gets a click or the wheel over its slot, which focuses it first; motion
+// over its slot; and, while it has the focus, motion and releases
+// anywhere, so a drag that leaves it ends there. A left drag also selects
+// text in the slot for copying: act on the click, and let a drag be a drag.
 type Sidebar interface {
 	tea.Model
 	SetSize(w, h int)
 	Focus(bool)
+	Wide() bool
 	Takeover() bool
 }
 
@@ -131,6 +135,7 @@ type App struct {
 	side    bool // the sidebar is shown
 	inbox   bool // the sidebar has the focus
 	taken   bool // the sidebar's Takeover, as of the last layout
+	wide    bool // the sidebar's Wide, as of the last layout
 	prefix  bool // ctrl+p was pressed: the next key is a command
 	help    bool
 	ask     string         // a y/n question in the status bar
@@ -178,7 +183,7 @@ func (a *App) newTab(dir string) (tea.Cmd, error) {
 // with RAPT_PANE set to "<tab>:<pane>": ids unique in this workspace, which
 // stay while the pane lives.
 func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
-	r := layout(t, a.w, a.h, a.side).panes[leaf].inner()
+	r := a.layout(t).panes[leaf].inner()
 	a.ids++
 	id := fmt.Sprintf("%d:%d", t.id, a.ids)
 	env := envvar.Host.Set(a.cfg.Env, "RAPT_PANE", id)
@@ -190,13 +195,28 @@ func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
 	return leaf.p.m.Init(), nil
 }
 
+// sideW is the sidebar slot's width: 0 while hidden, wideW while it shows
+// a panel; a gate screen shows even when the sidebar was hidden.
+func (a *App) sideW() int {
+	switch {
+	case a.taken || a.side && a.wide:
+		return wideW(a.w)
+	case a.side:
+		return sidebarW
+	}
+	return 0
+}
+
+// layout is the frame of t in the window.
+func (a *App) layout(t *tab) frame { return layout(t, a.w, a.h, a.sideW(), a.taken) }
+
 // relayout sizes the sidebar and every tab's visible panes, and focuses the
 // current tab's focused pane, or the sidebar: a hidden one loses the focus,
-// and one that takes over gets the area between the bars.
+// and one that takes over keeps it.
 func (a *App) relayout() {
-	a.taken = a.sidebar.Takeover()
+	a.taken, a.wide = a.sidebar.Takeover(), a.sidebar.Wide()
 	for i, t := range a.tabs {
-		f := layout(t, a.w, a.h, a.side)
+		f := a.layout(t)
 		for n, r := range f.panes {
 			n.p.m.SetSize(r.w-2, r.h-2)
 		}
@@ -210,9 +230,7 @@ func (a *App) relayout() {
 				n.p.m.Blur()
 			}
 		}
-		if i == a.cur && a.taken {
-			a.sidebar.SetSize(a.w-2, a.h-4)
-		} else if i == a.cur && f.sidebar.w > 0 {
+		if i == a.cur && f.sidebar.w > 0 {
 			a.sidebar.SetSize(f.sidebar.w-2, f.sidebar.h-2)
 		}
 	}
@@ -334,7 +352,7 @@ func (a *App) toSidebar(msg tea.Msg) tea.Cmd {
 	if sb, ok := sb.(Sidebar); ok {
 		a.sidebar = sb
 	}
-	if a.sidebar.Takeover() != a.taken {
+	if a.sidebar.Takeover() != a.taken || a.sidebar.Wide() != a.wide {
 		a.relayout()
 	}
 	return cmd
@@ -379,7 +397,7 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	case k == "ctrl+p":
 		a.prefix = true
 		return nil
-	case a.inbox && !a.taken && k == "esc":
+	case a.inbox && !a.taken && !a.wide && k == "esc": // with a panel open, esc closes it
 		a.inbox = false
 		a.relayout()
 		return nil
@@ -405,7 +423,7 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 			t.focus = old
 		}
 	case arrow:
-		if n := neighbour(layout(t, a.w, a.h, a.side).panes, t.root.leaves(), t.focus, d[0], d[1]); n != nil {
+		if n := neighbour(a.layout(t).panes, t.root.leaves(), t.focus, d[0], d[1]); n != nil {
 			t.focus = n
 		}
 	case k == "z":
@@ -520,7 +538,7 @@ func (a *App) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
-	if layout(a.tabs[a.cur], a.w, a.h, a.side).small {
+	if a.layout(a.tabs[a.cur]).small {
 		v.Content = fmt.Sprintf("rapt ui needs a window of at least %d×%d", minW, minH)
 		return v
 	}
@@ -538,7 +556,7 @@ func (a *App) View() tea.View {
 // tile the window, so each row is its pieces in x order.
 func (a *App) draw(v *tea.View) []string {
 	t := a.tabs[a.cur]
-	f := layout(t, a.w, a.h, a.side)
+	f := a.layout(t)
 	rows := make([][]piece, a.h)
 	put := func(r rect, lines ...string) {
 		for i, l := range lines {
@@ -549,25 +567,22 @@ func (a *App) draw(v *tea.View) []string {
 	put(rect{y: 0}, bar(barStyle, left, strings.Join(tabs, "")+" ", a.w))
 	put(rect{y: a.h - 1}, a.statusBar(a.side && f.sidebar.w == 0))
 	sideSt := dimStyle
-	if a.inbox {
+	if a.inbox || a.taken {
 		sideSt = focusStyle
 	}
-	switch {
-	case a.taken:
-		all := rect{0, 1, a.w, a.h - 2}
-		put(all, box(all, "inbox", focusStyle, a.sidebar.View().Content)...)
-	case f.sidebar.w > 0:
+	if f.sidebar.w > 0 {
 		put(f.sidebar, box(f.sidebar, "inbox", sideSt, a.sidebar.View().Content)...)
 	}
-	if a.help && !a.taken {
+	help := a.help && !a.taken
+	if help {
 		put(f.main, box(f.main, "help", focusStyle, Help)...)
 	}
 	for n, r := range f.panes {
-		if a.help || a.taken {
+		if help {
 			break
 		}
 		pv, in, st := n.p.m.View(), r.inner(), dimStyle
-		if n == t.focus && !a.inbox {
+		if n == t.focus && !a.inbox && !a.taken {
 			st, v.MouseMode = focusStyle, pv.MouseMode
 			if pv.Cursor != nil {
 				v.Cursor = tea.NewCursor(pv.Cursor.X+in.x, pv.Cursor.Y+in.y)
@@ -669,4 +684,5 @@ func (p placeholder) Update(tea.Msg) (tea.Model, tea.Cmd) { return p, nil }
 func (placeholder) View() tea.View                        { return tea.NewView("Inbox arrives\nwith slice 11") }
 func (placeholder) SetSize(int, int)                      {}
 func (placeholder) Focus(bool)                            {}
+func (placeholder) Wide() bool                            { return false }
 func (placeholder) Takeover() bool                        { return false }

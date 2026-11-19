@@ -11,23 +11,31 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// fakeSide is a Sidebar that records the mouse events it gets.
+// fakeSide is a Sidebar that records the mouse events, keys and pastes it
+// gets.
 type fakeSide struct {
-	mouse         []tea.MouseMsg
-	focused, take bool
-	text          string
+	mouse               []tea.MouseMsg
+	keys                []string
+	focused, take, wide bool
+	text                string
 }
 
 func (s *fakeSide) Init() tea.Cmd { return nil }
 func (s *fakeSide) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m, ok := msg.(tea.MouseMsg); ok {
+	switch m := msg.(type) {
+	case tea.MouseMsg:
 		s.mouse = append(s.mouse, m)
+	case tea.KeyPressMsg:
+		s.keys = append(s.keys, m.String())
+	case tea.PasteMsg:
+		s.keys = append(s.keys, "paste "+m.Content)
 	}
 	return s, nil
 }
 func (s *fakeSide) View() tea.View     { return tea.NewView(s.text) }
 func (s *fakeSide) SetSize(int, int)   {}
 func (s *fakeSide) Focus(f bool)       { s.focused = f }
+func (s *fakeSide) Wide() bool         { return s.wide || s.take }
 func (s *fakeSide) Takeover() bool     { return s.take }
 func (s *fakeSide) last() tea.MouseMsg { return s.mouse[len(s.mouse)-1] }
 
@@ -257,7 +265,7 @@ func TestSelectSidebar(t *testing.T) {
 	side.take = true
 	a.relayout()
 	a.Update(lclick(3, 3))
-	a.Update(ldrag(60, 3)) // past the sidebar slot's width
+	a.Update(ldrag(60, 3)) // past the narrow slot's width
 	run(a.mouse(lup(60, 3)))
 	if !slices.Equal(copied, []string{"NEEDS ME", "approve: T-7f3k from bora, about core-api"}) {
 		t.Errorf("copied %q", copied)

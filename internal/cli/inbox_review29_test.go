@@ -23,13 +23,13 @@ func TestReview29OutsideClicks(t *testing.T) {
 	outside := []tea.Msg{click(3, -1), click(-1, 3), click(120, 3), click(3, 20), click(-1, 19), click(120, 19), click(-5, -5)}
 	still := func(where string) {
 		t.Helper()
-		before, taken, gated := u.view(), u.m.Takeover(), u.m.Gated()
+		before, taken, gated := u.view(), u.m.Wide(), u.m.Gated()
 		for _, c := range outside {
 			if _, cmd := u.m.Update(c); cmd != nil {
 				t.Fatalf("%s: a click at %v did something", where, c)
 			}
 		}
-		if u.view() != before || u.m.Takeover() != taken || u.m.Gated() != gated {
+		if u.view() != before || u.m.Wide() != taken || u.m.Gated() != gated {
 			t.Fatalf("%s: a click outside the box changed it:\n%s", where, u.view())
 		}
 	}

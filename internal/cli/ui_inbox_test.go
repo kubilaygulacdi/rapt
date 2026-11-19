@@ -216,9 +216,10 @@ func TestUIInboxFocus(t *testing.T) {
 // uiSizeRe finds the gate's size and SHA-256 lines inside the shell's box.
 var uiSizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\n│sha256 ([0-9a-f]{64})`)
 
-// TestUIGatePaneOutput: while the approve screen shows the exact bytes, a
-// pane prints and exits, and ctrl+p | is pressed: the screen is unchanged,
-// its last line still counts as unread, and no pane was split.
+// TestUIGatePaneOutput: while the approve screen shows the exact bytes
+// beside the pane, the pane prints and exits, in view, and ctrl+p | is
+// pressed: the screen is unchanged, its last line still counts as unread,
+// and no pane was split.
 func TestUIGatePaneOutput(t *testing.T) {
 	r := newReview(t)
 	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"The end.\n", 1))
@@ -228,7 +229,8 @@ func TestUIGatePaneOutput(t *testing.T) {
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
 	u.keys("f")
-	shown := u.until("more below: pgdn, end")
+	u.until("more below: pgdn, end")
+	shown := u.box.View().Content
 	if err := os.WriteFile(go_, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -241,8 +243,11 @@ func TestUIGatePaneOutput(t *testing.T) {
 	}
 	u.settle(time.Second)
 	u.keys("ctrl+p", "|")
-	if v := u.view(); v != shown {
+	if v := u.box.View().Content; v != shown {
 		t.Fatalf("pane output, its exit or ctrl+p | changed the approve screen from:\n%s\nto:\n%s", shown, v)
+	}
+	if v := u.view(); strings.Count(v, "╭─ sh") != 1 || !strings.Contains(v, "│50") || !strings.Contains(v, "[exited: 3]") || !strings.Contains(v, "rapt will sign") {
+		t.Fatalf("want the approve screen beside one pane, which printed 50 and exited:\n%s", v)
 	}
 	u.keys("ctrl+p", "q")
 	u.until("quit? the open inbox screen sends nothing y/n")
@@ -308,6 +313,9 @@ func TestUIGateInput(t *testing.T) {
 	u.until("! Refund webhook")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
+	if v := u.view(); !strings.Contains(v, "╮╭─ cat") {
+		t.Fatalf("the approve screen covers the pane:\n%s", v)
+	}
 	u.keys("r")
 	u.until("esc to stop: █")
 	u.typed("T-xy")
@@ -436,4 +444,33 @@ func TestReview20OpenAfterEsc(t *testing.T) {
 		t.Errorf("after Esc, a screen that finished opening took the keys typed for the pane (gated %v):\n%s", u.box.Gated(), v)
 	}
 	r.tm.run("ada", "no\n", exitError, "", `you typed "no"`, "approve", thread)
+}
+
+// TestUIThreadPanel: Enter on a thread opens it in a panel beside the
+// pane, which stays in view and, after a click, takes keys again with the
+// panel open; Esc in the inbox closes the panel, and a second Esc goes back
+// to the pane.
+func TestUIThreadPanel(t *testing.T) {
+	r := newReview(t)
+	r.send(reqBody)
+	u := newUI(t, r.tm, "ada", "cat")
+	u.until("→ Bora")
+	u.keys("ctrl+p", "i", "enter")
+	if v := u.until("Ada asks about core-api"); !u.box.Wide() || !strings.Contains(v, "╮╭─ cat") {
+		t.Fatalf("the thread is not beside the pane (wide %v):\n%s", u.box.Wide(), v)
+	}
+	u.deliver(tea.MouseClickMsg{X: 100, Y: 10, Button: tea.MouseLeft})
+	u.typed("hi")
+	u.keys("enter")
+	if v := u.until("│hi"); !strings.Contains(v, "Ada asks about core-api") {
+		t.Fatalf("typing in the pane closed the panel:\n%s", v)
+	}
+	u.keys("ctrl+p", "i", "esc")
+	if v := u.view(); u.box.Wide() || strings.Contains(v, "Ada asks about core-api") {
+		t.Fatalf("esc in the inbox left the panel open:\n%s", v)
+	}
+	u.keys("esc")
+	u.typed("ok")
+	u.keys("enter")
+	u.until("│ok")
 }
