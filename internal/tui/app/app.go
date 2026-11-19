@@ -50,10 +50,16 @@ claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
 
-The inbox has a line per thread, yours under ASKED, those
-to your projects under FOR ME: ! needs you, a spinner
-while something happens, ✓ done. It checks the hub every
-few seconds; the status bar says what arrived. Arrows
+The inbox has a line per thread, those to your projects
+under INBOX, yours under OUTBOX: ! needs you, a spinner
+while something happens, ✓ done. A row is bold until you
+open it, and a done one you opened is dim. It checks the
+hub every few seconds; the status bar says what arrived.
+While rows need you, their heading counts them (INBOX 2!),
+the status bar ends in a yellow "● 2 need you" and the
+window's title is "rapt (2!)"; each new one rings the bell
+and raises a desktop notification where the terminal
+supports one (rapt ui --notify=off: neither). Arrows
 select, enter opens a row: a draft or an answer opens its
 approve or deliver screen, anything else its thread. On a
 request, [ Draft answer ] runs an agent on it in the
@@ -106,6 +112,16 @@ type Sidebar interface {
 // noticeFor.
 type Noticer interface{ Notice() string }
 
+// Alerter is a message a sidebar's Cmd may return when something new needs
+// me, such as the inbox's "core-api: needs your OK": the workspace rings
+// the bell and raises a desktop notification (Config.Notify).
+type Alerter interface{ Alert() string }
+
+// needer is a sidebar that counts what needs me, as the inbox does: while
+// some row does, the status bar says "● 2 need you" and the window's title
+// "rapt (2!)".
+type needer interface{ Needs() int }
+
 // Config is what the workspace runs.
 type Config struct {
 	Argv    []string                // what a new pane runs
@@ -127,6 +143,9 @@ type Config struct {
 	Ruled func(fg []term.Proc) bool
 	// Cols and Rows are the window size the first pane starts at.
 	Cols, Rows int
+	// Notify is what the workspace writes to its terminal for an Alerter's
+	// text: the bell and a desktop notification. Nil: nothing.
+	Notify func(text string) string
 }
 
 // tile is one pane and how its command ended.
@@ -325,6 +344,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case Noticer:
 		return a, a.say(msg.Notice(), noticeFor)
+	case Alerter:
+		if a.cfg.Notify == nil {
+			return a, nil
+		}
+		return a, tea.Raw(a.cfg.Notify(msg.Alert()))
 	case tea.KeyPressMsg:
 		return a, a.key(msg)
 	case tea.PasteMsg:
@@ -576,13 +600,17 @@ var (
 	focusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
 	barStyle   = lipgloss.NewStyle().Reverse(true)
 	alertStyle = lipgloss.NewStyle().Reverse(true).Foreground(lipgloss.Color("3"))
+	needStyle  = lipgloss.NewStyle().Reverse(true).Foreground(lipgloss.Color("3")).Bold(true)
 	selStyle   = lipgloss.NewStyle().Reverse(true)
 )
 
 // View draws the frame, the selection highlighted.
 func (a *App) View() tea.View {
 	v := tea.NewView("")
-	v.AltScreen = true
+	v.AltScreen, v.WindowTitle = true, "rapt"
+	if n := a.needs(); n > 0 {
+		v.WindowTitle = fmt.Sprintf("rapt (%d!)", n)
+	}
 	v.MouseMode = tea.MouseModeCellMotion
 	if len(a.tabs) == 0 { // the last pane closed: quitting
 		return v
@@ -675,26 +703,44 @@ func (p *tile) title(zoomed bool) string {
 	return s
 }
 
+// needs is how many rows of the sidebar need me, 0 if it counts none.
+func (a *App) needs() int {
+	if n, ok := a.sidebar.(needer); ok {
+		return n.Needs()
+	}
+	return 0
+}
+
+// statusBar is the status line, and at its end, in yellow, how many rows
+// of the sidebar need me, while some do.
 func (a *App) statusBar(narrow bool) string {
+	if n := a.needs(); n > 0 {
+		badge := needStyle.Render(fmt.Sprintf(" ● %d need you ", n))
+		return a.status(narrow, a.w-ansi.StringWidth(badge)) + badge
+	}
+	return a.status(narrow, a.w)
+}
+
+func (a *App) status(narrow bool, w int) string {
 	switch {
 	case a.note != "" && a.ask == "" && !a.prefix:
-		return bar(barStyle, " "+a.note, "", a.w)
+		return bar(barStyle, " "+a.note, "", w)
 	case a.taken && a.prefix:
-		return bar(alertStyle, " ctrl+p: q quit; nothing else while an inbox screen is open", "", a.w)
+		return bar(alertStyle, " ctrl+p: q quit; nothing else while an inbox screen is open", "", w)
 	case a.taken && a.ask == "":
-		return bar(barStyle, " inbox screen: its keys are in its last line · ctrl+p q quit", "", a.w)
+		return bar(barStyle, " inbox screen: its keys are in its last line · ctrl+p q quit", "", w)
 	case a.ask != "":
-		return bar(alertStyle, " "+a.ask+" y/n", "", a.w)
+		return bar(alertStyle, " "+a.ask+" y/n", "", w)
 	case a.warn != "":
-		return bar(alertStyle, " "+a.warn, "", a.w)
+		return bar(alertStyle, " "+a.warn, "", w)
 	case a.prefix:
-		return bar(alertStyle, " ctrl+p: | - split · arrows focus · z zoom · x close · c tab · 1-9 · s sidebar · ? help · q quit", "", a.w)
+		return bar(alertStyle, " ctrl+p: | - split · arrows focus · z zoom · x close · c tab · 1-9 · s sidebar · ? help · q quit", "", w)
 	}
 	right := ""
 	if narrow {
 		right = "sidebar hidden: window too narrow "
 	}
-	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · i inbox · ? help · q quit", right, a.w)
+	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · i inbox · ? help · q quit", right, w)
 }
 
 // bar is a one-row bar of width w: left, then right at the far end.

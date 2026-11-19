@@ -224,8 +224,11 @@ func (m *Model) research(r row) tea.Cmd {
 	return m.agentTick()
 }
 
-// handed is whether Deps.Answer handed an answer to my own session.
-type handed bool
+// handed is whether Deps.Answer handed thread's answer to my own session.
+type handed struct {
+	thread string
+	ok     bool
+}
 
 // route gives what the read before, old, did not hold to my own session:
 // each request or follow-up to answer (Deps.Route), or else to an agent,
@@ -243,7 +246,8 @@ func (m *Model) route(old snapshot) tea.Cmd {
 	delivering := m.opening || m.gate != nil && m.gate.deliver
 	for _, r := range m.snap.secs[0] {
 		if answer, ctx := m.deps.Answer, m.ctx; answer != nil && r.kind == 'A' && !seen[news{r.thread, r.seq, ""}] && !(delivering && (m.gate == nil || m.gate.ans.Msg.Thread == r.thread)) {
-			cmds = append(cmds, func() tea.Msg { return handed(answer(ctx, r.thread, r.seq)) })
+			m.handing[r.thread] = r.seq
+			cmds = append(cmds, func() tea.Msg { return handed{r.thread, answer(ctx, r.thread, r.seq)} })
 		}
 	}
 	if m.deps.Route == nil {

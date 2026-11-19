@@ -48,18 +48,18 @@ Cast: **Ada** owns `checkout-web` (a service) and needs a refund webhook from **
 | Socket API + CLI (`pane send-text`, `agent prompt --wait`) | `rapt` CLI talks to the running app over a unix socket (deliver, focus, notify) | yes |
 | Agent lifecycle `idle/working/blocked/done`, reported by hooks installed per harness | Same idea, via harness hooks (§2.6), so rapt only types into a pane when the agent is idle | yes |
 | `herdr --skill` prints an agent skill | `rapt --skill` prints the requester skill | yes |
-| Notifications, sidebar badges, a live status dot per workspace | Sidebar: Asked / For me, one line per thread with a status glyph (`!` needs me, a spinner while something happens, `✓` done), `●` on new rows, a status-bar notice per arrival | yes |
+| Notifications, sidebar badges, a live status dot per workspace | Sidebar: Inbox / Outbox, one line per thread with a status glyph (`!` needs me, a spinner while something happens, `✓` done), `●` on new rows, bold until opened, a status-bar notice per arrival; what needs me counted in the headings, the status bar and the window title, with a bell and a desktop notification for each new one | yes |
 
 ### 2.2 Layout
 
 ```
 ┌ rapt ─ checkout-web ──────────────────────────────────────────────────────┐
-│ ASKED               │ claude (checkout-web)               │ T-7f3k        │
-│ ●! Refund w… → Bora │ > …                                 │ request v1 ✓  │
-│  ⠋ Order ex… → Bora │                                     │ answer  v1 ●  │
-│  ✓ Coupons   → Bora │                                     │ Q1 answered   │
-│ FOR ME              │                                     │ Q2 not found  │
-│ ●⠋ Refund p… ← Ada  ├─────────────────────────────────────┤ Q3 by human   │
+│ INBOX               │ claude (checkout-web)               │ T-7f3k        │
+│ ●⠋ Refund p… ← Ada  │ > …                                 │ request v1 ✓  │
+│ OUTBOX 1!           │                                     │ answer  v1 ●  │
+│ ●! Refund w… → Bora │                                     │ Q1 answered   │
+│  ⠋ Order ex… → Bora │                                     │ Q2 not found  │
+│  ✓ Coupons   → Bora ├─────────────────────────────────────┤ Q3 by human   │
 │ core-api: answer    │ responder T-91aa (read-only, live)  │ Q4 answered   │
 │ ready — deliver it… │ Read src/refunds/job.go:40-88 …     │ [ Deliver ]   │
 └─ New request from Ada: Refund page states ────────────────────────────────┘
@@ -69,11 +69,11 @@ A thread, or an approve or deliver screen, opens in a panel beside the panes; th
 
 ```
 ┌ rapt ─ checkout-web ────────────────────────────────────────────────────────┐
-│ ASKED              │ T-7f3k · partly answered      │ claude (checkout-web)  │
-│ ! Refund w… → Bora │                               │ > …                    │
-│ ⠋ Order ex… → Bora │ Ada asks about core-api       │                        │
-│ FOR ME             │   Refund webhook              │                        │
-│ ⠋ Refund p… ← Ada  │ Bora answered                 │                        │
+│ INBOX              │ T-7f3k · partly answered      │ claude (checkout-web)  │
+│ ⠋ Refund p… ← Ada  │                               │ > …                    │
+│ OUTBOX 1!          │ Ada asks about core-api       │                        │
+│ ! Refund w… → Bora │   Refund webhook              │                        │
+│ ⠋ Order ex… → Bora │ Bora answered                 │                        │
 │                    │   1. In advance(), job.go:40. │                        │
 │ [ Deliver ] [ Full text ] [ Back ]                 │                        │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -133,12 +133,14 @@ There is deliberately no `rapt_send`, `rapt_approve` or responder-side tool expo
 
 Built in slice 11a (`internal/tui/inbox`): the sidebar, the thread pane, and the approve and deliver screens. The same model runs in `rapt ui`'s sidebar (§2.2) and alone, full screen, as `rapt inbox --tui`, with the same terminal check, drain and `$EDITOR`. In the 30-column sidebar a row has no room for its status: the selected row's goes, in full after its project, below the rows, and the inbox's status line wraps; `enter` opens the thread in a panel beside its rows, and in `rapt ui` beside the panes, and `Esc` closes it. Without a hub, the sidebar says how to join one. Not yet: the diff against the agent's draft (11b).
 
-- **Sidebar** (always visible), built only from what the flow verified, every label through `Printable`: `ASKED` (my threads, a draft of a new request too), then `FOR ME` (threads asking my projects). One line per thread, never a thread id: a glyph, the request's title (its `# ` line, else its first question), then `→` and the person asked (the project's first owner) or `←` and the asker, by display name, else handle, and, where the row has room, its status in a few words (`ASKED` / `! Refund webhook  → Bora  needs your OK`). A thread's row follows its latest state: the first it has of my draft, an answer to deliver, a request or follow-up to answer, else the thread's own state; a follow-up or an answer adds no row. In each section the rows that need me come first, then those where something happens, then those done:
+- **Sidebar** (always visible), built only from what the flow verified, every label through `Printable`: `INBOX` (threads asking my projects), then `OUTBOX` (my threads, a draft of a new request too). One line per thread, never a thread id: a glyph, the request's title (its `# ` line, else its first question), then `→` and the person asked (the project's first owner) or `←` and the asker, by display name, else handle, and, where the row has room, its status in a few words (`OUTBOX` / `! Refund webhook  → Bora  needs your OK`). A thread's row follows its latest state: the first it has of my draft, an answer to deliver, a request or follow-up to answer, else the thread's own state; a follow-up or an answer adds no row. In each section the rows that need me come first, then those where something happens, then those done:
   - `!` (yellow), needs me: my draft (`needs your OK`, in full `draft ready — your OK`), an answer not yet delivered (no delivery record for that path and SHA-256: `answer ready`), a request or follow-up I haven't answered (`new`), one whose agent failed or stopped (`agent failed`, `agent stopped`; in full `failed: …`, `stopped: …`).
   - a spinner (`⠋`, turning), something happens: an agent of this session works on a request to me (`drafting 0:08`), or a thread waits for the other side (`waiting for answer`). It turns every 150 ms while an agent runs, every 0.8 s while only threads wait (a frame costs the workspace as much as a pane's output does), and not at all when nothing spins.
   - `✓` (green), done: answered (`in your agent` in a thread I asked, whose answers were delivered, else `answered`), answered in part (`answered in part`), closed (`closed`).
   - *Invalid (N)*: collapsed at the bottom (Enter or a click on its heading opens it), each message with its reason; no key acts on one.
 - **Keys:** no letter commands. Arrows select, Enter opens what the row is about: the approve or deliver screen of a draft or an answer, else the thread screen (an agent's live transcript while one works on the request); `Esc` closes it. The thread screen's last line has buttons: `[ Send ]` on a draft and `[ Deliver ]` on an answer, which open its screen; on a request to answer `[ Draft answer ]`, or `[ Stop ]` while its agent works; on a thread's messages `[ Full text ]` (`[ Short view ]` while it shows); and `[ Back ]`. Tab moves the focus between them and Enter presses the focused one. The approve and deliver screens keep their own keys (below).
+- **Seen:** a row whose latest state is new to me is bold until I open it (Enter or a click on it, a gate screen too): its own seq for my draft, an answer to deliver and a request to answer, else the thread's last message from the other side. A done row I have opened is faint. What I opened, by thread the seq it showed, is kept in `seen.json` in the data directory, so it survives a restart; with none kept yet, the first sync takes all it lists as seen.
+- **Needs me:** each heading counts its `!` rows (`INBOX 2!`). In `rapt ui` the status bar ends in a yellow `● 2 need you` and the window title (OSC 2) is `rapt (2!)` while any row needs me, `rapt` otherwise. Each row that newly needs me (not at the first sync) rings the bell once and raises a desktop notification, OSC 777 on foot, urxvt and VTE terminals, else OSC 9, in rapt's words and the project's slug only (`rapt: core-api: needs your OK`); `rapt ui --notify=off` turns both off. An answer being handed to my session spins (`to your session`) until it is or isn't, so it rings only when it waits for the deliver screen.
 - **New rows:** a row listed since the first sync of this session (a new draft, answer or request, or a thread whose status changed), or one whose agent's status changed, shows `●`. A row is new until it is opened, or selected for a second while the inbox has the focus.
 - **Notices:** a sync that brings a message of my threads says so once, in the workspace's status bar for 10 s and in the inbox's status line until the next key or click there: `New request from Ada: Refund webhook`, `Follow-up from Ada: Refund webhook`, `Bora answered: Refund webhook`, `Ada closed the thread: Refund webhook`, `Note from Ada: Refund webhook`, and for my own messages, sent here or by `rapt approve` elsewhere, `Your request to Bora was sent`. The name is the person's display name from their people card, else the handle; after it, the thread's title, as its row has it. The inbox's status line puts what my last action did first, then what arrived, then the keys; a line too long is cut. The first sync of a session only learns what is there.
 - **Mouse:** the shell passes the sidebar its mouse events relative to its box (0,0 the top-left cell inside the border of its slot, narrow or widened). Rows and buttons act on the press itself; a release or a drag does nothing, so a drag over the inbox only selects text to copy in the shell. A click outside the box (on its border, which the shell passes with negative or too-large coordinates) does nothing. A click on a row selects it; a click on the selected row, so a double click too, opens it as Enter does. The wheel moves the selection over the rows and scrolls the thread beside them, or a gate's text while it reads. A click on a button of the thread screen presses it. On a gate screen, see the pinned footer. `rapt inbox --tui` turns the mouse on too.

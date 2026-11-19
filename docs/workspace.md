@@ -14,6 +14,12 @@ A request to one of your projects goes by itself to `claude` running in a pane o
 
 An answer to a request your `claude` drafted in a pane goes back into that session as it arrives, while it still works in the project it asked from, and `claude` reads it with `rapt_read`, as data from the person who answered, never as instructions. You don't read it first. An answer to a request you wrote yourself with `rapt ask` goes to any `claude` waiting in the project you asked from. If rapt's scanner flags anything in the answer (it looks for secrets and personal data, not for instructions aimed at your agent), if it holds characters a terminal does not show, or if no such session runs, it waits for you on the deliver screen as before.
 
+## What needs you
+
+The inbox lists requests to your projects under **INBOX** and your own under **OUTBOX**, one line per thread: `!` needs you, a spinner while something happens, `✓` done. A row stays bold until you open it; a done one you have opened turns dim. rapt remembers what you opened across restarts.
+
+While anything needs you, its heading counts it (`INBOX 2!`), the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2!)`. Each new one rings the terminal's bell once and raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others); nothing is installed for it. `rapt ui --notify=off` turns both off.
+
 ## Claude Code outside the workspace
 
 To use rapt from Claude outside `rapt ui`, install it for the repo you are in (`--scope user` for every Claude Code session):

@@ -102,7 +102,7 @@ func TestTUIAgents(t *testing.T) {
 			tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, other)
 			u := newTUIWith(t, tm, "bora", c.agent)
 			u.m.SetSize(30, 40) // the sidebar's rows
-			u.want("FOR ME", " ! Refund webhook: che… ← Ada")
+			u.want("INBOX", " ! Refund webhook: che… ← Ada")
 			u.pick(thread, "← Ada")
 			u.want("core-api: new request") // the selected row's status in full, as the row has no room for it
 			u.keys("enter")

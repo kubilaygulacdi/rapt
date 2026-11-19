@@ -53,7 +53,10 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 		}
 		return err
 	}
+	seen := seenFile(env)
 	return inbox.Deps{
+		Seen: func() (map[string]int, bool) { return loadSeen(seen) },
+		Saw:  func(got map[string]int) { saveSeen(seen, got) },
 		Open: func(ctx context.Context) (*flow.Flow, error) {
 			f, err := openFlow(ctx, env)
 			return f, joined(err)

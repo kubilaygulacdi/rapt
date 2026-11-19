@@ -232,7 +232,7 @@ func TestTUINewRows(t *testing.T) {
 	r := newReview(t)
 	first := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.want("ASKED", " ! Refund webhook")
+	u.want("OUTBOX", " ! Refund webhook")
 	u.not("●")
 
 	second := r.ask(reqBody)

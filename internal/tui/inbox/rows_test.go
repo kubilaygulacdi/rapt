@@ -95,19 +95,19 @@ func sidebar() *Model {
 func TestRows(t *testing.T) {
 	m := sidebar()
 	m.SetSize(120, 14)
-	m.cur = 1 // Payment retries
+	m.cur = 6 // Payment retries
 	lines := strings.Split(m.View().Content, "\n")
 	want := []string{
-		"ASKED",
-		" ! Payment retries   → Bora  needs your OK",
-		" ! Refund states fo… → Bora  answer ready",
-		" ⠋ Refund webhook    → Bora  waiting for answer",
-		" ✓ Order export      → Bora  in your agent",
-		"FOR ME",
+		"INBOX 2!",
 		" ! Order ids         ← Ada   agent failed",
 		" ! Coupons           ← Ada   new",
 		" ⠋ Refund page       ← Ada   drafting 0:08",
 		" ✓ Taxes             ← Ada   answered",
+		"OUTBOX 2!",
+		" ! Payment retries   → Bora  needs your OK",
+		" ! Refund states fo… → Bora  answer ready",
+		" ⠋ Refund webhook    → Bora  waiting for answer",
+		" ✓ Order export      → Bora  in your agent",
 	}
 	for i, w := range want {
 		row, _, _ := strings.Cut(lines[i], "│")
@@ -115,13 +115,13 @@ func TestRows(t *testing.T) {
 			t.Errorf("line %d = %q, want %q", i, got, w)
 		}
 	}
-	for i, glyph := range map[int]string{1: yellow.Reverse(true).Styled("!"), 2: yellow.Styled("!"), 4: green.Styled("✓"), 3: " ⠋ "} {
+	for i, glyph := range map[int]string{6: yellow.Reverse(true).Styled("!"), 7: yellow.Styled("!"), 9: green.Styled("✓"), 8: " ⠋ "} {
 		if !strings.Contains(lines[i], glyph) {
 			t.Errorf("line %d lacks the glyph %q: %q", i, glyph, lines[i])
 		}
 	}
-	if !strings.HasPrefix(lines[1], "\x1b[7m") || strings.HasPrefix(lines[2], "\x1b[7m") {
-		t.Errorf("want only line 1 reversed:\n%q\n%q", lines[1], lines[2])
+	if !strings.HasPrefix(lines[6], "\x1b[7m") || strings.HasPrefix(lines[7], "\x1b[7m") {
+		t.Errorf("want only line 6 reversed:\n%q\n%q", lines[6], lines[7])
 	}
 	if th, _ := m.Selected(); th != "T-3" {
 		t.Errorf("selected %s, want T-3", th)
@@ -141,15 +141,15 @@ func TestRows(t *testing.T) {
 func TestRowsNarrow(t *testing.T) {
 	m := sidebar()
 	m.SetSize(30, 16)
-	m.cur = 6 // Order ids, whose agent failed
+	m.cur = 1 // Order ids, whose agent failed
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
-		"ASKED                         \n",
+		"INBOX 2!                      \n",
+		" ! Order ids           ← Ada  \n",
+		"OUTBOX 2!                     \n",
 		" ! Payment retries     → Bora \n",
 		" ! Refund states for … → Bora \n",
 		" ⠋ Refund webhook      → Bora \n",
-		"FOR ME                        \n",
-		" ! Order ids           ← Ada  \n",
 		"core-api: failed: no draft\n",
 		"synced 00:00:00 · ↑↓ select ·\n",
 	} {
@@ -175,19 +175,19 @@ func TestRowsKeep(t *testing.T) {
 	}
 	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
 	m.SetSize(30, 20)
-	m.cur = 7 // Coupons, after Order ids
+	m.cur = 2 // Coupons, after Order ids
 	if th, _ := m.Selected(); th != "T-7" {
 		t.Fatalf("selected %s, want T-7", th)
 	}
 	m.research(m.selected())
-	if th, _ := m.Selected(); th != "T-7" || m.cur != 8 {
-		t.Fatalf("after the agent started, selected %s at %d, want T-7 at 8", th, m.cur)
+	if th, _ := m.Selected(); th != "T-7" || m.cur != 3 {
+		t.Fatalf("after the agent started, selected %s at %d, want T-7 at 3", th, m.cur)
 	}
 	m.agents[len(m.agents)-1].stop()
 	<-m.agents[len(m.agents)-1].done
 	m.ticked()
-	if th, _ := m.Selected(); th != "T-7" || m.cur != 7 {
-		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 7", th, m.cur)
+	if th, _ := m.Selected(); th != "T-7" || m.cur != 2 {
+		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 2", th, m.cur)
 	}
 }
 

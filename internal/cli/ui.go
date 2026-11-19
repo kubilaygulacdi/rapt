@@ -31,7 +31,7 @@ import (
 )
 
 func uiCmd() *command {
-	var cwd string
+	var cwd, notify string
 	return &command{
 		name:  "ui",
 		args:  "[-- <cmd> [args...]]",
@@ -69,8 +69,12 @@ rapt-research, kept inside the project.
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&cwd, "cwd", "", "open the first tab in `dir` (default: the current directory)")
+			fs.StringVar(&notify, "notify", "on", "`on`: ring the bell and raise a desktop notification when something new needs you; off: don't")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
+			if notify != "on" && notify != "off" {
+				return usageError{fmt.Sprintf("--notify is on or off, not %q", notify)}
+			}
 			in, ok := env.Stdin.(*os.File)
 			if !ok || !interactive(env) {
 				return errors.New("needs an interactive terminal")
@@ -131,6 +135,7 @@ rapt-research, kept inside the project.
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar: box, Warn: warn, Copy: clipboard(env),
+				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
 				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
 				Ruled:   ruledClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
 			})
