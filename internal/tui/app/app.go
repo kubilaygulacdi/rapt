@@ -55,11 +55,12 @@ under INBOX, yours under OUTBOX: ! needs you, a spinner
 while something happens, ✓ done. A row is bold until you
 open it, and a done one you opened is dim. It checks the
 hub every few seconds; the status bar says what arrived.
-While rows need you, their heading counts them (INBOX 2!),
-the status bar ends in a yellow "● 2 need you" and the
-window's title is "rapt (2!)"; each new one rings the bell
-and raises a desktop notification where the terminal
-supports one (rapt ui --notify=off: neither). Arrows
+Each heading counts the rows that need you, INBOX (2),
+yellow while there are some. While any do, the status bar
+ends in a yellow "● 2 need you" and the window's title is
+"rapt (2)"; each new one rings the bell and raises a
+desktop notification where the terminal supports one
+(rapt ui --notify=off: neither). Arrows
 select, enter opens a row: a draft or an answer opens its
 approve or deliver screen, anything else its thread. On a
 request, [ Draft answer ] runs an agent on it in the
@@ -119,7 +120,7 @@ type Alerter interface{ Alert() string }
 
 // needer is a sidebar that counts what needs me, as the inbox does: while
 // some row does, the status bar says "● 2 need you" and the window's title
-// "rapt (2!)".
+// "rapt (2)".
 type needer interface{ Needs() int }
 
 // Config is what the workspace runs.
@@ -609,7 +610,7 @@ func (a *App) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen, v.WindowTitle = true, "rapt"
 	if n := a.needs(); n > 0 {
-		v.WindowTitle = fmt.Sprintf("rapt (%d!)", n)
+		v.WindowTitle = fmt.Sprintf("rapt (%d)", n)
 	}
 	v.MouseMode = tea.MouseModeCellMotion
 	if len(a.tabs) == 0 { // the last pane closed: quitting

@@ -94,12 +94,20 @@ func TestNeeds(t *testing.T) {
 	if r := m.state(m.snap.secs[0][3]); r.glyph != busy || r.status != "to your session" {
 		t.Errorf("T-4 handed: %d %q", r.glyph, r.status)
 	}
-	if h := m.rows()[5].label; h != "OUTBOX 1!" {
-		t.Errorf("heading %q, want OUTBOX 1!", h)
+	if h := m.rows()[5].label; h != "OUTBOX (1)" {
+		t.Errorf("heading %q, want OUTBOX (1)", h)
 	}
 	m.snap.secs[0], m.snap.secs[1] = nil, m.snap.secs[1][3:] // Taxes, done
-	if h := m.rows()[0].label; h != "INBOX" || m.Needs() != 0 {
-		t.Errorf("heading %q, Needs %d, want INBOX, 0", h, m.Needs())
+	if h := m.rows()[0].label; h != "INBOX (0)" || m.Needs() != 0 {
+		t.Errorf("heading %q, Needs %d, want INBOX (0), 0", h, m.Needs())
+	}
+	// The count is yellow while above 0.
+	if l := m.line(m.rows()[0], 30, 0, 0, false); l != bold.Styled("INBOX (0)") {
+		t.Errorf("INBOX (0) drawn %q", l)
+	}
+	m.snap.secs[1] = []row{{kind: 'R', thread: "T-9", seq: 1, ver: 1, glyph: needs}}
+	if l := m.line(m.rows()[0], 30, 0, 0, false); l != bold.Styled("INBOX ")+yellow.Bold().Styled("(1)") {
+		t.Errorf("INBOX (1) drawn %q", l)
 	}
 }
 

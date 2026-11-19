@@ -491,17 +491,14 @@ func (m *Model) arrived(ns []news) tea.Cmd {
 func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
 // rows is the sidebar's rows: the Inbox, then the Outbox, each its heading,
-// with how many of its rows need me ("INBOX 2!"), and its items, those
+// with how many of its rows need me ("INBOX (2)"), and its items, those
 // that need me first, then those busy, then those done.
 func (m *Model) rows() []row {
 	var out []row
 	for _, i := range []int{1, 0} {
 		sec := slices.Clone(m.snap.secs[i])
 		slices.SortStableFunc(sec, func(a, b row) int { return cmp.Compare(m.state(a).glyph, m.state(b).glyph) })
-		h := row{kind: 'h', label: [2]string{"OUTBOX", "INBOX"}[i]}
-		if n := m.needs(sec); n > 0 {
-			h.label += fmt.Sprintf(" %d!", n)
-		}
+		h := row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"OUTBOX", "INBOX"}[i], m.needs(sec))}
 		out = append(append(out, h), sec...)
 	}
 	if n := len(m.snap.secs[2]); n > 0 {
@@ -575,7 +572,7 @@ func (m *Model) line(r row, w, name, status int, sel bool) string {
 			return rev.Styled(pad(l, w))
 		case r.kind == 'x':
 			return l
-		case r.kind == 'h' && ok:
+		case r.kind == 'h' && ok && n != "(0)":
 			return bold.Styled(name+" ") + yellow.Bold().Styled(n)
 		default:
 			return bold.Styled(l)

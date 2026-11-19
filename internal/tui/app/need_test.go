@@ -22,7 +22,7 @@ func (a alert) Alert() string { return string(a) }
 
 // TestNeedYou: while rows of the sidebar need me, the status bar ends in
 // a yellow "● N need you", after a notice too, and the window's title is
-// "rapt (N!)"; else it is "rapt" and the bar has none.
+// "rapt (N)"; else it is "rapt" and the bar has none.
 func TestNeedYou(t *testing.T) {
 	side := &needSide{}
 	a := newAppWith(t, "", side, 100)
@@ -32,8 +32,8 @@ func TestNeedYou(t *testing.T) {
 		badge         string
 	}{
 		{0, "", "rapt", ""},
-		{2, "", "rapt (2!)", " ● 2 need you "},
-		{1, "Bora answered: Refund webhook", "rapt (1!)", " ● 1 need you "},
+		{2, "", "rapt (2)", " ● 2 need you "},
+		{1, "Bora answered: Refund webhook", "rapt (1)", " ● 1 need you "},
 	} {
 		side.n = c.n
 		if c.notice != "" {

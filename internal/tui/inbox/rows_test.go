@@ -98,12 +98,12 @@ func TestRows(t *testing.T) {
 	m.cur = 6 // Payment retries
 	lines := strings.Split(m.View().Content, "\n")
 	want := []string{
-		"INBOX 2!",
+		"INBOX (2)",
 		" ! Order ids         ← Ada   agent failed",
 		" ! Coupons           ← Ada   new",
 		" ⠋ Refund page       ← Ada   drafting 0:08",
 		" ✓ Taxes             ← Ada   answered",
-		"OUTBOX 2!",
+		"OUTBOX (2)",
 		" ! Payment retries   → Bora  needs your OK",
 		" ! Refund states fo… → Bora  answer ready",
 		" ⠋ Refund webhook    → Bora  waiting for answer",
@@ -144,9 +144,9 @@ func TestRowsNarrow(t *testing.T) {
 	m.cur = 1 // Order ids, whose agent failed
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
-		"INBOX 2!                      \n",
+		"INBOX (2)                     \n",
 		" ! Order ids           ← Ada  \n",
-		"OUTBOX 2!                     \n",
+		"OUTBOX (2)                    \n",
 		" ! Payment retries     → Bora \n",
 		" ! Refund states for … → Bora \n",
 		" ⠋ Refund webhook      → Bora \n",
