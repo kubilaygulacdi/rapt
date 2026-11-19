@@ -4,8 +4,13 @@ package term
 
 import (
 	"syscall"
+	"time"
 	"unsafe"
 )
+
+// Created is, on Windows only, when process pid was created: Unix tells
+// an orphan by its new parent instead. Here ok is always false.
+func Created(pid int) (t time.Time, ok bool) { return time.Time{}, false }
 
 // Foreground is each process in the foreground process group of the
 // session's terminal: the job the person runs there now, or the shell

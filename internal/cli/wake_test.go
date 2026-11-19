@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/message"
@@ -374,5 +375,55 @@ func TestSessionRoute(t *testing.T) {
 		if got != (c.to != "") {
 			t.Errorf("%s: routed %v", c.name, got)
 		}
+	}
+}
+
+// TestParentAlive: the watcher's session ends when its claude does. On
+// Unix an orphan gets another parent PID. Windows keeps the dead parent's
+// PID, so there the process under it must still run and be the one
+// created when the watcher started, not a newer one given the PID.
+func TestParentAlive(t *testing.T) {
+	t0 := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	type state struct {
+		at      time.Time
+		running bool
+	}
+	for _, c := range []struct {
+		name  string
+		start state   // the parent when the watcher starts
+		then  []state // later polls
+		want  []bool
+	}{
+		{"claude runs", state{t0, true}, []state{{t0, true}, {t0, true}}, []bool{true, true}},
+		{"claude exits", state{t0, true}, []state{{t0, true}, {time.Time{}, false}}, []bool{true, false}},
+		{"its PID taken by another", state{t0, true}, []state{{t0.Add(time.Minute), true}}, []bool{false}},
+		{"gone before the watcher looked", state{time.Time{}, false}, []state{{t0, true}}, []bool{false}},
+	} {
+		polls := append([]state{c.start}, c.then...)
+		n := 0
+		created := func(pid int) (time.Time, bool) {
+			if pid != 4242 {
+				t.Fatalf("%s: asked for pid %d", c.name, pid)
+			}
+			s := polls[min(n, len(polls)-1)]
+			n++
+			return s.at, s.running
+		}
+		// The parent PID stays 4242 on Windows, whatever became of it.
+		alive := parentAlive("windows", func() int { return 4242 }, created)
+		for i, want := range c.want {
+			if got := alive(); got != want {
+				t.Errorf("%s: poll %d alive %v, want %v", c.name, i, got, want)
+			}
+		}
+	}
+	ppid := 4242
+	alive := parentAlive("linux", func() int { return ppid }, func(int) (time.Time, bool) { t.Fatal("Unix asked for a creation time"); return time.Time{}, false })
+	if !alive() {
+		t.Error("linux: the parent reads gone")
+	}
+	ppid = 1 // an orphan's new parent
+	if alive() {
+		t.Error("linux: an orphan reads alive")
 	}
 }

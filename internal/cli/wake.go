@@ -20,6 +20,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
@@ -88,14 +89,32 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 			defer lock.Close()
 			// rapt ui routes a request to this session by its project.
 			_ = wake.SetRoot(dir, env.Getenv("CLAUDE_PROJECT_DIR"))
-			ppid := os.Getppid() // claude: Unix gives an orphan another parent
-			es, err := wake.Wait(ctx, dir, time.Second, func() bool { return os.Getppid() == ppid })
+			es, err := wake.Wait(ctx, dir, time.Second, parentAlive(runtime.GOOS, os.Getppid, term.Created))
 			if err != nil {
 				return nil
 			}
 			fmt.Fprint(env.Stderr, wake.Message(es))
 			return exitWith(2)
 		},
+	}
+}
+
+// parentAlive reports whether the watcher's parent, its claude, still
+// runs, as goos tells: on Unix, while the parent PID stays the one it
+// started with, since an orphan gets another parent; on Windows, which
+// keeps a dead parent's PID, while the process with that PID runs and was
+// created when the parent was (created, term.Created), so one that took
+// the PID later is not it. A watcher whose session ended so lets go of its
+// pane's lock within a poll, for the next session's watcher to take.
+func parentAlive(goos string, getppid func() int, created func(int) (time.Time, bool)) func() bool {
+	ppid := getppid()
+	if goos != "windows" {
+		return func() bool { return getppid() == ppid }
+	}
+	start, ok := created(ppid)
+	return func() bool {
+		t, running := created(ppid)
+		return ok && running && t.Equal(start)
 	}
 }
 

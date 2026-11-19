@@ -51,6 +51,14 @@ func (s *Session) Foreground() []Proc {
 	return out
 }
 
+// Created is when process pid was created; ok is false if it has exited
+// or can't be queried. A PID Windows gave to a newer process tells by a
+// later time.
+func Created(pid int) (t time.Time, ok bool) {
+	p, ok := openProc(uint32(pid), 0)
+	return p.Started, ok
+}
+
 // stillActive is the exit code of a process that has not exited.
 const stillActive = 259
 
