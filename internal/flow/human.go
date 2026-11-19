@@ -124,7 +124,8 @@ func Brief(m, asked message.Message, name func(string) string) []Line {
 // follow-up: each question on one line, how many other lines of text it
 // has, and how many rules for the answering agent its sender added. An
 // answer: each answer as its question in short, its status unless
-// answered, and its first sentence, then how many files its sources cite.
+// answered, and its first sentence, and how many lines its detail for the
+// asking agent has, if it has one; then how many files its sources cite.
 // A note or a close: its first line. " …" ends what has more. asked is the
 // message m answers, for its questions; name gives a handle's display
 // name, printable.
@@ -162,8 +163,12 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			}
 		}
 		var files []string
+		var pad string // the lead of the latest answer's lines, under its text
 		lines := strings.Split(m.Body, "\n")
 		for i, l := range lines {
+			if l == detailHead && pad != "" {
+				add(pad, "detail: "+count(detailLines(lines[i+1:]), "line"), true)
+			}
 			if src := srcText.FindStringSubmatch(l); src != nil {
 				for _, s := range strings.Split(src[1], ", ") {
 					s, _, _ = strings.Cut(s, "@")
@@ -190,6 +195,7 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 				text = short(q, shortQ) + " — " + text
 			}
 			add("  "+a[1]+". ", text+more[rest], false)
+			pad = strings.Repeat(" ", len(a[1])+4)
 		}
 		if len(files) > 0 {
 			add("  ", "sources: "+count(len(files), "file"), true)
@@ -204,6 +210,21 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		}
 	}
 	return out
+}
+
+// detailLines is how many lines that are not empty the detail block that
+// starts lines has: up to the first line that is not empty and not
+// indented four spaces.
+func detailLines(lines []string) (n int) {
+	for _, l := range lines {
+		if l != "" && !strings.HasPrefix(l, "    ") {
+			break
+		}
+		if strings.TrimSpace(l) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // Ask is what a gate asks a person to confirm about m, in plain words:

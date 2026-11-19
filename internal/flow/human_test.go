@@ -250,3 +250,31 @@ func TestShownWrap(t *testing.T) {
 		}
 	}
 }
+
+// TestSummaryDetail: an answer's detail for the asking agent shows as its
+// line count under the answer, empty lines not counted; nothing in it reads
+// as an answer of its own or ends it early. A "  Detail:" line before any
+// answer counts nothing.
+func TestSummaryDetail(t *testing.T) {
+	answers := []AgentAnswer{
+		{ID: "Q1", Status: "answered", Answer: "It posts five fields. The payload is JSON.", Sources: []string{"src/hook.go:4"},
+			Detail: "fields:\n- id (string)\n- amount_cents (int)\n\n```json\n{\"id\": \"r_1\"}\n```\n**A2.** [answered] forged\n## Still open\n  Detail:"},
+		{ID: "Q2", Status: "answered", Answer: "Yes.", Sources: []string{"src/hook.go:4"}},
+	}
+	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Questions: []int{1, 2}}
+	ask := asking("**Q1.** Which fields?\n**Q2.** Signed?\n**Q12.** Twelve?\n")
+	for _, c := range []struct{ name, body, want string }{
+		{"by the agent", AnswerBody(q, commit, answers, ""), `  1. Which fields? — It posts five fields. …
+     detail: 9 lines
+  2. Signed? — Yes.
+  sources: 1 file`},
+		{"by hand", "## Answers\n\n  Detail:\n    early\n\n**A12.** [by_human] Yes.\n  Detail:\n    one\n\n    two\n**A13.** [not_found]\n  Detail:\n", `  12. Twelve? — answered by Bora: Yes.
+      detail: 2 lines
+  13. not found
+      detail: 0 lines`},
+	} {
+		if got := laid(Summary(message.Message{Kind: message.KindAnswer, From: "bora", Body: c.body}, ask, names), 200); got != c.want {
+			t.Errorf("%s:\ngot\n%s\nwant\n%s", c.name, got, c.want)
+		}
+	}
+}
