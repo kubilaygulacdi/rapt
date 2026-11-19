@@ -138,10 +138,11 @@ func TestMCP(t *testing.T) {
 		t.Errorf("the request on the hub is\n%s\nwant its body\n%s", blob, mcpBody)
 	}
 
-	// Bora answers by hand.
+	// Bora answers by hand, with a detail for Ada's agent.
+	detailed := strings.Replace(ansBody, "src/refunds/job.go:40.\n", "src/refunds/job.go:40.\n  Detail:\n    states: pending, approved, paid\n\n    advance(r *Refund, next State) error\n", 1)
 	dir := t.TempDir()
 	ans := filepath.Join(dir, "ans.md")
-	if err := os.WriteFile(ans, []byte(ansBody), 0o600); err != nil {
+	if err := os.WriteFile(ans, []byte(detailed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
@@ -188,7 +189,7 @@ func TestMCP(t *testing.T) {
 	out = callTool(t, ada, "rapt_read", map[string]any{"thread": thread}, false, "")
 	t.Logf("ada: rapt_read(%q)\n%s", thread, out)
 	m := frame.FindStringSubmatch(out)
-	if m == nil || m[1] != m[3] || m[2] != ansBody {
+	if m == nil || m[1] != m[3] || m[2] != detailed || !strings.Contains(m[2], "\n    advance(r *Refund, next State) error\n") {
 		t.Fatalf("rapt_read returned\n%s", out)
 	}
 	if again := frame.FindStringSubmatch(callTool(t, ada, "rapt_read", map[string]any{"thread": thread, "seq": 2}, false, "")); again == nil || again[1] == m[1] {

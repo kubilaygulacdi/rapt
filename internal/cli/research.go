@@ -95,7 +95,7 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 	}
 	out := make([]responder.Answer, len(answers))
 	for i, a := range answers {
-		out[i] = responder.Answer{ID: a.ID, Status: a.Status, Answer: a.Answer, Sources: []string{}}
+		out[i] = responder.Answer{ID: a.ID, Status: a.Status, Answer: a.Answer, Sources: []string{}, Detail: a.Detail}
 		for _, s := range a.Sources {
 			out[i].Sources = append(out[i].Sources, harness.TrimDir(runtime.GOOS, l.Path, s))
 		}

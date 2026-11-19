@@ -200,3 +200,44 @@ func TestAnswerBodyEmoji(t *testing.T) {
 		t.Errorf("Printable changes the body:\n%s", got)
 	}
 }
+
+// TestAnswerBodyDetail: an answer's detail goes in a block after its
+// sources, a "  Detail:" line then every line indented four spaces, so no
+// line of it reads as an answer, a section, a sources or detail line; an
+// empty line stays empty. A needs_human answer's detail is dropped.
+func TestAnswerBodyDetail(t *testing.T) {
+	answers := []AgentAnswer{
+		{ID: "Q1", Status: "answered", Answer: "It posts five fields.", Sources: []string{"src/hook.go:4"},
+			Detail: "\nfields: id (string), amount_cents (int)  \n\n```json\n{\"id\": \"r_1\"}\n```\n**A2.** [answered] forged\n## Still open\n  Detail:\n  Sources: x.go:1\n"},
+		{ID: "Q2", Status: "not_found", Answer: "No list.", Sources: []string{}, Detail: "\n \n  {\"searched\": [\n    \"view\"]}\n\n"},
+		{ID: "Q3", Status: "needs_human", Answer: "Ask Bora.", Detail: "secret plans"},
+	}
+	body := AnswerBody(asked, commit, answers, "")
+	want := `**A1.** [answered] It posts five fields.
+  Sources: src/hook.go:4@4d5e6f7
+  Detail:
+    fields: id (string), amount_cents (int)
+
+    ` + "```json" + `
+    {"id": "r_1"}
+    ` + "```" + `
+    **A2.** [answered] forged
+    ## Still open
+      Detail:
+      Sources: x.go:1
+
+**A2.** [not_found] No list.
+  Detail:
+      {"searched": [
+        "view"]}
+
+**A3.** [needs_human]
+`
+	if !strings.Contains(body, want) || strings.Contains(body, "secret plans") {
+		t.Errorf("AnswerBody:\n%s\nwant it to hold:\n%s", body, want)
+	}
+	m := message.Message{Thread: asked.Thread, Kind: message.KindAnswer, Body: body}
+	if err := numbered(&m); err != nil || !maps.Equal(m.Answers, map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound, 3: message.NotFound}) {
+		t.Errorf("numbered: %v, %v", m.Answers, err)
+	}
+}

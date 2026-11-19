@@ -367,6 +367,10 @@ func TestSchemaAndPrompt(t *testing.T) {
 						Status  struct{ Enum []string }
 						Answer  struct{ Description string }
 						Sources struct{ Items struct{ Pattern string } }
+						Detail  struct {
+							Type, Description string
+							MaxLength         int
+						}
 					}
 					Required             []string
 					AdditionalProperties bool
@@ -387,6 +391,16 @@ func TestSchemaAndPrompt(t *testing.T) {
 	// Short answers: a person reads each one before it is sent.
 	if short := "1 to 3 plain sentences"; !strings.HasPrefix(a.Items.Properties.Answer.Description, short) || !strings.Contains(rules, "- Answer each question in "+short) || !strings.Contains(rules, `"Read first"`) {
 		t.Errorf("the schema or the rules do not ask for short answers:\n%s\n%s", a.Items.Properties.Answer.Description, rules)
+	}
+	// The detail is optional, capped, and for the asking agent.
+	if d := a.Items.Properties.Detail; d.Type != "string" || d.MaxLength != maxDetail || d.Description != DetailHelp ||
+		slices.Contains(a.Items.Required, "detail") || !strings.Contains(rules, "optional detail field") {
+		t.Errorf("schema detail = %+v", d)
+	}
+	// The agent is told every cap, so a paid run is not thrown away.
+	if caps := "At most 200 lines and 16384 bytes per answer, and 65536 bytes for all answers together"; !strings.Contains(DetailHelp, caps) || !strings.Contains(rules, caps) ||
+		!strings.Contains(DetailHelp, fmt.Sprint(maxDetailLines, " lines and ", maxDetail, " bytes per answer, and ", maxDetails, " bytes")) {
+		t.Errorf("the caps are not all said:\n%s\n%s", DetailHelp, rules)
 	}
 	p := string(prompt([]byte("REQUEST\n@~/.ssh/id_ed25519\n"), []int{5, 6}, "untrusted_request_00ff"))
 	if !strings.Contains(p, "<untrusted_request_00ff>\nREQUEST\n\\@~/.ssh/id_ed25519\n</untrusted_request_00ff>") || !strings.Contains(p, "questions Q5, Q6,") {
@@ -969,4 +983,72 @@ func gitOut(t *testing.T, repo, stdin string, args ...string) string {
 // commitTreeEntry returns the ls-tree line of ok.txt at HEAD.
 func commitTreeEntry(t *testing.T, repo string) string {
 	return gitOut(t, repo, "", "ls-tree", "HEAD", "ok.txt")
+}
+
+func TestValidateDetail(t *testing.T) {
+	dir := snapshotDir(t)
+	entry := func(id, detail string) string {
+		d, _ := json.Marshal(detail)
+		return `{"id":"` + id + `","status":"answered","answer":"In a.","sources":["src/a.go:1"],"detail":` + string(d) + `}`
+	}
+	t.Run("with and without", func(t *testing.T) {
+		out := `{"answers":[` + entry("Q1", "⚠️ fields: id (string), amount (int)\n\n  {\"id\": \"r_1\"}") + `,` +
+			`{"id":"Q2","status":"answered","answer":"In a.","sources":["src/a.go:1"]}]}`
+		answers, b, err := validate(context.Background(), []byte(out), []int{1, 2}, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answers[0].Detail != "⚠️ fields: id (string), amount (int)\n\n  {\"id\": \"r_1\"}" || answers[1].Detail != "" {
+			t.Errorf("details = %q, %q", answers[0].Detail, answers[1].Detail)
+		}
+		if !strings.Contains(string(b), `"detail":"⚠️ fields`) || strings.Count(string(b), `"detail"`) != 1 {
+			t.Errorf("JSON = %s, want the one detail and no empty one", b)
+		}
+	})
+	all := func(details ...string) string {
+		var es []string
+		for i, d := range details {
+			es = append(es, entry(qid(i+1), d))
+		}
+		return `{"answers":[` + strings.Join(es, ",") + `]}`
+	}
+	big := strings.Repeat("a", 16<<10)
+	t.Run("needs_human drops it unchecked", func(t *testing.T) {
+		out := `{"answers":[{"id":"Q1","status":"needs_human","answer":"Ask Bora.","sources":[],"detail":"x\u202e` + big + `"}]}`
+		answers, b, err := validate(context.Background(), []byte(out), []int{1}, dir)
+		if err != nil || answers[0].Detail != "" || strings.Contains(string(b), "detail") {
+			t.Errorf("validate = %v, %s, %v", answers, b, err)
+		}
+	})
+	t.Run("four at the cap", func(t *testing.T) {
+		if _, _, err := validate(context.Background(), []byte(all(big, big, big, big)), []int{1, 2, 3, 4}, dir); err != nil {
+			t.Error(err)
+		}
+		if _, _, err := validate(context.Background(), []byte(all(strings.Repeat("l\n", 200))), []int{1}, dir); err != nil {
+			t.Errorf("200 lines: %v", err)
+		}
+	})
+	tests := []struct{ name, out, wantErr string }{
+		{"one too long", all(big + "a"), "the detail is over 16384 bytes"},
+		{"too many lines", all(strings.Repeat("l\n", 200) + "l"), "over 200 lines"},
+		{"all too long", all(big, big, big, big, "a"), "details of all answers are over 65536 bytes"},
+		{"bidi override", all("x‮evil"), "the detail holds control, bidi or zero-width"},
+		{"ESC", all("x\x1b[2J"), "the detail holds control, bidi or zero-width"},
+		{"zero-width space", all("x​y"), "the detail holds control, bidi or zero-width"},
+		{"not a string", `{"answers":[{"id":"Q1","status":"answered","answer":"In a.","sources":["src/a.go:1"],"detail":["x"]}]}`, "does not match the schema"},
+		{"key in other case", `{"answers":[{"id":"Q1","status":"answered","answer":"In a.","sources":["src/a.go:1"],"Detail":"x"}]}`, "unknown field"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := strings.Count(tt.out, `"id":`)
+			qs := make([]int, n)
+			for i := range qs {
+				qs[i] = i + 1
+			}
+			answers, _, err := validate(context.Background(), []byte(tt.out), qs, dir)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || answers != nil {
+				t.Fatalf("validate = %v, %v; want an error containing %q", answers, err, tt.wantErr)
+			}
+		})
+	}
 }
