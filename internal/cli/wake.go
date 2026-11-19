@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 	"github.com/kubilaygulacdi/rapt/internal/term"
@@ -134,6 +135,17 @@ func markAsked(env Env, thread string) {
 	if p, err := config.Resolve(env.Getenv); err == nil {
 		if dir, ok := paneQueue(env, p); ok {
 			_ = wake.Asked(dir, thread)
+		}
+	}
+}
+
+// markDrafted records that the claude of a rapt ui pane, whose 'rapt mcp'
+// runs with env, drafted m: rapt ui does not tell that session it waits
+// for an OK (sessionAttend). Elsewhere it does nothing.
+func markDrafted(env Env, m message.Message) {
+	if p, err := config.Resolve(env.Getenv); err == nil {
+		if dir, ok := paneQueue(env, p); ok {
+			_ = wake.Drafted(dir, m.Thread, m.Seq)
 		}
 	}
 }

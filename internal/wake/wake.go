@@ -186,14 +186,44 @@ func Asked(dir, thread string) error {
 	if !message.ValidThreadID(thread) {
 		return fmt.Errorf("record the asking pane: %.20q is not a thread id", thread)
 	}
+	if err := touch(dir, thread+".asked"); err != nil {
+		return fmt.Errorf("record the asking pane: %w", err)
+	}
+	return nil
+}
+
+// Drafted records in the queue dir, made as Arm makes it, that the session
+// of its pane drafted the message at seq in thread: DraftedHere.
+func Drafted(dir, thread string, seq int) error {
+	if !message.ValidThreadID(thread) || seq < 1 {
+		return fmt.Errorf("record the drafting pane: %.20q at %d is no thread id and seq", thread, seq)
+	}
+	if err := touch(dir, fmt.Sprintf("%s.%d.drafted", thread, seq)); err != nil {
+		return fmt.Errorf("record the drafting pane: %w", err)
+	}
+	return nil
+}
+
+// DraftedHere reports whether the session of a pane of the workspace whose
+// shim directory is shim drafted the message at seq in thread (Drafted).
+func DraftedHere(shim, thread string, seq int) bool {
+	if !message.ValidThreadID(thread) {
+		return false
+	}
+	ps, _ := filepath.Glob(filepath.Join(shim, ".wake", "*", fmt.Sprintf("%s.%d.drafted", thread, seq)))
+	return len(ps) > 0
+}
+
+// touch makes the file name, 0600, in the queue dir, made as Arm makes it.
+func touch(dir, name string) error {
 	for _, d := range []string{filepath.Dir(dir), dir} {
 		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("record the asking pane: %w", err)
+			return err
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, thread+".asked"), os.O_WRONLY|os.O_CREATE|safefs.NoFollow, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err != nil {
-		return fmt.Errorf("record the asking pane: %w", err)
+		return err
 	}
 	return f.Close()
 }

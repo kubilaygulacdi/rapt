@@ -432,7 +432,8 @@ func TestParentAlive(t *testing.T) {
 // TestSessionAttend: an attention event goes to the session that drafted
 // in the thread, else to the first armed one in the project on my side,
 // else to the first armed one; never to a pane whose foreground is no
-// claude with rapt's rules or whose session does not wait.
+// claude with rapt's rules or whose session does not wait. A draft a
+// pane's claude made itself waits untold: that session tells the person.
 func TestSessionAttend(t *testing.T) {
 	home := t.TempDir()
 	core, billing := repo(t, "core-api", "https://example.com/team/core-api.git"), repo(t, "billing", "https://example.com/team/billing.git")
@@ -469,6 +470,9 @@ func TestSessionAttend(t *testing.T) {
 	if err := wake.Asked(dirs["1:3"], "T-7f3k9q"); err != nil {
 		t.Fatal(err)
 	}
+	if err := wake.Drafted(dirs["1:3"], "T-9c2d5e", 2); err != nil {
+		t.Fatal(err)
+	}
 	env := Env{
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
@@ -478,17 +482,22 @@ func TestSessionAttend(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		thread  string
+		need    string
+		seq     int
 		mine    string
 		claudes []string
 		to      string // "" none
 	}{
-		{"the pane that asked", "T-7f3k9q", "core-api", []string{"1:6", "1:2", "1:3"}, "1:3"},
-		{"the pane that asked runs no claude now", "T-7f3k9q", "core-api", []string{"1:6", "1:2"}, "1:2"},
-		{"a pane of my project", "T-9c2d5e", "core-api", []string{"1:6", "1:4", "1:2"}, "1:2"},
-		{"any pane", "T-9c2d5e", "", []string{"1:6", "1:2"}, "1:6"},
-		{"none waits", "T-9c2d5e", "core-api", []string{"1:4"}, ""},
+		{"the pane that asked", "T-7f3k9q", "reply", 2, "core-api", []string{"1:6", "1:2", "1:3"}, "1:3"},
+		{"the pane that asked runs no claude now", "T-7f3k9q", "reply", 2, "core-api", []string{"1:6", "1:2"}, "1:2"},
+		{"a pane of my project", "T-9c2d5e", "reply", 3, "core-api", []string{"1:6", "1:4", "1:2"}, "1:2"},
+		{"any pane", "T-9c2d5e", "reply", 3, "", []string{"1:6", "1:2"}, "1:6"},
+		{"none waits", "T-9c2d5e", "reply", 3, "core-api", []string{"1:4"}, ""},
+		{"a reply claude drafted", "T-9c2d5e", "reply", 2, "core-api", []string{"1:2", "1:3"}, ""},
+		{"a request claude drafted", "T-9c2d5e", "send", 2, "core-api", []string{"1:2", "1:3"}, ""},
+		{"an answer to deliver there", "T-9c2d5e", "deliver", 2, "core-api", []string{"1:2"}, "1:2"},
 	} {
-		a := inbox.Attention{Thread: c.thread, Need: "reply", Seq: 2, Other: "ada", Project: "core-api", Mine: c.mine}
+		a := inbox.Attention{Thread: c.thread, Need: c.need, Seq: c.seq, Other: "ada", Project: "core-api", Mine: c.mine}
 		sessionAttend(env, shim, func() []string { return c.claudes })(context.Background(), a)
 		for id, dir := range dirs {
 			ents, _ := filepath.Glob(filepath.Join(dir, "*.event"))
@@ -501,7 +510,7 @@ func TestSessionAttend(t *testing.T) {
 			}
 			for _, e := range ents {
 				b, _ := os.ReadFile(e)
-				if w := `{"kind":"attention","need":"reply","thread":"` + c.thread + `","from":"ada","project":"core-api"}`; string(b) != w {
+				if w := `{"kind":"attention","need":"` + c.need + `","thread":"` + c.thread + `","from":"ada","project":"core-api"}`; string(b) != w {
 					t.Errorf("%s: event %s, want %s", c.name, b, w)
 				}
 				os.Remove(e)

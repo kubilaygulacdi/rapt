@@ -243,8 +243,28 @@ func TestAsked(t *testing.T) {
 	if got := AskedFrom(shim, "T-2b8m4x"); got != nil {
 		t.Errorf("AskedFrom another thread = %q", got)
 	}
+	if err := Drafted(dir, "T-7f3k9q", 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct {
+		thread string
+		seq    int
+	}{{"T-7f3k9q/../x", 2}, {"T-7f3k9q", 0}} {
+		if Drafted(dir, bad.thread, bad.seq) == nil {
+			t.Errorf("recorded %q at %d", bad.thread, bad.seq)
+		}
+	}
+	for _, c := range []struct {
+		thread string
+		seq    int
+		want   bool
+	}{{"T-7f3k9q", 2, true}, {"T-7f3k9q", 1, false}, {"T-2b8m4x", 2, false}, {"*", 2, false}} {
+		if got := DraftedHere(shim, c.thread, c.seq); got != c.want {
+			t.Errorf("DraftedHere(%s, %d) = %v", c.thread, c.seq, got)
+		}
+	}
 	if got := take(dir); got != nil {
-		t.Errorf("the record reads as an event: %+v", got)
+		t.Errorf("the records read as events: %+v", got)
 	}
 	for d, want := range map[string]string{dir: "1:3", filepath.Join(shim, ".wake", "x"): "", filepath.Join(shim, "1-3"): ""} {
 		if got := Pane(d); got != want {

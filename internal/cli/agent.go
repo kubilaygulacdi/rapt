@@ -66,10 +66,14 @@ tells, in rapt's words, whether one waits.`,
 					return in, err
 				}
 				d.Draft = func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error) {
-					return draftAnswer(ctx, env, thread, answers)
+					m, err := draftAnswer(ctx, env, thread, answers)
+					if err == nil {
+						markDrafted(env, m)
+					}
+					return m, err
 				}
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
-				d.Drafted = func(thread string) { markAsked(env, thread) }
+				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})

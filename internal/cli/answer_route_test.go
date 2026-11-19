@@ -65,6 +65,9 @@ func TestSessionAnswer(t *testing.T) {
 	if got := wake.AskedFrom(shim, asked); !slices.Equal(got, []string{dirs["1:3"]}) {
 		t.Fatalf("the asking pane recorded: %q", got)
 	}
+	if !wake.DraftedHere(shim, asked, 1) || wake.DraftedHere(shim, asked, 2) {
+		t.Fatal("the request is not recorded as drafted in its pane at seq 1, alone")
+	}
 	answerTo := func(thread, body string) {
 		t.Helper()
 		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(body), thread)

@@ -44,9 +44,10 @@ type Deps struct {
 	Incoming  func(ctx context.Context, thread string) (Incoming, error)
 	Draft     func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error)
 	Waiting   func(ctx context.Context, thread string) (bool, error) // a draft answer of mine waits in thread
-	// Drafted, if set, learns each thread a request or follow-up was
-	// drafted in: rapt ui hands its answer back to this session.
-	Drafted func(thread string)
+	// Drafted, if set, learns each request or follow-up drafted here: rapt
+	// ui hands its answer back to this session, and does not tell it the
+	// draft waits for an OK.
+	Drafted func(message.Message)
 }
 
 // Preface comes before a delivered answer, namesPreface before members' text.
@@ -85,9 +86,9 @@ func New(d Deps) *sdk.Server {
 	return s
 }
 
-func (d Deps) drafted(thread string) {
+func (d Deps) drafted(m message.Message) {
 	if d.Drafted != nil {
-		d.Drafted(thread)
+		d.Drafted(m)
 	}
 }
 
@@ -239,7 +240,7 @@ func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a reques
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
-	d.drafted(m.Thread)
+	d.drafted(m)
 	return text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.", m.Thread, m.Thread)), nil, nil
 }
 
@@ -255,7 +256,7 @@ func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a follo
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
-	d.drafted(m.Thread)
+	d.drafted(m)
 	return text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.",
 		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread)), nil, nil
 }

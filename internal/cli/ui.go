@@ -455,9 +455,13 @@ func sessionRoute(ctx context.Context, env Env, shim string, claudes func() []st
 // session waiting for rapt (wake.Armed, its pane's foreground job by
 // claudes): of the pane that drafted in the thread (wake.AskedFrom), else
 // the first in the layout in the project on my side, else the first. The
-// session tells me in one line; the event holds only ids.
+// session tells me in one line; the event holds only ids. A draft a pane's
+// claude made itself (wake.DraftedHere) is not told: that session tells me.
 func sessionAttend(env Env, shim string, claudes func() []string) func(context.Context, inbox.Attention) {
 	return func(ctx context.Context, a inbox.Attention) {
+		if (a.Need == "send" || a.Need == "reply") && wake.DraftedHere(shim, a.Thread, a.Seq) {
+			return
+		}
 		e := wake.Event{Kind: wake.Attention, Need: wake.Need(a.Need), Thread: a.Thread, From: a.Other, Project: a.Project}
 		var mine, rest []string
 		for _, id := range claudes() {
