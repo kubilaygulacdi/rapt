@@ -53,7 +53,7 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 			p, err := config.Resolve(env.Getenv)
 			if guard {
 				root := env.Getenv("CLAUDE_PROJECT_DIR")
-				var denied func(string) bool
+				var denied func(string) string
 				if err == nil {
 					denied, err = projectDeny(ctx, env, runtime.GOOS, p, root)
 				}
@@ -166,7 +166,7 @@ func researchAgent(exe string) string {
 // of the tip of each such project's mapped branch (so never untracked or
 // ignored), and denied if rapt's own globs or the .rapt/deny at a tip, all
 // of them for several projects of one repo, name it.
-func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root string) (func(string) bool, error) {
+func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root string) (func(string) string, error) {
 	top, _ := repoTop(ctx, env, root)
 	top = cmp.Or(top, root)
 	projects, err := responder.LoadProjects(p)
@@ -195,19 +195,21 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 	if r, err := filepath.EvalSymlinks(top); err == nil {
 		real = r
 	}
-	return func(path string) bool {
+	return func(path string) string {
 		rel, ok := wake.Rel(goos, real, path)
-		if !ok || responder.Denied(rel, deny) {
-			return true
-		}
-		if rel == "." {
+		switch {
+		case !ok:
+			return "it is outside the repository"
+		case responder.Denied(rel, deny):
+			return "rapt's secret paths or the project's .rapt/deny keep it from rapt's answering agents"
+		case rel == ".":
 			rel = "" // the tip's own tree
 		}
 		for _, tip := range tips {
 			if _, err := repoGit(ctx, env, top, "cat-file", "-e", tip+":"+rel); err != nil {
-				return true
+				return "it is not in the mapped branch's tip, as untracked and ignored files are not"
 			}
 		}
-		return false
+		return ""
 	}, nil
 }

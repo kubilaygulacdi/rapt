@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 
@@ -16,6 +18,7 @@ import (
 	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // incoming is rapt_request's request: the message of thread an answer of
@@ -80,10 +83,16 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 	if err != nil {
 		return message.Message{}, err
 	}
+	p, _ := config.Resolve(env.Getenv) // incoming resolved them
+	// One draft at a time: two calls at once must not both find none.
+	unlock, err := lockFile(filepath.Join(p.Data, "research.lock"))
+	if err != nil {
+		return message.Message{}, err
+	}
+	defer unlock()
 	if waits, err := draftWaiting(ctx, env, thread); err != nil || waits {
 		return message.Message{}, cmp.Or(err, fmt.Errorf("a draft answer to %s already waits in rapt for your human: it is not replaced, and no second one is made", thread))
 	}
-	p, _ := config.Resolve(env.Getenv) // incoming resolved them
 	out := make([]responder.Answer, len(answers))
 	for i, a := range answers {
 		out[i] = responder.Answer{ID: a.ID, Status: a.Status, Answer: a.Answer, Sources: []string{}}
@@ -116,4 +125,22 @@ func draftWaiting(_ context.Context, env Env, thread string) (bool, error) {
 	}
 	ds, err := drafts.New(drafts.Dir(p), nil).List()
 	return slices.ContainsFunc(ds, func(d message.Message) bool { return d.Thread == thread && d.Kind == message.KindAnswer }), err
+}
+
+// lockFile waits for, and takes, a flock on the file at name, made 0600 in
+// a 0700 directory if need be; unlock lets go of it.
+func lockFile(name string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return nil, fmt.Errorf("lock %s: %w", name, err)
+	}
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
+	if err == nil {
+		if err = safefs.Lock(f, safefs.LockEx); err != nil {
+			f.Close()
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", name, err)
+	}
+	return func() { f.Close() }, nil
 }

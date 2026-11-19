@@ -148,6 +148,12 @@ func TestWakeGuardPolicy(t *testing.T) {
 			t.Errorf("Read %s: %d %q, want %d", rel, code, errOut, want)
 		}
 	}
+	// Each refusal says its own reason.
+	for rel, why := range map[string]string{"dump.sql": "not in the mapped branch's tip, as untracked and ignored files are not", "config/app.yml": "the project's .rapt/deny"} {
+		if _, _, errOut := raptHook(tm, "bora", env, read(rel), "wake", "--guard"); !strings.Contains(errOut, why) || rel == "dump.sql" && strings.Contains(errOut, ".rapt/deny") {
+			t.Errorf("Read %s: %q, want the reason %q", rel, errOut, why)
+		}
+	}
 	gate := `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`
 	if code, _, errOut := raptHook(tm, "bora", env, gate, "wake", "--guard"); code != 0 {
 		t.Errorf("rapt_request in rapt-research: %d %q", code, errOut)
@@ -173,7 +179,7 @@ func TestWakeGuardPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := denied(filepath.Join(upper, filepath.FromSlash(c.rel))); got != c.denied {
+		if got := denied(filepath.Join(upper, filepath.FromSlash(c.rel))) != ""; got != c.denied {
 			t.Errorf("%s: %s under %s denied %v, want %v", c.goos, c.rel, upper, got, c.denied)
 		}
 	}

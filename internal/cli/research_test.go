@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -115,6 +116,28 @@ func TestMCPResearch(t *testing.T) {
 		t.Fatalf("a refused answer made a draft:\n%s", d)
 	}
 
+	// Drafts wait their turn: while another holds the lock, none is checked
+	// or saved, so two at once can't both find none waiting.
+	held, err := lockFile(filepath.Join(tm.homes["bora"], "data", "research.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := make(chan *sdk.CallToolResult, 1)
+	go func() {
+		res, _ := bora.CallTool(context.Background(), &sdk.CallToolParams{Name: "rapt_draft_answer", Arguments: map[string]any{"thread": thread, "answers": []map[string]any{
+			{"id": "Q1", "status": "not_found", "answer": "Nothing.", "sources": []string{}}, // one of two: refused once it runs
+		}}})
+		early <- res
+	}()
+	select {
+	case <-early:
+		t.Fatal("rapt_draft_answer ran while another held the lock")
+	case <-time.After(300 * time.Millisecond):
+	}
+	held()
+	if res := <-early; res == nil || !res.IsError || !strings.Contains(res.Content[0].(*sdk.TextContent).Text, "the answer has 1 entries for 2 questions") {
+		t.Fatalf("the waiting call, once let go: %+v", res)
+	}
 	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": []map[string]any{
 		{"id": "Q2", "status": "needs_human", "answer": "Which fields may leave core-api is the owners' call.", "sources": []string{}},
 		{"id": "Q1", "status": "answered", "answer": "In advance(), which every state change goes through.", "sources": []string{filepath.Join(core, "src", "refunds", "job.go") + ":40"}},

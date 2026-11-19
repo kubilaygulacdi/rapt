@@ -22,12 +22,12 @@ var Tools = []string{"mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}
 // --guard'). It reads Claude Code's hook input from in. It allows Tools
 // only inside Agent. It allows a Read, Grep or Glob only inside root, the
 // session's project directory, outside rapt's own directories (rapt) and
-// outside what denied reports (the paths the responder's snapshot leaves
-// out), each path taken against the call's cwd and with its symlinks
+// outside what denied gives a reason for (the paths the responder's
+// snapshot leaves out), each path taken against the call's cwd and with its symlinks
 // resolved. A glob or pattern may not leave the directory it searches, and
 // Grep shows lines only of one file it may read. Any other tool, and input
 // it can't read, it refuses. The error is what the agent is told.
-func Guard(in io.Reader, root string, rapt []string, denied func(path string) bool) error {
+func Guard(in io.Reader, root string, rapt []string, denied func(path string) (why string)) error {
 	var h struct {
 		Tool  string `json:"tool_name"`
 		Agent string `json:"agent_type"`
@@ -92,8 +92,8 @@ func Guard(in io.Reader, root string, rapt []string, denied func(path string) bo
 	if slices.ContainsFunc(rapt, func(d string) bool { return d != "" && inside(p, resolve(d)) }) {
 		return fmt.Errorf("rapt: the research agent never reads rapt's own files: %.200q is refused", path)
 	}
-	if denied(p) {
-		return fmt.Errorf("rapt: the project keeps %.200q from rapt's answering agents (rapt's secret paths and .rapt/deny)", path)
+	if why := denied(p); why != "" {
+		return fmt.Errorf("rapt: the research agent may not read %.200q: %s", path, why)
 	}
 	if st, err := os.Stat(p); h.Tool == "Grep" && t.Mode == "content" && (err != nil || !st.Mode().IsRegular()) {
 		return errors.New("rapt: Grep shows lines only within one file for the research agent: use output_mode files_with_matches, then Read the files")
@@ -135,20 +135,23 @@ func inside(p, dir string) bool {
 // Rel is p relative to dir, both absolute and clean, "." for dir itself,
 // with / between names, and ok false if p is not dir or below it. On goos
 // windows and darwin, whose file systems ignore case, names compare in any
-// case, and rel keeps p's.
+// case (strings.EqualFold), and rel keeps p's.
 func Rel(goos, dir, p string) (rel string, ok bool) {
-	cmp := func(s string) string { return s }
+	same := func(a, b string) bool { return a == b }
 	if goos == "windows" || goos == "darwin" {
-		cmp = strings.ToLower
+		same = strings.EqualFold
 	}
-	sep := string(filepath.Separator)
-	switch d := strings.TrimSuffix(cmp(dir), sep); {
-	case cmp(p) == d || d == "" && p == sep:
+	split := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == filepath.Separator })
+	}
+	ds, ps := split(dir), split(p)
+	if len(ps) < len(ds) || !slices.EqualFunc(ds, ps[:len(ds)], same) {
+		return "", false
+	}
+	if len(ps) == len(ds) {
 		return ".", true
-	case strings.HasPrefix(cmp(p), d+sep):
-		return filepath.ToSlash(p[len(d)+1:]), true
 	}
-	return "", false
+	return strings.Join(ps[len(ds):], "/"), true
 }
 
 // gitDir reports whether p, a path or pattern, has a .git name in it (in

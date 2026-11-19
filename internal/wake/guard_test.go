@@ -34,9 +34,11 @@ func TestGuard(t *testing.T) {
 	}
 	rapt := []string{filepath.Join(home, "config"), filepath.Join(home, "data")}
 	// What the responder's snapshot would leave out: config/ here.
-	denied := func(p string) bool {
-		rel, err := filepath.Rel(resolve(root), p)
-		return err == nil && (rel == "config" || strings.HasPrefix(rel, "config"+string(filepath.Separator)))
+	denied := func(p string) string {
+		if rel, err := filepath.Rel(resolve(root), p); err == nil && (rel == "config" || strings.HasPrefix(rel, "config"+string(filepath.Separator))) {
+			return "denied"
+		}
+		return ""
 	}
 	call := func(tool, cwd, input string) string {
 		return `{"tool_name":"` + tool + `","cwd":` + quote(cwd) + `,"tool_input":` + input + `}`
@@ -142,6 +144,13 @@ func quote(s string) string {
 func TestRel(t *testing.T) {
 	sep := string(filepath.Separator)
 	dir := filepath.Join(sep+"home", "ada", "core-api")
+	kdir := filepath.Join(sep+"home", "ada", "\u212Aore-api") // K as the Kelvin sign
+	if rel, ok := Rel("darwin", kdir, filepath.Join(sep+"home", "ada", "kore-api", "src", "x")); rel != "src/x" || !ok {
+		t.Errorf("Rel under a Kelvin-sign dir = %q, %v", rel, ok)
+	}
+	if rel, ok := Rel("darwin", filepath.Join(sep+"home", "ada", "kore-api"), filepath.Join(kdir, "src", "x")); rel != "src/x" || !ok {
+		t.Errorf("Rel of a Kelvin-sign path = %q, %v", rel, ok)
+	}
 	for _, c := range []struct {
 		goos, p, rel string
 		ok           bool
@@ -152,6 +161,9 @@ func TestRel(t *testing.T) {
 		{"darwin", filepath.Join(sep+"home", "ada", "CORE-API", ".env"), ".env", true},
 		{"windows", filepath.Join(sep+"HOME", "ada", "core-api", "Src", "x"), "Src/x", true},
 		{"darwin", filepath.Join(sep+"home", "ada", "core-api2", "x"), "", false},
+		// The Kelvin sign folds to k but is longer: names compare whole.
+		{"darwin", filepath.Join(sep+"home", "ada", "\u212Aore-api", "src", "x"), "", false},
+		{"darwin", filepath.Join(sep+"home", "ada", "core-api", "\u212A", "x"), "\u212A/x", true},
 		{"linux", filepath.Join(sep+"home", "ada"), "", false},
 	} {
 		if rel, ok := Rel(c.goos, dir, c.p); rel != c.rel || ok != c.ok {
