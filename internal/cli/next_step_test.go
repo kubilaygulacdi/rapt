@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,7 +22,8 @@ import (
 // says in one sentence what is still left, with no command to run, as
 // with the agent's note copied as her answer; answered, the send screen
 // opens, [ Send ] first. Each screen lists its
-// keys on ?. Ada's row says the thread is at Bora's side.
+// keys on ?. A draft whose check fails says so. Ada's row says the thread
+// is at Bora's side.
 func TestTUINextStep(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -74,9 +78,39 @@ func TestTUINextStep(t *testing.T) {
 	bora.keys("q")
 	bora.want("· Ada  check and send")
 
+	// The agent's notes can't be read: the row says so, never that her
+	// answer repeats one.
+	notes, _ := filepath.Glob(filepath.Join(tm.homes["bora"], "data", "agent-notes", thread, "*.json"))
+	if len(notes) != 1 {
+		t.Fatalf("agent notes %v, want one file", notes)
+	}
+	if err := os.WriteFile(notes[0], []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newTUI(t, tm, "bora").want("· Ada  can't check")
+
 	ada := newTUI(t, tm, "ada")
 	ada.want("· Bora  waiting for Bora")
 	ada.pick(thread, "waiting for Bora")
 	ada.keys("enter")
 	ada.want("│At Bora's side: waiting for the answer · " + thread)
+}
+
+// TestTUITwoUnfinished: two runs of Bora's agent on one request each left
+// Q2 to her: two drafts in one thread. Her inbox lists the thread once and
+// reads on, sync after sync.
+func TestTUITwoUnfinished(t *testing.T) {
+	tm, _, _, ask := agentTeam(t)
+	thread := ask(reqBody)
+	agent := &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", "Which fields may leave core-api is the owners' call.")}
+	for range 2 {
+		raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
+	}
+	u := newTUI(t, tm, "bora")
+	u.want("· Ada  answer Q2")
+	if n := strings.Count(u.view(), "· Ada"); n != 1 {
+		t.Fatalf("%d rows for the thread, want 1:\n%s", n, u.view())
+	}
+	u.poll()
+	u.want("· Ada  answer Q2")
 }

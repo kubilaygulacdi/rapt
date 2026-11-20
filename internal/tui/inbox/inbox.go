@@ -12,6 +12,7 @@ package inbox
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -405,11 +406,17 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		s.secs[sec] = append(s.secs[sec], r)
 		return &s.secs[sec][len(s.secs[sec])-1]
 	}
+	// A thread may hold two of my drafts: only the first gets its row.
 	for _, d := range ds {
-		if err := f.Unfinished(d); err != nil {
+		switch err := f.Unfinished(d); {
+		case errors.Is(err, flow.ErrPending):
 			status, full, todo := unfinished(d)
-			item('D', d.Thread, d.Seq, d, needs, status, full).todo = todo
-		} else {
+			if r := item('D', d.Thread, d.Seq, d, needs, status, full); r != nil {
+				r.todo = todo
+			}
+		case err != nil:
+			item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error()))
+		default:
 			item('D', d.Thread, d.Seq, d, needs, "check and send", "Ready: check and send")
 		}
 	}
