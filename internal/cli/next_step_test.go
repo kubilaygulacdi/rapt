@@ -106,7 +106,7 @@ func TestTUINextStep(t *testing.T) {
 	if d := draftOf(t, tm, "bora", thread); !strings.Contains(d, "\n**A2.** [by_human] id and state; never the amount.\n") || strings.Contains(d, "TODO(rapt)") {
 		t.Fatalf("the draft:\n%s", d)
 	}
-	bora.now = bora.now.Add(quiet)
+	bora.calm()
 	bora.keys("?")
 	bora.want("Keys on this screen", "  e              edit the draft in your editor", "  A              acknowledge every flag", "Any key closes this list.")
 	bora.keys("x")
@@ -246,7 +246,8 @@ func TestTUIAnswerForm(t *testing.T) {
 // does nothing, so typing on sends nothing. Saved, the send screen takes
 // no key typed, and no click, before the terminal answered the query
 // sent after its drain: "today" typed on, its a and y, neither confirm
-// nor send. Nor once it answered: a key counts only after a quiet moment.
+// nor send. Nor once it answered: a key counts only after a quiet moment,
+// timed by a tick.
 func TestTUIAnswerTypedAhead(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -276,22 +277,30 @@ func TestTUIAnswerTypedAhead(t *testing.T) {
 		t.Fatalf("%d drains, want %d", u.drains, drains+1)
 	}
 	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+	// Each key, 150 ms after the one before, sees the ticks of those before
+	// it fire: none ends the wait. No clock is read, so none can say the
+	// keys were a second apart.
 	for _, k := range append(keyMsgs(" today ay"), click(u.at("[ Send ]", true))) {
+		fired := len(u.quiets)
 		u.send(k)
-		u.now = u.now.Add(quiet / 2)
+		for _, f := range u.quiets[:fired] {
+			u.send(f(u.now))
+		}
+		u.now = u.now.Add(150 * time.Millisecond)
 	}
 	u.want("That key came straight after others, so it did not count: wait a moment, then press it again.")
 	u.not("to Ada?", "Sent ", "Keys on this screen")
 	if draftOf(t, tm, "bora", thread) == "" {
 		t.Fatal("the answer was sent")
 	}
-	u.now = u.now.Add(quiet)
+	u.calm()
 	u.keys("?")
 	u.want("Keys on this screen")
 }
 
-// quiet is how long the send screen the form handed over waits for no key.
-const quiet = time.Second
+// calm fires the last tick of the wait for no key on the send screen
+// after the answer form.
+func (u *tui) calm() { u.send(u.quiets[len(u.quiets)-1](u.now)) }
 
 // shiftTab presses shift+tab n times.
 func (u *tui) shiftTab(n int) {

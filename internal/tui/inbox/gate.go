@@ -42,16 +42,17 @@ type gate struct {
 	unlock  func()      // the approve lock of the thread
 	flags   []scan.Flag
 	acked   []bool
-	sel     int       // the selected flag
-	top     int       // the first line shown
-	full    bool      // the exact bytes show, not the short view of them
-	seen    [2]bool   // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte      // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form, 'h' handed over by it
-	form    *form     // the answer form of my draft, before its bytes show
-	hush    time.Time // handed over by the form: the last key, or the handover; zero once a key came quietAfter after it
-	gen     int       // the drain in progress
-	fence   int       // the number of the terminal query sent with the confirm line
-	typed   string    // the word discard, typed so far
+	sel     int     // the selected flag
+	top     int     // the first line shown
+	full    bool    // the exact bytes show, not the short view of them
+	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form, 'h' handed over by it
+	form    *form   // the answer form of my draft, before its bytes show
+	hushed  bool    // handed over by the form: no key counts till the tick of hush, the last key's, fires
+	hush    int     // keys while hushed, and the terminal's answer
+	gen     int     // the drain in progress
+	fence   int     // the number of the terminal query sent with the confirm line
+	typed   string  // the word discard, typed so far
 	note    string
 }
 
@@ -65,10 +66,10 @@ const confirming = 'c'
 // written the line, unless writing to the terminal is held up that long.
 const queryAfter = 100 * time.Millisecond
 
-// quietAfter is how long the send screen the answer form handed over
-// must go without a key before one counts: a key typed on from the form
-// never sends.
-const quietAfter = time.Second
+// QuietAfter is how long the send screen the answer form handed over must
+// go without a key, timed by a tick and never by a clock, before one
+// counts: a key typed on from the form never sends.
+const QuietAfter = 1200 * time.Millisecond
 
 // lostAfter is how long a query may go unanswered before it counts as lost
 // (its answer read by an $EDITOR run meanwhile), once its line is gone.
@@ -81,7 +82,12 @@ type (
 		gen int
 	}
 	// lost is lostAfter after query n went out.
-	lost   int
+	lost int
+	// quieted is QuietAfter after the n-th key, or answer, on g.
+	quieted struct {
+		g *gate
+		n int
+	}
 	opened struct {
 		g    *gate
 		edit bool // g's draft opens in my editor first
@@ -263,6 +269,11 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		m.answers = min(m.answers+1, m.queries)
 		if g != nil && g.mode == 'h' && m.answers >= g.fence {
 			g.mode = 0
+			return m.hushFor(g)
+		}
+	case quieted:
+		if g != nil && msg.g == g && msg.n == g.hush && g.mode == 0 {
+			g.hushed = false
 		}
 	case lost:
 		// Still unanswered: lost, unless its line still waits for it (a
@@ -280,7 +291,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return m.sync()
 		default:
 			if m.gate = msg.next; msg.next.mode == 'h' {
-				msg.next.hush = m.deps.Now()
+				msg.next.hushed = true
 				return m.settle(msg.next)
 			}
 		}
@@ -293,16 +304,9 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 // query, are dropped.
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
-	if !g.hush.IsZero() && key != "esc" { // the send screen the form handed over
-		now := m.deps.Now()
-		calm := g.mode == 0 && now.Sub(g.hush) >= quietAfter
-		if g.hush = now; !calm {
-			if g.mode == 0 {
-				g.note = "That key came straight after others, so it did not count: wait a moment, then press it again."
-			}
-			return nil
-		}
-		g.hush = time.Time{}
+	if g.hushed && key != "esc" { // the send screen the form handed over
+		g.note = "That key came straight after others, so it did not count: wait a moment, then press it again."
+		return m.hushFor(g)
 	}
 	unacked := slices.Index(g.acked, false)
 	if m.w < gateW || m.h < gateH { // nothing counts as read or confirmed here
@@ -433,11 +437,19 @@ func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
 // handed over (mode 'h'), as the confirm line does: a drain, then a
 // query; its answer ends mode 'h', after every key typed before it. Till
 // then g takes no key but esc, and its bar no click; after, a key counts
-// only quietAfter after the one before (g.hush).
+// only once QuietAfter passed with none (hushFor).
 func (m *Model) settle(g *gate) tea.Cmd {
 	g.gen++
 	gen, drain := g.gen, m.deps.Drain
 	return func() tea.Msg { return drained{g, gen, drain()} }
+}
+
+// hushFor starts the wait of g, hushed, for QuietAfter with no key: a tick
+// that ends it unless a key or answer came after.
+func (m *Model) hushFor(g *gate) tea.Cmd {
+	g.hush++
+	n := g.hush
+	return m.deps.Tick(QuietAfter, func(time.Time) tea.Msg { return quieted{g, n} })
 }
 
 // discard deletes g's draft, after the word discard was typed.
