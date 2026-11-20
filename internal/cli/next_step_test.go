@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -61,12 +62,13 @@ func TestTUINextStep(t *testing.T) {
 	bora.want("│Q2 needs your answer · "+thread, "[ Answer Q2 ] [ Full text ] [ Back ] [ ? keys ]")
 	bora.keys("enter") // [ Answer Q2 ]: the form
 	bora.want("Ada asks core-api: Q2 is left to you.", "Q2, in Ada's words:", "│ Which refund fields are safe to send?",
-		"The agent's note to you, its words; it never goes out:", "│ "+note, "Your answer:", "enter new line · ctrl+s save · tab buttons · esc back",
+		"The agent's note to you, its words; it never goes out:", "│ "+note, "Your answer:", "enter new line · ctrl+s save · shift+tab buttons · esc back",
 		"[ Back ] [ ? keys ] [ Editor ] [ I don't know ] [ Save ]")
 	bora.not("(1 of")
 	bora.save() // nothing typed
 	bora.want("Write your answer first, or choose I don't know.")
-	bora.keys("tab", "tab", "enter") // [ ? keys ]
+	bora.shiftTab(4)
+	bora.keys("enter") // [ ? keys ]
 	bora.want("Keys on this screen", "  ctrl+s         save this answer", "  esc            back to the inbox; nothing is saved", "Any key closes this list.")
 	bora.keys("x")
 	bora.typed("a e f q r ?")
@@ -77,7 +79,9 @@ func TestTUINextStep(t *testing.T) {
 	if bora.m.Gated() || edits != 0 || draftOf(t, tm, "bora", thread) != before {
 		t.Fatalf("esc: gated %v, %d edits, draft changed %v", bora.m.Gated(), edits, draftOf(t, tm, "bora", thread) != before)
 	}
-	bora.keys("enter", "tab", "tab", "tab", "enter") // [ Editor ]: the draft as it is
+	bora.keys("enter")
+	bora.shiftTab(3)
+	bora.keys("enter") // [ Editor ]: the draft as it is
 	bora.want("Q2 needs your answer: choose Answer Q2 to answer here.")
 	if bora.m.Gated() || edits != 1 {
 		t.Fatalf("[ Editor ]: gated %v, %d edits", bora.m.Gated(), edits)
@@ -102,6 +106,7 @@ func TestTUINextStep(t *testing.T) {
 	if d := draftOf(t, tm, "bora", thread); !strings.Contains(d, "\n**A2.** [by_human] id and state; never the amount.\n") || strings.Contains(d, "TODO(rapt)") {
 		t.Fatalf("the draft:\n%s", d)
 	}
+	bora.now = bora.now.Add(quiet)
 	bora.keys("?")
 	bora.want("Keys on this screen", "  e              edit the draft in your editor", "  A              acknowledge every flag", "Any key closes this list.")
 	bora.keys("x")
@@ -161,8 +166,8 @@ func TestTUITwoUnfinished(t *testing.T) {
 // note as an answer, or one rapt reads as unfinished, is not saved: the
 // form shows that answer again, saying why, till she types. A paste
 // keeps its lines; [ I don't know ], clicked, makes Q2 not found and
-// still open, with what she typed. Then the send screen, where e says how
-// to set an editor if none is.
+// still open, with what she typed. Then the send screen, which esc closes
+// at once; opened again, e there says how to set an editor if none is.
 func TestTUIAnswerForm(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -226,16 +231,22 @@ func TestTUIAnswerForm(t *testing.T) {
 	if strings.Contains(d, "TODO(rapt)") || strings.Contains(d, "needs_human") {
 		t.Fatalf("the draft:\n%s", d)
 	}
+	u.keys("esc") // at once, as always
+	if u.m.Gated() {
+		t.Fatal("esc right after the form did not close the send screen")
+	}
 	if runtime.GOOS != "windows" { // there notepad is the editor without one set
+		u.keys("enter") // its send screen, opened from the row: no quiet moment
 		u.keys("e")
 		u.want("no editor is set: start rapt with EDITOR set, as in EDITOR=nano rapt ui")
 	}
 }
 
-// TestTUIAnswerTypedAhead: Enter in the form starts a new line, so typing
-// on sends nothing. Saved, the send screen takes no key typed, and no
-// click, before the terminal answered the query sent after its drain:
-// "today" typed on, its a and y, neither confirms nor sends.
+// TestTUIAnswerTypedAhead: Enter in the form starts a new line and Tab
+// does nothing, so typing on sends nothing. Saved, the send screen takes
+// no key typed, and no click, before the terminal answered the query
+// sent after its drain: "today" typed on, its a and y, neither confirm
+// nor send. Nor once it answered: a key counts only after a quiet moment.
 func TestTUIAnswerTypedAhead(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -244,15 +255,15 @@ func TestTUIAnswerTypedAhead(t *testing.T) {
 	u.pick(thread, "answer Q2")
 	u.keys("enter", "enter")
 	u.typed("x")
-	u.keys("enter")
+	u.keys("tab", "enter", "tab", "tab", "tab", "tab", "enter")
 	u.typed("today")
-	u.want("│ x\n│ today█")
+	u.want("│ x\n│ \n│ today█")
 	if !u.m.Gated() || strings.Contains(u.view(), "Send your answer") {
 		t.Fatalf("enter left the form:\n%s", u.view())
 	}
 	_, save := u.m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	_, settle := u.m.Update(save())
-	u.want("Send your answer to Ada", "\n…")
+	u.want("Send your answer to Ada", "\n… dropping the keys typed ahead: waiting for the terminal's answer (esc: back)")
 	drains := u.drains
 	x, y := u.at("…", true)
 	for _, k := range append([]tea.Msg{click(x, y), click(x+2, y)}, keyMsgs("today ay")...) {
@@ -265,9 +276,27 @@ func TestTUIAnswerTypedAhead(t *testing.T) {
 		t.Fatalf("%d drains, want %d", u.drains, drains+1)
 	}
 	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]")
-	u.not("to Ada?", "Sent ")
+	for _, k := range append(keyMsgs(" today ay"), click(u.at("[ Send ]", true))) {
+		u.send(k)
+		u.now = u.now.Add(quiet / 2)
+	}
+	u.want("That key came straight after others, so it did not count: wait a moment, then press it again.")
+	u.not("to Ada?", "Sent ", "Keys on this screen")
 	if draftOf(t, tm, "bora", thread) == "" {
 		t.Fatal("the answer was sent")
+	}
+	u.now = u.now.Add(quiet)
+	u.keys("?")
+	u.want("Keys on this screen")
+}
+
+// quiet is how long the send screen the form handed over waits for no key.
+const quiet = time.Second
+
+// shiftTab presses shift+tab n times.
+func (u *tui) shiftTab(n int) {
+	for range n {
+		u.send(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	}
 }
 

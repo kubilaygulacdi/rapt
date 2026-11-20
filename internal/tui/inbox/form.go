@@ -46,13 +46,14 @@ var formKeys = []string{bold.Styled("Keys on this screen"),
 	"  type           your answer; enter starts a new line, a paste keeps its lines",
 	"  backspace      delete the last character",
 	"  ctrl+s         save this answer",
-	"  tab            go to the next button, then back to your answer",
+	"  shift+tab      go to the buttons; tab, shift+tab: the next, the one before",
+	"  tab            in your answer: nothing",
 	"  enter          on a button: press it",
 	"  esc            back to the inbox; nothing is saved"}
 
 // formHint is the line above the form's note: the keys that leave the
 // answer.
-const formHint = "enter new line · ctrl+s save · tab buttons · esc back"
+const formHint = "enter new line · ctrl+s save · shift+tab buttons · esc back"
 
 // bar is the form's buttons; their keys are words, so no letter typed
 // presses one. Those that leave the form go last, away from where the
@@ -139,8 +140,10 @@ func (m *Model) formKey(g *gate, key, text string) tea.Cmd {
 		return m.sync()
 	case "keys":
 		fm.help = true
-	case "tab":
-		fm.on = (fm.on + 1) % (len(keys) + 1)
+	case "tab", "shift+tab": // a tab typed or pasted in my answer does nothing
+		if d := map[string]int{"tab": 1, "shift+tab": len(keys)}[key]; fm.on > 0 || key == "shift+tab" {
+			fm.on = (fm.on + d) % (len(keys) + 1)
+		}
 	case "editor": // the draft as it is, without what I typed here
 		g.mode = 'b'
 		return m.edit(g)
