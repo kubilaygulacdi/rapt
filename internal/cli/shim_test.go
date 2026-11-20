@@ -78,6 +78,26 @@ func TestShim(t *testing.T) {
 		t.Errorf("the shim ran %q (%v), want %q", out, err, want)
 	}
 
+	if _, err := os.Stat(filepath.Join(s.dir, "gate")); !os.IsNotExist(err) {
+		t.Errorf("a shim without the gate has gate: %v", err)
+	}
+	// A gate shim's claude runs rapt claude-start with the person's args,
+	// then claude as before.
+	rapt, got := filepath.Join(tmp, "rapt"), filepath.Join(tmp, "started")
+	if err := os.WriteFile(rapt, []byte("#!/bin/sh\necho \"$*\" > "+shQuote(got)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g, err := newGateShim(runtime.GOOS, data, os.Getuid(), rapt, filepath.Join(real, "claude"), flags, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = exec.Command(filepath.Join(g.dir, "claude"), "-p", "two words").CombinedOutput()
+	started, _ := os.ReadFile(got)
+	if _, on := os.Stat(filepath.Join(g.dir, "gate", "on")); err != nil || string(out) != want || string(started) != "claude-start -- -p two words\n" || on != nil {
+		t.Errorf("the gate shim ran %q (%v) after %q; gate/on: %v", out, err, started, on)
+	}
+	g.remove()
+
 	s.remove()
 	if _, err := os.Stat(s.dir); !os.IsNotExist(err) {
 		t.Errorf("after remove: %v", err)

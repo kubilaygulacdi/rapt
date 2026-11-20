@@ -1,0 +1,234 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/kubilaygulacdi/rapt/internal/ccgate"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
+)
+
+// experiments, in rapt's config directory, names the experiments the
+// person turned on ('rapt experiment on'), one per line. The agent's
+// sandbox can't read or write it.
+const experiments = "experiments"
+
+// experimentOn reports whether the person turned on name, in rapt's config
+// directory at p.
+func experimentOn(p config.Paths, name string) bool {
+	return slices.Contains(experimentList(p), name)
+}
+
+func experimentList(p config.Paths) (on []string) {
+	b, _ := os.ReadFile(filepath.Join(p.Config, experiments))
+	for l := range strings.Lines(string(b)) {
+		if l = strings.TrimSpace(l); l != "" {
+			on = append(on, l)
+		}
+	}
+	return on
+}
+
+func experimentCmd() *command {
+	return &command{
+		name:  "experiment",
+		args:  "[on|off <name>]",
+		short: "Turn an experiment on or off for you, or list those on",
+		long: `Turn an experiment on or off for you, kept in rapt's config directory, or
+with no arguments list those on. One experiment exists:
+
+claude-gate: in a rapt ui pane's claude, on Linux and macOS, rapt asks you
+whether to send a draft in Claude Code's own dialog, instead of only in
+rapt's inbox. rapt ui then starts claude with its sandbox required
+(sandbox.failIfUnavailable) and no command outside it; a claude started
+with --settings, --add-dir, --plugin-dir, --agents or --setting-sources of
+yours, or elsewhere, keeps the inbox. Restart rapt ui after turning it on.`,
+		run: func(ctx context.Context, env Env, args []string) error {
+			p, err := config.Resolve(env.Getenv)
+			if err != nil {
+				return fmt.Errorf("resolve paths: %w", err)
+			}
+			on := experimentList(p)
+			if len(args) == 0 {
+				for _, n := range on {
+					fmt.Fprintln(env.Stdout, n)
+				}
+				return nil
+			}
+			if len(args) != 2 || args[0] != "on" && args[0] != "off" || args[1] != ccgate.Experiment {
+				return usageError{"want on or off and an experiment's name: " + ccgate.Experiment}
+			}
+			on = slices.DeleteFunc(on, func(n string) bool { return n == args[1] })
+			if args[0] == "on" {
+				on = append(on, args[1])
+			}
+			if err := os.MkdirAll(p.Config, 0o700); err != nil {
+				return fmt.Errorf("create rapt's config directory: %w", err)
+			}
+			name := filepath.Join(p.Config, experiments)
+			text := strings.Join(on, "\n")
+			if text != "" {
+				text += "\n"
+			}
+			if err := os.WriteFile(name+".new", []byte(text), 0o600); err != nil {
+				return fmt.Errorf("write %s: %w", name, err)
+			}
+			if err := os.Rename(name+".new", name); err != nil {
+				return fmt.Errorf("write %s: %w", name, err)
+			}
+			fmt.Fprintf(env.Stdout, "%s is %s. Restart rapt ui for its panes.\n", args[1], args[0])
+			return nil
+		},
+	}
+}
+
+// gateFlags are claude's flags that would replace or add to what rapt ui
+// gives a pane's claude, or read hooks rapt can't see: a claude started
+// with one gets no gate.
+var gateFlags = []string{"--settings", "--add-dir", "--plugin-dir", "--agents", "--setting-sources"}
+
+// gateRecord, in a workspace's shim directory under gate/<claude's PID>,
+// is what 'rapt claude-start' saw as that claude started: the first file
+// that could name an Elicitation hook then, "" for none.
+type gateRecord struct {
+	Hook string `json:"hook"`
+}
+
+// claudeStartCmd is what a rapt ui pane's claude script runs right before
+// it execs claude, in the gate's workspaces only: it records, for the
+// shell about to become claude, that rapt ui started it with its sandbox
+// enforced, and the hooks Claude Code reads at its start.
+func claudeStartCmd() *command {
+	return &command{
+		name:   "claude-start",
+		hidden: true,
+		args:   "[claude's arguments]",
+		short:  "Record a rapt ui pane's claude as it starts, for the claude-gate experiment (rapt ui's shim runs it)",
+		run: func(ctx context.Context, env Env, args []string) error {
+			if slices.ContainsFunc(args, func(a string) bool {
+				return slices.ContainsFunc(gateFlags, func(f string) bool { return a == f || strings.HasPrefix(a, f+"=") })
+			}) {
+				return nil
+			}
+			p, err := config.Resolve(env.Getenv)
+			shim, why := "", "no paths"
+			if err == nil {
+				shim, why = gateShim(env, p)
+			}
+			if why != "" {
+				return nil
+			}
+			_, hook := claudeHooks(ctx, env).Check()
+			b, _ := json.Marshal(gateRecord{hook})
+			dir := filepath.Join(shim, "gate")
+			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("record claude's start: %w", err)
+			}
+			name := filepath.Join(dir, strconv.Itoa(os.Getppid()))
+			if err := os.WriteFile(name+".new", b, 0o600); err != nil {
+				return fmt.Errorf("record claude's start: %w", err)
+			}
+			return os.Rename(name+".new", name)
+		},
+	}
+}
+
+// gateShim is the shim directory of the rapt ui workspace whose RAPT_SHIM
+// env holds, if the person turned the gate on, that workspace runs and
+// gave its claude the gate (its gate file); else why not.
+func gateShim(env Env, p config.Paths) (shim, why string) {
+	token := env.Getenv("RAPT_SHIM")
+	if !experimentOn(p, ccgate.Experiment) {
+		return "", "the claude-gate experiment is off"
+	}
+	shim = filepath.Join(p.Data, "shim", token)
+	if !tokenRe.MatchString(token) || safefs.CheckDir(shim, os.Getuid(), 0o077, false) != nil {
+		return "", notPane
+	}
+	f, err := os.Open(filepath.Join(shim, ".lock"))
+	if err != nil {
+		return "", notPane
+	}
+	defer f.Close()
+	if safefs.Lock(f, safefs.LockSh|safefs.LockNB) == nil { // no workspace holds it
+		return "", notPane
+	}
+	if _, err := os.Stat(filepath.Join(shim, "gate", "on")); err != nil {
+		return "", "rapt ui could not require Claude Code's sandbox for its panes (it can't run here, or rapt ui started before 'rapt experiment on claude-gate'): see 'rapt integration status'"
+	}
+	return shim, ""
+}
+
+// notPane is why a 'rapt mcp' outside a running rapt ui pane's claude has
+// no gate.
+const notPane = "this Claude Code is not the claude of a running rapt ui pane"
+
+// gateSession is ccgate.Gate.Session for the 'rapt mcp' that runs with env:
+// the gate only on Linux and macOS, in a rapt ui pane's claude that
+// 'rapt claude-start' recorded as its parent (claudeStartCmd).
+func gateSession(env Env, p config.Paths) func() (why, hook string) {
+	return func() (string, string) {
+		if runtime.GOOS == "windows" {
+			return "Claude Code has no sandbox on Windows to keep the agent from rapt's key", ""
+		}
+		shim, why := gateShim(env, p)
+		if why != "" {
+			return why, ""
+		}
+		b, err := os.ReadFile(filepath.Join(shim, "gate", strconv.Itoa(os.Getppid())))
+		var r gateRecord
+		if err == nil {
+			err = json.Unmarshal(b, &r)
+		}
+		if err != nil {
+			return "this claude was started with --settings, --add-dir, --plugin-dir, --agents or --setting-sources, which rapt's sandbox settings can't cover", ""
+		}
+		return "", r.Hook
+	}
+}
+
+// passwdHome is my home directory in the user database, which $HOME can't
+// move.
+var passwdHome = func() string {
+	u, err := user.Current()
+	if err != nil {
+		return ""
+	}
+	return u.HomeDir
+}
+
+// claudeHooks is where the Claude Code that runs this rapt reads hooks:
+// ~/.claude, by $HOME and by the user database, and $CLAUDE_CONFIG_DIR;
+// the managed settings; the working directory and its repo's top.
+func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
+	s := ccgate.Settings{Managed: managedDir(runtime.GOOS)}
+	if h := env.Getenv(config.HomeVar()); filepath.IsAbs(h) {
+		s.Homes = append(s.Homes, filepath.Join(h, ".claude"))
+	}
+	if h := passwdHome(); filepath.IsAbs(h) {
+		s.Homes = append(s.Homes, filepath.Join(h, ".claude"))
+	}
+	if d := env.Getenv("CLAUDE_CONFIG_DIR"); filepath.IsAbs(d) {
+		s.Homes = append(s.Homes, d)
+	}
+	s.Homes = slices.Compact(s.Homes)
+	if env.Getwd != nil {
+		if wd, err := env.Getwd(); err == nil {
+			top, _ := repoTop(ctx, env, wd)
+			s.Roots = slices.Compact([]string{wd, cmp.Or(top, wd)})
+		}
+	}
+	return s
+}

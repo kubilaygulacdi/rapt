@@ -4,86 +4,238 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// Settings are the directories where Claude Code reads hooks: Home, its
-// user directory ($CLAUDE_CONFIG_DIR, else ~/.claude); Roots, the
+// Settings are the directories where Claude Code reads hooks: Homes, its
+// user directories (~/.claude first, then $CLAUDE_CONFIG_DIR); Roots, the
 // directory it runs in and its repo's top; Managed, the managed settings'
 // directory ("" for none).
 type Settings struct {
-	Home, Managed string
-	Roots         []string
+	Homes, Roots []string
+	Managed      string
 }
 
 // maxFile is the largest file Check reads; a larger one counts as holding
 // a hook.
-const maxFile = 1 << 20
+const maxFile = 8 << 20
 
-// Check reads every settings file, plugin file, agent and skill of s that
-// could hold a hook, and returns their fingerprint (names, sizes, times and
-// contents) and the first that names an Elicitation hook, "" if none
-// does. Its test is plain: the word Elicitation anywhere in the file.
+// Check reads every file of s that could hold a hook and returns their
+// fingerprint (names, sizes, times and contents) and the first that could
+// name an Elicitation hook, "" if none could. It reads, in each home and
+// root's .claude, and in each .claude of a directory a settings file adds
+// (permissions.additionalDirectories): settings.json, settings.local.json
+// and every .md under agents, skills and commands; in each home, every
+// .md and .json under plugins, and the file a plugin's "hooks" names; and
+// the managed settings. Directories are followed through symlinks, each
+// once. A .json file could name one if any of its strings, decoded, holds
+// "elicitation" in any case, or if it doesn't parse; a .md file if it holds
+// that word, or its front matter (up to its second --- line) holds a \ or
+// a YAML tag (!!), which could spell it otherwise. Another file a plugin
+// names is read as JSON.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
-	look := func(p string) {
-		st, err := os.Stat(p)
+	done := map[string]bool{}
+	var more []string // additionalDirectories
+	var look func(p string, asJSON bool)
+	look = func(p string, asJSON bool) {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil || done[real] {
+			return
+		}
+		done[real] = true
+		st, err := os.Stat(real)
 		if err != nil || st.IsDir() {
 			return
 		}
-		b, err := os.ReadFile(p)
-		if err != nil || len(b) > maxFile || bytes.Contains(b, []byte("Elicitation")) {
-			hook = cmp.Or(hook, p)
+		f, err := os.Open(real)
+		var b []byte
+		if err == nil {
+			b, err = io.ReadAll(io.LimitReader(f, maxFile+1))
+			f.Close()
 		}
 		fmt.Fprintf(h, "%q %d %d %x\n", p, st.Size(), st.ModTime().UnixNano(), sha256.Sum256(b))
+		var named []string
+		bad := err != nil || len(b) > maxFile
+		if !bad && (asJSON || strings.HasSuffix(p, ".json")) {
+			named, bad = jsonHook(b, func(k string, v any) {
+				if k == "additionalDirectories" {
+					more = append(more, strs(v)...)
+				}
+			})
+		} else if !bad {
+			bad = mdHook(b)
+		}
+		if bad {
+			hook = cmp.Or(hook, p)
+		}
+		for _, n := range named { // a plugin's "hooks" file, from its root or this directory
+			if !filepath.IsAbs(n) {
+				look(filepath.Join(filepath.Dir(filepath.Dir(p)), n), true)
+				look(filepath.Join(filepath.Dir(p), n), true)
+			}
+		}
 	}
 	walk := func(dir string, want func(string) bool) {
-		if dir == "" {
-			return
-		}
-		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				return nil
-			case d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules"):
-				return filepath.SkipDir
-			case !d.IsDir() && want(p):
-				look(p)
+		var in func(dir string, depth int)
+		in = func(dir string, depth int) {
+			real, err := filepath.EvalSymlinks(dir)
+			if err != nil || done[real] || depth > 32 {
+				return
 			}
-			return nil
-		})
-	}
-	json := func(p string) bool { return strings.HasSuffix(p, ".json") }
-	// A plugin declares hooks in hooks/hooks.json or in its plugin.json,
-	// which may name another file: not seen here.
-	plugin := func(p string) bool {
-		n := filepath.Base(p)
-		return n == "plugin.json" || json(p) && filepath.Base(filepath.Dir(p)) == "hooks"
+			done[real] = true
+			ents, _ := os.ReadDir(real)
+			for _, e := range ents {
+				p := filepath.Join(dir, e.Name())
+				if st, err := os.Stat(p); err == nil && st.IsDir() {
+					in(p, depth+1)
+				} else if err == nil && want(p) {
+					look(p, false)
+				}
+			}
+		}
+		in(dir, 0)
 	}
 	md := func(p string) bool { return strings.HasSuffix(p, ".md") }
-	dirs := []string{s.Home}
-	for _, r := range s.Roots {
-		dirs = append(dirs, filepath.Join(r, ".claude"))
-	}
-	for _, d := range dirs {
-		if !filepath.IsAbs(d) {
-			continue
+	mdOrJSON := func(p string) bool { return md(p) || strings.HasSuffix(p, ".json") }
+	project := func(d string) {
+		look(filepath.Join(d, "settings.json"), true)
+		look(filepath.Join(d, "settings.local.json"), true)
+		for _, sub := range []string{"agents", "skills", "commands"} {
+			walk(filepath.Join(d, sub), md)
 		}
-		look(filepath.Join(d, "settings.json"))
-		look(filepath.Join(d, "settings.local.json"))
-		walk(filepath.Join(d, "agents"), md)
-		walk(filepath.Join(d, "skills"), md)
-	}
-	if s.Home != "" {
-		walk(filepath.Join(s.Home, "plugins"), plugin)
 	}
 	if s.Managed != "" {
-		look(filepath.Join(s.Managed, "managed-settings.json"))
-		walk(filepath.Join(s.Managed, "managed-settings.d"), json)
+		look(filepath.Join(s.Managed, "managed-settings.json"), true)
+		walk(filepath.Join(s.Managed, "managed-settings.d"), func(p string) bool { return strings.HasSuffix(p, ".json") })
+	}
+	for _, d := range s.Homes {
+		if filepath.IsAbs(d) {
+			project(d)
+			walk(filepath.Join(d, "plugins"), mdOrJSON)
+		}
+	}
+	for _, r := range s.Roots {
+		if filepath.IsAbs(r) {
+			project(filepath.Join(r, ".claude"))
+		}
+	}
+	for i := 0; i < len(more); i++ { // more grows as their settings add to it
+		d := more[i]
+		if strings.HasPrefix(d, "~/") && len(s.Homes) > 0 { // Homes[0] is ~/.claude
+			d = filepath.Join(filepath.Dir(s.Homes[0]), d[2:])
+		}
+		for _, r := range s.Roots[:min(1, len(s.Roots))] {
+			if !filepath.IsAbs(d) {
+				d = filepath.Join(r, d)
+			}
+		}
+		if filepath.IsAbs(d) {
+			project(filepath.Join(d, ".claude"))
+		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), hook
+}
+
+// jsonHook reads b, JSON, token by token, so every key and string is seen
+// decoded, and each repeated key: hook is whether one holds
+// "elicitation", in any case, or b doesn't parse. each gets every value by
+// its key; named are the strings a "hooks" key holds (a plugin's hooks
+// file).
+func jsonHook(b []byte, each func(key string, v any)) (named []string, hook bool) {
+	var walk func(d *json.Decoder) error
+	walk = func(d *json.Decoder) error {
+		t, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch t := t.(type) {
+		case string:
+			hook = hook || strings.Contains(strings.ToLower(t), "elicitation")
+		case json.Delim:
+			for d.More() {
+				if t == '{' {
+					k, err := d.Token()
+					if err != nil {
+						return err
+					}
+					key, _ := k.(string)
+					hook = hook || strings.Contains(strings.ToLower(key), "elicitation")
+					var v json.RawMessage
+					if err := d.Decode(&v); err != nil {
+						return err
+					}
+					var x any
+					_ = json.Unmarshal(v, &x)
+					each(key, x)
+					if key == "hooks" {
+						named = append(named, strs(x)...)
+					}
+					if err := walk(json.NewDecoder(bytes.NewReader(v))); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := walk(d); err != nil {
+					return err
+				}
+			}
+			if _, err := d.Token(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	err := walk(d)
+	if err == nil {
+		if _, e := d.Token(); e != io.EOF {
+			err = fmt.Errorf("more after the value")
+		}
+	}
+	return named, hook || err != nil
+}
+
+// mdHook reports whether b, a Markdown file, could name an Elicitation
+// hook, as Check tells. Its front matter starts at a first line ---.
+func mdHook(b []byte) bool {
+	s := strings.TrimPrefix(string(b), "\ufeff")
+	if strings.Contains(strings.ToLower(s), "elicitation") {
+		return true
+	}
+	ls := strings.SplitAfter(s, "\n")
+	if strings.TrimSpace(ls[0]) != "---" {
+		return false
+	}
+	front := s
+	for i, l := range ls[1:] {
+		if strings.TrimSpace(l) == "---" {
+			front = strings.Join(ls[:i+1], "")
+			break
+		}
+	}
+	return strings.Contains(front, `\`) || strings.Contains(front, "!!")
+}
+
+// strs is v's strings: v itself, or those of a list.
+func strs(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return slices.Clip(out)
+	}
+	return nil
 }

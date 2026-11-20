@@ -1,14 +1,16 @@
-// Package ccgate is the claude-gate experiment (RAPT_EXPERIMENT=claude-gate,
-// docs/design.md §5): rapt's approval gate as a dialog in the person's own
-// Claude Code session, an MCP form elicitation. A draft tool, once it saved
+// Package ccgate is the claude-gate experiment ('rapt experiment on
+// claude-gate', docs/design.md §5): rapt's approval gate as a dialog in the
+// person's own Claude Code session, an MCP form elicitation, only in a
+// rapt ui pane's claude whose sandbox keeps the agent from rapt's key. A draft tool, once it saved
 // a draft, returns the dialog as the MCP input requests of its result;
 // Claude Code shows it to the person and calls the tool again with their
 // choice, which Resume reads. The dialog's text is rapt's: flow.Ask, and
 // flow.Summary of the exact bytes it binds to by their SHA-256. Send signs
 // and pushes those bytes through flow.Approve, as the inbox's approve screen
 // does. Whenever the dialog can't stand for the approve screen (a scanner
-// flag, a client with no form dialog, a hook that could answer it, bytes
-// that changed), nothing is sent and the draft waits in rapt's inbox. The
+// flag, a session rapt ui did not start with its sandbox enforced, a client
+// with no form dialog, a hook that could answer it, bytes that changed),
+// nothing is sent and the draft waits in rapt's inbox. The
 // agent learns only the outcome, in rapt's fixed words.
 package ccgate
 
@@ -29,15 +31,19 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
-// Experiment is the RAPT_EXPERIMENT name that turns the gate on.
+// Experiment is the name 'rapt experiment on' takes for the gate.
 const Experiment = "claude-gate"
 
 // Gate asks the person in a Claude Code dialog. Open syncs the hub and
 // returns my flow; Hooks are where Claude Code reads what could answer a
-// dialog for the person.
+// dialog for the person. Session is why the Claude Code session this
+// process serves can't have the gate, "" if it can, and the first file
+// that could name an Elicitation hook when that session started, which
+// Claude Code then read for good.
 type Gate struct {
-	Open  func(context.Context) (*flow.Flow, error)
-	Hooks Settings
+	Open    func(context.Context) (*flow.Flow, error)
+	Hooks   Settings
+	Session func() (why, hook string)
 
 	mu    sync.Mutex
 	asked map[string]shown // by the request state of a dialog shown, once
@@ -163,9 +169,17 @@ func (g *Gate) check(req *sdk.CallToolRequest) (seen, why string) {
 		}
 	}
 	seen, hook := g.Hooks.Check()
+	why, first := "rapt can't tell this Claude Code session keeps the agent from its key", ""
+	if g.Session != nil {
+		why, first = g.Session()
+	}
 	switch {
+	case why != "":
+		return seen, why
 	case c == nil || c.Form == nil && c.URL != nil:
 		return seen, "this client shows no form dialog"
+	case first != "":
+		return seen, "an Elicitation hook Claude Code read at its start could answer rapt's dialog instead of your human: " + first
 	case hook != "":
 		return seen, "an Elicitation hook could answer rapt's dialog instead of your human: " + hook
 	}
@@ -211,11 +225,13 @@ func (g *Gate) send(ctx context.Context, f *flow.Flow, m message.Message, seen s
 	}
 	h := hash(o.Bytes)
 	msg := fmt.Sprintf("%s\nrapt sends exactly these %d bytes, sha256 %s…; rapt's inbox shows every line.", flow.Ask(m, req, false, f.Name), len(o.Bytes), h[:16])
+	// Not now is the default and first: Enter, Enter, as a person typing
+	// might press it, takes it; Send is last, chosen on purpose.
 	schema := map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{
-		"choice": map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "oneOf": []any{
-			map[string]any{"const": "send", "title": "Send it now"},
+		"choice": map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "default": "later", "oneOf": []any{
 			map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
 			map[string]any{"const": "discard", "title": "Discard the draft"},
+			map[string]any{"const": "send", "title": "Send it now"},
 		}},
 	}}
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},

@@ -42,13 +42,16 @@ func TestResumeUnknown(t *testing.T) {
 	}
 }
 
-// TestCheck: an Elicitation hook in any settings file, plugin hook file,
-// agent or skill Claude Code reads names that file; another plugin file,
-// or a hook elsewhere, does not count; any change to a file read changes
-// the fingerprint.
+// TestCheck: anything Claude Code reads that could name an Elicitation
+// hook, however spelled, names its file: settings and managed settings,
+// agents, skills and commands, every .md and .json under plugins and the
+// file a plugin's hooks names, a directory a setting adds, through
+// symlinks; a file that can't name one does not; any change to a file read
+// changes the fingerprint.
 func TestCheck(t *testing.T) {
-	home, root, managed := t.TempDir(), t.TempDir(), t.TempDir()
-	s := Settings{Home: home, Managed: managed, Roots: []string{root, "relative"}}
+	tmp := t.TempDir()
+	home, root, managed, extra := filepath.Join(tmp, "home", ".claude"), filepath.Join(tmp, "root"), filepath.Join(tmp, "managed"), filepath.Join(tmp, "extra")
+	s := Settings{Homes: []string{home}, Managed: managed, Roots: []string{root, "relative"}}
 	put := func(p, data string) string {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -59,25 +62,53 @@ func TestCheck(t *testing.T) {
 		}
 		return p
 	}
-	put(filepath.Join(home, "plugins", "cache", "x", "transcripts", "a.json"), "Elicitation")
-	put(filepath.Join(home, "plugins", "cache", "x", "README.md"), "Elicitation")
 	put(filepath.Join(root, "notes", "settings.json"), "Elicitation")
 	put(filepath.Join(home, "settings.json"), `{"hooks":{"PreToolUse":[]}}`)
+	put(filepath.Join(home, "plugins", "cache", "m", "p", "README.md"), "C:\\x !! no front matter\n---\n")
+	put(filepath.Join(home, "skills", "s", "SKILL.md"), "---\nname: s\n---\nC:\\x !!\n")
+	put(filepath.Join(home, "plugins", "cache", "m", "p", ".claude-plugin", "plugin.json"), `{"name":"p","hooks":"./h.txt"}`)
+	if err := os.Symlink(filepath.Join(home, "skills"), filepath.Join(home, "skills", "s", "loop")); err != nil {
+		t.Fatal(err)
+	}
 	if _, hook := s.Check(); hook != "" {
 		t.Fatalf("hook in %s", hook)
 	}
+	jsonHooks := []string{`{"hooks":{"Elicitation":[]}}`, `{"hooks":{"\u0045licitation":[]}}`, `{"hooks":{"ElicitationResult":[]}}`, `{"a":1,"a":{"elicitation":1}}`, `{"hooks":`}
+	mdHooks := []string{"---\nhooks:\n  Elicitation: []\n---\n", "---\nhooks:\n  \"\\x45licitation\": []\n---\n", "\ufeff---\nhooks: !!binary RWxp\n---\n", "---\nhooks: {elicitationresult: []}"}
+	linked := put(filepath.Join(tmp, "elsewhere", "x", "SKILL.md"), "")
+	if err := os.Symlink(filepath.Dir(linked), filepath.Join(home, "skills", "x")); err != nil {
+		t.Fatal(err)
+	}
+	put(filepath.Join(root, ".claude", "settings.local.json"), `{"permissions":{"additionalDirectories":["../extra"]}}`)
+	plugin := filepath.Join(home, "plugins", "cache", "m", "p")
 	for _, p := range []string{
 		filepath.Join(home, "settings.json"), filepath.Join(home, "settings.local.json"),
-		filepath.Join(root, ".claude", "settings.json"), filepath.Join(root, ".claude", "settings.local.json"),
+		filepath.Join(root, ".claude", "settings.json"),
 		filepath.Join(root, ".claude", "agents", "a.md"), filepath.Join(home, "skills", "s", "SKILL.md"),
-		filepath.Join(home, "plugins", "cache", "m", "p", "1.0", "hooks", "hooks.json"),
-		filepath.Join(home, "plugins", "cache", "m", "p", "1.0", ".claude-plugin", "plugin.json"),
+		filepath.Join(root, ".claude", "commands", "c.md"), filepath.Join(home, "skills", "x", "SKILL.md"),
+		filepath.Join(plugin, "hooks", "hooks.json"), filepath.Join(plugin, ".claude-plugin", "plugin.json"),
+		filepath.Join(plugin, "skills", "k", "SKILL.md"), filepath.Join(plugin, "agents", "a.md"), filepath.Join(plugin, "h.txt"),
+		filepath.Join(home, "plugins", "marketplaces", "m", ".claude-plugin", "marketplace.json"),
+		filepath.Join(extra, ".claude", "settings.json"), filepath.Join(extra, ".claude", "skills", "e", "SKILL.md"),
 		filepath.Join(managed, "managed-settings.json"), filepath.Join(managed, "managed-settings.d", "10.json"),
 	} {
+		hooks := jsonHooks
+		if strings.HasSuffix(p, ".md") {
+			hooks = mdHooks
+		}
 		old, _ := os.ReadFile(p)
-		put(p, `{"hooks":{"ElicitationResult":[]}}`)
-		if _, hook := s.Check(); hook != p {
-			t.Errorf("a hook in %s: found %q", p, hook)
+		for _, h := range hooks {
+			if strings.HasSuffix(p, "plugin.json") {
+				h = strings.Replace(h, "{", `{"hooks":"./h.txt",`, 1)
+			}
+			put(p, h)
+			want := p
+			if strings.Contains(p, "elsewhere") || strings.HasSuffix(p, "x/SKILL.md") {
+				want = filepath.Join(home, "skills", "x", "SKILL.md")
+			}
+			if _, hook := s.Check(); hook != want {
+				t.Errorf("%s in %s: found %q", h, p, hook)
+			}
 		}
 		if old != nil {
 			put(p, string(old))

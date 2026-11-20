@@ -2,11 +2,15 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // person answers rapt's dialogs in a test: the next of answers for each.
@@ -51,10 +56,37 @@ func sum(s string) string {
 	return hex.EncodeToString(b[:])
 }
 
-// gateEnv turns the experiment on, with Claude Code's user directory at
+func init() { passwdHome = func() string { return "" } } // never the real home
+
+// gateEnv turns the experiment on for name, and makes the 'rapt mcp' it
+// runs one of a rapt ui pane's claude that 'rapt claude-start' recorded
+// with hook (claudeStartCmd), with Claude Code's user directory at
 // claude.
-func gateEnv(claude string) map[string]string {
-	return map[string]string{"RAPT_EXPERIMENT": "other,claude-gate", "CLAUDE_CONFIG_DIR": claude}
+func gateEnv(t *testing.T, tm *team, name, claude, hook string) map[string]string {
+	t.Helper()
+	home := tm.homes[name]
+	if code := Run(context.Background(), []string{"experiment", "on", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard,
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] }}); code != 0 {
+		t.Fatalf("rapt experiment on: %d", code)
+	}
+	token := rand.Text()
+	shim := filepath.Join(home, "data", "shim", token)
+	b, _ := json.Marshal(gateRecord{hook})
+	writeRepo(t, shim, map[string]string{".lock": "", "gate/on": "", "gate/" + strconv.Itoa(os.Getppid()): string(b)})
+	for _, d := range []string{filepath.Join(home, "data"), filepath.Join(home, "data", "shim"), shim, filepath.Join(shim, "gate")} {
+		if err := os.Chmod(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := os.Open(filepath.Join(shim, ".lock"))
+	if err == nil {
+		err = safefs.Lock(lock, safefs.LockEx|safefs.LockNB)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	return map[string]string{"RAPT_SHIM": token, "CLAUDE_CONFIG_DIR": claude, "HOME": t.TempDir()}
 }
 
 // TestClaudeGateAsk: with the experiment on, rapt_draft_request shows the
@@ -68,7 +100,7 @@ func TestClaudeGateAsk(t *testing.T) {
 	tm, _, _, _ := agentTeam(t)
 	claude, wd := t.TempDir(), t.TempDir()
 	p := &person{t: t}
-	ada := mcpWith(t, tm, "ada", wd, p.opts(), gateEnv(claude))
+	ada := mcpWith(t, tm, "ada", wd, p.opts(), gateEnv(t, tm, "ada", claude, ""))
 	paths := config.Paths{Data: filepath.Join(tm.homes["ada"], "data")}
 	store := drafts.New(drafts.Dir(paths), audit.New(audit.Path(paths)))
 	draft := func(args map[string]any, want string) string {
@@ -128,7 +160,10 @@ func TestClaudeGateAsk(t *testing.T) {
 		if len(p.shown) > 0 {
 			e := p.shown[0]
 			wantAll(t, c.name, e.Message, "Ask Bora about core-api — Refund webhook: checkout-web and core-api?\nrapt sends exactly these ", "sha256 "+sum(shown)[:16]+"…")
-			if d, _ := e.RequestedSchema.(map[string]any); !strings.Contains(c.name, "hook") && d == nil {
+			// Not now first and the default: Enter, Enter takes it.
+			d, _ := e.RequestedSchema.(map[string]any)
+			choice, _ := d["properties"].(map[string]any)["choice"].(map[string]any)
+			if one, _ := choice["oneOf"].([]any); len(one) != 3 || choice["default"] != "later" || one[0].(map[string]any)["const"] != "later" || one[2].(map[string]any)["const"] != "send" {
 				t.Errorf("%s: schema %#v", c.name, e.RequestedSchema)
 			}
 		}
@@ -151,9 +186,40 @@ func TestClaudeGateAsk(t *testing.T) {
 	p.next = nil // a flagged draft shows no dialog
 	draft(map[string]any{"project": "core-api", "title": "Token", "context": "Our token is ghp_" + strings.Repeat("a1B2", 9) + ".", "plan": "p", "needs": "n",
 		"questions": []string{"Is it ok?"}, "answer_format": "f"}, "nothing was sent: the draft waits in rapt's inbox for your human (the scanner flags it")
-	none := mcpWith(t, tm, "ada", wd, nil, gateEnv(claude))
+	none := mcpWith(t, tm, "ada", wd, nil, gateEnv(t, tm, "ada", claude, ""))
 	callTool(t, none, "rapt_draft_request", goodArgs, false, "(this client shows no form dialog)")
-	plain := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts())
+	// No gate where Claude Code read a hook at its start, nor outside a
+	// rapt ui pane's claude rapt recorded: another session, a gone
+	// workspace, another parent; with the experiment off, the old words.
+	started := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), gateEnv(t, tm, "ada", claude, "/x/settings.json"))
+	callTool(t, started, "rapt_draft_request", goodArgs, false, "(an Elicitation hook Claude Code read at its start could answer rapt's dialog instead of your human: /x/settings.json)")
+	notPane, flags := "(this Claude Code is not the claude of a running rapt ui pane)", "(this claude was started with --settings,"
+	for _, c := range []struct {
+		env  func(map[string]string)
+		want string
+	}{
+		{func(e map[string]string) { e["RAPT_SHIM"] = "" }, notPane},
+		{func(e map[string]string) { e["RAPT_SHIM"] = strings.Repeat("A", 26) }, notPane},
+		{func(e map[string]string) { // the workspace is gone: no one holds its lock
+			shim := filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"])
+			os.Rename(filepath.Join(shim, ".lock"), filepath.Join(shim, ".lock.old"))
+			writeRepo(t, shim, map[string]string{".lock": ""})
+		}, notPane},
+		{func(e map[string]string) {
+			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", strconv.Itoa(os.Getppid())))
+		}, flags},
+		{func(e map[string]string) {
+			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", "on"))
+		}, "(rapt ui could not require Claude Code's sandbox"},
+	} {
+		e := gateEnv(t, tm, "ada", claude, "")
+		c.env(e)
+		callTool(t, mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e), "rapt_draft_request", goodArgs, false, c.want)
+	}
+	e := gateEnv(t, tm, "ada", claude, "")
+	Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard,
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k] }})
+	plain := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e)
 	callTool(t, plain, "rapt_draft_request", goodArgs, false, "Ask your human to run 'rapt approve") // the experiment off
 }
 
@@ -169,4 +235,106 @@ func grepLine(s string, subs ...string) string {
 		}
 	}
 	return ""
+}
+
+// TestClaudeStart: 'rapt claude-start', which a gate workspace's claude
+// script runs right before exec, records that claude (its parent) with the
+// hook Claude Code reads at its start, only with the experiment on, in a
+// live gate workspace, and without a flag of the person's that adds to or
+// replaces rapt's.
+func TestClaudeStart(t *testing.T) {
+	tm, _, _, _ := agentTeam(t)
+	claude := t.TempDir()
+	e := gateEnv(t, tm, "ada", claude, "old")
+	record := filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", strconv.Itoa(os.Getppid()))
+	start := func(args ...string) (hook string, ok bool) {
+		t.Helper()
+		os.Remove(record)
+		if code := Run(context.Background(), append([]string{"claude-start", "--"}, args...), Env{Stdout: io.Discard, Stderr: io.Discard,
+			Getenv: func(k string) string {
+				if v, ok := e[k]; ok {
+					return v
+				}
+				return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k]
+			},
+			Getwd: func() (string, error) { return claude, nil },
+		}); code != 0 {
+			t.Fatalf("claude-start %q: %d", args, code)
+		}
+		b, err := os.ReadFile(record)
+		var r gateRecord
+		if err == nil {
+			err = json.Unmarshal(b, &r)
+		}
+		return r.Hook, err == nil
+	}
+	if hook, ok := start("--model", "x", "a prompt"); !ok || hook != "" {
+		t.Errorf("no hook: %q, %v", hook, ok)
+	}
+	writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"Elicitation":[]}}`})
+	if hook, ok := start(); !ok || hook != filepath.Join(claude, "settings.json") {
+		t.Errorf("a hook: %q, %v", hook, ok)
+	}
+	for _, f := range []string{"--settings={}", "--settings", "--add-dir=/x", "--plugin-dir", "--agents={}", "--setting-sources=user"} {
+		if _, ok := start("-c", f); ok {
+			t.Errorf("%s: recorded", f)
+		}
+	}
+	Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard,
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k] }})
+	if _, ok := start(); ok {
+		t.Error("recorded with the experiment off")
+	}
+	gateEnv(t, tm, "ada", claude, "") // on again
+	os.Remove(filepath.Join(filepath.Dir(record), "on"))
+	if _, ok := start(); ok {
+		t.Error("recorded without the workspace's gate")
+	}
+}
+
+// TestClaudeHooks: rapt reads ~/.claude by the user database too, so an
+// environment's $HOME or $CLAUDE_CONFIG_DIR can't move it away.
+func TestClaudeHooks(t *testing.T) {
+	passwd, env := t.TempDir(), t.TempDir()
+	defer func(old func() string) { passwdHome = old }(passwdHome)
+	passwdHome = func() string { return passwd }
+	s := claudeHooks(context.Background(), Env{Getenv: func(k string) string {
+		return map[string]string{"HOME": env, "USERPROFILE": env, "CLAUDE_CONFIG_DIR": filepath.Join(env, "c")}[k]
+	}})
+	want := []string{filepath.Join(env, ".claude"), filepath.Join(passwd, ".claude"), filepath.Join(env, "c")}
+	if !slices.Equal(s.Homes, want) {
+		t.Errorf("Homes = %q, want %q", s.Homes, want)
+	}
+}
+
+// TestExperiment: 'rapt experiment' turns claude-gate on and off in rapt's
+// config directory, 0600, and lists what is on.
+func TestExperiment(t *testing.T) {
+	home := t.TempDir()
+	run := func(args ...string) (string, int) {
+		var out strings.Builder
+		code := Run(context.Background(), append([]string{"experiment"}, args...), Env{Stdout: &out, Stderr: io.Discard,
+			Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] }})
+		return out.String(), code
+	}
+	p := config.Paths{Config: filepath.Join(home, "config")}
+	for _, c := range []struct {
+		args []string
+		code int
+		on   bool
+	}{
+		{[]string{"on", "claude-gate"}, 0, true}, {[]string{"on", "claude-gate"}, 0, true}, {[]string{"on", "other"}, 2, true},
+		{[]string{"on"}, 2, true}, {[]string{"off", "claude-gate"}, 0, false}, {[]string{"maybe", "claude-gate"}, 2, false},
+	} {
+		if _, code := run(c.args...); code != c.code || experimentOn(p, "claude-gate") != c.on {
+			t.Errorf("%q: exit %d, on %v", c.args, code, experimentOn(p, "claude-gate"))
+		}
+	}
+	run("on", "claude-gate")
+	if out, _ := run(); out != "claude-gate\n" {
+		t.Errorf("list: %q", out)
+	}
+	if st, err := os.Stat(filepath.Join(p.Config, "experiments")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("experiments: %v, %v", st, err)
+	}
 }

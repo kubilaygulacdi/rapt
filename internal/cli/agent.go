@@ -2,15 +2,11 @@ package cli
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	_ "embed"
 	"flag"
 	"fmt"
 	"io"
-	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -80,29 +76,14 @@ tells, in rapt's words, whether one waits.`,
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
-			if slices.Contains(strings.Split(env.Getenv("RAPT_EXPERIMENT"), ","), ccgate.Experiment) {
-				g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env)}
+			if experimentOn(p, ccgate.Experiment) {
+				g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: gateSession(env, p)}
 				d.Ask, d.Resume = g.Ask, g.Resume
 			}
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},
 	}
-}
-
-// claudeHooks is where the Claude Code that runs 'rapt mcp' reads hooks.
-func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
-	s := ccgate.Settings{Home: env.Getenv("CLAUDE_CONFIG_DIR"), Managed: managedDir(runtime.GOOS)}
-	if h := env.Getenv(config.HomeVar()); !filepath.IsAbs(s.Home) && filepath.IsAbs(h) {
-		s.Home = filepath.Join(h, ".claude")
-	}
-	if env.Getwd != nil {
-		if wd, err := env.Getwd(); err == nil {
-			top, _ := repoTop(ctx, env, wd)
-			s.Roots = slices.Compact([]string{wd, cmp.Or(top, wd)})
-		}
-	}
-	return s
 }
 
 type nopCloser struct{ io.Writer }
