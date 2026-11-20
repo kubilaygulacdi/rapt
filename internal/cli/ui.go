@@ -111,8 +111,12 @@ rapt-research, kept inside the project.
 				// The claude-gate experiment needs the sandbox: there,
 				// claude refuses to start without it.
 				warn = uiWarning(c)
-				gate = runtime.GOOS != "windows" && warn == "" && experimentOn(p, ccgate.Experiment)
+				why, weak, ready := c.Sandbox(true)
+				gate = gateOn(runtime.GOOS, why, weak, ready, experimentOn(p, ccgate.Experiment))
 				c.Strict = c.Strict || gate
+				if gate { // the agent can't write a skill or agent with a hook there
+					c.Guard = slices.Compact([]string{filepath.Join(c.Root, ".claude"), filepath.Join(c.Cwd, ".claude")})
+				}
 				settings = c.Session()
 			}
 			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)

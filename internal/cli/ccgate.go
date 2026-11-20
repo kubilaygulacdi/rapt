@@ -101,9 +101,11 @@ var gateFlags = []string{"--settings", "--add-dir", "--plugin-dir", "--agents", 
 
 // gateRecord, in a workspace's shim directory under gate/<claude's PID>,
 // is what 'rapt claude-start' saw as that claude started: the first file
-// that could name an Elicitation hook then, "" for none.
+// that could name an Elicitation hook then, "" for none, and when that
+// process started (procStart), so a later one with its PID is not it.
 type gateRecord struct {
-	Hook string `json:"hook"`
+	Hook  string `json:"hook"`
+	Start string `json:"start"`
 }
 
 // claudeStartCmd is what a rapt ui pane's claude script runs right before
@@ -117,26 +119,31 @@ func claudeStartCmd() *command {
 		args:   "[claude's arguments]",
 		short:  "Record a rapt ui pane's claude as it starts, for the claude-gate experiment (rapt ui's shim runs it)",
 		run: func(ctx context.Context, env Env, args []string) error {
+			p, err := config.Resolve(env.Getenv)
+			token := env.Getenv("RAPT_SHIM")
+			if err != nil || !tokenRe.MatchString(token) {
+				return nil
+			}
+			// A record of an earlier process with this PID goes first,
+			// whatever follows.
+			name := filepath.Join(p.Data, "shim", token, "gate", strconv.Itoa(os.Getppid()))
+			if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("remove an old record: %w", err)
+			}
 			if slices.ContainsFunc(args, func(a string) bool {
 				return slices.ContainsFunc(gateFlags, func(f string) bool { return a == f || strings.HasPrefix(a, f+"=") })
 			}) {
 				return nil
 			}
-			p, err := config.Resolve(env.Getenv)
-			shim, why := "", "no paths"
-			if err == nil {
-				shim, why = gateShim(env, p)
-			}
-			if why != "" {
+			start, ok := procStart(os.Getppid())
+			if _, why := gateShim(env, p); why != "" || !ok {
 				return nil
 			}
 			_, hook := claudeHooks(ctx, env).Check()
-			b, _ := json.Marshal(gateRecord{hook})
-			dir := filepath.Join(shim, "gate")
-			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			b, _ := json.Marshal(gateRecord{hook, start})
+			if err := os.Mkdir(filepath.Dir(name), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 				return fmt.Errorf("record claude's start: %w", err)
 			}
-			name := filepath.Join(dir, strconv.Itoa(os.Getppid()))
 			if err := os.WriteFile(name+".new", b, 0o600); err != nil {
 				return fmt.Errorf("record claude's start: %w", err)
 			}
@@ -166,7 +173,7 @@ func gateShim(env Env, p config.Paths) (shim, why string) {
 		return "", notPane
 	}
 	if _, err := os.Stat(filepath.Join(shim, "gate", "on")); err != nil {
-		return "", "rapt ui could not require Claude Code's sandbox for its panes (it can't run here, or rapt ui started before 'rapt experiment on claude-gate'): see 'rapt integration status'"
+		return "", "rapt ui could not require Claude Code's sandbox for its panes (it can't run here, a setting weakens it, or rapt ui started before 'rapt experiment on claude-gate'): see 'rapt integration status'"
 	}
 	return shim, ""
 }
@@ -187,13 +194,14 @@ func gateSession(env Env, p config.Paths) func() (why, hook string) {
 		if why != "" {
 			return why, ""
 		}
-		b, err := os.ReadFile(filepath.Join(shim, "gate", strconv.Itoa(os.Getppid())))
+		ppid := os.Getppid()
+		b, err := os.ReadFile(filepath.Join(shim, "gate", strconv.Itoa(ppid)))
 		var r gateRecord
 		if err == nil {
 			err = json.Unmarshal(b, &r)
 		}
-		if err != nil {
-			return "this claude was started with --settings, --add-dir, --plugin-dir, --agents or --setting-sources, which rapt's sandbox settings can't cover", ""
+		if start, ok := procStart(ppid); err != nil || !ok || r.Start != start {
+			return "rapt has no record of this claude starting with rapt's sandbox settings (one started with --settings, --add-dir, --plugin-dir, --agents or --setting-sources has none)", ""
 		}
 		return "", r.Hook
 	}
@@ -231,4 +239,13 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 		}
 	}
 	return s
+}
+
+// gateOn reports whether rapt ui gives its panes' claude the gate, from
+// what integration.Claude.Sandbox says for a pane: on Linux and macOS, the
+// person turned it on, and the sandbox runs with nothing that keeps it
+// from holding rapt's rules (why) or only weakens it (warn), such as
+// sandbox.excludedCommands, which run outside it.
+func gateOn(goos string, why, warn []string, ready error, on bool) bool {
+	return goos != "windows" && on && ready == nil && len(why) == 0 && len(warn) == 0
 }

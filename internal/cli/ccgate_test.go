@@ -6,13 +6,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -71,7 +75,11 @@ func gateEnv(t *testing.T, tm *team, name, claude, hook string) map[string]strin
 	}
 	token := rand.Text()
 	shim := filepath.Join(home, "data", "shim", token)
-	b, _ := json.Marshal(gateRecord{hook})
+	start, ok := procStart(os.Getppid())
+	if !ok {
+		t.Fatal("no start time for the test's parent")
+	}
+	b, _ := json.Marshal(gateRecord{hook, start})
 	writeRepo(t, shim, map[string]string{".lock": "", "gate/on": "", "gate/" + strconv.Itoa(os.Getppid()): string(b)})
 	for _, d := range []string{filepath.Join(home, "data"), filepath.Join(home, "data", "shim"), shim, filepath.Join(shim, "gate")} {
 		if err := os.Chmod(d, 0o700); err != nil {
@@ -193,7 +201,7 @@ func TestClaudeGateAsk(t *testing.T) {
 	// workspace, another parent; with the experiment off, the old words.
 	started := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), gateEnv(t, tm, "ada", claude, "/x/settings.json"))
 	callTool(t, started, "rapt_draft_request", goodArgs, false, "(an Elicitation hook Claude Code read at its start could answer rapt's dialog instead of your human: /x/settings.json)")
-	notPane, flags := "(this Claude Code is not the claude of a running rapt ui pane)", "(this claude was started with --settings,"
+	notPane, flags := "(this Claude Code is not the claude of a running rapt ui pane)", "(rapt has no record of this claude starting with rapt's sandbox settings"
 	for _, c := range []struct {
 		env  func(map[string]string)
 		want string
@@ -207,6 +215,10 @@ func TestClaudeGateAsk(t *testing.T) {
 		}, notPane},
 		{func(e map[string]string) {
 			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", strconv.Itoa(os.Getppid())))
+		}, flags},
+		{func(e map[string]string) { // a record of another process that had this PID
+			b, _ := json.Marshal(gateRecord{Start: "1"})
+			writeRepo(t, filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate"), map[string]string{strconv.Itoa(os.Getppid()): string(b)})
 		}, flags},
 		{func(e map[string]string) {
 			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", "on"))
@@ -249,7 +261,7 @@ func TestClaudeStart(t *testing.T) {
 	record := filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", strconv.Itoa(os.Getppid()))
 	start := func(args ...string) (hook string, ok bool) {
 		t.Helper()
-		os.Remove(record)
+		writeRepo(t, filepath.Dir(record), map[string]string{filepath.Base(record): `{"hook":"","start":"stale"}`})
 		if code := Run(context.Background(), append([]string{"claude-start", "--"}, args...), Env{Stdout: io.Discard, Stderr: io.Discard,
 			Getenv: func(k string) string {
 				if v, ok := e[k]; ok {
@@ -265,6 +277,9 @@ func TestClaudeStart(t *testing.T) {
 		var r gateRecord
 		if err == nil {
 			err = json.Unmarshal(b, &r)
+		}
+		if now, _ := procStart(os.Getppid()); err == nil && r.Start != now {
+			t.Errorf("claude-start %q: recorded start %q, want %q", args, r.Start, now)
 		}
 		return r.Hook, err == nil
 	}
@@ -336,5 +351,58 @@ func TestExperiment(t *testing.T) {
 	}
 	if st, err := os.Stat(filepath.Join(p.Config, "experiments")); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("experiments: %v, %v", st, err)
+	}
+}
+
+// TestGateOn: rapt ui gives the gate only on Linux and macOS, turned on,
+// with the sandbox running and nothing that weakens it, such as commands
+// the person's settings run outside it.
+func TestGateOn(t *testing.T) {
+	for _, c := range []struct {
+		goos      string
+		why, warn []string
+		ready     error
+		on, want  bool
+	}{
+		{"linux", nil, nil, nil, true, true},
+		{"darwin", nil, nil, nil, true, true},
+		{"windows", nil, nil, nil, true, false},
+		{"linux", nil, nil, nil, false, false},
+		{"linux", nil, nil, errors.New("bwrap fails"), true, false},
+		{"linux", []string{"off"}, nil, nil, true, false},
+		{"linux", nil, []string{"settings.json sets sandbox.excludedCommands to [\"docker\"]"}, nil, true, false},
+	} {
+		if got := gateOn(c.goos, c.why, c.warn, c.ready, c.on); got != c.want {
+			t.Errorf("gateOn(%+v) = %v", c, got)
+		}
+	}
+}
+
+// TestProcStart: a process's start time is known while it runs, the same
+// each time, and differs between processes started apart; none for a PID
+// that runs nothing.
+func TestProcStart(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no start times here")
+	}
+	me, ok := procStart(os.Getpid())
+	again, _ := procStart(os.Getpid())
+	if !ok || me == "" || me != again {
+		t.Fatalf("procStart(me) = %q, %v; again %q", me, ok, again)
+	}
+	cmd := exec.Command("sleep", "5")
+	time.Sleep(50 * time.Millisecond) // Linux counts in ticks, 1/100 s
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	child, ok := procStart(cmd.Process.Pid)
+	a, errA := strconv.ParseFloat(me, 64)
+	b, errB := strconv.ParseFloat(child, 64)
+	if !ok || errA != nil || errB != nil || b <= a {
+		t.Errorf("child started at %q, %v, not after me at %q", child, ok, me)
+	}
+	if _, ok := procStart(1 << 30); ok {
+		t.Error("a start time for no process")
 	}
 }
