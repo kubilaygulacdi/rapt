@@ -290,6 +290,13 @@ func TestClaudeStart(t *testing.T) {
 	if hook, ok := start("--model", "x", "a prompt"); !ok || hook != "" {
 		t.Errorf("no hook: %q, %v", hook, ok)
 	}
+	// A permission mode keeps the gate: no mode answers a dialog, auto
+	// included (Claude Code 2.1.329 waits for the person).
+	for _, m := range [][]string{{"--permission-mode", "auto"}, {"--permission-mode=auto"}} {
+		if _, ok := start(m...); !ok {
+			t.Errorf("%q: not recorded", m)
+		}
+	}
 	writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"Elicitation":[]}}`})
 	if hook, ok := start(); !ok || hook != filepath.Join(claude, "settings.json") {
 		t.Errorf("a hook: %q, %v", hook, ok)
