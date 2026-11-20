@@ -49,12 +49,14 @@ type Gate struct {
 	asked map[string]shown // by the request state of a dialog shown, once
 }
 
-// shown is a dialog rapt showed: the draft it asks whether to send, and
-// the SHA-256 of its bytes then. seen is the Hooks fingerprint.
+// shown is a dialog rapt showed: the draft it is about and the SHA-256 of
+// its bytes then; with left, the [needs_human] answers it asked the person
+// for, else whether to send those bytes. seen is the Hooks fingerprint.
 type shown struct {
 	thread       string
 	seq, version int
 	sum, seen    string
+	left         []int
 }
 
 // Outcomes, all the agent learns of a dialog.
@@ -69,8 +71,8 @@ func text(format string, a ...any) *sdk.CallToolResult {
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...)}}}
 }
 
-// Ask shows the person the dialog for m, my draft just saved: whether to
-// send it.
+// Ask shows the person the dialog for m, my draft just saved: its
+// [needs_human] answers to write, else whether to send it.
 func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message) *sdk.CallToolResult {
 	saved := fmt.Sprintf("rapt: draft %s saved at seq %d; ", m.Thread, m.Seq)
 	seen, why := g.check(req)
@@ -80,6 +82,9 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 	f, err := g.Open(ctx)
 	if err != nil {
 		return text(saved+waits, err)
+	}
+	if left := needed(m.Body); m.Kind == message.KindAnswer && len(left) > 0 {
+		return g.questions(f, m, left, seen, saved)
 	}
 	r, why := g.send(ctx, f, m, seen)
 	if why != "" {
@@ -114,6 +119,9 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 			return nil
 		}
 		return r
+	}
+	if s.left != nil {
+		return g.answered(ctx, s, got)
 	}
 	r := got("send")
 	if r == nil || r.Content["choice"] == "later" {

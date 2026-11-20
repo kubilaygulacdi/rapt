@@ -109,7 +109,10 @@ type answerArg struct {
 
 // draftAnswer saves a's answers as my draft answer in its thread, through
 // Draft. Nothing is sent.
-func (d Deps) draftAnswer(ctx context.Context, _ *sdk.CallToolRequest, a draftArgs) (*sdk.CallToolResult, any, error) {
+func (d Deps) draftAnswer(ctx context.Context, req *sdk.CallToolRequest, a draftArgs) (*sdk.CallToolResult, any, error) {
+	if r := d.resume(ctx, req); r != nil {
+		return r, nil, nil
+	}
 	if !message.ValidThreadID(a.Thread) {
 		return nil, nil, fmt.Errorf("no draft was saved: %.20q is not a thread id like T-7f3k9q", a.Thread)
 	}
@@ -121,7 +124,7 @@ func (d Deps) draftAnswer(ctx context.Context, _ *sdk.CallToolRequest, a draftAr
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was saved: %w", err)
 	}
-	return text(fmt.Sprintf("draft answer %s saved at seq %d; nothing was sent. Your human reads it and approves it in rapt.", m.Thread, m.Seq)), nil, nil
+	return d.ask(ctx, req, m, text(fmt.Sprintf("draft answer %s saved at seq %d; nothing was sent. Your human reads it and approves it in rapt.", m.Thread, m.Seq))), nil, nil
 }
 
 // draftStatus is rapt's fixed line on whether a draft answer of mine waits
