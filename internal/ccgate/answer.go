@@ -61,7 +61,8 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, save
 }
 
 // answered writes the person's answers into the draft s showed, as
-// 'rapt approve --edit' would, then shows the send dialog for it.
+// 'rapt approve --edit' would, then shows the send dialog for it, all
+// under the thread's approve lock.
 func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult) *sdk.CallToolResult {
 	mine := map[int]human{}
 	for _, n := range s.left {
@@ -94,11 +95,14 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 			m, err = f.Edit(m, b)
 		}
 	}
-	unlock()
 	if err != nil {
+		unlock()
 		return text("rapt: "+s.thread+": "+waits, err)
 	}
-	r, why := g.send(ctx, f, m, s.seen)
+	// Still under the lock: the bytes the send dialog shows are the
+	// answers just written, with nothing between.
+	r, why := g.sendLocked(f, m, s.seen)
+	unlock()
 	if why != "" {
 		return text("rapt: your answers are kept in the draft; "+waits, why)
 	}

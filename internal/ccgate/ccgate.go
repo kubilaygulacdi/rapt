@@ -215,7 +215,13 @@ func (g *Gate) send(ctx context.Context, f *flow.Flow, m message.Message, seen s
 		return nil, err.Error()
 	}
 	defer unlock()
-	m, err = f.Renumber(m)
+	return g.sendLocked(f, m, seen)
+}
+
+// sendLocked is send, under the approve lock of m's thread, which the
+// caller holds.
+func (g *Gate) sendLocked(f *flow.Flow, m message.Message, seen string) (*sdk.CallToolResult, string) {
+	m, err := f.Renumber(m)
 	var o flow.Outgoing
 	if err == nil {
 		o, err = f.Prepare(m)
