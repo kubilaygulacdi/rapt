@@ -51,10 +51,9 @@ with no arguments list those on. One experiment exists:
 
 claude-gate: in a rapt ui pane's claude, on Linux and macOS, rapt asks you
 whether to send a draft in Claude Code's own dialog, instead of only in
-rapt's inbox. rapt ui then starts claude with its sandbox required
-(sandbox.failIfUnavailable) and no command outside it; a claude started
-with --settings, --add-dir, --plugin-dir, --agents or --setting-sources of
-yours, or elsewhere, keeps the inbox. Restart rapt ui after turning it on.`,
+rapt's inbox. A claude started with --settings, --add-dir, --plugin-dir,
+--agents or --setting-sources of yours, or elsewhere, keeps the inbox.
+Restart rapt ui after turning it on.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
@@ -110,8 +109,8 @@ type gateRecord struct {
 
 // claudeStartCmd is what a rapt ui pane's claude script runs right before
 // it execs claude, in the gate's workspaces only: it records, for the
-// shell about to become claude, that rapt ui started it with its sandbox
-// enforced, and the hooks Claude Code reads at its start.
+// shell about to become claude, that rapt ui started it, and the hooks
+// Claude Code reads at its start.
 func claudeStartCmd() *command {
 	return &command{
 		name:   "claude-start",
@@ -173,7 +172,7 @@ func gateShim(env Env, p config.Paths) (shim, why string) {
 		return "", notPane
 	}
 	if _, err := os.Stat(filepath.Join(shim, "gate", "on")); err != nil {
-		return "", "rapt ui couldn't require Claude Code's sandbox for its panes"
+		return "", "rapt ui started before the claude-gate experiment was on: restart rapt ui"
 	}
 	return shim, ""
 }
@@ -188,7 +187,7 @@ const notPane = "this claude is not a running rapt ui pane's"
 func gateSession(env Env, p config.Paths) func() (why, hook string) {
 	return func() (string, string) {
 		if runtime.GOOS == "windows" {
-			return "Claude Code has no sandbox on Windows", ""
+			return "the claude-gate experiment is not on Windows", ""
 		}
 		shim, why := gateShim(env, p)
 		if why != "" {
@@ -241,11 +240,9 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 	return s
 }
 
-// gateOn reports whether rapt ui gives its panes' claude the gate, from
-// what integration.Claude.Sandbox says for a pane: on Linux and macOS, the
-// person turned it on, and the sandbox runs with nothing that keeps it
-// from holding rapt's rules (why) or only weakens it (warn), such as
-// sandbox.excludedCommands, which run outside it.
-func gateOn(goos string, why, warn []string, ready error, on bool) bool {
-	return goos != "windows" && on && ready == nil && len(why) == 0 && len(warn) == 0
+// gateOn reports whether rapt ui gives its panes' claude the gate: on
+// Linux and macOS, if the person turned it on, whether or not Claude
+// Code's sandbox runs there.
+func gateOn(goos string, on bool) bool {
+	return goos != "windows" && on
 }

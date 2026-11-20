@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -224,7 +223,7 @@ func TestClaudeGateAsk(t *testing.T) {
 		}, flags},
 		{func(e map[string]string) {
 			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", "on"))
-		}, "(rapt's dialog couldn't open here: rapt ui couldn't require Claude Code's sandbox for its panes)"},
+		}, "(rapt's dialog couldn't open here: rapt ui started before the claude-gate experiment was on: restart rapt ui)"},
 	} {
 		e := gateEnv(t, tm, "ada", claude, "")
 		c.env(e)
@@ -359,25 +358,20 @@ func TestExperiment(t *testing.T) {
 	}
 }
 
-// TestGateOn: rapt ui gives the gate only on Linux and macOS, turned on,
-// with the sandbox running and nothing that weakens it, such as commands
-// the person's settings run outside it.
+// TestGateOn: rapt ui gives the gate on Linux and macOS, turned on,
+// whatever Claude Code's sandbox does there; never on Windows.
 func TestGateOn(t *testing.T) {
 	for _, c := range []struct {
-		goos      string
-		why, warn []string
-		ready     error
-		on, want  bool
+		goos     string
+		on, want bool
 	}{
-		{"linux", nil, nil, nil, true, true},
-		{"darwin", nil, nil, nil, true, true},
-		{"windows", nil, nil, nil, true, false},
-		{"linux", nil, nil, nil, false, false},
-		{"linux", nil, nil, errors.New("bwrap fails"), true, false},
-		{"linux", []string{"off"}, nil, nil, true, false},
-		{"linux", nil, []string{"settings.json sets sandbox.excludedCommands to [\"docker\"]"}, nil, true, false},
+		{"linux", true, true},
+		{"darwin", true, true},
+		{"windows", true, false},
+		{"linux", false, false},
+		{"darwin", false, false},
 	} {
-		if got := gateOn(c.goos, c.why, c.warn, c.ready, c.on); got != c.want {
+		if got := gateOn(c.goos, c.on); got != c.want {
 			t.Errorf("gateOn(%+v) = %v", c, got)
 		}
 	}

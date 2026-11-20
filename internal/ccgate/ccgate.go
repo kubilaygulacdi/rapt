@@ -1,14 +1,14 @@
 // Package ccgate is the claude-gate experiment ('rapt experiment on
 // claude-gate', docs/design.md §5): rapt's approval gate as a dialog in the
 // person's own Claude Code session, an MCP form elicitation, only in a
-// rapt ui pane's claude whose sandbox keeps the agent from rapt's key. A draft tool, once it saved
+// rapt ui pane's claude. A draft tool, once it saved
 // a draft, returns the dialog as the MCP input requests of its result;
 // Claude Code shows it to the person and calls the tool again with their
 // choice, which Resume reads. The dialog's text is rapt's: flow.Ask, and
 // flow.Summary of the exact bytes it binds to by their SHA-256. Send signs
 // and pushes those bytes through flow.Approve, as the inbox's approve screen
 // does. Whenever the dialog can't stand for the approve screen (a scanner
-// flag, a session rapt ui did not start with its sandbox enforced, a client
+// flag, a session rapt ui did not start, a client
 // with no form dialog, a hook that could answer it, bytes that changed),
 // nothing is sent and the draft waits in rapt's inbox. The
 // agent learns only the outcome, in rapt's fixed words, short enough to
@@ -189,7 +189,7 @@ func (g *Gate) check(req *sdk.CallToolRequest) (seen, why string) {
 		}
 	}
 	seen, hook := g.Hooks.Check()
-	why, first := "rapt can't tell this Claude Code session keeps the agent from its key", ""
+	why, first := "rapt can't tell this is a rapt ui pane's claude", ""
 	if g.Session != nil {
 		why, first = g.Session()
 	}

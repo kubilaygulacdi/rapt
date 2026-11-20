@@ -108,12 +108,12 @@ rapt-research, kept inside the project.
 			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
-				// The claude-gate experiment needs the sandbox: there,
-				// claude refuses to start without it.
+				// The claude-gate experiment's dialog opens with the
+				// sandbox or without it: without, the agent could read
+				// rapt's key, and Claude Code's permission prompt guards
+				// the approve screen and the dialog alike.
 				warn = uiWarning(c)
-				why, weak, ready := c.Sandbox(true)
-				gate = gateOn(runtime.GOOS, why, weak, ready, experimentOn(p, ccgate.Experiment))
-				c.Strict = c.Strict || gate
+				gate = gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment))
 				if gate { // the agent can't write a skill or agent with a hook there
 					c.Guard = slices.Compact([]string{filepath.Join(c.Root, ".claude"), filepath.Join(c.Cwd, ".claude")})
 				}
