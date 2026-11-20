@@ -36,9 +36,11 @@ const maxFile = 8 << 20
 // the managed settings. Directories are followed through symlinks, each
 // once. A .json file could name one if any of its strings, decoded, holds
 // "elicitation" in any case, or if it doesn't parse; a .md file if it holds
-// that word, or its front matter (up to its second --- line) holds a \ or
-// a YAML tag (!!), which could spell it otherwise. Another file a plugin
-// names is read as JSON.
+// that word, or its front matter (up to its second --- line) holds what
+// could spell it otherwise: a YAML escape other than those of plainEscapes
+// (\x, \u, \U spell letters, a \ before a line break joins two lines'
+// words) or a YAML tag (!! or !<…>). Another file a plugin names is read as
+// JSON.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
 	done := map[string]bool{}
@@ -220,8 +222,21 @@ func mdHook(b []byte) bool {
 			break
 		}
 	}
-	return strings.Contains(front, `\`) || strings.Contains(front, "!!")
+	for i := 0; i < len(front); i++ {
+		if front[i] == '\\' {
+			if i++; i == len(front) || !strings.Contains(plainEscapes, front[i:i+1]) {
+				return true
+			}
+		}
+	}
+	return strings.Contains(front, "!!") || strings.Contains(front, "!<")
 }
+
+// plainEscapes are the characters after a \ in a YAML 1.2 double-quoted
+// scalar that make one that is no letter: \0 \a \b \t \<tab> \n \v \f \r
+// \e \<space> \" \/ \\ \N \_ \L \P. A \ anywhere else, read in pairs, is
+// one of those or a literal \ of another scalar, so the pairs hold.
+const plainEscapes = "0abt\tnvfre \"/\\N_LP"
 
 // strs is v's strings: v itself, or those of a list.
 func strs(v any) []string {

@@ -131,12 +131,12 @@ func TestClaudeGateAsk(t *testing.T) {
 		{name: "cancel", next: act("cancel"), want: "chose not now", kept: true},
 		{name: "no choice", next: act("accept"), want: "chose not now", kept: true},
 		{name: "discard", next: choose("discard"), want: "rapt: your human discarded the draft in T-"},
-		{name: "changed", next: choose("send"), changeDraft: true, want: "nothing was sent: the draft waits in rapt's inbox for your human (the draft changed after the dialog showed it)", kept: true},
-		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent: the draft waits in rapt's inbox for your human (an Elicitation hook could answer rapt's dialog instead of your human: " + filepath.Join(claude, "settings.json"), kept: true},
+		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.", kept: true},
+		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.", kept: true},
 		{name: "hook mid-dialog", next: func(*sdk.ElicitParams) *sdk.ElicitResult {
 			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"ElicitationResult":[]}}`})
 			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
-		}, want: "nothing was sent: the draft waits in rapt's inbox for your human (an Elicitation hook could answer", kept: true},
+		}, want: ": nothing was sent (a hook file could answer it). The draft waits for your human in rapt's Outbox.", kept: true},
 		{name: "send", next: choose("send"), want: "rapt: your human sent it (threads/", sent: true},
 	} {
 		os.Remove(filepath.Join(claude, "settings.json"))
@@ -193,15 +193,17 @@ func TestClaudeGateAsk(t *testing.T) {
 	}
 	p.next = nil // a flagged draft shows no dialog
 	draft(map[string]any{"project": "core-api", "title": "Token", "context": "Our token is ghp_" + strings.Repeat("a1B2", 9) + ".", "plan": "p", "needs": "n",
-		"questions": []string{"Is it ok?"}, "answer_format": "f"}, "nothing was sent: the draft waits in rapt's inbox for your human (the scanner flags it")
+		"questions": []string{"Is it ok?"}, "answer_format": "f"}, "nothing was sent (rapt's dialog couldn't open here: the scanner flags it). The draft waits for your human in rapt's Outbox.")
 	none := mcpWith(t, tm, "ada", wd, nil, gateEnv(t, tm, "ada", claude, ""))
-	callTool(t, none, "rapt_draft_request", goodArgs, false, "(this client shows no form dialog)")
+	callTool(t, none, "rapt_draft_request", goodArgs, false, "(rapt's dialog couldn't open here: this client shows no form dialog)")
 	// No gate where Claude Code read a hook at its start, nor outside a
 	// rapt ui pane's claude rapt recorded: another session, a gone
 	// workspace, another parent; with the experiment off, the old words.
 	started := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), gateEnv(t, tm, "ada", claude, "/x/settings.json"))
-	callTool(t, started, "rapt_draft_request", goodArgs, false, "(an Elicitation hook Claude Code read at its start could answer rapt's dialog instead of your human: /x/settings.json)")
-	notPane, flags := "(this Claude Code is not the claude of a running rapt ui pane)", "(rapt has no record of this claude starting with rapt's sandbox settings"
+	if out := callTool(t, started, "rapt_draft_request", goodArgs, false, "(rapt's dialog couldn't open here: a hook file Claude Code read at its start could answer it)"); strings.Contains(out, "/x/") {
+		t.Errorf("a path for the agent: %q", out)
+	}
+	notPane, flags := "(rapt's dialog couldn't open here: this claude is not a running rapt ui pane's)", "(rapt's dialog couldn't open here: this claude didn't start with rapt ui's settings alone)"
 	for _, c := range []struct {
 		env  func(map[string]string)
 		want string
@@ -222,17 +224,20 @@ func TestClaudeGateAsk(t *testing.T) {
 		}, flags},
 		{func(e map[string]string) {
 			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", "on"))
-		}, "(rapt ui could not require Claude Code's sandbox"},
+		}, "(rapt's dialog couldn't open here: rapt ui couldn't require Claude Code's sandbox for its panes)"},
 	} {
 		e := gateEnv(t, tm, "ada", claude, "")
 		c.env(e)
 		callTool(t, mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e), "rapt_draft_request", goodArgs, false, c.want)
 	}
 	e := gateEnv(t, tm, "ada", claude, "")
+	// A 'rapt mcp' that is no rapt ui pane's (no --research) has no gate,
+	// and the CLI's words.
+	callTool(t, mcpSession(t, tm, "ada"), "rapt_draft_request", goodArgs, false, "Ask your human to run 'rapt approve")
 	Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k] }})
 	plain := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e)
-	callTool(t, plain, "rapt_draft_request", goodArgs, false, "Ask your human to run 'rapt approve") // the experiment off
+	callTool(t, plain, "rapt_draft_request", goodArgs, false, "; nothing was sent. It waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.") // the experiment off
 }
 
 // grepLine is the line of s holding each of subs.

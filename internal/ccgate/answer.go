@@ -36,7 +36,7 @@ func needed(body string) (left []int) {
 func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, saved string) *sdk.CallToolResult {
 	b, err := message.Render(m)
 	if err != nil {
-		return text(saved+waits, err)
+		return text(saved+waits, "rapt's dialog couldn't open here: "+err.Error(), box(m))
 	}
 	req, asked := f.About(m)
 	qs, notes := map[string]string{}, map[string]string{}
@@ -57,7 +57,7 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, save
 			"dontknow": map[string]any{"type": "boolean", "title": "I don't know: Q" + a + " goes as not found, still open", "default": false},
 		}}}
 	}
-	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), seen: seen, left: left})
+	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), seen: seen, box: box(m), left: left})
 }
 
 // answered writes the person's answers into the draft s showed, as
@@ -74,7 +74,7 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 		h := human{text: lines(a)}
 		h.dontKnow, _ = r.Content["dontknow"].(bool)
 		if h.text == "" && !h.dontKnow {
-			return text("rapt: "+s.thread+": "+waits, fmt.Sprintf("you left A%d empty", n))
+			return text("rapt: "+s.thread+": "+waits, fmt.Sprintf("you left A%d empty", n), s.box)
 		}
 		mine[n] = h
 	}
@@ -84,7 +84,7 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 		unlock, err = f.Lock(s.thread)
 	}
 	if err != nil {
-		return text("rapt: "+s.thread+": "+waits, err)
+		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
 	m, err := g.same(f, s)
 	if err == nil {
@@ -97,14 +97,14 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 	}
 	if err != nil {
 		unlock()
-		return text("rapt: "+s.thread+": "+waits, err)
+		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
 	// Still under the lock: the bytes the send dialog shows are the
 	// answers just written, with nothing between.
 	r, why := g.sendLocked(f, m, s.seen)
 	unlock()
 	if why != "" {
-		return text("rapt: your answers are kept in the draft; "+waits, why)
+		return text("rapt: "+s.thread+": your answers are kept in the draft; "+waits, why, s.box)
 	}
 	return r
 }
