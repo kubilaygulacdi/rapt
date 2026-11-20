@@ -92,7 +92,7 @@ func TestNeeds(t *testing.T) {
 	if n := m.Needs(); n != 3 {
 		t.Errorf("with T-4's answer going to my session, Needs = %d, want 3", n)
 	}
-	if r := m.state(m.snap.secs[0][3]); r.glyph != busy || r.status != "to your session" {
+	if r := m.state(m.snap.secs[0][3]); r.glyph != busy || r.full != "Going to your Claude" {
 		t.Errorf("T-4 handed: %d %q", r.glyph, r.status)
 	}
 	if h := m.rows()[5].label; h != "OUTBOX (1)" {
@@ -136,9 +136,9 @@ func TestAlert(t *testing.T) {
 		walk(cmd)
 		return out
 	}
-	draft := row{kind: 'D', thread: "T-1", seq: 1, ver: 1, glyph: needs, status: "needs your OK", project: "core-api"}
-	answer := row{kind: 'A', thread: "T-2", seq: 2, ver: 2, glyph: needs, status: "answer ready", project: "core-api"}
-	req := row{kind: 'R', thread: "T-3", seq: 1, ver: 1, glyph: needs, status: "new", project: "checkout-web"}
+	draft := row{kind: 'D', thread: "T-1", seq: 1, ver: 1, glyph: needs, status: "check and send", full: "Ready: check and send", project: "core-api"}
+	answer := row{kind: 'A', thread: "T-2", seq: 2, ver: 2, glyph: needs, status: "deliver", full: "Answer arrived: deliver it to your Claude", project: "core-api"}
+	req := row{kind: 'R', thread: "T-3", seq: 1, ver: 1, glyph: needs, status: "new", full: "New request: draft an answer", project: "checkout-web"}
 	sync := func(out, in []row) []string {
 		var s snapshot
 		s.secs[0], s.secs[1] = out, in
@@ -148,7 +148,7 @@ func TestAlert(t *testing.T) {
 	if got := sync([]row{draft}, nil); len(got) != 0 {
 		t.Errorf("first sync alerted %q", got)
 	}
-	if got := sync([]row{draft}, []row{req}); strings.Join(got, "|") != "checkout-web: new" {
+	if got := sync([]row{draft}, []row{req}); strings.Join(got, "|") != "checkout-web: New request: draft an answer" {
 		t.Errorf("a new request: %q", got)
 	}
 	if got := sync([]row{draft}, []row{req}); len(got) != 0 {
@@ -159,7 +159,7 @@ func TestAlert(t *testing.T) {
 		t.Errorf("an answer going to my session: %q", got)
 	}
 	_, cmd := m.Update(handed{"T-2", false})
-	if got := alerts(cmd); strings.Join(got, "|") != "core-api: answer ready" {
+	if got := alerts(cmd); strings.Join(got, "|") != "core-api: Answer arrived: deliver it to your Claude" {
 		t.Errorf("an answer no session took: %q", got)
 	}
 }

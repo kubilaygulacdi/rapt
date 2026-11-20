@@ -116,7 +116,7 @@ type Sidebar interface {
 type Noticer interface{ Notice() string }
 
 // Alerter is a message a sidebar's Cmd may return when something new needs
-// me, such as the inbox's "core-api: needs your OK": the workspace rings
+// me, such as the inbox's "core-api: Ready: check and send": the workspace rings
 // the bell and raises a desktop notification (Config.Notify).
 type Alerter interface{ Alert() string }
 

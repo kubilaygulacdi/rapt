@@ -208,21 +208,21 @@ func TestTUISidebar(t *testing.T) {
 	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(30, 40) // the rows alone
-	ada.want("OUTBOX", " ! core-api · Refund … · Bora", "INBOX", "core-api: draft ready — your\nOK", "synced 12:00:00")
-	ada.not(thread, "partly", "note", "answer ready")
+	ada.want("OUTBOX", " ! core-api · Refund … · Bora", "INBOX", "\nReady: check and send\n", "synced 12:00:00")
+	ada.not(thread, "partly", "note", "deliver")
 	if n := strings.Count(ada.view(), "· Bora"); n != 1 {
 		t.Errorf("%d rows for the thread, want 1:\n%s", n, ada.view())
 	}
 	ada.m.SetSize(160, 400)
 	ada.pick(thread, "! core-api")
-	ada.want(thread+" · partly answered", "Ada asks about core-api", "  1. Where does a refund change state?", "Bora answered",
+	ada.want("│Ready: check and send · "+thread, "Ada asks about core-api", "  1. Where does a refund change state?", "Bora answered",
 		"  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.", "  2. Which refund fields are safe to send? — not found")
 	ada.not("valid, signed by", "**A1.**")
 	ada.keys("f") // [ Full text ]: each message checked, its exact text
 	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
 		"valid, signed by bora: answer 2", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	ada.keys("f")
-	ada.want(thread + " · partly answered")
+	ada.want("│Ready: check and send · " + thread)
 	bora := newTUI(t, tm, "bora")
 	bora.want("OUTBOX", "INBOX", " ✓ core-api · Refund webhook: checkout… · Ada  answered in part")
 	bora.not("→ ", "← ")
@@ -253,7 +253,7 @@ func TestTUIApprove(t *testing.T) {
 	thread := r.ask(flagged)
 	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-w… · Bora  needs your OK", "INBOX", "synced 12:00:00")
+	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-… · Bora  check and send", "INBOX", "synced 12:00:00")
 
 	// Unacknowledged flags block approval.
 	u.pick(thread, "! core-api")
@@ -300,7 +300,7 @@ func TestTUIApprove(t *testing.T) {
 		u.want(ask)
 		u.keys(k)
 		u.not(ask)
-		u.want("[ Full text ] shows all ", "a approve · e edit")
+		u.want("[ Full text ] shows all ", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
 		u.keys("a")
 	}
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
@@ -330,7 +330,7 @@ func TestTUIApprove(t *testing.T) {
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
-	u.want("· Bora  waiting for answer")
+	u.want("· Bora  waiting for Bora")
 }
 
 // TestTUIRefreshUnderGate: neither a tick nor a sync that started before
@@ -366,7 +366,7 @@ func TestTUIRenumber(t *testing.T) {
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
 	u.keys("a", "y")
-	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "a approve · e edit")
+	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
 	u.keys("f")
 	u.want("/003-note.v1.md\n")
 	u.keys("f")
@@ -382,8 +382,8 @@ func TestTUIRenumber(t *testing.T) {
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
-	u.want("· Bora  answer ready")
-	u.pick(thread, "answer ready")
+	u.want("· Bora  deliver")
+	u.pick(thread, "  deliver")
 	u.keys("enter")
 	u.want("Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?\n",
 		"\n  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n", "[ Full text ] shows all ")
@@ -398,7 +398,7 @@ func TestTUIDeliver(t *testing.T) {
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.keys("d", "y")
 	u.want("Delivered seq 2 of "+thread, "answered in part")
-	u.not("answer ready")
+	u.not("· Bora  deliver")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
 }
 

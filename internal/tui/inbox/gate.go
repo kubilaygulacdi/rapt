@@ -46,7 +46,7 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
 	typed   string  // the word discard, typed so far
@@ -77,6 +77,7 @@ type (
 	lost   int
 	opened struct {
 		g    *gate
+		edit bool // g's draft opens in my editor first
 		note string
 		err  error
 	}
@@ -96,8 +97,9 @@ type (
 
 // open opens the deliver screen of thread's answer at seq, or the approve
 // screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
-// load the draft, check it has not landed, renumber it, prepare it.
-func (m *Model) open(deliver bool, thread string, seq int) tea.Cmd {
+// load the draft, check it has not landed, renumber it, prepare it. With
+// edit, the draft opens in my editor first, as 'rapt approve --edit' does.
+func (m *Model) open(deliver bool, thread string, seq int, edit bool) tea.Cmd {
 	ctx, d := m.ctx, m.deps
 	return func() tea.Msg {
 		f, err := d.Open(ctx)
@@ -123,8 +125,12 @@ func (m *Model) open(deliver bool, thread string, seq int) tea.Cmd {
 			g.unlock()
 			return opened{note: p + " is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft."}
 		}
+		if err == nil && edit {
+			g.out.Msg, g.mode = dr, 'b'
+			return opened{g: g, edit: true}
+		}
 		if err == nil {
-			err = g.show(dr)
+			err = sentence(dr, g.show(dr))
 		}
 		if err != nil {
 			g.unlock()
@@ -158,6 +164,17 @@ func (g *gate) short(m message.Message) {
 	g.ask, g.sum = flow.Ask(m, req, g.deliver, g.f.Name), flow.Summary(m, asked, g.f.Name)
 }
 
+// sentence is err, from preparing d, my draft, as one plain sentence of what
+// to do here when d is not finished (flow.ErrPending): its text names what
+// to run in a shell.
+func sentence(d message.Message, err error) error {
+	if !errors.Is(err, flow.ErrPending) {
+		return err
+	}
+	_, full, todo := unfinished(d)
+	return errors.New(full + ": choose " + todo + " to write it in your editor.")
+}
+
 func (m *Model) closeGate(note string, err error) {
 	if m.gate != nil {
 		m.gate.unlock()
@@ -186,6 +203,8 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		} else if msg.g == nil {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
+		} else if msg.edit {
+			return m.edit(msg.g)
 		}
 	case drained:
 		switch {
@@ -253,6 +272,9 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	switch g.mode {
 	case 'w', 'b':
 		return nil
+	case '?': // any key closes the key list
+		g.mode = 0
+		return nil
 	case 'y':
 		if g.mode = 0; key == "y" {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
@@ -302,6 +324,9 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	case "q", "esc":
 		m.closeGate("", nil)
 		return m.sync()
+	case "?":
+		g.mode = '?'
+		return nil
 	case "f": // [ Full text ]: the exact bytes, or a person's view again
 		g.full, g.top = !g.full, 0
 		return nil
@@ -422,11 +447,28 @@ func (m *Model) edit(g *gate) tea.Cmd {
 	run := func() error {
 		dr, err := edit(ctx, g.f, g.out.Msg)
 		if err == nil {
-			err = next.show(dr)
+			err = sentence(dr, next.show(dr))
 		}
 		return err
 	}
-	return tea.Exec(execFn(run), func(err error) tea.Msg { return result{g: g, next: next, err: err} })
+	return m.deps.Exec(execFn(run), func(err error) tea.Msg { return result{g: g, next: next, err: err} })
+}
+
+// keys is g's key list, its [ ? keys ] button.
+func (g *gate) keys() []string {
+	send, rest := "  a              send the draft: the confirm line asks y or n", []string{
+		"  e              edit the draft in your editor",
+		"  r              discard the draft: type the word discard"}
+	if g.deliver {
+		send, rest = "  d              deliver the answer: the confirm line asks y or n", nil
+	}
+	return slices.Concat([]string{bold.Styled("Keys on this screen"), send,
+		"  f              the exact text, or the short view again",
+		"  tab            go to the next scanner flag",
+		"  space          acknowledge the flag gone to",
+		"  A              acknowledge every flag"}, rest, []string{
+		"  ↑↓ pgup pgdn   scroll; home, end: the top, the end",
+		"  q esc          back to the inbox"})
 }
 
 // footer is how many rows the gate keeps below the lines: their size and
@@ -493,23 +535,21 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 }
 
 // bar is the gate's last line, w columns wide, the keys or the prompt,
-// with its buttons: send (a or d), edit (approve), full text (short view
-// while it shows) and back while it reads, y and n on the
-// confirm line once the terminal answered its query ("…" before; "y / n"
-// without buttons if both do not fit).
+// with its buttons: send (a or d), full text (short view while it shows),
+// back and the key list while it reads, y and n on the confirm line once
+// the terminal answered its query ("…" before; "y / n" without buttons if
+// both do not fit).
 func (g *gate) bar(answered bool, w int) bar {
-	send, ask, keys := part{"[ Send ]", "a"}, fmt.Sprintf("Send %s to %s?", g.out.Msg.Thread, g.out.Msg.To.Project), "a approve · e edit · r discard · tab next flag · space acknowledge · A all"
+	send, ask := part{"[ Send ]", "a"}, fmt.Sprintf("Send %s to %s?", g.out.Msg.Thread, g.out.Msg.To.Project)
 	if g.deliver {
-		send, ask, keys = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From), "d deliver"
+		send, ask = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From)
 	}
 	switch g.mode {
 	case 0:
-		b := bar{send, {" ", ""}}
-		if !g.deliver {
-			b = append(b, part{"[ Edit ]", "e"}, part{" ", ""})
-		}
 		full := part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[g.full], "f"}
-		return append(b, full, part{" ", ""}, part{"[ Back ]", "q"}, part{" " + keys + " · f full text · ↑↓ pgup pgdn scroll · q back", ""})
+		return bar{send, {" ", ""}, full, {" ", ""}, {"[ Back ]", "q"}, {" ", ""}, {"[ ? keys ]", "?"}}
+	case '?':
+		return bar{{"Any key closes this list.", ""}}
 	case confirming:
 		if !answered {
 			return bar{{one(ask) + " …", ""}}
@@ -532,6 +572,15 @@ func (g *gate) bar(answered bool, w int) bar {
 func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
+	} else if g.data == nil { // the draft opens in my editor
+		return "opening your editor…"
+	}
+	if g.mode == '?' { // the key list, not the bytes: nothing counts as read
+		out := append(g.keys(), make([]string, h)...)[:h-1]
+		for i := range out {
+			out[i] = fit(out[i], w)
+		}
+		return strings.Join(append(out, bold.Styled(g.bar(answered, w).String())), "\n")
 	}
 	lines, _ := g.lines(w)
 	n, body := len(lines), h-footer

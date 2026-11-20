@@ -82,10 +82,10 @@ func TestTUIClickApprove(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick(thread, "! core-api")
 	u.keys("enter")
-	u.want("[ Send ] [ Edit ] [ Full text ] [ Back ] a approve", "context: 65 lines")
+	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]", "context: 65 lines")
 	u.not("more below")
 	u.click("[ Full text ]", true)
-	u.want("[ Send ] [ Edit ] [ Short view ] [ Back ] a approve", "more below")
+	u.want("[ Send ] [ Short view ] [ Back ] [ ? keys ]", "more below")
 	u.not("LAST-LINE")
 	u.click("[ Send ]", true)
 	u.want("Read to the end first", "LAST-LINE")
@@ -103,7 +103,7 @@ func TestTUIClickApprove(t *testing.T) {
 	}
 	u.click("[ n ]", true)
 	u.not(ask)
-	u.want("[ Send ] [ Edit ] [ Short view ] [ Back ]")
+	u.want("[ Send ] [ Short view ] [ Back ] [ ? keys ]")
 
 	// A click where [ y ] goes, before the terminal answered, does nothing.
 	_, drain := u.m.Update(click(u.at("[ Send ]", true)))
@@ -155,17 +155,17 @@ func TestTUIClickRows(t *testing.T) {
 	tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api")
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
-	u.pick("", "needs your OK")
-	x, y := u.at("answer ready", false)
+	u.pick("", "check and send")
+	x, y := u.at("  deliver", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "needs your OK") {
+	if sel := u.selected(); !strings.Contains(sel, "check and send") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
-	if sel := u.selected(); !strings.Contains(sel, "answer ready") || u.m.Wide() || u.m.Gated() {
+	if sel := u.selected(); !strings.Contains(sel, "  deliver") || u.m.Wide() || u.m.Gated() {
 		t.Fatalf("a click on a row selected %q; opened: %v", sel, u.m.Wide() || u.m.Gated())
 	}
-	u.want(thread + " · partly answered")
+	u.want("│Answer arrived: deliver it to your Claude · " + thread)
 	u.keys("f") // the exact text, longer than the screen
 	head := thread + "  partly_answered  ada asked core-api"
 	u.want(head)
@@ -175,7 +175,7 @@ func TestTUIClickRows(t *testing.T) {
 	u.want(head)
 	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
-	if sel := u.selected(); !strings.Contains(sel, "needs your OK") {
+	if sel := u.selected(); !strings.Contains(sel, "check and send") {
 		t.Fatalf("the wheel up selected %q", sel)
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
@@ -187,7 +187,7 @@ func TestTUIClickRows(t *testing.T) {
 	}
 	u.click("[ y ]", true)
 	u.want("Delivered seq 2 of " + thread)
-	u.not("answer ready")
+	u.not("  deliver")
 }
 
 // TestTUIThreadButtons: Enter on a request to answer opens its screen,
@@ -206,7 +206,7 @@ func TestTUIThreadButtons(t *testing.T) {
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("[ Draft answer ] [ Full text ] [ Back ]")
+	u.want("[ Draft answer ] [ Full text ] [ Back ] [ ? keys ]")
 	u.keys(letters...)
 	if u.m.Running() > 0 || u.m.Gated() || !u.m.Wide() || !focused("[ Draft answer ]") {
 		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Wide(), u.view())
@@ -219,7 +219,7 @@ func TestTUIThreadButtons(t *testing.T) {
 	if !focused("[ Back ]") {
 		t.Fatal("tab did not move the focus to [ Back ]")
 	}
-	u.keys("tab", "tab", "tab", "enter")
+	u.keys("tab", "tab", "tab", "tab", "enter")
 	if u.m.Wide() {
 		t.Fatal("enter on the focused [ Back ] left the screen open")
 	}

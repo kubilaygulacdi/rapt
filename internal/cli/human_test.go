@@ -151,10 +151,10 @@ func TestTUIGateFullText(t *testing.T) {
 	u.m.SetSize(120, 40) // a person's view fits; the exact bytes do not
 	u.pick(thread, "! core-api")
 	u.keys("enter")
-	u.want("\n  1. Where does a refund change state?\n", "[ Send ] [ Edit ] [ Full text ] [ Back ]")
+	u.want("\n  1. Where does a refund change state?\n", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
 	u.not(flow.Gutter+"rapt: 1", "more below")
 	u.click("[ Full text ]", true)
-	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below", "[ Send ] [ Edit ] [ Short view ] [ Back ]")
+	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below", "[ Send ] [ Short view ] [ Back ] [ ? keys ]")
 	u.keys("a")
 	u.want("Read to the end first")
 	u.not(ask)

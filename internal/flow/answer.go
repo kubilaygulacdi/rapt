@@ -60,11 +60,24 @@ var (
 // for a run that stopped): which A-numbers, and how. Such an answer can't
 // be sent.
 func Pending(m message.Message) error {
-	if m.Kind != message.KindAnswer {
+	left, todo := Left(m)
+	if !todo {
 		return nil
 	}
-	var left []int
-	todo := false
+	var what []string
+	for _, q := range left {
+		what = append(what, fmt.Sprint("A", q))
+	}
+	return fmt.Errorf("%w: left for you: %s. Run 'rapt approve --edit %s': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(rapt) mark", ErrPending, cmp.Or(strings.Join(what, ", "), "a TODO(rapt) line"), m.Thread)
+}
+
+// Left is what Pending finds left for the human in m, an answer: the
+// numbers of the questions left, in order, and todo, whether anything is,
+// a TODO(rapt) mark with no number too.
+func Left(m message.Message) (left []int, todo bool) {
+	if m.Kind != message.KindAnswer {
+		return nil, false
+	}
 	add := func(n string) {
 		todo = true
 		if q, err := strconv.Atoi(n); err == nil && !slices.Contains(left, q) {
@@ -79,16 +92,14 @@ func Pending(m message.Message) error {
 	for _, sm := range todoRe.FindAllStringSubmatch(m.Body, -1) {
 		add(sm[1])
 	}
-	if !todo {
-		return nil
-	}
 	slices.Sort(left)
-	var what []string
-	for _, q := range left {
-		what = append(what, fmt.Sprint("A", q))
-	}
-	return fmt.Errorf("%w: left for you: %s. Run 'rapt approve --edit %s': on each such **A<n>.** line, change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found]; then delete every TODO(rapt) mark", ErrPending, cmp.Or(strings.Join(what, ", "), "a TODO(rapt) line"), m.Thread)
+	return left, todo
 }
+
+// Unfinished is Pending, or, for an answer whose text holds the agent's
+// note to me, why it may not go out: what Prepare refuses, wrapping
+// ErrPending.
+func (f *Flow) Unfinished(m message.Message) error { return cmp.Or(Pending(m), f.noteIn(m)) }
 
 // minNote is the shortest note, in letters and digits, noteIn looks for:
 // a shorter one would turn up in answers that never copied it.

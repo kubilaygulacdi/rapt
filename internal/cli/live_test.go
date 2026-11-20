@@ -78,8 +78,8 @@ func TestTUISendSyncs(t *testing.T) {
 	u.pick(thread, "! core-api")
 	opens, waits := u.opens, len(u.waits)
 	u.keys("enter", "a", "y")
-	u.want("Sent threads/", "Your request to Bora was sent", "waiting for answer")
-	if v := u.view(); strings.Index(v, "needs your OK") > strings.Index(v, "waiting for answer") {
+	u.want("Sent threads/", "Your request to Bora was sent", "waiting for Bora")
+	if v := u.view(); strings.Index(v, "check and send") > strings.Index(v, "waiting for Bora") {
 		t.Errorf("the draft, which needs me, is not first:\n%s", v)
 	}
 	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your request to Bora was sent"}) {

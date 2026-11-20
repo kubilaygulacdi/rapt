@@ -12,6 +12,7 @@ package inbox
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,8 +34,9 @@ import (
 // the terminal check of 'rapt approve': it fails unless this process is
 // the foreground job of its terminal. Drain discards what was typed ahead
 // there. Edit has me edit a draft in $EDITOR as 'rapt approve --edit'
-// does, while the TUI is suspended. Tick schedules the background loop's
-// next check (tea.Tick if nil), and Now is the clock.
+// does, while the TUI is suspended by Exec (tea.Exec if nil). Tick
+// schedules the background loop's next check (tea.Tick if nil), and Now is
+// the clock.
 //
 // Research runs the responder on thread's request as 'rapt reply --agent'
 // does, off the UI goroutine: rapt's own lines go to note and the agent's
@@ -69,6 +71,7 @@ type Deps struct {
 	Check    func() error
 	Drain    func() error
 	Edit     func(context.Context, *flow.Flow, message.Message) (message.Message, error)
+	Exec     func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
 	Tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
 	Now      func() time.Time
 	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
@@ -111,7 +114,7 @@ func (n Notice) Notice() string { return string(n) }
 
 // Alert says that rows need me that did not at the last look, for the
 // workspace's bell and desktop notification (app.Alerter): rapt's words
-// and project slugs only, "core-api: needs your OK".
+// and project slugs only, "core-api: Ready: check and send".
 type Alert string
 
 func (a Alert) Alert() string { return string(a) }
@@ -121,9 +124,11 @@ func (a Alert) Alert() string { return string(a) }
 // a request or follow-up to answer, 't' a thread with nothing for me to
 // do, 'i' the Invalid heading, 'x' an invalid message, never actionable.
 // A thread has one item, the first of those it has. An item shows its
-// thread's title, the other person after → (I asked) or ← (I am asked),
-// and its state: a glyph's (needs, busy or done) and its status, short and
-// in full; all printable already. label is a heading's or an invalid
+// project, its thread's title and the other person, and its state: a
+// glyph's (needs, busy or done) and its status, what happens next for me,
+// short and in full; all printable already. todo is the main button's
+// words of my draft answer not finished yet, which opens it in my editor:
+// "Answer Q6"; "" for none. label is a heading's or an invalid
 // message's text. ver is the seq of its latest state new to me: its own
 // seq, or a thread's last message from the other side; 0 for none. other
 // is the other side's handle, mine the project on my side, as Attention
@@ -137,6 +142,7 @@ type row struct {
 	thread              string
 	seq, ver            int
 	other, mine         string
+	todo                string
 }
 
 // The glyphs, in the order the rows of a section go: ! what needs me, a
@@ -205,6 +211,7 @@ type Model struct {
 	ticking  bool           // the agents' loop has a tick scheduled
 	again    bool           // sync again once the running sync ends: one was asked for meanwhile
 	question *question      // a y/n question on the last line, or nil
+	help     bool           // the key list shows, until a key or a click
 	btn      int            // the thread screen's button Enter presses
 	viewed   *agent         // the agent whose transcript shows, or nil
 	shown    int            // the transcript's first line shown, as last drawn
@@ -229,6 +236,9 @@ type Model struct {
 func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
+	}
+	if d.Exec == nil {
+		d.Exec = tea.Exec
 	}
 	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}}
 	if d.Seen != nil {
@@ -371,9 +381,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	// to the Outbox, a draft of a new request too. A thread's item is the first
 	// it has of my draft, an answer to deliver, a request or follow-up to
 	// answer, and the thread itself.
-	item := func(kind byte, thread string, seq int, req message.Message, glyph int, status, full string) {
+	item := func(kind byte, thread string, seq int, req message.Message, glyph int, status, full string) *row {
 		if _, ok := s.views[thread]; ok {
-			return
+			return nil
 		}
 		sec, who, mine := 0, "", req.Ref.Project
 		if len(req.To.Owners) > 0 {
@@ -386,29 +396,41 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 		_, s.views[thread], _ = f.Thread(thread)
 		r := row{kind: kind, title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
-		if kind == 't' {
-			r.ver = last[thread]
-		}
 		if who != "" {
 			r.who = name(who)
 		}
+		if kind == 't' {
+			r.ver = last[thread]
+			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
+		}
 		s.secs[sec] = append(s.secs[sec], r)
+		return &s.secs[sec][len(s.secs[sec])-1]
 	}
+	// A thread may hold two of my drafts: only the first gets its row.
 	for _, d := range ds {
-		item('D', d.Thread, d.Seq, d, needs, "needs your OK", "draft ready — your OK")
+		switch err := f.Unfinished(d); {
+		case errors.Is(err, flow.ErrPending):
+			status, full, todo := unfinished(d)
+			if r := item('D', d.Thread, d.Seq, d, needs, status, full); r != nil {
+				r.todo = todo
+			}
+		case err != nil:
+			item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error()))
+		default:
+			item('D', d.Thread, d.Seq, d, needs, "check and send", "Ready: check and send")
+		}
 	}
 	for _, a := range answers {
 		recs, _ := delivery.Of(delivery.Dir(f.Data), a.Msg.Thread)
 		if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }) {
-			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, "answer ready", "answer ready — deliver it to your agent")
+			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, "deliver", "Answer arrived: deliver it to your Claude")
 		}
 	}
 	for _, r := range reqs {
-		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "new", "new "+map[bool]string{false: "request", true: "follow-up"}[r.Msg.Kind == message.KindFollowup])
+		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "new", "New "+map[bool]string{false: "request", true: "follow-up"}[r.Msg.Kind == message.KindFollowup]+": draft an answer")
 	}
 	for _, t := range threads {
-		g, status, full := settled(t.State, t.Messages[0].From == me)
-		item('t', t.ID, 0, t.Messages[0], g, status, full)
+		item('t', t.ID, 0, t.Messages[0], 0, "", "")
 	}
 	seen := map[string]bool{}
 	for _, x := range append(invalid, invalid2...) {
@@ -421,25 +443,48 @@ func read(f *flow.Flow, now time.Time) snapshot {
 }
 
 // settled is the glyph and status, short and in full, of a thread in
-// state st with nothing for me to do; asked: I asked it, so its answers
-// were delivered to my agent, else it would have one to deliver.
-func settled(st message.State, asked bool) (glyph int, status, full string) {
-	switch st {
-	case message.StateOpen:
-		return busy, "waiting for answer", "waiting for an answer"
-	case message.StatePartly:
-		status = "answered in part"
-	case message.StateAnswered:
-		status = "answered"
-	default:
-		return done, "closed", "closed"
+// state st with nothing for me to do, in plain words for me: asked, I
+// asked it, so its answers were delivered to my Claude, else it would have
+// one to deliver; who, the other person's name. Waiting for an answer is
+// said only to the one who asked.
+func settled(st message.State, asked bool, who string) (glyph int, status, full string) {
+	who = cmp.Or(who, "them")
+	switch {
+	case st == message.StateClosed:
+		return done, "closed", "Closed"
+	case st == message.StateOpen && asked:
+		return busy, "waiting for " + who, "At " + who + "'s side: waiting for the answer"
+	case st == message.StateOpen:
+		return busy, "not answered", "Not answered yet"
+	case st == message.StatePartly && asked:
+		return done, "answered in part", "Answered in part, in your Claude"
+	case st == message.StatePartly:
+		return done, "answered in part", "You answered part of it"
+	case asked:
+		return done, "in your Claude", "In your Claude"
 	}
-	if !asked {
-		return done, status, status
-	} else if st == message.StateAnswered {
-		return done, "in your agent", "answered, in your agent"
+	return done, "answered", "You answered it"
+}
+
+// unfinished is the status, short and in full, of d, my draft answer that
+// is not finished (flow.Unfinished), and the words of the main button that
+// opens it in my editor: the questions left to me, or, with none, the
+// agent's note it holds.
+func unfinished(d message.Message) (status, full, todo string) {
+	left, todo2 := flow.Left(d)
+	var qs []string
+	for _, q := range left {
+		qs = append(qs, fmt.Sprint("Q", q))
 	}
-	return done, status, status + ", in your agent"
+	switch n := len(qs); {
+	case n == 1:
+		return "answer " + qs[0], qs[0] + " needs your answer", "Answer " + qs[0]
+	case n > 1:
+		return "answer " + strings.Join(qs, ", "), strings.Join(qs[:n-1], ", ") + " and " + qs[n-1] + " need your answer", "Answer " + strings.Join(qs, ", ")
+	case todo2:
+		return "finish answer", "Your answer is not finished", "Finish answer"
+	}
+	return "rewrite answer", "Your answer repeats the agent's note, which never goes out", "Rewrite answer"
 }
 
 // title is what a row calls req's thread: its "# " title line, else its
@@ -554,21 +599,26 @@ func (r row) item() bool { return r.kind != 'h' && r.kind != 'i' && r.kind != 'x
 func (m *Model) state(r row) row {
 	a := m.agentOf(r)
 	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
-		r.glyph, r.status, r.full = busy, "in your session", "researching in your session"
+		r.glyph, r.status, r.full = busy, "in your Claude", "Your Claude is drafting the answer"
 	}
 	if s, ok := m.handing[r.thread]; ok && s == r.seq && r.kind == 'A' {
-		r.glyph, r.status, r.full = busy, "to your session", "going to your session"
+		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
 	}
 	if a == nil || r.kind != 'R' {
 		return r
 	}
 	switch s := a.state(); {
 	case s == "running":
-		r.glyph, r.status, r.full = busy, "drafting "+m.elapsed(a), "agent drafting… "+m.elapsed(a)
+		r.glyph, r.status, r.full = busy, "drafting "+m.elapsed(a), r.project+"'s agent is drafting · "+m.elapsed(a)
 	case s == "draft ready":
-		r.status, r.full = "needs your OK", "draft ready — your OK"
+		r.status, r.full = "check and send", "Ready: check and send"
+		a.mu.Lock()
+		if _, todo := flow.Left(a.draft); todo {
+			r.status, r.full, _ = unfinished(a.draft)
+		}
+		a.mu.Unlock()
 	default: // "failed: …" or "stopped: …"
-		r.status, r.full = "agent "+strings.TrimSuffix(strings.Fields(s)[0], ":"), one(s)
+		r.status, r.full = "agent "+strings.TrimSuffix(strings.Fields(s)[0], ":"), "Agent "+one(s)
 	}
 	return r
 }
@@ -740,6 +790,9 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case tea.KeyPressMsg:
 		if m.notice = ""; m.gate != nil {
 			return m, m.gateKey(msg)
+		} else if m.help {
+			m.help = false
+			return m, nil
 		} else if a := m.question; a != nil {
 			if m.question = nil; msg.String() == "y" {
 				return m, a.yes()
@@ -748,7 +801,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		return m, m.key(msg.String())
 	case tea.MouseClickMsg:
-		m.notice = ""
+		if m.notice = ""; m.help && m.gate == nil {
+			m.help = false
+			return m, nil
+		}
 		switch k := m.click(msg.Mouse()); {
 		case k == "":
 		case m.gate != nil || m.question != nil:
@@ -783,11 +839,18 @@ func (m *Model) key(k string) tea.Cmd {
 		m.scroll = max(m.scroll+map[string]int{"pgup": -1, "pgdown": 1}[k]*(m.h-2), 0)
 	case "f":
 		m.fullText()
+	case "?":
+		m.help = true
 	case "esc", "q", "back":
 		m.thread = false
 	case "tab":
 		if n := len(m.threadBar().keys()); m.thread {
 			m.btn = (m.btn + 1) % n
+		}
+	case "answer": // [ Answer Q6 ]: my draft answer in my editor
+		if r.kind == 'D' && r.todo != "" && !m.opening {
+			m.opening, m.cancel, m.note = true, false, "opening your editor…"
+			return m.open(false, r.thread, r.seq, true)
 		}
 	case "draft":
 		if r.kind == 'R' {
@@ -804,10 +867,10 @@ func (m *Model) key(k string) tea.Cmd {
 			return m.key(keys[m.btn%len(keys)])
 		case r.kind == 'i':
 			m.invalid = !m.invalid
-		case !m.opening && (r.kind == 'D' || r.kind == 'A'):
+		case !m.opening && (r.kind == 'D' && r.todo == "" || r.kind == 'A'):
 			m.saw(r)
 			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
-			return m.open(r.kind == 'A', r.thread, r.seq)
+			return m.open(r.kind == 'A', r.thread, r.seq, false)
 		case k != "open" && r.thread != "":
 			m.saw(r)
 			m.thread, m.btn = true, 0
@@ -825,9 +888,9 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	} else if m.viewed = nil; r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
-	p, full := m.snap.panes[r.thread], m.full == r.thread
-	if p == nil || p.w != w || p.full != full {
-		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name, m.snap.earlier[r.thread])
+	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
+	if p == nil || p.w != w || p.full != full || p.head != head {
+		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name, m.snap.earlier[r.thread], head)
 		m.snap.panes[r.thread] = p
 	}
 	p.fill(top + n)
@@ -838,6 +901,12 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 func (m *Model) View() tea.View {
 	if m.gate != nil {
 		return tea.NewView(m.gate.view(m.w, m.h, m.answers >= m.gate.fence))
+	} else if m.help {
+		lines := append(slices.Clone(inboxKeys), make([]string, m.h)...)[:m.h-1]
+		for i := range lines {
+			lines[i] = fit(lines[i], m.w)
+		}
+		return tea.NewView(strings.Join(append(lines, bold.Styled(fit("Any key closes this list.", m.w))), "\n"))
 	}
 	rows, side, foot := m.rows(), m.side(), m.foot()
 	body := m.h - len(foot)
@@ -890,10 +959,11 @@ func (m *Model) foot() []string {
 		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
 	}
 	var foot []string
-	// Rows too narrow for their status: the selected row's, in full.
+	// Rows too narrow for their status: the selected row's, in full, what
+	// happens next.
 	if w := m.cols(m.rows(), m.side()-1); w == 0 && m.synced && m.selected().item() {
 		r := m.state(m.selected())
-		foot = strings.Split(ansi.Wrap(r.project+": "+r.full, m.w, ""), "\n")
+		foot = strings.Split(ansi.Wrap(r.full, m.w, ""), "\n")
 		foot = foot[:min(len(foot), 2)]
 	}
 	// What my last action did comes first, then what arrived, then the
@@ -906,10 +976,10 @@ func (m *Model) foot() []string {
 	if m.notice != "" {
 		status += " · " + bold.Styled(m.notice)
 	}
-	if hint := "↑↓ select · enter open · pgup/pgdn scroll"; m.note == "" && !m.thread {
-		status += " · " + hint
+	if m.note == "" && !m.thread {
+		status += " · ↑↓ select · enter open · ? keys"
 	} else if m.note == "" {
-		status += " · tab next button · enter press it · esc back"
+		status += " · tab next button · enter press it"
 	}
 	if m.side() == m.w { // a narrow box: the status wraps onto up to 4 lines
 		lines := strings.Split(ansi.Wrap(status, m.w, ""), "\n")
@@ -923,6 +993,18 @@ func (m *Model) foot() []string {
 		foot = append(foot, fit(m.threadBar().focus(m.btn), m.w))
 	}
 	return foot
+}
+
+// inboxKeys is the inbox's key list, its ? key.
+var inboxKeys = []string{
+	bold.Styled("Keys in the inbox"),
+	"  ↑↓ k j       select a row",
+	"  enter        open it; on a thread, press the selected button",
+	"  tab          on a thread, go to the next button",
+	"  f            a thread's exact text, or the short view again",
+	"  pgup pgdn    scroll the thread",
+	"  esc q        back to the rows",
+	"  ?            this list",
 }
 
 // fit cuts s, which may be styled, to w columns.

@@ -17,6 +17,7 @@ import (
 type pane struct {
 	w     int
 	full  bool
+	head  string // what happens next, for me, in plain words
 	name  func(string) string
 	lines []string
 	msgs  []flow.Msg // not laid out yet
@@ -24,18 +25,16 @@ type pane struct {
 	rest  string     // the part of a body not laid out yet
 }
 
-// states says a thread's state in plain words.
-var states = map[message.State]string{message.StateOpen: "waiting for an answer", message.StatePartly: "partly answered",
-	message.StateAnswered: "answered", message.StateClosed: "closed"}
-
-// earlier, if not "", is the line under the head on what my other threads
-// to the project already got (snapshot.earlier).
-func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(string) string, earlier string) *pane {
-	p := &pane{w: w, full: full, name: name, msgs: msgs, all: msgs}
+// newPane is t's pane: its top line head, what happens next for me (its
+// row's status in full), then, faint, its id; earlier, if not "", is the
+// line under it on what my other threads to the project already got
+// (snapshot.earlier).
+func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(string) string, earlier, head string) *pane {
+	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs}
 	switch {
 	case len(t.Messages) == 0:
 	case !full:
-		p.lines = append(p.lines, bold.Styled(fit(fmt.Sprintf("%s · %s", t.ID, states[t.State]), w)))
+		p.lines = append(p.lines, fit(bold.Styled(head)+faint.Styled(" · "+t.ID), w))
 		if earlier != "" {
 			p.lines = append(p.lines, faint.Styled(fit(one(earlier), w)))
 		}
