@@ -1,0 +1,128 @@
+package ccgate
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// TestResumeUnknown: a choice for a dialog rapt never showed, or showed
+// and already took, does nothing.
+func TestResumeUnknown(t *testing.T) {
+	gate := &Gate{} // no Open: a choice that reached it would panic
+	gate.show(sdk.InputRequestMap{}, shown{thread: "T-7f3k9q"})
+	var state string
+	for k := range gate.asked {
+		state = k
+	}
+	for _, s := range []string{"forged", ""} {
+		r := gate.Resume(context.Background(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{RequestState: s, InputResponses: sdk.InputResponseMap{
+			"send": &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}}}})
+		if r.Content[0].(*sdk.TextContent).Text != unknown {
+			t.Errorf("state %q: %v", s, r.Content[0])
+		}
+	}
+	if _, ok := gate.asked[state]; !ok {
+		t.Fatal("a forged state took the real one")
+	}
+	// The real one is taken once: here with no client to have shown it.
+	for _, want := range []string{"rapt: T-7f3k9q: nothing was sent", unknown} {
+		r := gate.Resume(context.Background(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{RequestState: state, InputResponses: sdk.InputResponseMap{}}})
+		if got := r.Content[0].(*sdk.TextContent).Text; !strings.HasPrefix(got, want) {
+			t.Errorf("Resume = %q, want %q", got, want)
+		}
+	}
+	if r := gate.Resume(context.Background(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{}}); r != nil {
+		t.Errorf("a call with no choice: %v", r)
+	}
+}
+
+// TestCheck: anything Claude Code reads that could name an Elicitation
+// hook, however spelled, names its file: settings and managed settings,
+// agents, skills and commands, every .md and .json under plugins and the
+// file a plugin's hooks names, a directory a setting adds, through
+// symlinks; a file that can't name one does not; any change to a file read
+// changes the fingerprint.
+func TestCheck(t *testing.T) {
+	tmp := t.TempDir()
+	home, root, managed, extra := filepath.Join(tmp, "home", ".claude"), filepath.Join(tmp, "root"), filepath.Join(tmp, "managed"), filepath.Join(tmp, "extra")
+	s := Settings{Homes: []string{home}, Managed: managed, Roots: []string{root, "relative"}}
+	put := func(p, data string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	put(filepath.Join(root, "notes", "settings.json"), "Elicitation")
+	put(filepath.Join(home, "settings.json"), `{"hooks":{"PreToolUse":[]}}`)
+	put(filepath.Join(home, "plugins", "cache", "m", "p", "README.md"), "C:\\x !! no front matter\n---\n")
+	put(filepath.Join(home, "skills", "s", "SKILL.md"), "---\nname: s\n---\nC:\\x !!\n")
+	put(filepath.Join(home, "plugins", "cache", "m", "p", ".claude-plugin", "plugin.json"), `{"name":"p","hooks":"./h.txt"}`)
+	if err := os.Symlink(filepath.Join(home, "skills"), filepath.Join(home, "skills", "s", "loop")); err != nil {
+		t.Fatal(err)
+	}
+	if _, hook := s.Check(); hook != "" {
+		t.Fatalf("hook in %s", hook)
+	}
+	jsonHooks := []string{`{"hooks":{"Elicitation":[]}}`, `{"hooks":{"\u0045licitation":[]}}`, `{"hooks":{"ElicitationResult":[]}}`, `{"a":1,"a":{"elicitation":1}}`, `{"hooks":`}
+	mdHooks := []string{"---\nhooks:\n  Elicitation: []\n---\n", "---\nhooks:\n  \"\\x45licitation\": []\n---\n", "\ufeff---\nhooks: !!binary RWxp\n---\n", "---\nhooks: {elicitationresult: []}"}
+	linked := put(filepath.Join(tmp, "elsewhere", "x", "SKILL.md"), "")
+	if err := os.Symlink(filepath.Dir(linked), filepath.Join(home, "skills", "x")); err != nil {
+		t.Fatal(err)
+	}
+	put(filepath.Join(root, ".claude", "settings.local.json"), `{"permissions":{"additionalDirectories":["../extra"]}}`)
+	plugin := filepath.Join(home, "plugins", "cache", "m", "p")
+	for _, p := range []string{
+		filepath.Join(home, "settings.json"), filepath.Join(home, "settings.local.json"),
+		filepath.Join(root, ".claude", "settings.json"),
+		filepath.Join(root, ".claude", "agents", "a.md"), filepath.Join(home, "skills", "s", "SKILL.md"),
+		filepath.Join(root, ".claude", "commands", "c.md"), filepath.Join(home, "skills", "x", "SKILL.md"),
+		filepath.Join(plugin, "hooks", "hooks.json"), filepath.Join(plugin, ".claude-plugin", "plugin.json"),
+		filepath.Join(plugin, "skills", "k", "SKILL.md"), filepath.Join(plugin, "agents", "a.md"), filepath.Join(plugin, "h.txt"),
+		filepath.Join(home, "plugins", "marketplaces", "m", ".claude-plugin", "marketplace.json"),
+		filepath.Join(extra, ".claude", "settings.json"), filepath.Join(extra, ".claude", "skills", "e", "SKILL.md"),
+		filepath.Join(managed, "managed-settings.json"), filepath.Join(managed, "managed-settings.d", "10.json"),
+	} {
+		hooks := jsonHooks
+		if strings.HasSuffix(p, ".md") {
+			hooks = mdHooks
+		}
+		old, _ := os.ReadFile(p)
+		for _, h := range hooks {
+			if strings.HasSuffix(p, "plugin.json") {
+				h = strings.Replace(h, "{", `{"hooks":"./h.txt",`, 1)
+			}
+			put(p, h)
+			want := p
+			if strings.Contains(p, "elsewhere") || strings.HasSuffix(p, "x/SKILL.md") {
+				want = filepath.Join(home, "skills", "x", "SKILL.md")
+			}
+			if _, hook := s.Check(); hook != want {
+				t.Errorf("%s in %s: found %q", h, p, hook)
+			}
+		}
+		if old != nil {
+			put(p, string(old))
+		} else {
+			os.Remove(p)
+		}
+	}
+	now, hook := s.Check()
+	if hook != "" {
+		t.Fatalf("hook in %s", hook)
+	}
+	p := filepath.Join(home, "settings.json")
+	os.Chtimes(p, time.Now(), time.Now().Add(time.Hour))
+	if again, _ := s.Check(); again == now {
+		t.Error("a new time does not change the fingerprint")
+	}
+}

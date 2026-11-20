@@ -18,6 +18,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
@@ -98,21 +99,30 @@ rapt-research, kept inside the project.
 				return err
 			}
 			defer term.Close()
-			settings, warn := "", ""
-			c, err := claudeAt(ctx, env, "project", cwd)
-			if err != nil {
-				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
-			} else {
-				settings, warn = c.Session(), uiWarning(c)
-			}
-			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
-			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
+			settings, warn, gate := "", "", false
+			c, err := claudeAt(ctx, env, "project", cwd)
+			if err != nil {
+				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
+			} else {
+				// The claude-gate experiment needs the sandbox: there,
+				// claude refuses to start without it.
+				warn = uiWarning(c)
+				why, weak, ready := c.Sandbox(true)
+				gate = gateOn(runtime.GOOS, why, weak, ready, experimentOn(p, ccgate.Experiment))
+				c.Strict = c.Strict || gate
+				if gate { // the agent can't write a skill or agent with a hook there
+					c.Guard = slices.Compact([]string{filepath.Join(c.Root, ".claude"), filepath.Join(c.Cwd, ".claude")})
+				}
+				settings = c.Session()
+			}
+			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
+			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
 			flags := claudeFlags(exe, settings)
-			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags)
+			sh, err := newGateShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags, gate)
 			if err != nil {
 				return err
 			}

@@ -11,6 +11,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
@@ -74,6 +75,10 @@ tells, in rapt's words, whether one waits.`,
 				}
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
+			}
+			if experimentOn(p, ccgate.Experiment) {
+				g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: gateSession(env, p)}
+				d.Ask, d.Resume = g.Ask, g.Resume
 			}
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})

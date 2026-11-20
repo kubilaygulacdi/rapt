@@ -46,6 +46,7 @@ type Claude struct {
 	Temp      []string                                                    // temp directories, which the agent's sandbox may write
 	Replace   bool                                                        // replace a rapt MCP server rapt did not register
 	Strict    bool                                                        // set sandbox.failIfUnavailable: no Claude Code without the sandbox
+	Guard     []string                                                    // directories the agent may not write either: a claude-gate pane's .claude
 	Run       func(ctx context.Context, dir string, args ...string) error // runs claude
 	Git       func(args ...string) (string, error)                        // runs git in Root
 	Look      func(file string) error                                     // finds a program on PATH
@@ -379,6 +380,9 @@ func (c Claude) lists() [][2]any {
 	for _, p := range ps {
 		deny = append(deny, "Read("+p+")", "Edit("+p+")")
 	}
+	for _, d := range c.Guard {
+		deny = append(deny, "Edit("+c.rule(d)+"/**)")
+	}
 	for _, e := range c.exes() {
 		deny = append(deny, "Edit("+c.rule(e)+")")
 	}
@@ -386,7 +390,7 @@ func (c Claude) lists() [][2]any {
 		return [][2]any{{"permissions.deny", deny}}
 	}
 	dirs := []string{c.Rapt.Config, c.Rapt.Data}
-	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(dirs, c.exes()...)}}
+	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(append(dirs, c.exes()...), c.Guard...)}}
 }
 
 // scalars are what rapt sets where a settings file has no value: the

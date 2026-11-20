@@ -22,6 +22,13 @@ import (
 // the variables of extra too.
 func mcpSessionAt(t *testing.T, tm *team, name, wd string, extra ...map[string]string) *sdk.ClientSession {
 	t.Helper()
+	return mcpWith(t, tm, name, wd, nil, extra...)
+}
+
+// mcpWith is mcpSessionAt with a client of opts; wd "" has no working
+// directory.
+func mcpWith(t *testing.T, tm *team, name, wd string, opts *sdk.ClientOptions, extra ...map[string]string) *sdk.ClientSession {
+	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	home := tm.homes[name]
@@ -45,7 +52,7 @@ func mcpSessionAt(t *testing.T, tm *team, name, wd string, extra ...map[string]s
 		})
 		outW.Close()
 	}()
-	cs, err := sdk.NewClient(&sdk.Implementation{Name: "agent", Version: "test"}, nil).Connect(context.Background(), &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "agent", Version: "test"}, opts).Connect(context.Background(), &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
