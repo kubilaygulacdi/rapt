@@ -127,7 +127,8 @@ func (a Alert) Alert() string { return string(a) }
 // project, its thread's title and the other person, and its state: a
 // glyph's (needs, busy or done) and its status, what happens next for me,
 // short and in full; all printable already. todo is the main button's
-// words of my draft answer not finished yet, which opens it in my editor:
+// words of my draft answer not finished yet, which opens its form or my
+// editor:
 // "Answer Q6"; "" for none. label is a heading's or an invalid
 // message's text. ver is the seq of its latest state new to me: its own
 // seq, or a thread's last message from the other side; 0 for none. other
@@ -468,7 +469,7 @@ func settled(st message.State, asked bool, who string) (glyph int, status, full 
 
 // unfinished is the status, short and in full, of d, my draft answer that
 // is not finished (flow.Unfinished), and the words of the main button that
-// opens it in my editor: the questions left to me, or, with none, the
+// opens its form or my editor: the questions left to me, or, with none, the
 // agent's note it holds.
 func unfinished(d message.Message) (status, full, todo string) {
 	left, todo2 := flow.Left(d)
@@ -847,10 +848,10 @@ func (m *Model) key(k string) tea.Cmd {
 		if n := len(m.threadBar().keys()); m.thread {
 			m.btn = (m.btn + 1) % n
 		}
-	case "answer": // [ Answer Q6 ]: my draft answer in my editor
+	case "answer": // [ Answer Q6 ]: my draft answer's form, or my editor
 		if r.kind == 'D' && r.todo != "" && !m.opening {
-			m.opening, m.cancel, m.note = true, false, "opening your editor…"
-			return m.open(false, r.thread, r.seq, true)
+			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
+			return m.open(false, r.thread, r.seq, 'q')
 		}
 	case "draft":
 		if r.kind == 'R' {
@@ -870,7 +871,7 @@ func (m *Model) key(k string) tea.Cmd {
 		case !m.opening && (r.kind == 'D' && r.todo == "" || r.kind == 'A'):
 			m.saw(r)
 			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
-			return m.open(r.kind == 'A', r.thread, r.seq, false)
+			return m.open(r.kind == 'A', r.thread, r.seq, 0)
 		case k != "open" && r.thread != "":
 			m.saw(r)
 			m.thread, m.btn = true, 0

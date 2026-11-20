@@ -85,7 +85,7 @@ func Left(m message.Message) (left []int, todo bool) {
 		}
 	}
 	for _, sm := range statusRe.FindAllStringSubmatch(m.Body, -1) {
-		if text := strings.Join(strings.Fields(sm[3]), " "); sm[2] == "needs_human" || text == "" || strings.EqualFold(text, noAnswer) {
+		if toWrite(sm) {
 			add(sm[1])
 		}
 	}
@@ -96,12 +96,20 @@ func Left(m message.Message) (left []int, todo bool) {
 	return left, todo
 }
 
+// toWrite reports whether sm, a statusRe match, is an answer the human
+// must still write: [needs_human], or [by_human] with no text or what rapt
+// writes for a run that stopped.
+func toWrite(sm []string) bool {
+	text := strings.Join(strings.Fields(sm[3]), " ")
+	return sm[2] == "needs_human" || text == "" || strings.EqualFold(text, noAnswer)
+}
+
 // Unfinished is Pending, or, for an answer whose text holds the agent's
 // note to me, why it may not go out: what Prepare refuses, wrapping
 // ErrPending.
-func (f *Flow) Unfinished(m message.Message) error { return cmp.Or(Pending(m), f.noteIn(m)) }
+func (f *Flow) Unfinished(m message.Message) error { return cmp.Or(Pending(m), f.NoteIn(m)) }
 
-// minNote is the shortest note, in letters and digits, noteIn looks for:
+// minNote is the shortest note, in letters and digits, NoteIn looks for:
 // a shorter one would turn up in answers that never copied it.
 const minNote = 12
 
@@ -162,11 +170,11 @@ func (f *Flow) notes(thread, msgID string) ([]agentNote, error) {
 	return notes, nil
 }
 
-// noteIn reports, wrapping ErrPending, an answer m whose text holds one of
+// NoteIn reports, wrapping ErrPending, an answer m whose text holds one of
 // the agent's notes kept for the message it replies to: anywhere in the
 // body, in any case and with any spaces or punctuation, so a copied,
 // joined, moved or extended note can't go out as the owner's answer.
-func (f *Flow) noteIn(m message.Message) error {
+func (f *Flow) NoteIn(m message.Message) error {
 	if m.Kind != message.KindAnswer || m.InReplyTo == "" {
 		return nil
 	}

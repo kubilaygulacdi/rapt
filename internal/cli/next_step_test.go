@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,27 +19,30 @@ import (
 
 // TestTUINextStep: Bora's agent left Q2 to her. Her row and its thread say
 // so in plain words, never that the thread waits for an answer; the main
-// button opens the draft in her editor. Left as it was there, the inbox
-// says in one sentence what is still left, with no command to run, as
-// with the agent's note copied as her answer; answered, the send screen
-// opens, [ Send ] first. Each screen lists its
-// keys on ?. A draft whose check fails says so. Ada's row says the thread
-// is at Bora's side.
+// button opens the answer form: who asked, the question in their words,
+// the agent's note framed as its own. Letters typed are her answer; an
+// empty one is not saved, nor the agent's note, nor anything on Back.
+// Saved, the draft holds her answer and no TODO(rapt) line, and the send
+// screen opens, [ Send ] first. Each screen lists its keys on ?; her
+// editor is behind e there. The agent's note copied in her editor makes
+// the row say so, and its main button opens her editor. A draft whose
+// check fails says so. Ada's row says the thread is at Bora's side.
 func TestTUINextStep(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
-	agent := &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", "Which fields may leave core-api is the owners' call.")}
+	note := "Which fields may leave core-api is the owners' call."
+	agent := &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", note)}
 	raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
-	edits, answer := 0, ""
+	before := draftOf(t, tm, "bora", thread)
+	edits, copyNote := 0, false
 	bora := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
 		d.Exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
 		d.Edit = func(_ context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
-			if edits++; answer == "" {
+			if edits++; !copyNote {
 				return m, nil
 			}
 			b, err := message.Render(m)
-			b = regexp.MustCompile(`(?m)^TODO\(rapt\).*\n`).ReplaceAll(b, nil)
-			b = regexp.MustCompile(`(?m)^\*\*A2\.\*\* .*$`).ReplaceAll(b, []byte("**A2.** [by_human] "+answer))
+			b = regexp.MustCompile(`(?m)^\*\*A2\.\*\* .*$`).ReplaceAll(b, []byte("**A2.** [by_human] "+note))
 			if err != nil {
 				return m, err
 			}
@@ -54,29 +58,57 @@ func TestTUINextStep(t *testing.T) {
 	bora.pick(thread, "answer Q2")
 	bora.keys("enter")
 	bora.want("│Q2 needs your answer · "+thread, "[ Answer Q2 ] [ Full text ] [ Back ] [ ? keys ]")
-	bora.keys("enter") // [ Answer Q2 ]: her editor, left as it was
-	bora.want("Q2 needs your answer: choose Answer Q2 to write it in your editor.")
-	bora.not("rapt approve", "TODO(rapt)")
-	if edits != 1 || bora.m.Gated() {
-		t.Fatalf("%d edits, gated %v, want 1, false:\n%s", edits, bora.m.Gated(), bora.view())
+	bora.keys("enter") // [ Answer Q2 ]: the form
+	bora.want("Ada asks core-api: Q2 is left to you.", "Q2, in Ada's words:", "  Which refund fields are safe to send?",
+		"The agent's note to you, its words; it never goes out:", "  "+note, "Your answer:", "[ Save ] [ I don't know ] [ Back ] [ ? keys ]")
+	bora.not("(1 of")
+	bora.keys("enter") // [ Save ], nothing typed
+	bora.want("Write your answer first, or choose I don't know.")
+	bora.keys("tab", "tab", "tab", "enter") // [ ? keys ]
+	bora.want("Keys on this screen", "  esc            back to the inbox; nothing is saved", "Any key closes this list.")
+	bora.keys("x")
+	bora.typed("a e f q r ?")
+	bora.want("  a e f q r ?█")
+	bora.keys("esc")
+	if bora.m.Gated() || edits != 0 || draftOf(t, tm, "bora", thread) != before {
+		t.Fatalf("esc: gated %v, %d edits, draft changed %v", bora.m.Gated(), edits, draftOf(t, tm, "bora", thread) != before)
 	}
-	answer = "Which fields may leave core-api is the owners' call."
+
+	// The agent's note is not her answer: nothing is saved.
 	bora.keys("enter")
+	bora.typed(strings.ToUpper(note))
+	bora.keys("enter")
+	bora.want("That is the agent's note to you, which never goes out: write your own answer.", "Q2 is left to you.")
+	if draftOf(t, tm, "bora", thread) != before {
+		t.Fatal("the agent's note was saved")
+	}
+	for range note {
+		bora.send(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	bora.typed("id and state; never the amount.")
+	bora.not("That is the agent's note")
+	bora.keys("enter")
+	bora.want("Send your answer to Ada", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+	bora.not("[ Edit ]", "a approve")
+	if d := draftOf(t, tm, "bora", thread); !strings.Contains(d, "\n**A2.** [by_human] id and state; never the amount.\n") || strings.Contains(d, "TODO(rapt)") {
+		t.Fatalf("the draft:\n%s", d)
+	}
+	bora.keys("?")
+	bora.want("Keys on this screen", "  e              edit the draft in your editor", "  A              acknowledge every flag", "Any key closes this list.")
+	bora.keys("x")
+	copyNote = true
+	bora.keys("e") // her editor: the agent's note copied
 	bora.want("Your answer repeats the agent's note, which never goes out: choose Rewrite answer to write it in your editor.")
 	bora.keys("esc")
 	bora.want("· Ada  rewrite answer")
 	bora.keys("enter")
 	bora.want("[ Rewrite answer ] [ Full text ]")
-	answer = "id and state; never the amount."
+	copyNote = false
 	bora.keys("enter")
-	bora.want("Send your answer to Ada", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
-	bora.not("[ Edit ]", "a approve")
-	bora.keys("?")
-	bora.want("Keys on this screen", "  e              edit the draft in your editor", "  A              acknowledge every flag", "Any key closes this list.")
-	bora.keys("x")
-	bora.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]")
-	bora.keys("q")
-	bora.want("· Ada  check and send")
+	if edits != 2 {
+		t.Fatalf("%d edits, want 2", edits)
+	}
+	bora.want("Your answer repeats the agent's note")
 
 	// The agent's notes can't be read: the row says so, never that her
 	// answer repeats one.
@@ -113,4 +145,69 @@ func TestTUITwoUnfinished(t *testing.T) {
 	}
 	u.poll()
 	u.want("· Ada  answer Q2")
+}
+
+// TestTUIAnswerForm: the agent left Q1 and Q2 to Bora; the form asks one
+// at a time. The agent's note as an answer, or one rapt reads as
+// unfinished, is not saved: the form shows that answer again; typing
+// drops the note saying why. A paste keeps its lines; [ I don't know ], clicked, makes Q2
+// not found and still open, with what she typed. Then the send screen,
+// where e says how to set an editor if none is.
+func TestTUIAnswerForm(t *testing.T) {
+	tm, _, _, ask := agentTeam(t)
+	thread := ask(reqBody)
+	out := `{"answers":[{"id":"Q1","status":"needs_human","answer":"Ask the owners of the refund job, not the agent.","sources":[]},` +
+		`{"id":"Q2","status":"needs_human","answer":"Which fields may leave core-api is the owners' call.","sources":[]}]}`
+	raptAs(tm, "bora", &fakeAgent{status: "success", output: out}, nil, nil, "reply", "--agent", thread)
+	u := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
+		d.Exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
+	})
+	u.pick(thread, "answer Q1, Q2")
+	u.keys("enter", "enter")
+	u.want("Ada asks core-api: Q1 is left to you (1 of 2).", "  Where does a refund change state?", "  Ask the owners of the refund job, not the agent.")
+	before := draftOf(t, tm, "bora", thread)
+	u.typed("TODO(rapt) later")
+	u.keys("enter")
+	u.send(tea.PasteMsg{Content: "which FIELDS may leave core-api is the owners' call"})
+	u.keys("enter")
+	u.want("That is the agent's note to you, which never goes out: write your own answer.", "(2 of 2)")
+	for range "which FIELDS may leave core-api is the owners' call" {
+		u.send(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	u.typed("x")
+	u.keys("enter")
+	u.want("rapt reads your answers as not finished (a TODO(rapt) mark?): write them another way.", "(1 of 2)", "  TODO(rapt) later█")
+	u.typed("!")
+	u.not("rapt reads your answers")
+	if draftOf(t, tm, "bora", thread) != before {
+		t.Fatal("an answer refused was saved")
+	}
+	for range "TODO(rapt) later!" {
+		u.send(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	u.send(tea.PasteMsg{Content: "In advance().\r\nEvery change goes through it.  \n"})
+	u.want("  In advance().\n  Every change goes through it.  \n  █")
+	u.keys("enter")
+	u.want("Q2 is left to you (2 of 2).", "  Which refund fields are safe to send?")
+	u.not("Every change")
+	u.want("  x█")
+	u.send(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	u.typed("not sure")
+	u.send(tea.PasteMsg{Content: strings.Repeat("y", 8<<10)})
+	u.want("Not added: an answer here holds at most 8192 bytes.", "  not sure█")
+	u.click("[ I don't know ]", true)
+	u.want("Send your answer to Ada", "[ Send ] [ Full text ]")
+	d := draftOf(t, tm, "bora", thread)
+	for _, want := range []string{"\n**A1.** [by_human] In advance().\n    Every change goes through it.\n", "\n**A2.** [not_found] not sure\n", "## Still open\n\nQ2\n"} {
+		if !strings.Contains(d, want) {
+			t.Fatalf("the draft lacks %q:\n%s", want, d)
+		}
+	}
+	if strings.Contains(d, "TODO(rapt)") || strings.Contains(d, "needs_human") {
+		t.Fatalf("the draft:\n%s", d)
+	}
+	if runtime.GOOS != "windows" { // there notepad is the editor without one set
+		u.keys("e")
+		u.want("no editor is set: start rapt with EDITOR set, as in EDITOR=nano rapt ui")
+	}
 }

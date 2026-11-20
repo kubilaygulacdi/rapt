@@ -46,7 +46,8 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form
+	form    *form   // the answer form of my draft, before its bytes show
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
 	typed   string  // the word discard, typed so far
@@ -98,8 +99,10 @@ type (
 // open opens the deliver screen of thread's answer at seq, or the approve
 // screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
 // load the draft, check it has not landed, renumber it, prepare it. With
-// edit, the draft opens in my editor first, as 'rapt approve --edit' does.
-func (m *Model) open(deliver bool, thread string, seq int, edit bool) tea.Cmd {
+// how 'e', the draft opens in my editor first, as 'rapt approve --edit'
+// does; with 'q', in the answer form, if questions are left to me in it
+// (else in my editor).
+func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 	ctx, d := m.ctx, m.deps
 	return func() tea.Msg {
 		f, err := d.Open(ctx)
@@ -125,7 +128,14 @@ func (m *Model) open(deliver bool, thread string, seq int, edit bool) tea.Cmd {
 			g.unlock()
 			return opened{note: p + " is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft."}
 		}
-		if err == nil && edit {
+		if err == nil && how == 'q' {
+			if left := flow.Needs(dr); len(left) > 0 {
+				g.out.Msg, g.mode, g.form = dr, 'q', newForm(g.f, dr, left)
+				return opened{g: g}
+			}
+			how = 'e'
+		}
+		if err == nil && how == 'e' {
 			g.out.Msg, g.mode = dr, 'b'
 			return opened{g: g, edit: true}
 		}
@@ -166,12 +176,16 @@ func (g *gate) short(m message.Message) {
 
 // sentence is err, from preparing d, my draft, as one plain sentence of what
 // to do here when d is not finished (flow.ErrPending): its text names what
-// to run in a shell.
+// to run in a shell. The main button answers questions left in the form,
+// the rest in my editor.
 func sentence(d message.Message, err error) error {
 	if !errors.Is(err, flow.ErrPending) {
 		return err
 	}
 	_, full, todo := unfinished(d)
+	if len(flow.Needs(d)) > 0 {
+		return errors.New(full + ": choose " + todo + " to answer here.")
+	}
 	return errors.New(full + ": choose " + todo + " to write it in your editor.")
 }
 
@@ -194,6 +208,8 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		if g != nil && g.mode == 't' {
 			g.typed = strings.TrimSpace(g.typed + msg.Content)
 			g.typed = g.typed[:min(len(g.typed), 64)]
+		} else if g != nil && g.mode == 'q' && !g.form.help {
+			g.note = g.form.add(msg.Content)
 		}
 	case opened:
 		m.opening, m.gate = false, msg.g
@@ -272,6 +288,8 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	switch g.mode {
 	case 'w', 'b':
 		return nil
+	case 'q':
+		return m.formKey(g, key, k.Text)
 	case '?': // any key closes the key list
 		g.mode = 0
 		return nil
@@ -545,6 +563,8 @@ func (g *gate) bar(answered bool, w int) bar {
 		send, ask = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From)
 	}
 	switch g.mode {
+	case 'q':
+		return g.form.bar()
 	case 0:
 		full := part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[g.full], "f"}
 		return bar{send, {" ", ""}, full, {" ", ""}, {"[ Back ]", "q"}, {" ", ""}, {"[ ? keys ]", "?"}}
@@ -572,6 +592,8 @@ func (g *gate) bar(answered bool, w int) bar {
 func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
+	} else if g.mode == 'q' {
+		return g.form.view(w, h, g.note)
 	} else if g.data == nil { // the draft opens in my editor
 		return "opening your editor…"
 	}
