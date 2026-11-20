@@ -28,12 +28,17 @@ type pane struct {
 var states = map[message.State]string{message.StateOpen: "waiting for an answer", message.StatePartly: "partly answered",
 	message.StateAnswered: "answered", message.StateClosed: "closed"}
 
-func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(string) string) *pane {
+// earlier, if not "", is the line under the head on what my other threads
+// to the project already got (snapshot.earlier).
+func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(string) string, earlier string) *pane {
 	p := &pane{w: w, full: full, name: name, msgs: msgs, all: msgs}
 	switch {
 	case len(t.Messages) == 0:
 	case !full:
 		p.lines = append(p.lines, bold.Styled(fit(fmt.Sprintf("%s · %s", t.ID, states[t.State]), w)))
+		if earlier != "" {
+			p.lines = append(p.lines, faint.Styled(fit(one(earlier), w)))
+		}
 	default:
 		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s asked %s", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project))
 		for q := 1; q <= t.Asked; q++ {

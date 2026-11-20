@@ -160,8 +160,11 @@ type snapshot struct {
 	states map[string]message.Thread
 	panes  map[string]*pane
 	names  map[string]string // display names by handle, of the listed threads' people
-	news   []news
-	err    error
+	// earlier is, by thread I asked, the line on how many other threads of
+	// mine to its project have an answer delivered to me ('rapt known').
+	earlier map[string]string
+	news    []news
+	err     error
 }
 
 // news is the notice of a thread's message at seq.
@@ -318,7 +321,7 @@ func (m *Model) load(poll bool) tea.Cmd {
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}, names: map[string]string{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -350,6 +353,18 @@ func read(f *flow.Flow, now time.Time) snapshot {
 				last[t.ID] = max(last[t.ID], x.Seq)
 			}
 			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
+		}
+	}
+	delivered := map[string][]string{} // by project, my threads with an answer delivered to me
+	for _, t := range threads {        // only threads I asked have deliveries
+		if recs, _ := delivery.Of(delivery.Dir(f.Data), t.ID); len(recs) > 0 {
+			delivered[t.Messages[0].To.Project] = append(delivered[t.Messages[0].To.Project], t.ID)
+		}
+	}
+	for _, t := range threads {
+		r := t.Messages[0]
+		if n := len(slices.DeleteFunc(slices.Clone(delivered[r.To.Project]), func(id string) bool { return id == t.ID })); r.From == me && n > 0 {
+			s.earlier[t.ID] = fmt.Sprintf("Earlier with %s: %d thread%s", r.To.Project, n, map[bool]string{true: "s"}[n != 1])
 		}
 	}
 	// An item goes to the Inbox if its thread asks one of my projects, else
@@ -812,7 +827,7 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	}
 	p, full := m.snap.panes[r.thread], m.full == r.thread
 	if p == nil || p.w != w || p.full != full {
-		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name)
+		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name, m.snap.earlier[r.thread])
 		m.snap.panes[r.thread] = p
 	}
 	p.fill(top + n)
