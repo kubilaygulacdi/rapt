@@ -8,7 +8,10 @@
 // to it; a third tells in fixed words whether one waits. None sends, approves,
 // delivers or runs the responder: a draft waits for 'rapt approve' and an
 // answer for 'rapt deliver', each typed by the human on their own
-// terminal.
+// terminal. In the claude-gate experiment, cli sets Deps.Ask and
+// Deps.Resume (internal/ccgate), which may send a draft on the person's
+// choice in Claude Code's dialog; this package still calls nothing that
+// sends.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
 
@@ -48,6 +51,31 @@ type Deps struct {
 	// ui hands its answer back to this session, and does not tell it the
 	// draft waits for an OK.
 	Drafted func(message.Message)
+	// Ask and Resume, which only the claude-gate experiment sets
+	// (internal/ccgate), show the person a dialog for a draft just saved
+	// and act on their choice in it, sending only on theirs. Resume
+	// returns nil unless the call carries a choice in a dialog: the draft
+	// tools then draft nothing.
+	Ask    func(context.Context, *sdk.CallToolRequest, message.Message) *sdk.CallToolResult
+	Resume func(context.Context, *sdk.CallToolRequest) *sdk.CallToolResult
+}
+
+// resume is the outcome of the person's choice in rapt's dialog, if req
+// carries one, else nil.
+func (d Deps) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallToolResult {
+	if d.Resume == nil {
+		return nil
+	}
+	return d.Resume(ctx, req)
+}
+
+// ask is the dialog for m, a draft just saved, if the experiment is on,
+// else plain.
+func (d Deps) ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message, plain *sdk.CallToolResult) *sdk.CallToolResult {
+	if d.Ask == nil {
+		return plain
+	}
+	return d.Ask(ctx, req, m)
 }
 
 // Preface comes before a delivered answer, namesPreface before members' text.
@@ -217,7 +245,10 @@ func (c *fields) rules(b *strings.Builder, rules []string) {
 	}
 }
 
-func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a requestArgs) (*sdk.CallToolResult, any, error) {
+func (d Deps) draftRequest(ctx context.Context, req *sdk.CallToolRequest, a requestArgs) (*sdk.CallToolResult, any, error) {
+	if r := d.resume(ctx, req); r != nil {
+		return r, nil, nil
+	}
 	body, err := a.body()
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
@@ -241,7 +272,7 @@ func (d Deps) draftRequest(ctx context.Context, _ *sdk.CallToolRequest, a reques
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
 	d.drafted(m)
-	return text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.", m.Thread, m.Thread)), nil, nil
+	return d.ask(ctx, req, m, text(fmt.Sprintf("draft %s saved; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.", m.Thread, m.Thread))), nil, nil
 }
 
 type followupArgs struct {
@@ -251,14 +282,17 @@ type followupArgs struct {
 	ExtraRules []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of rapt's mandatory rules"`
 }
 
-func (d Deps) draftFollowup(ctx context.Context, _ *sdk.CallToolRequest, a followupArgs) (*sdk.CallToolResult, any, error) {
+func (d Deps) draftFollowup(ctx context.Context, req *sdk.CallToolRequest, a followupArgs) (*sdk.CallToolResult, any, error) {
+	if r := d.resume(ctx, req); r != nil {
+		return r, nil, nil
+	}
 	m, err := d.followup(ctx, a)
 	if err != nil {
 		return nil, nil, fmt.Errorf("no draft was made: %w", err)
 	}
 	d.drafted(m)
-	return text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.",
-		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread)), nil, nil
+	return d.ask(ctx, req, m, text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. Ask your human to run 'rapt approve %s' in their own terminal.",
+		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], m.Thread))), nil, nil
 }
 
 // followup drafts a follow-up in a thread of mine, as 'rapt followup'
