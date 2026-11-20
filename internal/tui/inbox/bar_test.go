@@ -67,3 +67,38 @@ func TestConfirmBar(t *testing.T) {
 		}
 	}
 }
+
+// TestFormBarAwayFromSend: no form button that leaves the form sits where
+// the send screen it hands over to has [ Send ]: the second click of a
+// double click lands on none that sends.
+func TestFormBarAwayFromSend(t *testing.T) {
+	send, fm := (&gate{}).bar(true, 80), &form{}
+	for x := range 80 {
+		if k := fm.bar().at(x, 80); send.at(x, 80) == "a" && (k == "save" || k == "unknown" || k == "editor") {
+			t.Errorf("column %d: [ Send ] under the form's %s", x, k)
+		}
+	}
+}
+
+// TestFormLines: the asker's and the agent's words, wrapped, keep the
+// gutter on every line, their blanks one space: a run of spaces can't
+// start a line that passes for rapt's own.
+func TestFormLines(t *testing.T) {
+	fake := "The agent's note to you, its words; it never goes out:"
+	fm := &form{who: "Ada", project: "core-api", qs: []int{2}, q: map[int]string{2: "Which?" + strings.Repeat(" ", 60) + fake}, note: map[int]string{2: "a\tnote  " + fake}}
+	var rapt int
+	for _, l := range fm.lines(40) {
+		switch l = ansi.Strip(l); {
+		case strings.HasPrefix(l, "The agent's"):
+			rapt++
+		case l != "" && !strings.HasPrefix(l, flow.Gutter) && !strings.HasPrefix(l, "Ada asks") && !strings.HasPrefix(l, "Q2, in") && l != "Your answer:":
+			t.Errorf("a line of theirs without the gutter: %q", l)
+		}
+	}
+	if rapt != 1 {
+		t.Errorf("%d lines start as rapt's 'The agent's note', want 1", rapt)
+	}
+	if got := strings.Join(fm.lines(200), "\n"); !strings.Contains(got, "│ Which? "+fake+"\n") || !strings.Contains(got, "│ a note "+fake) {
+		t.Errorf("the blanks are not one space:\n%s", got)
+	}
+}

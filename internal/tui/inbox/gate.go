@@ -46,7 +46,7 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form, 'h' handed over by it
 	form    *form   // the answer form of my draft, before its bytes show
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
@@ -224,9 +224,13 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		}
 	case drained:
 		switch {
-		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w':
+		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w' && g.mode != 'h':
 		case msg.err != nil:
 			m.closeGate("", msg.err)
+		case g.mode == 'h': // its query, as the confirm line's below
+			g.fence = m.queries + 1
+			gen := g.gen
+			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		default:
 			// The confirm line shows; its query (DA1) follows queryAfter
 			// later, after the renderer wrote the line unless writing was
@@ -239,7 +243,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		}
 	case asked:
-		if g != nil && msg.g == g && msg.gen == g.gen && g.mode == confirming {
+		if g != nil && msg.g == g && msg.gen == g.gen && (g.mode == confirming || g.mode == 'h') {
 			m.queries++
 			g.fence = m.queries
 			n := lost(m.queries)
@@ -251,6 +255,9 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		// outstanding stay so across gates: a late answer counts for its
 		// own query, never for a later one.
 		m.answers = min(m.answers+1, m.queries)
+		if g != nil && g.mode == 'h' && m.answers >= g.fence {
+			g.mode = 0
+		}
 	case lost:
 		// Still unanswered: lost, unless its line still waits for it (a
 		// slow terminal), which keeps waiting. Then it is asked again later.
@@ -266,7 +273,9 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
 		default:
-			m.gate = msg.next
+			if m.gate = msg.next; msg.next.mode == 'h' {
+				return m.settle(msg.next)
+			}
 		}
 	}
 	return nil
@@ -287,6 +296,12 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch g.mode {
 	case 'w', 'b':
+		return nil
+	case 'h': // typed ahead of the send screen: only esc counts
+		if key == "esc" {
+			m.closeGate("", nil)
+			return m.sync()
+		}
 		return nil
 	case 'q':
 		return m.formKey(g, key, k.Text)
@@ -401,6 +416,16 @@ func (g *gate) window(n, body int) {
 
 // which is the view g shows: 0 the short view, 1 the exact bytes.
 func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
+
+// settle drops the keys typed ahead of g, the send screen the answer form
+// handed over (mode 'h'), as the confirm line does: a drain, then a
+// query; its answer ends mode 'h', after every key typed before it. Till
+// then g takes no key but esc, and its bar no click.
+func (m *Model) settle(g *gate) tea.Cmd {
+	g.gen++
+	gen, drain := g.gen, m.deps.Drain
+	return func() tea.Msg { return drained{g, gen, drain()} }
+}
 
 // discard deletes g's draft, after the word discard was typed.
 func (m *Model) discard(g *gate) tea.Cmd {

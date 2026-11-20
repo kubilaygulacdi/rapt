@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -28,7 +29,7 @@ type form struct {
 	i            int // the question shown
 	mine         map[int]flow.Human
 	text         string // typed for qs[i]
-	btn          int    // the focused button
+	on           int    // the focus: 0 my answer, else the on-th button
 	help         bool   // the key list shows
 }
 
@@ -42,76 +43,95 @@ func newForm(f *flow.Flow, dr message.Message, left []int) *form {
 
 // formKeys is the form's key list, its [ ? keys ] button.
 var formKeys = []string{bold.Styled("Keys on this screen"),
-	"  type           your answer; a paste keeps its lines",
+	"  type           your answer; enter starts a new line, a paste keeps its lines",
 	"  backspace      delete the last character",
-	"  enter          press the button shown reversed",
-	"  tab            go to the next button",
+	"  ctrl+s         save this answer",
+	"  tab            go to the next button, then back to your answer",
+	"  enter          on a button: press it",
 	"  esc            back to the inbox; nothing is saved"}
 
+// formHint is the line above the form's note: the keys that leave the
+// answer.
+const formHint = "enter new line · ctrl+s save · tab buttons · esc back"
+
 // bar is the form's buttons; their keys are words, so no letter typed
-// presses one.
+// presses one. Those that leave the form go last, away from where the
+// send screen's [ Send ] comes: a double click never reaches it.
 func (fm *form) bar() bar {
-	return bar{{"[ Save ]", "save"}, {" ", ""}, {"[ I don't know ]", "unknown"}, {" ", ""}, {"[ Back ]", "back"}, {" ", ""}, {"[ ? keys ]", "keys"}}
+	return bar{{"[ Back ]", "back"}, {" ", ""}, {"[ ? keys ]", "keys"}, {" ", ""}, {"[ Editor ]", "editor"}, {" ", ""}, {"[ I don't know ]", "unknown"}, {" ", ""}, {"[ Save ]", "save"}}
 }
 
 // lines lays out the question shown, w columns wide: rapt's words bold,
-// the asker's and the agent's after a gutter, printable, my answer last.
+// then, each line after the gutter, the asker's words and the agent's,
+// printable, their blanks one space, and my answer last.
 func (fm *form) lines(w int) []string {
 	n := fm.qs[fm.i]
 	head := fmt.Sprintf("%s asks %s: Q%d is left to you.", fm.who, fm.project, n)
 	if len(fm.qs) > 1 {
 		head = fmt.Sprintf("%s asks %s: Q%d is left to you (%d of %d).", fm.who, fm.project, n, fm.i+1, len(fm.qs))
 	}
-	wrap := func(s string) []string {
-		return strings.Split(ansi.Wrap("  "+s, w, ""), "\n")
+	quote := func(s string) (out []string) {
+		for _, l := range strings.Split(ansi.Wrap(s, max(w-len(flow.Gutter), 10), ""), "\n") {
+			out = append(out, flow.Gutter+l)
+		}
+		return out
+	}
+	theirs := func(s, none string) []string {
+		return quote(cmp.Or(strings.Join(strings.Fields(one(s)), " "), none))
 	}
 	out := []string{bold.Styled(one(head)), "", one(fmt.Sprintf("Q%d, in %s's words:", n, fm.who))}
-	out = append(out, wrap(one(cmp.Or(strings.TrimSpace(fm.q[n]), "(not found in the request)")))...)
+	out = append(out, theirs(fm.q[n], "(not found in the request)")...)
 	out = append(out, "", faint.Styled("The agent's note to you, its words; it never goes out:"))
-	for _, l := range wrap(one(cmp.Or(strings.TrimSpace(fm.note[n]), "none"))) {
+	for _, l := range theirs(fm.note[n], "none") {
 		out = append(out, faint.Styled(l))
 	}
 	out = append(out, "", bold.Styled("Your answer:"))
 	for _, l := range strings.Split(fm.text, "\n") { // blanks typed show as such
 		t := strings.TrimRight(l, " ")
-		out = append(out, wrap(flow.Printable(t)+l[len(t):])...)
+		out = append(out, quote(flow.Printable(t)+l[len(t):])...)
 	}
-	out[len(out)-1] += "█"
+	out[len(out)-1] += map[bool]string{true: "█"}[fm.on == 0] // the cursor, while my answer has the focus
 	return out
 }
 
-// view is the form, w by h: the key list, or the question, a note and the
-// buttons, the focused one reversed.
+// view is the form, w by h: the key list, or the question, the keys that
+// leave the answer, a note and the buttons, the focused one reversed.
 func (fm *form) view(w, h int, note string) string {
 	lines := fm.lines(w)
 	if fm.help {
 		lines = formKeys
 	}
-	if over := len(lines) - (h - 2); over > 0 { // the answer's end stays on screen
+	if over := len(lines) - (h - 3); over > 0 { // the answer's end stays on screen
 		lines = lines[over:]
 	}
-	lines = append(lines, make([]string, h)...)[:h-2]
-	last := bold.Styled(fm.bar().focus(fm.btn))
+	lines = append(lines, make([]string, h)...)[:h-3]
+	hint, last := faint.Styled(formHint), bold.Styled(fm.bar().focus(fm.on-1))
 	if fm.help {
-		last = bold.Styled("Any key closes this list.")
+		hint, last = "", bold.Styled("Any key closes this list.")
 	}
 	out := make([]string, 0, h)
-	for _, l := range append(lines, red.Styled(one(note)), last) {
+	for _, l := range append(lines, hint, red.Styled(one(note)), last) {
 		out = append(out, fit(l, w))
 	}
 	return strings.Join(out, "\n")
 }
 
 // formKey handles key on g's form: a button's word, or a key typed, text
-// its text if it has any. Only gateKey gives it one.
+// its text if it has any. Only gateKey gives it one. Enter starts a new
+// line, unless a button has the focus: then it presses it.
 func (m *Model) formKey(g *gate, key, text string) tea.Cmd {
-	fm := g.form
-	if fm.help {
-		fm.help = false
+	fm, keys := g.form, g.form.bar().keys()
+	if fm.help { // back to my answer
+		fm.help, fm.on = false, 0
 		return nil
 	}
-	if key == "enter" {
-		key = fm.bar().keys()[fm.btn%len(fm.bar().keys())]
+	switch {
+	case key == "enter" && fm.on > 0:
+		key = keys[(fm.on-1)%len(keys)]
+	case key == "enter":
+		key, text = "", "\n"
+	case key == "ctrl+s":
+		key = "save"
 	}
 	switch key {
 	case "esc", "back":
@@ -120,18 +140,25 @@ func (m *Model) formKey(g *gate, key, text string) tea.Cmd {
 	case "keys":
 		fm.help = true
 	case "tab":
-		fm.btn = (fm.btn + 1) % len(fm.bar().keys())
+		fm.on = (fm.on + 1) % (len(keys) + 1)
+	case "editor": // the draft as it is, without what I typed here
+		g.mode = 'b'
+		return m.edit(g)
 	case "backspace":
 		if r := []rune(fm.text); len(r) > 0 {
 			fm.text, g.note = string(r[:len(r)-1]), ""
 		}
 	case "save", "unknown":
 		h := flow.Human{Text: flow.Typed(fm.text), DontKnow: key == "unknown"}
-		if h.Text == "" && !h.DontKnow {
+		switch {
+		case h.Text == "" && !h.DontKnow:
 			g.note = "Write your answer first, or choose I don't know."
 			return nil
+		case flow.Printable(h.Text) != h.Text:
+			g.note = "Your answer holds characters that do not show as written, marked <U+…> above: delete them."
+			return nil
 		}
-		fm.mine[fm.qs[fm.i]], g.note, fm.btn = h, "", 0
+		fm.mine[fm.qs[fm.i]], g.note, fm.on = h, "", 0
 		if fm.i++; fm.i < len(fm.qs) {
 			fm.text = fm.mine[fm.qs[fm.i]].Text
 			return nil
@@ -161,26 +188,28 @@ func (fm *form) add(s string) (note string) {
 const maxAnswer = 8 << 10
 
 // answer puts g's form's answers into its draft, after a check that none
-// holds the agent's note to me: through Flow.Edit, as an edit in my
-// editor, then shows the draft's bytes, to send. Refused, the form shows
-// again at the answer refused, saying why; nothing was saved.
+// holds the agent's note to me and that rapt reads the draft as finished:
+// through Flow.Edit, as an edit in my editor, then shows the draft's
+// bytes, to send, once the keys typed ahead are gone (mode 'h'). Refused,
+// the form shows again at the answer refused, saying why; nothing was
+// saved.
 func (m *Model) answer(g *gate) tea.Cmd {
 	f, dr, fm := g.f, g.out.Msg, g.form
-	back := func(i int, err error, pending string) tea.Msg {
+	back := func(n int, note string) tea.Msg {
 		b, bf := *g, *fm
-		bf.i, bf.text, bf.mine = i, fm.mine[fm.qs[i]].Text, maps.Clone(fm.mine)
-		b.form, b.mode, b.note = &bf, 'q', err.Error()
-		if errors.Is(err, flow.ErrPending) {
-			b.note = pending
-		}
+		bf.i = max(slices.Index(fm.qs, n), 0)
+		bf.text, bf.mine = fm.mine[fm.qs[bf.i]].Text, maps.Clone(fm.mine)
+		b.form, b.mode, b.note = &bf, 'q', note
 		return result{g: g, next: &b}
 	}
 	return func() tea.Msg {
-		for i, n := range fm.qs {
+		for _, n := range fm.qs {
 			one := dr
 			one.Body = flow.Fill(dr.Body, map[int]flow.Human{n: fm.mine[n]})
-			if err := f.NoteIn(one); err != nil {
-				return back(i, err, "That is the agent's note to you, which never goes out: write your own answer.")
+			if err := f.NoteIn(one); errors.Is(err, flow.ErrPending) {
+				return back(n, "That is the agent's note to you, which never goes out: write your own answer.")
+			} else if err != nil {
+				return back(n, err.Error())
 			}
 		}
 		filled := dr
@@ -189,13 +218,31 @@ func (m *Model) answer(g *gate) tea.Cmd {
 		if err == nil {
 			err = f.Unfinished(filled)
 		}
+		if errors.Is(err, flow.ErrPending) {
+			return back(leftover(filled))
+		}
 		if err == nil {
 			filled, err = f.Edit(dr, b)
 		}
 		if err != nil {
-			return back(0, err, "rapt reads your answers as not finished (a TODO(rapt) mark?): write them another way.")
+			return back(0, err.Error())
 		}
-		next := &gate{f: f, unlock: g.unlock}
+		next := &gate{f: f, unlock: g.unlock, mode: 'h'}
 		return result{g: g, next: next, err: sentence(filled, next.show(filled))}
 	}
+}
+
+// leftover is what rapt still reads as not finished in filled, my draft
+// answer with the form's answers in it, which the form can't change: the
+// question to show again, if one, and why, in plain words.
+func leftover(filled message.Message) (n int, why string) {
+	left, _ := flow.Left(filled)
+	const fix = ": write your answer another way, or choose Editor to fix the draft in your editor."
+	switch {
+	case len(left) > 0:
+		return left[0], fmt.Sprintf("rapt still reads Q%d as not answered", left[0]) + fix
+	case flow.Pending(filled) != nil:
+		return 0, "a TODO(rapt) mark is left in the draft" + fix
+	}
+	return 0, "the draft holds the agent's note to you elsewhere" + fix
 }
