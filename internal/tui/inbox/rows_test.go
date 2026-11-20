@@ -2,6 +2,8 @@ package inbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +17,10 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
-// TestSettled: a thread with nothing for me to do is busy while it waits
-// for an answer, else done; one I asked says its answers are in my agent.
+// TestSettled: a thread with nothing for me to do says what happens next
+// for me: busy while the other side answers, else done; one I asked says
+// its answers are in my Claude. Only the one who asked waits for an
+// answer.
 func TestSettled(t *testing.T) {
 	for _, c := range []struct {
 		st           message.State
@@ -24,18 +28,47 @@ func TestSettled(t *testing.T) {
 		glyph        int
 		status, full string
 	}{
-		{message.StateOpen, true, busy, "waiting for answer", "waiting for an answer"},
-		{message.StateOpen, false, busy, "waiting for answer", "waiting for an answer"},
-		{message.StatePartly, true, done, "answered in part", "answered in part, in your agent"},
-		{message.StatePartly, false, done, "answered in part", "answered in part"},
-		{message.StateAnswered, true, done, "in your agent", "answered, in your agent"},
-		{message.StateAnswered, false, done, "answered", "answered"},
-		{message.StateClosed, true, done, "closed", "closed"},
-		{message.StateClosed, false, done, "closed", "closed"},
+		{message.StateOpen, true, busy, "waiting for Bora", "At Bora's side: waiting for the answer"},
+		{message.StateOpen, false, busy, "not answered", "Not answered yet"},
+		{message.StatePartly, true, done, "answered in part", "Answered in part, in your Claude"},
+		{message.StatePartly, false, done, "answered in part", "You answered part of it"},
+		{message.StateAnswered, true, done, "in your Claude", "In your Claude"},
+		{message.StateAnswered, false, done, "answered", "You answered it"},
+		{message.StateClosed, true, done, "closed", "Closed"},
+		{message.StateClosed, false, done, "closed", "Closed"},
 	} {
-		if g, s, f := settled(c.st, c.asked); g != c.glyph || s != c.status || f != c.full {
+		if g, s, f := settled(c.st, c.asked, "Bora"); g != c.glyph || s != c.status || f != c.full {
 			t.Errorf("%s, asked %v: %d %q %q, want %d %q %q", c.st, c.asked, g, s, f, c.glyph, c.status, c.full)
 		}
+	}
+}
+
+// TestUnfinished: my draft answer not finished says which questions are
+// left to me, and its main button opens it in my editor; with none left,
+// the TODO(rapt) mark or the agent's note it still holds.
+func TestUnfinished(t *testing.T) {
+	ans := func(body string) message.Message {
+		return message.Message{Kind: message.KindAnswer, Thread: "T-1", Body: body}
+	}
+	for _, c := range []struct {
+		body                 string
+		status, full, button string
+	}{
+		{"**A1.** [answered] x\n\n**A6.** [needs_human]\nTODO(rapt) A6: the agent's note: n\n", "answer Q6", "Q6 needs your answer", "Answer Q6"},
+		{"**A2.** [by_human]\n\n**A6.** [needs_human]\n", "answer Q2, Q6", "Q2 and Q6 need your answer", "Answer Q2, Q6"},
+		{"TODO(rapt): the run stopped.\n**A1.** [by_human] mine\n", "finish answer", "Your answer is not finished", "Finish answer"},
+		{"**A1.** [by_human] the agent's note, copied\n", "rewrite answer", "Your answer repeats the agent's note, which never goes out", "Rewrite answer"},
+	} {
+		if s, f, b := unfinished(ans(c.body)); s != c.status || f != c.full || b != c.button {
+			t.Errorf("%q: %q %q %q, want %q %q %q", c.body, s, f, b, c.status, c.full, c.button)
+		}
+	}
+	err := sentence(ans("**A6.** [needs_human]\n"), fmt.Errorf("prepare: %w: run 'rapt approve --edit T-1'", flow.ErrPending))
+	if want := "Q6 needs your answer: choose Answer Q6 to write it in your editor."; err == nil || err.Error() != want {
+		t.Errorf("sentence: %v, want %q", err, want)
+	}
+	if other := errors.New("hub down"); sentence(ans(""), other) != other {
+		t.Error("sentence changed an error that is not ErrPending")
 	}
 }
 
@@ -69,16 +102,16 @@ func sidebar() *Model {
 		return row{kind: kind, thread: thread, seq: 1, title: title, who: who, project: "core-api", glyph: glyph, status: status, full: full}
 	}
 	m.snap.secs[0] = []row{
-		r('t', "T-1", "Order export", "Bora", done, "in your agent", "answered, in your agent"),
-		r('t', "T-2", "Refund webhook", "Bora", busy, "waiting for answer", "waiting for an answer"),
-		r('D', "T-3", "Payment retries", "Bora", needs, "needs your OK", "draft ready — your OK"),
-		r('A', "T-4", "Refund states for the refund page", "Bora", needs, "answer ready", "answer ready — deliver it to your agent"),
+		r('t', "T-1", "Order export", "Bora", done, "in your Claude", "In your Claude"),
+		r('t', "T-2", "Refund webhook", "Bora", busy, "waiting for Bora", "At Bora's side: waiting for the answer"),
+		r('D', "T-3", "Payment retries", "Bora", needs, "check and send", "Ready: check and send"),
+		r('A', "T-4", "Refund states for the refund page", "Bora", needs, "deliver", "Answer arrived: deliver it to your Claude"),
 	}
 	m.snap.secs[1] = []row{
-		r('R', "T-5", "Refund page", "Ada", needs, "new", "new request"),
-		r('R', "T-6", "Order ids", "Ada", needs, "new", "new request"),
-		r('R', "T-7", "Coupons", "Ada", needs, "new", "new follow-up"),
-		r('t', "T-8", "Taxes", "Ada", done, "answered", "answered"),
+		r('R', "T-5", "Refund page", "Ada", needs, "new", "New request: draft an answer"),
+		r('R', "T-6", "Order ids", "Ada", needs, "new", "New request: draft an answer"),
+		r('R', "T-7", "Coupons", "Ada", needs, "new", "New follow-up: draft an answer"),
+		r('t', "T-8", "Taxes", "Ada", done, "answered", "You answered it"),
 	}
 	failed := &agent{thread: "T-6", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "failed: no draft", done: make(chan struct{})}
 	close(failed.done)
@@ -150,14 +183,14 @@ func TestRowsNarrow(t *testing.T) {
 		"OUTBOX (2)                    \n",
 		" ! core-api · Payment… · Bora \n",
 		" ⠋ core-api · Refund … · Bora \n",
-		"core-api: failed: no draft\n",
-		"synced 00:00:00 · ↑↓ select ·\n",
+		"Agent failed: no draft\n",
+		"synced 00:00:00 · ↑↓ select ·\nenter open · ? keys",
 	} {
 		if !strings.Contains(v, w) {
 			t.Errorf("the sidebar lacks %q:\n%s", w, v)
 		}
 	}
-	for _, n := range []string{"needs your OK", "waiting for answer", "agent failed"} {
+	for _, n := range []string{"check and send", "waiting for Bora", "agent failed"} {
 		if strings.Contains(v, n) {
 			t.Errorf("a 30-column row shows its status %q:\n%s", n, v)
 		}
@@ -217,15 +250,19 @@ func TestSpinTick(t *testing.T) {
 func TestRoutedState(t *testing.T) {
 	m := sidebar()
 	m.routed["T-7"], m.routed["T-5"] = 1, 1
+	left := &agent{thread: "T-9", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "draft ready", done: make(chan struct{}),
+		draft: message.Message{Kind: message.KindAnswer, Thread: "T-9", Seq: 2, Body: "**A1.** [needs_human]\n"}}
+	m.agents = append(m.agents, left)
 	for _, c := range []struct {
 		r            row
 		glyph        int
 		status, full string
 	}{
-		{m.snap.secs[1][2], busy, "in your session", "researching in your session"}, // T-7
-		{m.snap.secs[1][0], busy, "drafting 0:08", "agent drafting… 0:08"},          // T-5: its agent first
-		{row{kind: 'R', thread: "T-7", seq: 2, status: "new", full: "new follow-up"}, needs, "new", "new follow-up"},
-		{row{kind: 'D', thread: "T-7", seq: 2, glyph: needs, status: "needs your OK"}, needs, "needs your OK", ""},
+		{m.snap.secs[1][2], busy, "in your Claude", "Your Claude is drafting the answer"}, // T-7
+		{m.snap.secs[1][0], busy, "drafting 0:08", "core-api's agent is drafting · 0:08"}, // T-5: its agent first
+		{row{kind: 'R', thread: "T-7", seq: 2, status: "new", full: "New follow-up: draft an answer"}, needs, "new", "New follow-up: draft an answer"},
+		{row{kind: 'R', thread: "T-9", seq: 1, glyph: needs}, needs, "answer Q1", "Q1 needs your answer"}, // its agent's draft left Q1 to me
+		{row{kind: 'D', thread: "T-7", seq: 2, glyph: needs, status: "check and send"}, needs, "check and send", ""},
 	} {
 		if got := m.state(c.r); got.glyph != c.glyph || got.status != c.status || got.full != c.full {
 			t.Errorf("%s seq %d: %d %q %q, want %d %q %q", c.r.thread, c.r.seq, got.glyph, got.status, got.full, c.glyph, c.status, c.full)

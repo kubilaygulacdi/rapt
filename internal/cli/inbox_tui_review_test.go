@@ -145,7 +145,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	answerBy(t, r.tm, "bora", gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+req), 2, ref, ansBody+strings.Repeat("\n", 400)+tail+"\n")
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick("", "answer ready")
+	u.pick("", "  deliver")
 	u.keys("enter")
 	readToEnd(t, u, "d", "to your agent? [ y ] [ n ]", tail)
 	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {

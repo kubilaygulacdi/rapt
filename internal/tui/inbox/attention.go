@@ -65,7 +65,7 @@ func (m *Model) alert() tea.Cmd {
 			if r = m.state(r); r.item() && r.glyph == needs {
 				k := need{r.thread, r.kind, r.seq}
 				if now[k] = true; old != nil && !old[k] && !m.quiet(r) {
-					text = append(text, r.project+": "+r.status)
+					text = append(text, r.project+": "+r.full)
 					cmds = append(cmds, m.attend(r, i == 1))
 				}
 			}

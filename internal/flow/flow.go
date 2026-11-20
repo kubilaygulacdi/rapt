@@ -416,7 +416,7 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 		r, _ := utf8.DecodeRune(b[i:])
 		return Outgoing{}, fmt.Errorf("line %d holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", bytes.Count(b[:i], []byte("\n"))+1, r)
 	}
-	if err := cmp.Or(Pending(m), f.noteIn(m)); err != nil {
+	if err := f.Unfinished(m); err != nil {
 		return Outgoing{}, fmt.Errorf("the draft may not be sent yet: %w", err)
 	}
 	return Outgoing{Msg: m, Path: dir + "/" + path.Base(message.LocationOf(0, m).Path()), Bytes: b}, nil

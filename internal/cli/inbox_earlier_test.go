@@ -20,23 +20,23 @@ func TestTUIEarlier(t *testing.T) {
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(160, 400)
 	ada.pick(second, "")
-	ada.want(second + " · waiting for an answer")
+	ada.want("At Bora's side: waiting for the answer · " + second)
 	ada.not("Earlier with") // the first's answer is not delivered yet
 
 	tm.run("ada", first+"\n", exitOK, "Delivered seq 2 of "+first, "", "deliver", first)
 	ada = newTUI(t, tm, "ada")
 	ada.m.SetSize(160, 400)
 	ada.pick(second, "")
-	ada.want(second+" · waiting for an answer", "│"+line+"\n", "Ada asks about core-api")
+	ada.want("At Bora's side: waiting for the answer · "+second, "│"+line+"\n", "Ada asks about core-api")
 	ada.keys("f") // the exact text has no such line
 	ada.not(line)
 	ada.pick(first, "")
-	ada.want(first + " · partly answered")
+	ada.want("Answered in part, in your Claude · " + first)
 	ada.not("Earlier with")
 
 	bora := newTUI(t, tm, "bora")
 	bora.m.SetSize(160, 400)
 	bora.pick(second, "")
-	bora.want(second + " · waiting for an answer")
+	bora.want("│New request: draft an answer · " + second)
 	bora.not("Earlier with")
 }

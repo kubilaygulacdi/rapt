@@ -47,7 +47,7 @@ func TestReview29OutsideClicks(t *testing.T) {
 	u.want("[ Back ]")
 	still("the thread screen")
 	u = ada
-	u.pick(thread, "answer ready")
+	u.pick(thread, "  deliver")
 	u.keys("enter", "pgdown", "pgdown", "pgdown")
 	u.want("[ Deliver ] [ Full text ] [ Back ]")
 	still("the deliver screen")

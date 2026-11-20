@@ -75,8 +75,10 @@ func (b bar) at(x, w int) string {
 // selected is the selected row.
 func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 
-// threadBar is the thread screen's buttons for the selected row: [ Send ]
-// on a draft and [ Deliver ] on an answer, which open its screen; on a
+// threadBar is the thread screen's buttons for the selected row, its main
+// one first: [ Send ] on a draft and [ Deliver ] on an answer, which open
+// its screen, or, on my draft answer not finished, [ Answer Q6 ] (its
+// todo), which opens it in my editor; on a
 // request to answer, [ Draft answer ], which starts an agent on it, or
 // [ Stop ] while one works; on a thread's messages, [ Full text ] (or
 // [ Short view ] while it shows); then [ Back ].
@@ -84,6 +86,8 @@ func (m *Model) threadBar() bar {
 	var b bar
 	r, a := m.selected(), m.agentOf(m.selected())
 	switch {
+	case r.kind == 'D' && r.todo != "":
+		b = bar{{"[ " + r.todo + " ]", "answer"}}
 	case r.kind == 'D':
 		b = bar{{"[ Send ]", "open"}}
 	case r.kind == 'A':
@@ -99,7 +103,7 @@ func (m *Model) threadBar() bar {
 	if r.thread != "" && a == nil {
 		b = append(b, part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[m.full == r.thread], "f"}, part{" ", ""})
 	}
-	return append(b, part{"[ Back ]", "back"})
+	return append(b, part{"[ Back ]", "back"}, part{" ", ""}, part{"[ ? keys ]", "?"})
 }
 
 // click is the key a left click at c presses: a button's on a gate's last

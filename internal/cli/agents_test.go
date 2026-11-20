@@ -85,10 +85,16 @@ func TestTUIAgents(t *testing.T) {
 		status string // the transcript header's once the run ended, after the thread and project
 		about  string // what the transcript says
 		draft  bool   // a draft lands
+		next   string // what happens next, once the run ended: the row's status in full, and short
+		row    string
+		bar    string // the thread screen's buttons
 	}{
-		{"answers", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "answered", "id and state.")}, "draft ready 0:08 $0.01", "", true},
-		{"stops", &fakeAgent{status: "error_max_budget_usd"}, "stopped: the agent's run ended with error_max_budget_usd 0:08 $0.01", "", true},
-		{"fails", &fakeAgent{status: "success", output: `{"answers": "none"}`}, "failed: no draft: responder run", "the answer did not validate: the answer does not match the schema", false},
+		{"answers", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "answered", "id and state.")}, "draft ready 0:08 $0.01", "", true,
+			"Ready: check and send", "  check and send", "[ Send ] [ Back ] [ ? keys ]"},
+		{"stops", &fakeAgent{status: "error_max_budget_usd"}, "stopped: the agent's run ended with error_max_budget_usd 0:08 $0.01", "", true,
+			"Q1 and Q2 need your answer", "  answer Q1, Q2", "[ Answer Q1, Q2 ] [ Back ] [ ? keys ]"},
+		{"fails", &fakeAgent{status: "success", output: `{"answers": "none"}`}, "failed: no draft: responder run", "the answer did not validate: the answer does not match the schema", false,
+			"Agent failed:", "  agent failed", "[ Draft answer ] [ Back ] [ ? keys ]"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tm, _, _, ask := agentTeam(t)
@@ -103,24 +109,20 @@ func TestTUIAgents(t *testing.T) {
 			u.m.SetSize(30, 40) // the sidebar's rows
 			u.want("INBOX", " ! core-api · Refund w… · Ada")
 			u.pick(thread, "· Ada")
-			u.want("core-api: new request") // the selected row's status in full, as the row has no room for it
+			u.want("\nNew request: draft an answer\n") // the selected row's status in full, as the row has no room for it
 			u.keys("enter")
 			u.want("[ Draft answer ] [ Full text") // cut at the sidebar's 30 columns
 			u.keys("enter")                        // presses the first button
 			u.now = clock.Add(8 * time.Second)
-			u.want("core-api: agent drafting… 0:08", "[ Stop ] [ Back ]")
-			u.until(map[bool]string{true: "core-api: draft ready", false: "core-api: failed:"}[c.draft]) // the run ended
+			u.want("\ncore-api's agent is drafting ·\n0:08", "[ Stop ] [ Back ] [ ? keys ]")
+			u.until("\n" + c.next) // the run ended
 			if th, _ := u.m.Selected(); th != thread {
 				t.Fatalf("the selection left the agent's thread for %s", th)
 			}
 			u.m.SetSize(300, 400) // the transcript beside the rows: its header has it all
 			u.want(thread+" core-api "+c.status, c.about)
-			if c.draft {
-				u.want("  needs your OK", "[ Send ] [ Back ]")
-				u.not("  new ")
-			} else {
-				u.want("  agent failed", "[ Draft answer ] [ Back ]")
-			}
+			u.want(c.row, c.bar)
+			u.not("  new ")
 			if d := draftOf(t, tm, "bora", thread); c.draft != (d != "") {
 				t.Fatalf("draft %q, want one: %v", d, c.draft)
 			}
@@ -155,7 +157,7 @@ func TestTUIAgentStop(t *testing.T) {
 	snaps := []string{<-h.started, <-h.started}
 
 	h.next <- struct{}{} // one of them answers
-	u.until("needs your OK")
+	u.until("check and send")
 	running := one
 	if draftOf(t, tm, "bora", one) != "" {
 		running = two
@@ -176,7 +178,7 @@ func TestTUIAgentStop(t *testing.T) {
 	for _, s := range snaps {
 		gone(t, s)
 	}
-	u.want("agent stopped", "needs your OK", "[ Draft answer ] [ Back ]") // the stopped request, and the other's draft
+	u.want("agent stopped", "check and send", "[ Draft answer ] [ Back ] [ ? keys ]") // the stopped request, and the other's draft
 
 	// Quitting while an agent runs asks first, then stops it.
 	thread := ask(reqBody)
@@ -210,7 +212,7 @@ func TestUIAgentQuit(t *testing.T) {
 	u := newUIWith(t, tm, "bora", h, "cat")
 	u.until("· Ada")
 	u.keys("ctrl+p", "i", "enter", "enter") // the request's screen, then [ Draft answer ]
-	u.until("agent drafting… 0:00")
+	u.until("agent is drafting · 0:00")
 	u.keys("esc")
 	snap := <-h.started
 	u.keys("ctrl+p", "q")
@@ -245,14 +247,14 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.m.SetSize(300, 4) // two lines of transcript
 	u.want("Looking at refunds.", "Then <U+001B>[2Jthe model.")
 	h.next <- struct{}{}
-	u.until("needs your OK")
+	u.until("check and send")
 	u.want("Its transcript stays on this machine: ")
 	u.keys("pgup")
 	u.want("agent: Read src/refunds/job.go")
 	u.not("Its transcript stays")
 	u.m.SetSize(300, 400)
 	u.want("agent: Read src/refunds/job.go\n", "agent: Grep refund<U+001B>[2J src\n", "agent: finished: success after 3 turns, $0.0123\n",
-		thread+" core-api draft ready 0:00 $0.01\n", "[ Send ] [ Back ]")
+		thread+" core-api draft ready 0:00 $0.01\n", "[ Send ] [ Back ] [ ? keys ]")
 	u.keys("a")
 	u.not("[ Full text ] shows all ")
 	u.keys("enter") // [ Send ]
@@ -286,7 +288,7 @@ func TestTUIRoute(t *testing.T) {
 	if len(routed) != 1 || routed[0].Thread != one || routed[0].Kind != message.KindRequest || routed[0].From != "ada" || routed[0].To.Project != "core-api" {
 		t.Fatalf("Route got %+v, want the one request that arrived", routed)
 	}
-	u.pick(one, "in your session")
+	u.pick(one, "in your Claude")
 	u.pick(before, "new")
 	plain.pick(one, "new")
 	if n := u.m.Running() + plain.m.Running(); n != 0 {
