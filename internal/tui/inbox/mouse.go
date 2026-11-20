@@ -78,7 +78,8 @@ func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 // threadBar is the thread screen's buttons for the selected row, its main
 // one first: [ Send ] on a draft and [ Deliver ] on an answer, which open
 // its screen, or, on my draft answer not finished, [ Answer Q6 ] (its
-// todo), which opens it in my editor; on a
+// todo), which opens the answer form (or my editor, with no question
+// left in it: [ Finish answer ], [ Rewrite answer ]); on a
 // request to answer, [ Draft answer ], which starts an agent on it, or
 // [ Stop ] while one works; on a thread's messages, [ Full text ] (or
 // [ Short view ] while it shows); then [ Back ].

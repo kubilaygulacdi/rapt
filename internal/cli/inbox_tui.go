@@ -86,6 +86,9 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 		},
 		Drain: func() error { return drain(term, nil) },
 		Edit: func(ctx context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
+			if editor(env) == "" {
+				return m, errors.New("no editor is set: start rapt with EDITOR set, as in EDITOR=nano rapt ui")
+			}
 			return editDraft(ctx, env, term, f, m)
 		},
 		Now: now,

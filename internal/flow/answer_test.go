@@ -174,17 +174,17 @@ func TestNoteIn(t *testing.T) {
 		{"another message's answer", "**A2.** [by_human] " + note + "\n", "01JC9Z6V3K8R2ZQ4W7P5N1M0XB", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := f.noteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: tt.inReplyTo, Body: tt.body})
+			err := f.NoteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: tt.inReplyTo, Body: tt.body})
 			if tt.want == "" && err != nil || tt.want != "" && (!errors.Is(err, ErrPending) || !strings.Contains(err.Error(), "the text holds the agent's note to you "+tt.want)) {
-				t.Errorf("noteIn = %v, want %q", err, tt.want)
+				t.Errorf("NoteIn = %v, want %q", err, tt.want)
 			}
 		})
 	}
 	if err := os.WriteFile(filepath.Join(f.Data, "agent-notes", q.Thread, q.ID+".json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.noteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: q.ID, Body: "x\n"}); err == nil || !strings.Contains(err.Error(), "read the agent's notes") {
-		t.Errorf("noteIn with unreadable notes = %v, want a failure", err)
+	if err := f.NoteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: q.ID, Body: "x\n"}); err == nil || !strings.Contains(err.Error(), "read the agent's notes") {
+		t.Errorf("NoteIn with unreadable notes = %v, want a failure", err)
 	}
 }
 

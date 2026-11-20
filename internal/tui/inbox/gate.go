@@ -46,7 +46,10 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form, 'h' handed over by it
+	form    *form   // the answer form of my draft, before its bytes show
+	hushed  bool    // handed over by the form: no key counts till the tick of hush, the last key's, fires
+	hush    int     // keys while hushed, and the terminal's answer
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
 	typed   string  // the word discard, typed so far
@@ -63,6 +66,11 @@ const confirming = 'c'
 // written the line, unless writing to the terminal is held up that long.
 const queryAfter = 100 * time.Millisecond
 
+// QuietAfter is how long the send screen the answer form handed over must
+// go without a key, timed by a tick and never by a clock, before one
+// counts: a key typed on from the form never sends.
+const QuietAfter = 1200 * time.Millisecond
+
 // lostAfter is how long a query may go unanswered before it counts as lost
 // (its answer read by an $EDITOR run meanwhile), once its line is gone.
 const lostAfter = 2 * time.Second
@@ -74,7 +82,12 @@ type (
 		gen int
 	}
 	// lost is lostAfter after query n went out.
-	lost   int
+	lost int
+	// quieted is QuietAfter after the n-th key, or answer, on g.
+	quieted struct {
+		g *gate
+		n int
+	}
 	opened struct {
 		g    *gate
 		edit bool // g's draft opens in my editor first
@@ -98,8 +111,10 @@ type (
 // open opens the deliver screen of thread's answer at seq, or the approve
 // screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
 // load the draft, check it has not landed, renumber it, prepare it. With
-// edit, the draft opens in my editor first, as 'rapt approve --edit' does.
-func (m *Model) open(deliver bool, thread string, seq int, edit bool) tea.Cmd {
+// how 'e', the draft opens in my editor first, as 'rapt approve --edit'
+// does; with 'q', in the answer form, if questions are left to me in it
+// (else in my editor).
+func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 	ctx, d := m.ctx, m.deps
 	return func() tea.Msg {
 		f, err := d.Open(ctx)
@@ -125,7 +140,14 @@ func (m *Model) open(deliver bool, thread string, seq int, edit bool) tea.Cmd {
 			g.unlock()
 			return opened{note: p + " is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft."}
 		}
-		if err == nil && edit {
+		if err == nil && how == 'q' {
+			if left := flow.Needs(dr); len(left) > 0 {
+				g.out.Msg, g.mode, g.form = dr, 'q', newForm(g.f, dr, left)
+				return opened{g: g}
+			}
+			how = 'e'
+		}
+		if err == nil && how == 'e' {
 			g.out.Msg, g.mode = dr, 'b'
 			return opened{g: g, edit: true}
 		}
@@ -166,12 +188,16 @@ func (g *gate) short(m message.Message) {
 
 // sentence is err, from preparing d, my draft, as one plain sentence of what
 // to do here when d is not finished (flow.ErrPending): its text names what
-// to run in a shell.
+// to run in a shell. The main button answers questions left in the form,
+// the rest in my editor.
 func sentence(d message.Message, err error) error {
 	if !errors.Is(err, flow.ErrPending) {
 		return err
 	}
 	_, full, todo := unfinished(d)
+	if len(flow.Needs(d)) > 0 {
+		return errors.New(full + ": choose " + todo + " to answer here.")
+	}
 	return errors.New(full + ": choose " + todo + " to write it in your editor.")
 }
 
@@ -194,6 +220,8 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		if g != nil && g.mode == 't' {
 			g.typed = strings.TrimSpace(g.typed + msg.Content)
 			g.typed = g.typed[:min(len(g.typed), 64)]
+		} else if g != nil && g.mode == 'q' && !g.form.help {
+			g.note = g.form.add(msg.Content)
 		}
 	case opened:
 		m.opening, m.gate = false, msg.g
@@ -208,9 +236,13 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		}
 	case drained:
 		switch {
-		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w':
+		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w' && g.mode != 'h':
 		case msg.err != nil:
 			m.closeGate("", msg.err)
+		case g.mode == 'h': // its query, as the confirm line's below
+			g.fence = m.queries + 1
+			gen := g.gen
+			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		default:
 			// The confirm line shows; its query (DA1) follows queryAfter
 			// later, after the renderer wrote the line unless writing was
@@ -223,7 +255,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		}
 	case asked:
-		if g != nil && msg.g == g && msg.gen == g.gen && g.mode == confirming {
+		if g != nil && msg.g == g && msg.gen == g.gen && (g.mode == confirming || g.mode == 'h') {
 			m.queries++
 			g.fence = m.queries
 			n := lost(m.queries)
@@ -235,6 +267,14 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		// outstanding stay so across gates: a late answer counts for its
 		// own query, never for a later one.
 		m.answers = min(m.answers+1, m.queries)
+		if g != nil && g.mode == 'h' && m.answers >= g.fence {
+			g.mode = 0
+			return m.hushFor(g)
+		}
+	case quieted:
+		if g != nil && msg.g == g && msg.n == g.hush && g.mode == 0 {
+			g.hushed = false
+		}
 	case lost:
 		// Still unanswered: lost, unless its line still waits for it (a
 		// slow terminal), which keeps waiting. Then it is asked again later.
@@ -250,7 +290,10 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
 		default:
-			m.gate = msg.next
+			if m.gate = msg.next; msg.next.mode == 'h' {
+				msg.next.hushed = true
+				return m.settle(msg.next)
+			}
 		}
 	}
 	return nil
@@ -261,6 +304,10 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 // query, are dropped.
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
+	if g.hushed && key != "esc" { // the send screen the form handed over
+		g.note = "That key came straight after others, so it did not count: wait a moment, then press it again."
+		return m.hushFor(g)
+	}
 	unacked := slices.Index(g.acked, false)
 	if m.w < gateW || m.h < gateH { // nothing counts as read or confirmed here
 		if key == "esc" && g.mode != 'w' && g.mode != 'b' {
@@ -272,6 +319,8 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	switch g.mode {
 	case 'w', 'b':
 		return nil
+	case 'q':
+		return m.formKey(g, key, k.Text)
 	case '?': // any key closes the key list
 		g.mode = 0
 		return nil
@@ -383,6 +432,25 @@ func (g *gate) window(n, body int) {
 
 // which is the view g shows: 0 the short view, 1 the exact bytes.
 func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
+
+// settle drops the keys typed ahead of g, the send screen the answer form
+// handed over (mode 'h'), as the confirm line does: a drain, then a
+// query; its answer ends mode 'h', after every key typed before it. Till
+// then g takes no key but esc, and its bar no click; after, a key counts
+// only once QuietAfter passed with none (hushFor).
+func (m *Model) settle(g *gate) tea.Cmd {
+	g.gen++
+	gen, drain := g.gen, m.deps.Drain
+	return func() tea.Msg { return drained{g, gen, drain()} }
+}
+
+// hushFor starts the wait of g, hushed, for QuietAfter with no key: a tick
+// that ends it unless a key or answer came after.
+func (m *Model) hushFor(g *gate) tea.Cmd {
+	g.hush++
+	n := g.hush
+	return m.deps.Tick(QuietAfter, func(time.Time) tea.Msg { return quieted{g, n} })
+}
 
 // discard deletes g's draft, after the word discard was typed.
 func (m *Model) discard(g *gate) tea.Cmd {
@@ -545,6 +613,8 @@ func (g *gate) bar(answered bool, w int) bar {
 		send, ask = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From)
 	}
 	switch g.mode {
+	case 'q':
+		return g.form.bar()
 	case 0:
 		full := part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[g.full], "f"}
 		return bar{send, {" ", ""}, full, {" ", ""}, {"[ Back ]", "q"}, {" ", ""}, {"[ ? keys ]", "?"}}
@@ -562,6 +632,8 @@ func (g *gate) bar(answered bool, w int) bar {
 		return bar{{"Type discard to delete this draft, esc to stop: " + one(g.typed) + "█", ""}}
 	case 'y':
 		return bar{{"Acknowledge every flag without reading each? y/n", ""}}
+	case 'h':
+		return bar{{"… dropping the keys typed ahead: waiting for the terminal's answer (esc: back)", ""}}
 	}
 	return bar{{"…", ""}}
 }
@@ -572,6 +644,8 @@ func (g *gate) bar(answered bool, w int) bar {
 func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
+	} else if g.mode == 'q' {
+		return g.form.view(w, h, g.note)
 	} else if g.data == nil { // the draft opens in my editor
 		return "opening your editor…"
 	}

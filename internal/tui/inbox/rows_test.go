@@ -63,9 +63,14 @@ func TestUnfinished(t *testing.T) {
 			t.Errorf("%q: %q %q %q, want %q %q %q", c.body, s, f, b, c.status, c.full, c.button)
 		}
 	}
-	err := sentence(ans("**A6.** [needs_human]\n"), fmt.Errorf("prepare: %w: run 'rapt approve --edit T-1'", flow.ErrPending))
-	if want := "Q6 needs your answer: choose Answer Q6 to write it in your editor."; err == nil || err.Error() != want {
-		t.Errorf("sentence: %v, want %q", err, want)
+	pending := fmt.Errorf("prepare: %w: run 'rapt approve --edit T-1'", flow.ErrPending)
+	for body, want := range map[string]string{
+		"**A6.** [needs_human]\n":     "Q6 needs your answer: choose Answer Q6 to answer here.",
+		"**A6.** [by_human] copied\n": "Your answer repeats the agent's note, which never goes out: choose Rewrite answer to write it in your editor.",
+	} {
+		if err := sentence(ans(body), pending); err == nil || err.Error() != want {
+			t.Errorf("sentence of %q: %v, want %q", body, err, want)
+		}
 	}
 	if other := errors.New("hub down"); sentence(ans(""), other) != other {
 		t.Error("sentence changed an error that is not ErrPending")
