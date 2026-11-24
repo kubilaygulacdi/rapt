@@ -108,23 +108,8 @@ func (c Claude) Ready() error {
 	return c.Probe()
 }
 
-// Unavailable is the one line said where the sandbox can't run (NoSandbox
-// on Windows, which has none), and Weakened where rapt's rules don't fully
-// hold for another reason.
-const (
-	Unavailable = "sandbox unavailable on this system: reduced protection — see 'rapt integration status'"
-	NoSandbox   = "no sandbox on Windows: reduced protection — see 'rapt integration status'"
-	Weakened    = "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'"
-)
-
-// Reduced is the one line said where the sandbox can't run: Unavailable,
-// or NoSandbox on Windows.
-func (c Claude) Reduced() string {
-	if c.windows() {
-		return NoSandbox
-	}
-	return Unavailable
-}
+// Weakened is the one line said where rapt's rules don't fully hold.
+const Weakened = "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'"
 
 func (c Claude) windows() bool { return c.GOOS == "windows" }
 
@@ -751,14 +736,11 @@ func (c Claude) Install() (Plan, error) {
 		if c.user() {
 			p.Text += "Note: --scope user changes every Claude Code session you start, in any directory.\n"
 		}
-		switch {
-		case c.Strict:
+		if c.Strict { // only --strict, which asks for the sandbox, speaks of it
 			p.Text += "Note: with --strict (sandbox.failIfUnavailable), Claude Code refuses to start, in every session " + c.Settings() + " covers, where the sandbox can't start.\n"
 			if ready != nil {
 				p.Text += fmt.Sprintf("Warning: the sandbox can't start on this machine (%v). Once this is written, Claude Code will refuse to start in this scope until it can.\n%s", ready, c.Fix(ready))
 			}
-		case ready != nil:
-			p.Text += "Note: " + c.Reduced() + ".\n"
 		}
 		want := c.skillFile()
 		switch cur, err := os.ReadFile(c.skill()); {

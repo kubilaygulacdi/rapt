@@ -184,11 +184,15 @@ On Windows, which has no sandbox, the fix is Claude Code in WSL 2.`,
 }
 
 // report prints c's status and extra, then, in full, what is enforced on
-// this system, what isn't and the optional fix, or else only the line that
-// says the sandbox can't run here.
+// this system, what isn't and the optional fix. Unless full, as after an
+// install, it leaves out the sandbox and the rapt ui rows: 'status' says
+// what holds there.
 func report(env Env, c integration.Claude, full bool, extra ...integration.Check) {
 	checks, ready := c.Status()
 	checks = append(checks, extra...)
+	if !full {
+		checks = slices.DeleteFunc(checks, func(k integration.Check) bool { return k.Name == "sandbox" || k.Name == "rapt ui" })
+	}
 	fmt.Fprintf(env.Stdout, "Claude Code, %s scope:\n", c.Scope)
 	for _, k := range checks {
 		fmt.Fprintf(env.Stdout, "  %-3s %-11s %s\n", map[bool]string{true: "ok", false: "no"}[k.OK], k.Name, k.Detail)
@@ -196,11 +200,8 @@ func report(env Env, c integration.Claude, full bool, extra ...integration.Check
 			fmt.Fprintf(env.Stdout, "                  warning: %s\n", w)
 		}
 	}
-	switch {
-	case full:
+	if full {
 		fmt.Fprint(env.Stdout, c.Picture(checks, ready))
-	case ready != nil:
-		fmt.Fprintln(env.Stdout, c.Reduced())
 	}
 }
 
