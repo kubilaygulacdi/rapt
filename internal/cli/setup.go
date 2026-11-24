@@ -17,12 +17,14 @@ import (
 	"unicode"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
 // setupSteps is rapt_setup's next step for this machine and the repo env
@@ -89,10 +91,11 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	} else if err != nil {
 		return nil, "", err
 	}
-	g, r, err := loadTeam(ctx, env)
+	f, err := openFlow(ctx, env)
 	if err != nil {
 		return nil, "", err
 	}
+	g, r := f.Hub, f.Reg
 	team := "your hub" // its URL may be a path
 	if in, err := g.Info(); err == nil && in.Name != "" {
 		team = fmt.Sprintf("the hub %.40q", in.Name) // the hub's own words
@@ -136,18 +139,74 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 		default:
 			done += ", which an admin approves next, with the fingerprint rapt's form showed your human"
 		}
-		return nil, done + ".", nil
+		return nil, s.waiting(f, done+"."), nil
 	}
 	s.mu.Lock()
 	declined := s.declined && !register
 	s.mu.Unlock()
 	switch {
 	case top == "":
-		return nil, done + " To let teammates' agents ask a repo of yours, start Claude Code in it and call rapt_setup there.", nil
+		return nil, s.waiting(f, done+" To let teammates' agents ask a repo of yours, start Claude Code in it and call rapt_setup there."), nil
 	case !register && (len(projects) > 0 || declined):
-		return nil, done + " This repo is not a rapt project. If your human wants teammates' agents to ask it, call rapt_setup with register_repo true.", nil
+		return nil, s.waiting(f, done+" This repo is not a rapt project. If your human wants teammates' agents to ask it, call rapt_setup with register_repo true."), nil
 	}
 	return s.projectStep(top), "", nil
+}
+
+// waiting is done, then what waits for me in rapt: the inbox's rows that
+// need me (inbox.NeedsMe) and where I act on them, and, if I am an admin,
+// the people and projects waiting for my approval. It names threads,
+// projects and handles only, never text another person wrote. Approving
+// is a terminal's alone, so its commands are the ones the agent passes on.
+func (s *setupSteps) waiting(f *flow.Flow, done string) string {
+	b := []string{done}
+	rows, err := inbox.NeedsMe(f, now())
+	switch {
+	case err != nil:
+		b = append(b, "rapt could not read what waits for you in its inbox now.")
+	case len(rows) == 0:
+		b = append(b, "Nothing waits for you in rapt's inbox.")
+	default:
+		var l []string
+		for _, w := range rows {
+			to := "to your " + w.Project
+			if w.Outbox {
+				to = "to " + w.Project
+			}
+			l = append(l, fmt.Sprintf("%s %s: %s", w.Thread, to, strings.TrimSuffix(w.What, ".")))
+		}
+		where := "rapt's window, which running rapt in a terminal opens"
+		if s.pane {
+			where = "this rapt window's inbox"
+		}
+		b = append(b, fmt.Sprintf("Waiting for you in rapt's inbox (%d): %s. Your human acts on them in %s; no tool of yours can.", len(rows), strings.Join(l, "; "), where))
+	}
+	var names, cmds []string
+	if f.Reg.IsAdmin(f.Me.Handle) {
+		people, _, _ := f.Reg.Pending()
+		for _, p := range people {
+			names, cmds = append(names, p.Handle), append(cmds, "rapt team approve "+p.Handle)
+		}
+		projects, _, _ := f.Reg.Projects()
+		for _, p := range projects {
+			if len(p.Pending()) > 0 {
+				names, cmds = append(names, "the project "+p.Slug), append(cmds, "rapt project approve "+p.Slug)
+			}
+		}
+	}
+	if len(cmds) > 0 {
+		b = append(b, fmt.Sprintf("As an admin, your human approves %s in their own terminal, after checking each fingerprint in person or on a call. Tell your human in at most two short plain lines, with no headings, no sources and no file paths, and give them these commands as they are:\n  %s",
+			and(names), strings.Join(cmds, "\n  ")))
+	}
+	return strings.Join(b, " ")
+}
+
+// and is l as words: a, b and c.
+func and(l []string) string {
+	if len(l) < 2 {
+		return strings.Join(l, "")
+	}
+	return strings.Join(l[:len(l)-1], ", ") + " and " + l[len(l)-1]
 }
 
 // lock is setup.Setup's Lock: an flock on <config>/setup.lock, so two

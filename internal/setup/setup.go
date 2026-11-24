@@ -114,7 +114,10 @@ func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, register boo
 	case err != nil:
 		return text(nothing, why(err))
 	case st == nil:
-		return text("%s", strings.TrimSpace(done)+relay)
+		if done = strings.TrimSpace(done); !strings.Contains(done, "Tell your human") { // done says how itself
+			done += relay
+		}
+		return text("%s", done)
 	}
 	if no := s.check(req); no != "" {
 		return text(byHand, no, st.Manual)

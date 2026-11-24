@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -212,6 +213,7 @@ esac`,
 	call(cb, hb, answer(map[string]any{"how": "join", "where": strings.Replace(line, "SHA256:", "SHA256:x", 1)}), nil, "the hub step did not finish: the fingerprint in that join line is not whole")
 	call(cb, hb, answer(map[string]any{"how": "join", "where": joinCmd("SHA256:"+strings.Repeat("A", 43), hubDir)}), nil, "the hub step did not finish: --admin-fingerprint", "is not the fingerprint of ada", "nothing was stored")
 	call(cb, hb, answer(map[string]any{"how": "join", "where": line}), nil, "rapt: joined the hub; an admin approves you next.")
+	call(cs, h, nil, nil, "Nothing waits for you in rapt's inbox. As an admin, your human approves bora and the project checkout-web in their own terminal, after checking each fingerprint in person or on a call.", "give them these commands as they are:\n  rapt team approve bora\n  rapt project approve checkout-web")
 	id, err := identity.Load(filepath.Join(bora["RAPT_HOME"], "config", "identity"))
 	if err != nil {
 		t.Fatal(err)
@@ -231,10 +233,20 @@ esac`,
 	call(cb, hb, nil, nil, "rapt is set up: you are bora", "call rapt_setup with register_repo true")
 	call(cb, hb, answer(map[string]any{"choice": "yes", "allow": "ada"}), map[string]any{"register_repo": true}, "rapt: proposed this repo to the hub")
 	call(cb, hb, nil, nil, "This repo is the project core-api, which an admin approves next, with the fingerprint rapt's form showed your human.")
+	call(cs, h, nil, nil, "As an admin, your human approves the project checkout-web and the project core-api in their own terminal", ":\n  rapt project approve checkout-web\n  rapt project approve core-api")
 	if code, o, e := runIn(t, ada["RAPT_HOME"], "", nil, "project", "approve", "--fingerprint", id.PublicKey().Fingerprint(), "core-api"); code != exitOK {
 		t.Fatalf("approve: %d %s %s", code, o, e)
 	}
-	call(cb, hb, nil, nil, "This repo is the project core-api.")
+	call(cb, hb, nil, nil, "This repo is the project core-api. Nothing waits for you in rapt's inbox. Tell your human in")
+
+	// What waits: Ada's draft, by thread and project, in rapt's words,
+	// and where she acts on it; never its title.
+	out = callTool(t, cs, "rapt_draft_request", goodArgs, false, "")
+	thread := regexp.MustCompile(`T-[a-z0-9]+`).FindString(out)
+	out = call(cs, h, nil, nil, "Waiting for you in rapt's inbox (1): "+thread+" to core-api: Ready: check and send. Your human acts on them in rapt's window, which running rapt in a terminal opens; no tool of yours can. As an admin")
+	if strings.Contains(out, "Refund") {
+		t.Errorf("rapt_setup shows the request's text:\n%s", out)
+	}
 
 	// A form no one could have shown changes nothing: no client form, or a
 	// hook that could answer it.
