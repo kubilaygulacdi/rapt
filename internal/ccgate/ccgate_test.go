@@ -137,7 +137,7 @@ func TestMdHook(t *testing.T) {
 	}{
 		{`description: "Open pages in \"your own browser\", not a new one"`, false},
 		{`description: "a\\b \n\t\/ \0\a\b\v\f\r\e\ \N\_\L\P"` + "\\\t.\"", false},
-		{`description: C:\\x41 is a path`, false},
+		{`description: C:\\x41 is a path`, false}, // \\ pairs: a \ and x41, which spell no letter
 		{`description: 'it''s \ plain'`, false},
 		{"description: \"no escape\"\nname: x", false},
 		{`hooks: {"\x45licitation": []}`, true},
@@ -149,6 +149,10 @@ func TestMdHook(t *testing.T) {
 		{`hooks: {"\q": []}`, true},
 		{`hooks: !!binary RWxp`, true},
 		{`hooks: !<tag:yaml.org,2002:binary> RWxp`, true},
+		{"%TAG !e! tag:yaml.org,2002:\nhooks: !e!binary RWxp", true},
+		{"%TAG ! tag:yaml.org,2002:\nhooks: !binary RWxp", true},
+		{`hooks: !e!binary RWxp`, true},
+		{`description: "Wow! It works!"`, false},
 		{`description: Elicitation`, true},
 	} {
 		if got := mdHook([]byte("---\n" + c.front + "\n---\n# Body \\x41\n")); got != c.hook {
@@ -157,5 +161,21 @@ func TestMdHook(t *testing.T) {
 	}
 	if !mdHook([]byte("---\nname: x \\")) {
 		t.Error("a \\ ending the file names no hook")
+	}
+	// Front matter opens and ends as Claude Code reads it, JavaScript's \s
+	// holding U+FEFF: what it reads, mdHook reads too.
+	for _, f := range []string{
+		"\ufeff---\ufeff\nhooks: {\"\\x45licitation\": []}\n---\n",
+		"---\ufeff\nhooks: {\"\\x45licitation\": []}\n---\n",
+		"--- \t\r\nhooks: {\"\\x45licitation\": []}\n---\n",
+		"---\nname: x\n  ---\nhooks: {\"\\x45licitation\": []}\n---\n",
+		"---\nname: x\n---\u0085\nhooks: {\"\\x45licitation\": []}\n---\n",
+	} {
+		if !mdHook([]byte(f)) {
+			t.Errorf("%q names no hook", f)
+		}
+	}
+	if mdHook([]byte("---\nname: x\n---\ufeff \r\n\\x41 in the body\n")) {
+		t.Error("front matter ended by --- and U+FEFF reads on into the body")
 	}
 }
