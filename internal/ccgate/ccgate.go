@@ -63,7 +63,7 @@ type shown struct {
 
 // Outcomes, all the agent learns of a dialog.
 const (
-	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s. Tell your human in one line, with no command and no file path."
+	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s. Tell your human in one line, with no file path and no other command."
 	notNow  = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
 	gone    = "rapt: your human discarded the draft in %s; nothing was sent."
 	unknown = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
@@ -199,9 +199,9 @@ func (g *Gate) check(req *sdk.CallToolRequest) (seen, why string) {
 	case c == nil || c.Form == nil && c.URL != nil:
 		return seen, "this client shows no form dialog"
 	case first != "":
-		return seen, "a hook file Claude Code read at its start could answer it"
+		return seen, "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
 	case hook != "":
-		return seen, "a hook file could answer it"
+		return seen, "a hook file could answer it: see 'rapt integration status'"
 	}
 	return seen, ""
 }

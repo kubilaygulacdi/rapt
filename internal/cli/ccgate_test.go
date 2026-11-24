@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
@@ -130,12 +132,12 @@ func TestClaudeGateAsk(t *testing.T) {
 		{name: "cancel", next: act("cancel"), want: "chose not now", kept: true},
 		{name: "no choice", next: act("accept"), want: "chose not now", kept: true},
 		{name: "discard", next: choose("discard"), want: "rapt: your human discarded the draft in T-"},
-		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.", kept: true},
-		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.", kept: true},
+		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no file path and no other command.", kept: true},
+		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no file path and no other command.", kept: true},
 		{name: "hook mid-dialog", next: func(*sdk.ElicitParams) *sdk.ElicitResult {
 			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"ElicitationResult":[]}}`})
 			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
-		}, want: ": nothing was sent (a hook file could answer it). The draft waits for your human in rapt's Outbox.", kept: true},
+		}, want: ": nothing was sent (a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox.", kept: true},
 		{name: "send", next: choose("send"), want: "rapt: your human sent it (threads/", sent: true},
 	} {
 		os.Remove(filepath.Join(claude, "settings.json"))
@@ -199,7 +201,7 @@ func TestClaudeGateAsk(t *testing.T) {
 	// rapt ui pane's claude rapt recorded: another session, a gone
 	// workspace, another parent; with the experiment off, the old words.
 	started := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), gateEnv(t, tm, "ada", claude, "/x/settings.json"))
-	if out := callTool(t, started, "rapt_draft_request", goodArgs, false, "(rapt's dialog couldn't open here: a hook file Claude Code read at its start could answer it)"); strings.Contains(out, "/x/") {
+	if out := callTool(t, started, "rapt_draft_request", goodArgs, false, "(rapt's dialog couldn't open here: a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude)"); strings.Contains(out, "/x/") {
 		t.Errorf("a path for the agent: %q", out)
 	}
 	notPane, flags := "(rapt's dialog couldn't open here: this claude is not a running rapt ui pane's)", "(rapt's dialog couldn't open here: this claude didn't start with rapt ui's settings alone)"
@@ -410,5 +412,38 @@ func TestProcStart(t *testing.T) {
 	}
 	if _, ok := procStart(1 << 30); ok {
 		t.Error("a start time for no process")
+	}
+}
+
+// TestGateCheck: with the experiment on, 'rapt integration status' has a
+// claude-gate line that names the hook file keeping rapt's dialog closed,
+// which the dialog's fallback line leaves out; none with it off.
+func TestGateCheck(t *testing.T) {
+	home, claude, wd := t.TempDir(), t.TempDir(), t.TempDir()
+	env := Env{Stdout: io.Discard, Stderr: io.Discard,
+		Getenv: func(k string) string {
+			return map[string]string{"RAPT_HOME": home, "CLAUDE_CONFIG_DIR": claude, "HOME": wd}[k]
+		},
+		Getwd: func() (string, error) { return wd, nil },
+	}
+	if c := gateCheck(context.Background(), env); c != nil {
+		t.Errorf("experiment off: %+v", c)
+	}
+	if code := Run(context.Background(), []string{"experiment", "on", "claude-gate"}, env); code != 0 {
+		t.Fatalf("rapt experiment on: %d", code)
+	}
+	want := integration.Check{Name: "claude-gate", OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
+	if runtime.GOOS == "windows" {
+		want = integration.Check{Name: "claude-gate", Detail: "on, but not on Windows: drafts wait in rapt's inbox"}
+	}
+	if c := gateCheck(context.Background(), env); len(c) != 1 || !reflect.DeepEqual(c[0], want) {
+		t.Errorf("no hook: %+v", c)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"Elicitation":[]}}`})
+	if c := gateCheck(context.Background(), env); len(c) != 1 || c[0].OK || c[0].Detail != filepath.Join(claude, "settings.json")+" could name an Elicitation hook, which could answer its dialog in your place, so the dialog stays closed: change or remove it, then restart claude" {
+		t.Errorf("a hook: %+v", c)
 	}
 }

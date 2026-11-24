@@ -17,6 +17,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -238,6 +239,24 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 		}
 	}
 	return s
+}
+
+// gateCheck is the claude-gate line of 'rapt integration status', if the
+// person turned it on: whether a hook file Claude Code reads here, which
+// keeps rapt's dialog closed, names that file, as the dialog's fallback
+// line can't.
+func gateCheck(ctx context.Context, env Env) []integration.Check {
+	p, err := config.Resolve(env.Getenv)
+	if err != nil || !experimentOn(p, ccgate.Experiment) {
+		return nil
+	}
+	c := integration.Check{Name: ccgate.Experiment, OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
+	if runtime.GOOS == "windows" {
+		c.OK, c.Detail = false, "on, but not on Windows: drafts wait in rapt's inbox"
+	} else if _, hook := claudeHooks(ctx, env).Check(); hook != "" {
+		c.OK, c.Detail = false, hook+" could name an Elicitation hook, which could answer its dialog in your place, so the dialog stays closed: change or remove it, then restart claude"
+	}
+	return []integration.Check{c}
 }
 
 // gateOn reports whether rapt ui gives its panes' claude the gate: on

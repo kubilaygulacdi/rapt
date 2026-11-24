@@ -504,6 +504,25 @@ func (c Claude) managedRules() string {
 	return ""
 }
 
+// Rules says why rapt's deny rules don't fully hold in a rapt ui pane,
+// whatever Claude Code's sandbox does: a settings file rapt can't read,
+// managed settings that take only their own rules, or a path the rules
+// would miss. None when they hold.
+func (c Claude) Rules() (why []string) {
+	for _, st := range c.settings() {
+		if st.err != nil {
+			why = append(why, fmt.Sprintf("%s can't be read or parsed (%v), so rapt can't tell what Claude Code makes of it", st.file, st.err))
+		}
+	}
+	if f := c.managedRules(); f != "" {
+		why = append(why, managedRulesWhy(f))
+	}
+	if err := c.paths(); err != nil {
+		why = append(why, err.Error())
+	}
+	return why
+}
+
 func managedRulesWhy(file string) string {
 	return file + " sets allowManagedPermissionRulesOnly: Claude Code takes permission rules only from managed settings, so rapt's deny rules don't apply"
 }

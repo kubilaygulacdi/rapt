@@ -143,6 +143,11 @@ esac`,
 		t.Fatal(err)
 	}
 	rapt("", exitOK, "Claude Code, project scope:\n", "", "status")
+	if runtime.GOOS != "windows" { // with claude-gate on, its line (TestGateCheck)
+		Run(context.Background(), []string{"experiment", "on", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard, Getenv: func(k string) string { return vars[k] }})
+		rapt("", exitOK, "\n  ok  claude-gate on: no hook file here could answer its dialog in a rapt ui pane\n", "", "status", "--scope", "user")
+		Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard, Getenv: func(k string) string { return vars[k] }})
+	}
 
 	// Where the sandbox can't start, install still works, says so in one
 	// line, and status shows the picture and the optional fix. On macOS

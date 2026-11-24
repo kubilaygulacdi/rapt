@@ -60,8 +60,9 @@ foreground job: there rapt looks at all the pane's shell started, and a
 claude has the rules when rapt's claude.exe started it. The mark sees only
 what a process shows: a claude wrapper planted where a PATH hook finds it
 can run first and then start rapt's claude unseen, as in any terminal with
-that hook. The sandbox is used where it works; where it can't run, a line
-in the status bar says so once, and 'rapt integration status' explains.
+that hook. The sandbox is used where it works; 'rapt integration status'
+says whether it runs. A line in the status bar says so once only where
+rapt's deny rules don't fully hold.
 Each pane's RAPT_PANE is <tab>:<pane>, two numbers unique in this
 workspace. Its claude also gets a hook, 'rapt wake', through which rapt can
 wake that session when something arrives for it, and a read-only subagent,
@@ -163,14 +164,13 @@ rapt-research, kept inside the project.
 	}
 }
 
-// uiWarning is the one line 'rapt ui' shows once, at start, when its Claude
-// panes get less than rapt's rules and sandbox (status's rapt ui check);
-// "" when they get all of it. Claude starts either way.
+// uiWarning is the one line 'rapt ui' shows once, at start, when rapt's
+// deny rules don't fully hold for its Claude panes; "" when they do.
+// Claude Code's sandbox, running, weakened or missing, gets no line here:
+// 'rapt integration status' and the README's known limits tell about it.
+// Claude starts either way.
 func uiWarning(c integration.Claude) string {
-	switch why, _, ready := c.Sandbox(true); {
-	case ready != nil:
-		return c.Reduced()
-	case len(why) > 0:
+	if len(c.Rules()) > 0 {
 		return integration.Weakened
 	}
 	return ""

@@ -176,18 +176,19 @@ On Windows, which has no sandbox, the fix is Claude Code in WSL 2.`,
 				c, err = claudeAt(ctx, env, scope, "")
 			}
 			if err == nil {
-				report(env, c, true)
+				report(env, c, true, gateCheck(ctx, env)...)
 			}
 			return err
 		},
 	}
 }
 
-// report prints c's status, then, in full, what is enforced on this
-// system, what isn't and the optional fix, or else only the line that
+// report prints c's status and extra, then, in full, what is enforced on
+// this system, what isn't and the optional fix, or else only the line that
 // says the sandbox can't run here.
-func report(env Env, c integration.Claude, full bool) {
+func report(env Env, c integration.Claude, full bool, extra ...integration.Check) {
 	checks, ready := c.Status()
+	checks = append(checks, extra...)
 	fmt.Fprintf(env.Stdout, "Claude Code, %s scope:\n", c.Scope)
 	for _, k := range checks {
 		fmt.Fprintf(env.Stdout, "  %-3s %-11s %s\n", map[bool]string{true: "ok", false: "no"}[k.OK], k.Name, k.Detail)
