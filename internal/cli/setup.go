@@ -7,48 +7,66 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
+	"unicode"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 )
 
 // setupSteps is rapt_setup's next step for this machine and the repo env
 // works in: connect rapt to Claude Code (not in a rapt ui pane, whose claude
-// gets rapt's rules from the pane), the identity, the hub, then, once an
-// admin approved me, this repo as a project, if no project is mapped yet
-// or register asks for it, unless the person said not now in this session.
-// Each step but connecting runs the command a person would run, in this
-// process, with no terminal and no stdin, so it does and checks exactly
-// what that command does. A form's message is two short lines, as Claude
-// Code shows a message's first lines only; the rest is in its first
-// field's description, which it shows in full. What the agent learns is
-// rapt's own short outcome, with no path, never the command's output.
+// gets rapt's rules from the pane), then, in a new session, which has those
+// rules, the identity, the hub, then, once an admin approved me, this repo
+// as a project, if no project is mapped yet or register asks for it,
+// unless the person said not now in this session. Each step but connecting
+// runs the command a person would run, in this process, with no terminal
+// and no stdin, so it does and checks exactly what that command does.
+//
+// A form's message is two short lines, as Claude Code shows a message's
+// first lines only; the rest is in its first field's description, which it
+// shows in full. What the person must read exactly, their fingerprint and
+// the line teammates join a new hub with, is in such a form, which only
+// shows it: the agent, which could alter what it passes on, never gets
+// them. What the agent learns is rapt's own short outcome, with no path,
+// never the command's output.
 type setupSteps struct {
 	env  Env
 	pane bool
 
-	mu       sync.Mutex
-	declined bool // the person said not now to registering this repo
+	mu        sync.Mutex
+	declined  bool   // the person said not now to registering this repo
+	connected bool   // this process connected rapt: its session may lack the rules
+	share     string // the join line of the hub this process started, until the person saw it
+	sawFP     bool   // the person saw their fingerprint in rapt's form
 }
 
 // Next is setup.Setup's Next; register asks to register this repo.
 func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, string, error) {
 	env := s.env
+	s.mu.Lock()
+	connected, share, sawFP := s.connected, s.share, s.sawFP
+	s.mu.Unlock()
+	if connected {
+		return nil, "rapt is connected to Claude Code. The next step needs a new Claude session, which has rapt's new rules: your human starts one and types /rapt there.", nil
+	}
 	if !s.pane {
-		c, done, err := connected(ctx, env)
+		c, done, err := isConnected(ctx, env)
 		if err != nil {
 			return nil, "", err
 		}
 		if !done {
-			return connectStep(c), "", nil
+			return s.connectStep(c), "", nil
 		}
 	}
 	p, err := config.Resolve(env.Getenv)
@@ -75,11 +93,17 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	if in, err := g.Info(); err == nil && in.Name != "" {
 		team = in.Name
 	}
+	team = fmt.Sprintf("%.40q", team) // the hub's own words
 	if _, ok, err := r.Member(id.Handle); err != nil {
 		return nil, "", err
+	} else if !ok && !sawFP {
+		return s.fingerprintStep(team, "you", fp), "", nil
 	} else if !ok {
-		return nil, fmt.Sprintf("rapt: you are %s on the hub %s, and an admin approves you next: your human tells them your fingerprint, %s, in person or on a call. Call rapt_setup again once they did.",
-			id.Handle, team, fp), nil
+		return nil, fmt.Sprintf("rapt: you are %s on the hub %s, and an admin approves you next, with the fingerprint rapt's form showed your human. Call rapt_setup again once they did.",
+			id.Handle, team), nil
+	}
+	if share != "" {
+		return s.shareStep(share, fp), "", nil
 	}
 	done := fmt.Sprintf("rapt is set up: you are %s on the hub %s.", id.Handle, team)
 	projects, err := responder.LoadProjects(p)
@@ -93,15 +117,20 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 		}
 	}
 	for slug, lp := range projects {
-		if top != "" && lp.Path == top {
-			done += " This repo is the project " + slug
-			if p, err := r.Project(slug); err == nil && p.Current == nil && r.IsAdmin(id.Handle) {
-				done += ", which waits for your human's approval as an admin, in their own terminal"
-			} else if err == nil && p.Current == nil {
-				done += ", which an admin approves next: your human tells them your fingerprint, " + fp + ", in person or on a call"
-			}
-			return nil, done + ".", nil
+		if top == "" || lp.Path != top {
+			continue
 		}
+		done += " This repo is the project " + slug
+		switch pr, err := r.Project(slug); {
+		case err != nil || pr.Current != nil:
+		case r.IsAdmin(id.Handle):
+			done += ", which waits for your human's approval as an admin, in their own terminal"
+		case !sawFP:
+			return s.fingerprintStep(team, "your project "+slug, fp), "", nil
+		default:
+			done += ", which an admin approves next, with the fingerprint rapt's form showed your human"
+		}
+		return nil, done + ".", nil
 	}
 	s.mu.Lock()
 	declined := s.declined && !register
@@ -115,9 +144,33 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	return s.projectStep(top), "", nil
 }
 
-// connected is rapt's install into Claude Code at user scope, and whether
-// it, or the one for this repo, has nothing left to add.
-func connected(ctx context.Context, env Env) (integration.Claude, bool, error) {
+// lock is setup.Setup's Lock: an flock on <config>/setup.lock, so two
+// sessions never run a step at once.
+func (s *setupSteps) lock() (func(), error) {
+	p, err := config.Resolve(s.env.Getenv)
+	if err != nil {
+		return nil, fmt.Errorf("resolve paths: %w", err)
+	}
+	if err := os.MkdirAll(p.Config, 0o700); err != nil {
+		return nil, err
+	}
+	l, err := os.OpenFile(filepath.Join(p.Config, "setup.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := safefs.Lock(l, safefs.LockEx|safefs.LockNB); err != nil {
+		l.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			err = errors.New("another session runs a step of rapt's setup now")
+		}
+		return nil, err
+	}
+	return func() { l.Close() }, nil
+}
+
+// isConnected is rapt's install into Claude Code at user scope, and
+// whether it, or the one for this repo, has nothing left to add.
+func isConnected(ctx context.Context, env Env) (integration.Claude, bool, error) {
 	c, err := claudeAt(ctx, env, "user", "")
 	if err != nil {
 		return c, false, err
@@ -133,26 +186,30 @@ func connected(ctx context.Context, env Env) (integration.Claude, bool, error) {
 	return c, false, nil
 }
 
-// yesNo is a form's one choice, yes first and the default, with desc, the
-// detail the form's message leaves out.
-func yesNo(title, desc, yes, no string) map[string]any {
+// choice is a form's one field: a choice with desc, the detail the form's
+// message leaves out; the first of opts, each a value and its title, is
+// the default.
+func choice(title, desc string, opts ...[2]string) map[string]any {
+	var one []any
+	for _, o := range opts {
+		one = append(one, map[string]any{"const": o[0], "title": o[1]})
+	}
 	return map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{
-		"choice": map[string]any{"type": "string", "title": title, "description": desc, "default": "yes", "oneOf": []any{
-			map[string]any{"const": "yes", "title": yes},
-			map[string]any{"const": "no", "title": no},
-		}},
+		"choice": map[string]any{"type": "string", "title": title, "description": desc, "default": opts[0][0], "oneOf": one},
 	}}
 }
 
-func connectStep(c integration.Claude) *setup.Step {
+func (s *setupSteps) connectStep(c integration.Claude) *setup.Step {
+	desc := "It also turns on Claude Code's command sandbox for your sessions. Your signing key will be in rapt's files. rapt can take it all out again."
+	if c.GOOS == "windows" {
+		desc = "Your signing key will be in rapt's files. rapt can take it all out again."
+	}
 	return &setup.Step{
 		Name: "connect",
 		Message: "Connect rapt to Claude Code?\n" +
-			"For every session on this machine: rapt's tools, /rapt, and rules that keep agents out of rapt's files.",
+			"For every session on this machine: rapt's tools and /rapt, and rules that keep agents out of rapt's files.",
 		Manual: "rapt integration install claude --scope user",
-		Schema: yesNo("Connect rapt to Claude Code?",
-			"Your signing key will be in rapt's files. Nothing else in your Claude Code settings changes, and rapt can take it all out again.",
-			"Yes, connect", "No, not now"),
+		Schema: choice("Connect rapt to Claude Code?", desc, [2]string{"yes", "Yes, connect"}, [2]string{"no", "No, not now"}),
 		Do: func(ctx context.Context, in map[string]any) (string, error) {
 			if setup.Text(in, "choice") != "yes" {
 				return "", errors.New("your human chose not to connect rapt to Claude Code now")
@@ -164,7 +221,10 @@ func connectStep(c integration.Claude) *setup.Step {
 			if err != nil {
 				return "", err
 			}
-			return "rapt: connected to Claude Code, for every session on this machine.", nil
+			s.mu.Lock()
+			s.connected = true
+			s.mu.Unlock()
+			return "rapt: connected to Claude Code, for every session on this machine. For the next step your human starts a new Claude session, which has rapt's new rules, and types /rapt there.", nil
 		},
 	}
 }
@@ -173,10 +233,15 @@ func (s *setupSteps) identityStep(ctx context.Context) *setup.Step {
 	name, handle := "", ""
 	if s.env.Getwd != nil {
 		if wd, err := s.env.Getwd(); err == nil {
-			name, _ = repoGit(ctx, s.env, wd, "config", "user.name")
-			email, _ := repoGit(ctx, s.env, wd, "config", "user.email")
+			// Only the person's own git config: the repo's is the agent's
+			// to write.
+			name, _ = repoGit(ctx, s.env, wd, "config", "--global", "user.name")
+			email, _ := repoGit(ctx, s.env, wd, "config", "--global", "user.email")
 			local, _, _ := strings.Cut(email, "@")
 			handle = toHandle(local)
+			if identity.ValidName(name) != nil {
+				name = ""
+			}
 		}
 	}
 	return &setup.Step{
@@ -221,7 +286,7 @@ func (s *setupSteps) hubStep() *setup.Step {
 		Manual: "rapt hub join --admin-fingerprint <fingerprint> <url> (the line your admin sent), or rapt hub init <git-url|path>",
 		Schema: map[string]any{"type": "object", "required": []string{"how", "where"}, "properties": map[string]any{
 			"how": map[string]any{"type": "string", "title": "Join or start?", "default": "join",
-				"description": "To join, paste the join line your admin sent you, and check the fingerprint in it with them in person or on a call. To start one, give an empty git repo's URL, or a folder to try rapt alone.",
+				"description": "To join, paste the join line your admin sent you, and check the fingerprint in it with them in person or on a call. To start one, give an empty git repo's https:// or ssh:// URL, or, to try rapt alone, a folder as a full path outside your repos, such as ~/rapt-hub.",
 				"oneOf": []any{
 					map[string]any{"const": "join", "title": "Join my team's hub"},
 					map[string]any{"const": "start", "title": "Start a hub, as its admin"},
@@ -235,6 +300,9 @@ func (s *setupSteps) hubStep() *setup.Step {
 			}
 			fp, url, err := joinLine(where)
 			if err == nil {
+				url, err = hubPlace(ctx, s.env, url)
+			}
+			if err == nil {
 				err = s.run(ctx, "hub", "join", "--admin-fingerprint", fp, url)
 			}
 			if err != nil {
@@ -245,9 +313,13 @@ func (s *setupSteps) hubStep() *setup.Step {
 	}
 }
 
-// started starts a hub at where, with me as its admin: the outcome, with
-// the line teammates join with, the person's to send as it is.
+// started starts a hub at where, with me as its admin. The line teammates
+// join with waits for rapt's next form (shareStep), not for the agent.
 func (s *setupSteps) started(ctx context.Context, where string) (string, error) {
+	where, err := hubPlace(ctx, s.env, where)
+	if err != nil {
+		return "", err
+	}
 	if err := s.run(ctx, "hub", "init", where); err != nil {
 		return "", err
 	}
@@ -263,32 +335,134 @@ func (s *setupSteps) started(ctx context.Context, where string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("rapt: started the hub, with your human as its admin. Besides your two lines, show them this join line, as it is, to send to teammates, who check their fingerprint with them in person or on a call:\n  rapt hub join --admin-fingerprint %s %s\n",
-		id.PublicKey().Fingerprint(), hub.Redact(g.Config().URL)), nil
+	s.mu.Lock()
+	s.share = joinCmd(id.PublicKey().Fingerprint(), g.Config().URL)
+	s.mu.Unlock()
+	return "rapt: started the hub, with your human as its admin; rapt's next form shows them the line teammates join with.", nil
+}
+
+// joinCmd is the line teammates join the hub at url with, whose admin's
+// fingerprint is fp.
+func joinCmd(fp, url string) string {
+	return "rapt hub join --admin-fingerprint " + fp + " " + hub.Redact(url)
+}
+
+// shareStep shows the admin who just started the hub, in rapt's own form,
+// the line teammates join with and their fingerprint.
+func (s *setupSteps) shareStep(line, fp string) *setup.Step {
+	return &setup.Step{
+		Name: "share",
+		Message: "Your hub is ready: send teammates the join line below.\n" +
+			"They check your fingerprint with you in person or on a call.",
+		Manual: "rapt hub status",
+		Schema: choice("The join line for teammates", line+"\nYour fingerprint: "+fp+"\n'rapt hub status' in your terminal shows both again.", [2]string{"ok", "I have it"}),
+		Do: func(context.Context, map[string]any) (string, error) {
+			s.mu.Lock()
+			s.share, s.sawFP = "", true
+			s.mu.Unlock()
+			return "rapt: your human has the join line for teammates, from rapt's form.", nil
+		},
+	}
+}
+
+// fingerprintStep shows the person their fingerprint, in rapt's own form,
+// for the admin who approves who, "you" or their project.
+func (s *setupSteps) fingerprintStep(team, who, fp string) *setup.Step {
+	return &setup.Step{
+		Name: "fingerprint",
+		Message: "An admin of the hub " + team + " approves " + who + " next.\n" +
+			"Tell them your fingerprint, below, in person or on a call.",
+		Manual: "rapt hub status",
+		Schema: choice("Your fingerprint", fp+"\n'rapt hub status' in your terminal shows it again.", [2]string{"ok", "I have it"}),
+		Do: func(context.Context, map[string]any) (string, error) {
+			s.mu.Lock()
+			s.sawFP = true
+			s.mu.Unlock()
+			return "rapt: your human has their fingerprint for the admin, from rapt's form.", nil
+		},
+	}
+}
+
+var (
+	fingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+	// scpLike is git's [user@]host:path, the host starting with a letter or
+	// digit (never an option) and longer than a drive letter.
+	scpLike = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.-]+:[^:]`)
+)
+
+// plain reports whether s holds only printable ASCII, spaces allowed or not.
+func plain(s string, spaces bool) bool {
+	return strings.IndexFunc(s, func(r rune) bool {
+		return r > unicode.MaxASCII || unicode.IsControl(r) || !spaces && unicode.IsSpace(r)
+	}) < 0
+}
+
+// hubPlace is where, a hub's place as the person gave it, checked: an
+// https:// or ssh:// URL, git's user@host:path, or a folder as a full path
+// (~/ for the home directory) that the agent can't write: not in the repo
+// or the directory it runs in, nor in a temp directory, where it could
+// change the hub's git config, which rapt's git commands then follow.
+func hubPlace(ctx context.Context, env Env, where string) (string, error) {
+	if where == "" || !plain(where, false) {
+		return "", errors.New("the hub's URL or folder holds a space or a character that is not plain ASCII")
+	}
+	if strings.HasPrefix(where, "https://") || strings.HasPrefix(where, "ssh://") || !strings.Contains(where, "://") && scpLike.MatchString(where) {
+		return where, nil
+	}
+	if rest, ok := strings.CutPrefix(where, "~/"); ok {
+		if home := env.Getenv(config.HomeVar()); filepath.IsAbs(home) {
+			where = filepath.Join(home, rest)
+		}
+	}
+	if !filepath.IsAbs(where) || strings.Contains(where, "://") {
+		return "", errors.New("give the hub as an https:// or ssh:// URL, or a folder as a full path, such as ~/rapt-hub")
+	}
+	c, err := claudeAt(ctx, env, "user", "")
+	if err != nil {
+		return "", err
+	}
+	if c.Writable(where) != "" {
+		return "", errors.New("the hub's folder is in this repo, the directory Claude Code runs in, or a temp directory, where your agent could change it: pick a folder outside them, such as ~/rapt-hub")
+	}
+	return filepath.Clean(where), nil
 }
 
 // joinLine is the admin's fingerprint and the hub's URL in s, the line
 // 'rapt hub init' printed for teammates: [rapt hub join]
-// --admin-fingerprint SHA256:… <url>, the flag's = form too.
+// --admin-fingerprint SHA256:… <url>, the flag's = form too, each once.
 func joinLine(s string) (fp, url string, err error) {
+	if !plain(s, true) {
+		return "", "", errors.New("the join line holds a character that is not plain ASCII: paste it as your admin sent it")
+	}
 	f := strings.Fields(s)
 	for len(f) > 0 && (f[0] == "rapt" || f[0] == "hub" || f[0] == "join") {
 		f = f[1:]
 	}
+	wrong := errors.New("that is not the join line your admin sent: paste it whole")
 	for i := 0; i < len(f); i++ {
-		switch a := strings.TrimLeft(f[i], "-"); {
+		a := strings.TrimLeft(f[i], "-")
+		v, isFlag := "", strings.HasPrefix(f[i], "-")
+		switch {
 		case a == "admin-fingerprint" && i+1 < len(f):
-			fp, i = f[i+1], i+1
+			v, i = f[i+1], i+1
 		case strings.HasPrefix(a, "admin-fingerprint="):
-			fp = strings.TrimPrefix(a, "admin-fingerprint=")
-		case url == "" && !strings.HasPrefix(f[i], "-"):
+			v = strings.TrimPrefix(a, "admin-fingerprint=")
+		case url == "" && !isFlag:
 			url = f[i]
+			continue
 		default:
-			return "", "", errors.New("that is not the join line your admin sent: paste it whole")
+			return "", "", wrong
 		}
+		if fp != "" {
+			return "", "", wrong
+		}
+		fp = v
 	}
 	if fp == "" || url == "" {
 		return "", "", errors.New("paste the whole join line your admin sent: it holds their fingerprint and the hub's URL")
+	}
+	if !fingerprint.MatchString(fp) {
+		return "", "", errors.New("the fingerprint in that join line is not whole: paste the line as your admin sent it")
 	}
 	return fp, url, nil
 }
@@ -335,7 +509,7 @@ func (s *setupSteps) projectStep(top string) *setup.Step {
 // run runs a rapt command as a person would, in this process, with no
 // terminal and no stdin (the MCP server's is the protocol). What it prints
 // holds paths and commands, so the agent learns only why it failed: its
-// last line, without the command's name.
+// last line, without the command's name (setup also takes out any path).
 func (s *setupSteps) run(ctx context.Context, args ...string) error {
 	var out bytes.Buffer
 	q := s.env

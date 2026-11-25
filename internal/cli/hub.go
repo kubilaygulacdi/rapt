@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -154,16 +155,30 @@ func confirm(env Env, name, given, want, who string, flagOnly bool) error {
 func hubStatusCmd() *command {
 	return &command{
 		name:  "status",
-		short: "Show the hub this rapt home is in",
+		short: "Show the hub this rapt home is in, your fingerprint and, for an admin, the line teammates join with",
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
+				return err
+			}
+			_, id, err := hubOpts(env)
+			if err != nil {
 				return err
 			}
 			g, err := openHub(env)
 			if err != nil {
 				return err
 			}
-			return printHub(ctx, env.Stdout, g)
+			if err := printHub(ctx, env.Stdout, g); err != nil {
+				return err
+			}
+			fp := id.PublicKey().Fingerprint()
+			fmt.Fprintf(env.Stdout, "\nYou are %s, fingerprint %s.\n", id.Handle, fp)
+			if info, err := g.Info(); err == nil && slices.ContainsFunc(info.Admins, func(a hub.Admin) bool {
+				return a.Handle == id.Handle && a.PublicKey == id.PublicKey().String()
+			}) {
+				fmt.Fprintf(env.Stdout, "Teammates join with:\n  %s\n", joinCmd(fp, g.Config().URL))
+			}
+			return nil
 		},
 	}
 }

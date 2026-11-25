@@ -93,7 +93,7 @@ tells, in rapt's words, whether one waits.`,
 				}
 			}
 			steps := &setupSteps{env: env, pane: research}
-			d.Setup = (&setup.Setup{Next: steps.Next, Hooks: claudeHooks(ctx, env).Check}).Call
+			d.Setup = (&setup.Setup{Next: steps.Next, Hooks: claudeHooks(ctx, env).Check, Lock: steps.lock}).Call
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},

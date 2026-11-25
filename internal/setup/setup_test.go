@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,13 +25,18 @@ func TestCall(t *testing.T) {
 		{name: "accept", answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": " 1 "}}, want: "did 1" + relay + again, ran: true},
 		{name: "decline", answer: &sdk.ElicitResult{Action: "decline"}, want: "your human closed the form; nothing was changed. If no form showed, this session can't show one. Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal; call rapt_setup again once they did:\n  rapt step"},
 		{name: "done meanwhile", during: func(f *fake) { f.done = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: that step is done already." + again},
-		{name: "hooks changed", during: func(f *fake) { f.seen = "other" }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: Claude Code's settings changed while the form was open"},
+		{name: "settings changed, no hook", during: func(f *fake) { f.seen = "other" }, answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": "2"}}, want: "did 2", ran: true},
 		{name: "hook added", during: func(f *fake) { f.hook = "/x/settings.json" }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: a hook file in Claude Code's settings could answer rapt's form instead of them." + relay},
 		{name: "fails", during: func(f *fake) { f.err = errors.New("no hub.") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: the step step did not finish: no hub." + relay + " Call rapt_setup to try again.", ran: true},
+		{name: "fails with a path", during: func(f *fake) {
+			f.err = errors.New(`open /home/ada/rapt/x: denied, "C:\\Users\\ada\\x" at SHA256:a/b https://example.com/h.git`)
+		}, answer: &sdk.ElicitResult{Action: "accept"},
+			want: `did not finish: open a path: denied, "a path" at a fingerprint https://example.com/h.git.`, ran: true},
+		{name: "locked", during: func(f *fake) { f.locked = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: another step runs"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fake{seen: "s"}
-			s := &Setup{Next: f.next, Hooks: func() (string, string) { return f.seen, f.hook }}
+			s := &Setup{Next: f.next, Hooks: func() (string, string) { return f.seen, f.hook }, Lock: f.lock}
 			cs := serve(t, s, func(p *sdk.ElicitParams) *sdk.ElicitResult {
 				if p.Message != "Do the step?" {
 					t.Errorf("form %q", p.Message)
@@ -66,12 +72,29 @@ func TestCall(t *testing.T) {
 	if f.ran {
 		t.Error("an answer to no form ran a step")
 	}
+
+	// Forms left open are capped.
+	f.done = false
+	for i := range 2 * maxAsked {
+		s.asked[fmt.Sprint(i)] = asked{step: "step"}
+	}
+	call(t, serve(t, s, func(*sdk.ElicitParams) *sdk.ElicitResult { return &sdk.ElicitResult{Action: "decline"} }))
+	if len(s.asked) > maxAsked {
+		t.Errorf("%d forms open", len(s.asked))
+	}
 }
 
 type fake struct {
-	done, ran  bool
-	seen, hook string
-	err        error
+	done, ran, locked bool
+	seen, hook        string
+	err               error
+}
+
+func (f *fake) lock() (func(), error) {
+	if f.locked {
+		return nil, errors.New("another step runs")
+	}
+	return func() {}, nil
 }
 
 func (f *fake) next(context.Context, bool) (*Step, string, error) {

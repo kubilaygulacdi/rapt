@@ -94,9 +94,12 @@ esac`,
 	newPerson := func(name string) (map[string]string, string) {
 		home, repo := realTempDir(t), filepath.Join(realTempDir(t), map[string]string{"ada": "checkout-web", "bora": "core-api"}[name])
 		homes = append(homes, home, filepath.Dir(repo))
+		// The person's own git config gives the identity's defaults; the
+		// repo's, which the agent could write, doesn't.
+		writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = " + strings.ToUpper(name[:1]) + name[1:] + " Example\n\temail = " + name + "@example.com\n"})
 		gitDo(t, filepath.Dir(repo), "init", "-q", "-b", "main", repo)
-		gitDo(t, repo, "config", "user.name", strings.ToUpper(name[:1])+name[1:]+" Example")
-		gitDo(t, repo, "config", "user.email", name+"@example.com")
+		gitDo(t, repo, "config", "user.name", "Mallory")
+		gitDo(t, repo, "config", "user.email", "mallory@example.com")
 		gitDo(t, repo, "commit", "-q", "--allow-empty", "-m", "start")
 		return map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}, repo
 	}
@@ -109,12 +112,16 @@ esac`,
 		if next != nil && len(h.shown) != 1 {
 			t.Fatalf("%d forms showed, want 1; result %q", len(h.shown), out)
 		}
-		// What the agent passes on holds no path of the person's, and a
-		// form's message is two short lines.
+		// What the agent passes on holds no path of the person's and no
+		// fingerprint, which it could alter; a form's message is two short
+		// lines.
 		for _, home := range homes {
 			if strings.Contains(out, home) {
 				t.Errorf("a path in %q", out)
 			}
+		}
+		if strings.Contains(out, "SHA256:") {
+			t.Errorf("a fingerprint in %q", out)
 		}
 		if !strings.Contains(out, "Tell your human") {
 			t.Errorf("no word on how to tell the person, in %q", out)
@@ -126,6 +133,12 @@ esac`,
 		}
 		return out
 	}
+	// shows is what the one form shown shows in its first field's
+	// description.
+	shows := func(h *person, field string) string {
+		t.Helper()
+		return h.shown[0].RequestedSchema.(map[string]any)["properties"].(map[string]any)[field].(map[string]any)["description"].(string)
+	}
 
 	// Ada, in Claude Code outside rapt ui.
 	ada, adaRepo := newPerson("ada")
@@ -136,15 +149,19 @@ esac`,
 		t.Fatal("a closed form connected rapt")
 	}
 	call(cs, h, choose("no"), nil, "the connect step did not finish: your human chose not to connect")
-	call(cs, h, choose("yes"), nil, "rapt: connected to Claude Code, for every session on this machine. Tell your human in at most two short plain lines", "Then call rapt_setup again")
-	if !strings.HasPrefix(h.shown[0].Message, "Connect rapt to Claude Code?") || strings.Contains(strings.ToLower(h.shown[0].Message), "sandbox") {
-		t.Errorf("the connect form: %q", h.shown[0].Message)
+	call(cs, h, choose("yes"), nil, "rapt: connected to Claude Code, for every session on this machine. For the next step your human starts a new Claude session")
+	if !strings.HasPrefix(h.shown[0].Message, "Connect rapt to Claude Code?") || !strings.Contains(shows(h, "choice"), "turns on Claude Code's command sandbox") {
+		t.Errorf("the connect form: %q, %q", h.shown[0].Message, shows(h, "choice"))
 	}
 	if b, _ := os.ReadFile(filepath.Join(ada["HOME"], ".claude", "settings.json")); !bytes.Contains(b, []byte(`"deny"`)) {
 		t.Fatalf("connected, but the settings hold no deny rules:\n%s", b)
 	}
+	// The session that connected may not have the rules: no key is made
+	// in it.
+	call(cs, h, nil, nil, "rapt is connected to Claude Code. The next step needs a new Claude session")
 
-	// The identity: git's name and email are the defaults.
+	// The identity, in a new session: git's name and email are the defaults.
+	cs = setupSession(t, ada, adaRepo, false, h.opts())
 	call(cs, h, answer(map[string]any{"handle": "Ada!", "name": "Ada"}), nil, "the identity step did not finish: ", "handle")
 	call(cs, h, answer(map[string]any{"handle": "ada", "name": "Ada Lovelace"}), nil, "rapt: you are ada now, with a signing key that stays on this machine.")
 	props := h.shown[0].RequestedSchema.(map[string]any)["properties"].(map[string]any)
@@ -152,14 +169,28 @@ esac`,
 		t.Errorf("identity defaults: %v", props)
 	}
 
-	// The hub: Ada starts it; its result holds the line for teammates.
-	out := call(cs, h, answer(map[string]any{"how": "start", "where": hubDir}), nil, "rapt: started the hub", "\n  rapt hub join --admin-fingerprint SHA256:", "\nTell your human in")
-	_, line, _ := strings.Cut(out, "\n  ")
-	line = strings.TrimSpace(strings.SplitN(line, "\n", 2)[0])
+	// The hub: a folder the agent could write is refused; Ada starts it
+	// elsewhere, and rapt's next form, not the agent, shows her the line
+	// for teammates.
+	for _, where := range []string{"team.git", filepath.Join(adaRepo, "hub"), "~/my hub", "file://" + hubDir} {
+		call(cs, h, answer(map[string]any{"how": "start", "where": where}), nil, "the hub step did not finish")
+	}
+	if _, err := os.Stat(filepath.Join(adaRepo, "hub")); err == nil {
+		t.Fatal("a hub in the repo")
+	}
+	call(cs, h, answer(map[string]any{"how": "start", "where": hubDir}), nil, "rapt: started the hub, with your human as its admin; rapt's next form shows them the line")
+	call(cs, h, answer(map[string]any{"choice": "ok"}), nil, "rapt: your human has the join line for teammates, from rapt's form.")
+	line, fp, _ := strings.Cut(shows(h, "choice"), "\nYour fingerprint: ")
+	if !strings.HasPrefix(line, "rapt hub join --admin-fingerprint SHA256:") || !strings.HasSuffix(line, " "+hubDir) || !strings.HasPrefix(fp, "SHA256:") {
+		t.Fatalf("the share form shows %q", shows(h, "choice"))
+	}
+	if _, o, _ := runIn(t, ada["RAPT_HOME"], "", nil, "hub", "status"); !strings.Contains(o, "Teammates join with:\n  "+line+"\n") {
+		t.Errorf("hub status:\n%s", o)
+	}
 
 	// Her first project: this repo.
 	call(cs, h, answer(map[string]any{"choice": "yes", "description": "The shop's checkout"}), nil, "rapt: proposed this repo to the hub; an admin approves it next.")
-	out = call(cs, h, nil, nil, "rapt is set up: you are ada on the hub team. This repo is the project checkout-web, which waits for your human's approval as an admin, in their own terminal.")
+	out := call(cs, h, nil, nil, `rapt is set up: you are ada on the hub "team". This repo is the project checkout-web, which waits for your human's approval as an admin, in their own terminal.`)
 	if strings.Contains(out, "Call rapt_setup again") {
 		t.Errorf("done, but: %q", out)
 	}
@@ -173,15 +204,19 @@ esac`,
 		t.Errorf("Bora's first form: %q", hb.shown[0].Message)
 	}
 	call(cb, hb, answer(map[string]any{"how": "join", "where": hubDir}), nil, "the hub step did not finish: paste the whole join line your admin sent")
-	call(cb, hb, answer(map[string]any{"how": "join", "where": strings.Replace(line, "SHA256:", "SHA256:x", 1)}), nil, "the hub step did not finish: --admin-fingerprint", "is not the fingerprint of ada", "nothing was stored")
+	call(cb, hb, answer(map[string]any{"how": "join", "where": strings.Replace(line, "SHA256:", "SHA256:x", 1)}), nil, "the hub step did not finish: the fingerprint in that join line is not whole")
+	call(cb, hb, answer(map[string]any{"how": "join", "where": joinCmd("SHA256:"+strings.Repeat("A", 43), hubDir)}), nil, "the hub step did not finish: --admin-fingerprint", "is not the fingerprint of ada", "nothing was stored")
 	call(cb, hb, answer(map[string]any{"how": "join", "where": line}), nil, "rapt: joined the hub; an admin approves you next.")
-	if out := call(cb, hb, nil, nil, "rapt: you are bora on the hub team, and an admin approves you next: your human tells them your fingerprint, SHA256:"); strings.Contains(out, "rapt team") {
-		t.Errorf("a command in %q", out)
-	}
 	id, err := identity.Load(filepath.Join(bora["RAPT_HOME"], "config", "identity"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Her fingerprint, in rapt's form.
+	call(cb, hb, answer(map[string]any{"choice": "ok"}), nil, "rapt: your human has their fingerprint for the admin, from rapt's form.")
+	if !strings.HasPrefix(shows(hb, "choice"), id.PublicKey().Fingerprint()+"\n") || !strings.Contains(hb.shown[0].Message, `An admin of the hub "team" approves you next.`) {
+		t.Errorf("the fingerprint form: %q, %q", hb.shown[0].Message, shows(hb, "choice"))
+	}
+	call(cb, hb, nil, nil, `rapt: you are bora on the hub "team", and an admin approves you next, with the fingerprint rapt's form showed your human.`)
 	if code, o, e := runIn(t, ada["RAPT_HOME"], "", nil, "team", "approve", "--fingerprint", id.PublicKey().Fingerprint(), "bora"); code != exitOK {
 		t.Fatalf("approve: %d %s %s", code, o, e)
 	}
@@ -190,7 +225,7 @@ esac`,
 	call(cb, hb, answer(map[string]any{"choice": "no"}), nil, "this repo was not registered")
 	call(cb, hb, nil, nil, "rapt is set up: you are bora", "call rapt_setup with register_repo true")
 	call(cb, hb, answer(map[string]any{"choice": "yes", "allow": "ada"}), map[string]any{"register_repo": true}, "rapt: proposed this repo to the hub")
-	call(cb, hb, nil, nil, "This repo is the project core-api, which an admin approves next")
+	call(cb, hb, nil, nil, "This repo is the project core-api, which an admin approves next, with the fingerprint rapt's form showed your human.")
 	if code, o, e := runIn(t, ada["RAPT_HOME"], "", nil, "project", "approve", "--fingerprint", id.PublicKey().Fingerprint(), "core-api"); code != exitOK {
 		t.Fatalf("approve: %d %s %s", code, o, e)
 	}
@@ -211,18 +246,56 @@ esac`,
 	}
 }
 
-// TestJoinLine: the line 'rapt hub init' prints, pasted whole or in part.
+// TestJoinLine: the line 'rapt hub init' prints, pasted whole or in part;
+// anything else is refused.
 func TestJoinLine(t *testing.T) {
+	fp := "SHA256:" + strings.Repeat("Ab+/", 10) + "xyz"
 	for _, c := range []struct{ in, fp, url, err string }{
-		{in: "  rapt hub join --admin-fingerprint SHA256:abc git@example.com:team/hub.git", fp: "SHA256:abc", url: "git@example.com:team/hub.git"},
-		{in: "--admin-fingerprint=SHA256:abc https://example.com/hub.git", fp: "SHA256:abc", url: "https://example.com/hub.git"},
+		{in: "  rapt hub join --admin-fingerprint " + fp + " git@example.com:team/hub.git", fp: fp, url: "git@example.com:team/hub.git"},
+		{in: "--admin-fingerprint=" + fp + " https://example.com/hub.git", fp: fp, url: "https://example.com/hub.git"},
 		{in: "https://example.com/hub.git", err: "paste the whole join line"},
-		{in: "rapt hub join --admin-fingerprint SHA256:abc a b", err: "that is not the join line your admin sent"},
-		{in: "rapt hub join --force SHA256:abc a", err: "that is not the join line your admin sent"},
+		{in: "rapt hub join --admin-fingerprint " + fp + " a b", err: "that is not the join line your admin sent"},
+		{in: "rapt hub join --force " + fp + " a", err: "that is not the join line your admin sent"},
+		{in: "--admin-fingerprint " + fp + " --admin-fingerprint " + fp + " a", err: "that is not the join line your admin sent"},
+		{in: "--admin-fingerprint SHA256:abc a", err: "the fingerprint in that join line is not whole"},
+		{in: "--admin-fingerprint " + fp + " https://example.com/h\u200b.git", err: "not plain ASCII"},
 	} {
 		fp, url, err := joinLine(c.in)
 		if c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) || c.err == "" && (err != nil || fp != c.fp || url != c.url) {
 			t.Errorf("joinLine(%q) = %q, %q, %v", c.in, fp, url, err)
+		}
+	}
+}
+
+// TestHubPlace: a hub's URL or folder, as the person gives it.
+func TestHubPlace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX paths")
+	}
+	home, repo := realTempDir(t), realTempDir(t)
+	oldTemp := tempDirs
+	tempDirs = func() []string { return []string{"/var/rapt-temp"} }
+	t.Cleanup(func() { tempDirs = oldTemp })
+	env := Env{Getenv: func(k string) string { return map[string]string{"HOME": home}[k] }, Getwd: func() (string, error) { return repo, nil }}
+	for in, want := range map[string]string{
+		"https://example.com/team/hub.git": "https://example.com/team/hub.git",
+		"ssh://git@example.com/hub.git":    "ssh://git@example.com/hub.git",
+		"git@example.com:team/hub.git":     "git@example.com:team/hub.git",
+		"~/rapt-hub":                       filepath.Join(home, "rapt-hub"),
+		"rapt-hub":                         "error",
+		"file:///srv/hub.git":              "error",
+		"http://example.com/hub.git":       "error",
+		"-oProxyCommand=x:y":               "error",
+		"/var/rapt-temp/hub":               "error",
+		repo + "/hub":                      "error",
+		"~/my hub":                         "error",
+	} {
+		got, err := hubPlace(context.Background(), env, in)
+		if err != nil {
+			got = "error"
+		}
+		if got != want {
+			t.Errorf("hubPlace(%q) = %q (%v), want %q", in, got, err, want)
 		}
 	}
 }
