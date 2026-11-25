@@ -416,9 +416,9 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 	t.Run("the probe fails", func(t *testing.T) {
 		c, _ := fakeClaude(t, "user")
 		c.Probe = userns
-		p := plan(t, c, true, "Note: "+Unavailable+".")
-		if strings.Contains(p.Text, "apparmor") || strings.Contains(p.Text, "sudo") {
-			t.Errorf("install without --strict shows the fix:\n%s", p.Text)
+		p := plan(t, c, true)
+		if strings.Contains(p.Text, "apparmor") || strings.Contains(p.Text, "sudo") || strings.Contains(p.Text, "Note: sandbox") || strings.Contains(p.Text, "reduced protection") {
+			t.Errorf("install without --strict speaks of the sandbox:\n%s", p.Text)
 		}
 		apply(t, p)
 		checks, ready := c.Status()

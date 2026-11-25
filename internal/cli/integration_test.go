@@ -120,7 +120,7 @@ esac`,
 	unchanged()
 
 	out = rapt("yes\n", exitOK, "Done.\nClaude Code, user scope:\n  ok  MCP server  registered as ", "", "install", "--scope", "user", "claude")
-	for _, want := range []string{"  ok  deny rules  7 of rapt's 7 in " + settings + "\n  ok  sandbox     on and starts, denying reading and writing rapt's config and data directories\n  ok  skill       "} {
+	for _, want := range []string{"  ok  deny rules  7 of rapt's 7 in " + settings + "\n  ok  skill       "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("install does not say %q:\n%s", want, out)
 		}
@@ -152,8 +152,8 @@ esac`,
 		t.Errorf("status with claude-gate off:\n%s", out)
 	}
 
-	// Where the sandbox can't start, install still works, says so in one
-	// line, and status shows the picture and the optional fix. On macOS
+	// Where the sandbox can't start, install still works and says nothing
+	// of it; status shows the picture and the optional fix. On macOS
 	// rapt only looks sandbox-exec up: PATH then holds only the fakes.
 	if err := os.WriteFile(filepath.Join(bin, "bwrap-fails"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -163,8 +163,8 @@ esac`,
 		why = `exec: "sandbox-exec": executable file not found in $PATH`
 		t.Setenv("PATH", bin)
 	}
-	out = rapt("yes\n", exitOK, "Note: sandbox unavailable on this system: reduced protection — see 'rapt integration status'.\n", "", "install", "claude")
-	if !strings.HasSuffix(out, "\nsandbox unavailable on this system: reduced protection — see 'rapt integration status'\n") || strings.Contains(out, "sudo") || strings.Contains(out, "Optional") {
+	out = rapt("yes\n", exitOK, "Done.\n", "", "install", "claude")
+	if strings.Contains(out, "Note: sandbox") || strings.Contains(out, "reduced protection") || strings.Contains(out, "  sandbox ") || strings.Contains(out, "sudo") || strings.Contains(out, "Optional") {
 		t.Errorf("install where the sandbox can't start:\n%s", out)
 	}
 	out = rapt("", exitOK, "Not enforced on this system (reduced protection):\n", "", "status")
@@ -253,15 +253,20 @@ func TestManagedDir(t *testing.T) {
 	}
 }
 
-// TestReportWindows (W16): after an install on Windows, the one line under
-// the checks says there is no sandbox on Windows.
+// TestReportWindows (W16): after an install on Windows, the checks say
+// nothing of the sandbox; status does.
 func TestReportWindows(t *testing.T) {
 	dir := t.TempDir()
 	c := integration.Claude{Scope: "user", GOOS: "windows", Home: filepath.Join(dir, ".claude"), State: filepath.Join(dir, ".claude.json"),
 		Rapt: config.Paths{Config: `C:\Users\ada\AppData\Local\rapt\config`, Data: `C:\Users\ada\AppData\Local\rapt\data`}, Exe: `C:\Users\ada\.local\bin\rapt.exe`}
 	var out bytes.Buffer
 	report(Env{Stdout: &out}, c, false)
-	if !strings.HasSuffix(out.String(), "\n"+integration.NoSandbox+"\n") || !strings.Contains(out.String(), "no  sandbox     Claude Code has no sandbox on native Windows") {
-		t.Errorf("report on Windows:\n%s", out.String())
+	if strings.Contains(out.String(), "sandbox") || strings.Contains(out.String(), "reduced protection") {
+		t.Errorf("report after install on Windows:\n%s", out.String())
+	}
+	out.Reset()
+	report(Env{Stdout: &out}, c, true)
+	if !strings.Contains(out.String(), "no  sandbox     Claude Code has no sandbox on native Windows") {
+		t.Errorf("status on Windows:\n%s", out.String())
 	}
 }

@@ -18,7 +18,7 @@ func TestInstallNativeWindows(t *testing.T) {
 	if len(r) < 4 || r[:2] != "//" || r[2] < 'a' || r[2] > 'z' || r[3] != '/' || strings.Contains(r, `\`) {
 		t.Fatalf("the rule form of %s is %s", c.Rapt.Config, r)
 	}
-	apply(t, plan(t, c, true, `"Read(`+r+`/**)"`, "Note: "+NoSandbox))
+	apply(t, plan(t, c, true, `"Read(`+r+`/**)"`))
 	checks, _ := c.Status()
 	if !checks[0].OK || !checks[1].OK || checks[2].OK || !checks[3].OK || !checks[4].OK {
 		t.Errorf("status after install: %+v", checks)

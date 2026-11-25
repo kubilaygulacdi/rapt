@@ -161,7 +161,7 @@ func TestInstallWindows(t *testing.T) {
 	c.GOOS, c.Cwd = "windows", strings.ToUpper(root) // the root, as typed
 
 	p := plan(t, c, true, `+       "Read(//c/Users/ada/AppData/Local/rapt/config/**)",`, `+       "Edit(//c/Users/ada/.local/bin/rapt.exe)"`,
-		"Note: "+NoSandbox+".\n", "Register rapt's MCP server: claude mcp add --scope local rapt -- "+winExe+" mcp")
+		"Register rapt's MCP server: claude mcp add --scope local rapt -- "+winExe+" mcp")
 	if strings.Contains(p.Text, `"sandbox"`) || strings.Contains(p.Text, "the sandbox") || strings.Contains(p.Text, "/dev/") {
 		t.Errorf("the plan on Windows names the sandbox or a terminal:\n%s", p.Text)
 	}
@@ -214,14 +214,9 @@ func TestInstallWindows(t *testing.T) {
 	}
 }
 
-// TestReducedWindows (W16): the one line said where the sandbox can't run
-// names Windows there; elsewhere it is as before.
-func TestReducedWindows(t *testing.T) {
-	for goos, want := range map[string]string{"windows": "no sandbox on Windows: reduced protection — see 'rapt integration status'", "linux": Unavailable, "darwin": Unavailable} {
-		if got := (Claude{GOOS: goos}).Reduced(); got != want {
-			t.Errorf("Reduced on %s = %q, want %q", goos, got, want)
-		}
-	}
+// TestReadyWindows (W16): Windows has no sandbox, and rapt never probes
+// for one there.
+func TestReadyWindows(t *testing.T) {
 	c := winClaude()
 	c.Probe = func() error { return nil } // never asked: Windows has no sandbox
 	if err := c.Ready(); err != ErrWindows {
