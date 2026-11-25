@@ -162,7 +162,8 @@ func TestUISmoke(t *testing.T) {
 
 // TestUISettings (integration-003, -004): each Claude pane gets rapt's rules
 // with --settings, parsed back here, and starts even where the sandbox
-// can't run; the status bar then says so in one line.
+// can't run. The status bar says nothing of the sandbox, only, in one
+// line, that rapt's deny rules don't fully hold.
 func TestUISettings(t *testing.T) {
 	dir := t.TempDir()
 	c := integration.Claude{Scope: "project", Home: filepath.Join(dir, ".claude"), HomeDir: dir, Root: dir, Cwd: dir, GOOS: "linux",
@@ -190,21 +191,35 @@ func TestUISettings(t *testing.T) {
 		t.Errorf("a working sandbox warns %q", w)
 	}
 	c.Probe = func() error { return errors.New("bwrap: setting up uid map: Permission denied") }
-	if w := uiWarning(c); w != "sandbox unavailable on this system: reduced protection — see 'rapt integration status'" {
+	if w := uiWarning(c); w != "" {
 		t.Errorf("a failed probe warns %q", w)
 	}
 	if again := claudeFlags(c.Exe, c.Session()); !slices.Equal(again, argv) {
 		t.Errorf("with the sandbox unavailable the pane runs %q, want Claude as before", again)
 	}
 	win := c
-	win.GOOS = "windows"
-	if w := uiWarning(win); w != integration.NoSandbox {
-		t.Errorf("Windows warns %q, want %q", w, integration.NoSandbox)
+	win.GOOS, win.Exe = "windows", `C:\rapt\rapt.exe`
+	win.Rapt = config.Paths{Config: `C:\rapt\config`, Data: `C:\rapt\data`}
+	if w := uiWarning(win); w != "" {
+		t.Errorf("Windows warns %q", w)
 	}
 	c.Probe = func() error { return nil }
 	writeTestFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"sandbox": {"filesystem": {"allowRead": ["`+c.Rapt.Config+`"]}}}`)
-	if w := uiWarning(c); w != "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'" {
-		t.Errorf("weakening settings warn %q", w)
+	if w := uiWarning(c); w != "" {
+		t.Errorf("settings that weaken the sandbox warn %q", w)
+	}
+	for _, f := range []string{"{", `{"allowManagedPermissionRulesOnly": true}`} { // rapt can't tell; the rules don't apply
+		m := c
+		m.Managed = filepath.Join(dir, "managed")
+		writeTestFile(t, filepath.Join(m.Managed, "managed-settings.json"), f)
+		if w := uiWarning(m); w != "rapt's rules don't fully hold here: reduced protection — see 'rapt integration status'" {
+			t.Errorf("managed %s warns %q", f, w)
+		}
+	}
+	bad := c
+	bad.Rapt.Data = filepath.Join(dir, "da*ta")
+	if w := uiWarning(bad); w != integration.Weakened {
+		t.Errorf("a path the rules miss warns %q", w)
 	}
 }
 
