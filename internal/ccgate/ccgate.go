@@ -64,7 +64,8 @@ type shown struct {
 // Outcomes, all the agent learns of a dialog.
 const (
 	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s. Tell your human in one line, with no file path and no other command."
-	kept    = "nothing was sent (%v). Your human's answers are saved in the draft in rapt's %s, ready to send. Tell your human in one line, with no file path and no other command."
+	kept    = "nothing was sent (%v). Your human's answers are saved in the draft, which waits for their OK in rapt's %s. Tell your human in one line, with no file path and no other command."
+	dropped = "nothing was sent (%v). Your human's answers were not kept: something other than them could have given them. The draft waits for your human in rapt's %s. Tell your human in one line, with no file path and no other command."
 	notNow  = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
 	gone    = "rapt: your human discarded the draft in %s; nothing was sent."
 	unknown = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
@@ -88,7 +89,7 @@ func text(format string, a ...any) *sdk.CallToolResult {
 func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message) *sdk.CallToolResult {
 	saved := fmt.Sprintf("rapt: draft %s saved at seq %d; ", m.Thread, m.Seq)
 	cant := "rapt's dialog couldn't open here: "
-	why := g.check(req)
+	why, _ := g.check(req)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -121,7 +122,7 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	}
 	// The verdict again, not the bytes: another Claude Code session on the
 	// machine rewrites files rapt reads (its plugin lists) without a hook.
-	why := g.check(req)
+	why, hooked := g.check(req)
 	got := func(id string) *sdk.ElicitResult {
 		r, _ := req.Params.InputResponses[id].(*sdk.ElicitResult)
 		if r == nil || r.Action != "accept" {
@@ -130,7 +131,7 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 		return r
 	}
 	if s.left != nil {
-		return g.answered(ctx, s, got, why)
+		return g.answered(ctx, s, got, why, hooked)
 	}
 	if why != "" {
 		return text("rapt: "+s.thread+": "+waits, why, s.box)
@@ -180,8 +181,8 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 }
 
 // check is why no dialog may stand for the approve screen now, "" if one
-// may.
-func (g *Gate) check(req *sdk.CallToolRequest) (why string) {
+// may; hooked if the reason is a hook that could have answered it.
+func (g *Gate) check(req *sdk.CallToolRequest) (why string, hooked bool) {
 	var c *sdk.ElicitationCapabilities
 	if req.Session != nil {
 		if p := req.Session.InitializeParams(); p != nil && p.Capabilities != nil {
@@ -195,15 +196,15 @@ func (g *Gate) check(req *sdk.CallToolRequest) (why string) {
 	}
 	switch {
 	case why != "":
-		return why
+		return why, false
 	case c == nil || c.Form == nil && c.URL != nil:
-		return "this client shows no form dialog"
+		return "this client shows no form dialog", false
 	case first != "":
-		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
+		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude", true
 	case hook != "":
-		return "a hook file could answer it: see 'rapt integration status'"
+		return "a hook file could answer it: see 'rapt integration status'", true
 	}
-	return ""
+	return "", false
 }
 
 // same is my draft s showed, unless it changed since: other bytes, or gone.

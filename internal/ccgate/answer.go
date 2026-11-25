@@ -66,7 +66,12 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, saved stri
 // under the thread's approve lock; unless why says why no dialog may stand
 // for the approve screen now: then the answers wait in the draft, unsent,
 // and the approve screen shows every line of them before anything goes.
-func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult, why string) *sdk.CallToolResult {
+// If the reason is a hook (hooked), the text may be the hook's, not the
+// person's: none of it goes into the draft.
+func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult, why string, hooked bool) *sdk.CallToolResult {
+	if hooked {
+		return text("rapt: "+s.thread+": "+dropped, why, s.box)
+	}
 	mine := map[int]human{}
 	for _, n := range s.left {
 		r := got(fmt.Sprint("A", n))
