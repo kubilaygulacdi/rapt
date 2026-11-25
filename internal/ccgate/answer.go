@@ -51,10 +51,11 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, saved stri
 		a := strconv.Itoa(n)
 		who := f.Name(req.From)
 		msg := fmt.Sprintf("%s asks %s: Q%s is left to you.\nQ%s. %s\nrapt sends nothing before you confirm your answer in the next dialog.", who, req.To.Project, a, a, qs[a])
-		desc := fmt.Sprintf("Q%s, in %s's words: %s\nThe agent's note to you, its words, never sent: %s", a, who, cmp.Or(qs[a], "(not found)"), cmp.Or(notes[a], "none"))
+		desc := fmt.Sprintf("Q%s, in %s's words: %s\nThe agent's note to you, its words, never sent: %s\nLeave it empty if you don't know: Q%s goes as not found, still open.", a, who, cmp.Or(qs[a], "(not found)"), cmp.Or(notes[a], "none"), a)
+		// One field and nothing else: Claude Code 2.1.332 showed an "I
+		// don't know" checkbox left alone as checked, and returned it so.
 		reqs["A"+a] = &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
-			"answer":   map[string]any{"type": "string", "title": "Your answer", "description": desc},
-			"dontknow": map[string]any{"type": "boolean", "title": "I don't know: Q" + a + " goes as not found, still open", "default": false},
+			"answer": map[string]any{"type": "string", "title": "Your answer", "description": desc},
 		}}}
 	}
 	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), box: box(m), left: left})
@@ -73,11 +74,8 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 			return text(notNow, s.thread)
 		}
 		a, _ := r.Content["answer"].(string)
-		h := human{text: lines(a)}
-		h.dontKnow, _ = r.Content["dontknow"].(bool)
-		if h.text == "" && !h.dontKnow {
-			return text("rapt: "+s.thread+": "+waits, fmt.Sprintf("you left A%d empty", n), s.box)
-		}
+		h := human{text: lines(a)} // typed: [by_human]; left empty: not found, still open
+		h.dontKnow = h.text == ""
 		mine[n] = h
 	}
 	f, err := g.Open(ctx)
