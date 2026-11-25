@@ -29,7 +29,7 @@ func TestClaudeGateAnswer(t *testing.T) {
 		inDraft, nope []string
 	}{
 		{name: "declined", want: "chose not now", inDraft: []string{"[needs_human]", "TODO(rapt) A2"}},
-		{name: "empty", answer: map[string]any{"answer": " \r\n", "dontknow": false}, want: "(you left A2 empty)", inDraft: []string{"[needs_human]"}},
+		{name: "empty", answer: map[string]any{"answer": " \r\n", "dontknow": false}, want: ": nothing was sent (you left A2 empty). The draft waits for your human in rapt's Inbox. Tell your human in one line, with no command and no file path.", inDraft: []string{"[needs_human]"}},
 		{name: "the agent's note", answer: map[string]any{"answer": "Only the owner knows when refund events ship!"}, want: "the text holds the agent's note to you on A2",
 			inDraft: []string{"**A2.** [by_human] Only the owner"}, nope: []string{"TODO(rapt)"}},
 		{name: "don't know", answer: map[string]any{"answer": "", "dontknow": true}, send: "later", want: "chose not now",

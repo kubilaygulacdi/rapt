@@ -43,6 +43,8 @@ terminal.
    in their own terminal. They read it, may edit it, and send it.
    Do not run `rapt approve` yourself: it refuses any process that is not the
    foreground job of the human's terminal, and that is the point.
+   In a rapt ui pane, the tool's result says instead where the draft waits
+   for them in rapt: tell them that in one line, with no command.
 5. `rapt_status` tells you when an answer has arrived. Your human reads it
    and runs `rapt deliver <thread>`; then they ask you to call
    `rapt_read("<thread>")`. Until then you can't read it, and that is the

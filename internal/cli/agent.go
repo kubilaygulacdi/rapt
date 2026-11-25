@@ -60,6 +60,7 @@ tells, in rapt's words, whether one waits.`,
 				Ref:       func(ctx context.Context) (message.Ref, error) { return repoRef(ctx, env, "") },
 				Delivered: delivery.Dir(p.Data),
 				Now:       now,
+				Pane:      research, // only rapt ui's claude gets --research
 			}
 			if research {
 				d.Incoming = func(ctx context.Context, thread string) (raptmcp.Incoming, error) {
@@ -76,7 +77,7 @@ tells, in rapt's words, whether one waits.`,
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
-			if experimentOn(p, ccgate.Experiment) {
+			if research && experimentOn(p, ccgate.Experiment) { // the gate is only for a rapt ui pane's claude
 				g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: gateSession(env, p)}
 				d.Ask, d.Resume = g.Ask, g.Resume
 			}

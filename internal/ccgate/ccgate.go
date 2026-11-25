@@ -11,7 +11,8 @@
 // flag, a session rapt ui did not start with its sandbox enforced, a client
 // with no form dialog, a hook that could answer it, bytes that changed),
 // nothing is sent and the draft waits in rapt's inbox. The
-// agent learns only the outcome, in rapt's fixed words.
+// agent learns only the outcome, in rapt's fixed words, short enough to
+// pass on to the person in a line.
 package ccgate
 
 import (
@@ -56,16 +57,26 @@ type shown struct {
 	thread       string
 	seq, version int
 	sum, seen    string
+	box          string // where the draft waits in rapt's inbox (box)
 	left         []int
 }
 
 // Outcomes, all the agent learns of a dialog.
 const (
-	waits   = "nothing was sent: the draft waits in rapt's inbox for your human (%s)."
+	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s. Tell your human in one line, with no command and no file path."
 	notNow  = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
 	gone    = "rapt: your human discarded the draft in %s; nothing was sent."
 	unknown = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
 )
+
+// box is the section of rapt's inbox where m, a draft, waits: Outbox for
+// my request or follow-up, Inbox for my answer.
+func box(m message.Message) string {
+	if m.Kind == message.KindAnswer {
+		return "Inbox"
+	}
+	return "Outbox"
+}
 
 func text(format string, a ...any) *sdk.CallToolResult {
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...)}}}
@@ -75,20 +86,21 @@ func text(format string, a ...any) *sdk.CallToolResult {
 // [needs_human] answers to write, else whether to send it.
 func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message) *sdk.CallToolResult {
 	saved := fmt.Sprintf("rapt: draft %s saved at seq %d; ", m.Thread, m.Seq)
+	cant := "rapt's dialog couldn't open here: "
 	seen, why := g.check(req)
 	if why != "" {
-		return text(saved+waits, why)
+		return text(saved+waits, cant+why, box(m))
 	}
 	f, err := g.Open(ctx)
 	if err != nil {
-		return text(saved+waits, err)
+		return text(saved+waits, cant+err.Error(), box(m))
 	}
 	if left := needed(m.Body); m.Kind == message.KindAnswer && len(left) > 0 {
 		return g.questions(f, m, left, seen, saved)
 	}
 	r, why := g.send(ctx, f, m, seen)
 	if why != "" {
-		return text(saved+waits, why)
+		return text(saved+waits, cant+why, box(m))
 	}
 	return r
 }
@@ -111,7 +123,7 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 		why = "Claude Code's settings changed while the dialog was open"
 	}
 	if why != "" {
-		return text("rapt: "+s.thread+": "+waits, why)
+		return text("rapt: "+s.thread+": "+waits, why, s.box)
 	}
 	got := func(id string) *sdk.ElicitResult {
 		r, _ := req.Params.InputResponses[id].(*sdk.ElicitResult)
@@ -133,16 +145,16 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 		unlock, err = f.Lock(s.thread)
 	}
 	if err != nil {
-		return text("rapt: "+s.thread+": "+waits, err)
+		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
 	defer unlock()
 	m, err := g.same(f, s)
 	switch {
 	case err != nil:
-		return text("rapt: "+s.thread+": "+waits, err)
+		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	case r.Content["choice"] == "discard":
 		if err := f.Drafts.Delete(m.Thread, m.Seq, m.Version); err != nil {
-			return text("rapt: "+s.thread+": "+waits, err)
+			return text("rapt: "+s.thread+": "+waits, err, s.box)
 		}
 		return text(gone, s.thread)
 	case r.Content["choice"] != "send":
@@ -152,10 +164,10 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	if err == nil && hash(o.Bytes) != s.sum {
 		err = fmt.Errorf("the draft changed after the dialog showed it")
 	} else if err == nil && len(scan.Scan(string(o.Bytes))) > 0 {
-		err = fmt.Errorf("the scanner flags it: acknowledge each flag there")
+		err = fmt.Errorf("the scanner flags it")
 	}
 	if err != nil {
-		return text("rapt: "+s.thread+": "+waits, err)
+		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
 	sent, commit, err := f.Approve(ctx, o, o.Msg.Thread)
 	switch {
@@ -164,7 +176,7 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	case sent:
 		return text("rapt: your human sent it (%s, hub commit %s).", o.Path, cmp.Or(commit, "unknown"))
 	}
-	return text("rapt: "+s.thread+": "+waits, err)
+	return text("rapt: "+s.thread+": "+waits, err, s.box)
 }
 
 // check is the Hooks fingerprint, and why no dialog may stand for the
@@ -187,9 +199,9 @@ func (g *Gate) check(req *sdk.CallToolRequest) (seen, why string) {
 	case c == nil || c.Form == nil && c.URL != nil:
 		return seen, "this client shows no form dialog"
 	case first != "":
-		return seen, "an Elicitation hook Claude Code read at its start could answer rapt's dialog instead of your human: " + first
+		return seen, "a hook file Claude Code read at its start could answer it"
 	case hook != "":
-		return seen, "an Elicitation hook could answer rapt's dialog instead of your human: " + hook
+		return seen, "a hook file could answer it"
 	}
 	return seen, ""
 }
@@ -230,7 +242,7 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message, seen string) (*sdk.Ca
 		return nil, err.Error()
 	}
 	if len(scan.Scan(string(o.Bytes))) > 0 {
-		return nil, "the scanner flags it: acknowledge each flag there"
+		return nil, "the scanner flags it"
 	}
 	req, asked := f.About(m)
 	var sum []string
@@ -249,7 +261,7 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message, seen string) (*sdk.Ca
 		}},
 	}}
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},
-		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, seen: seen}), ""
+		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, seen: seen, box: box(m)}), ""
 }
 
 // show returns reqs as the input requests of a result, under a request

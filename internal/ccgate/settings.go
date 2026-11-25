@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Settings are the directories where Claude Code reads hooks: Homes, its
@@ -36,9 +38,11 @@ const maxFile = 8 << 20
 // the managed settings. Directories are followed through symlinks, each
 // once. A .json file could name one if any of its strings, decoded, holds
 // "elicitation" in any case, or if it doesn't parse; a .md file if it holds
-// that word, or its front matter (up to its second --- line) holds a \ or
-// a YAML tag (!!), which could spell it otherwise. Another file a plugin
-// names is read as JSON.
+// that word, or its front matter (mdHook) holds what could spell it
+// otherwise: a YAML escape other than those of plainEscapes (\x, \u, \U
+// spell letters, a \ before a line break joins two lines' words), a YAML
+// tag (!!, !word!, !<…>) or a directive (a line starting with %). Another
+// file a plugin names is read as JSON.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
 	done := map[string]bool{}
@@ -203,25 +207,56 @@ func jsonHook(b []byte, each func(key string, v any)) (named []string, hook bool
 }
 
 // mdHook reports whether b, a Markdown file, could name an Elicitation
-// hook, as Check tells. Its front matter starts at a first line ---.
+// hook, as Check tells. Claude Code (2.1.331) strips one BOM and opens
+// front matter at /^---\s*\n/, with JavaScript's \s, which holds U+FEFF
+// too; so any first line that starts with --- opens it here, which only
+// reads more. It ends at the first line that is --- and JavaScript white
+// space only (jsSpace), no sooner than Claude Code's end.
 func mdHook(b []byte) bool {
 	s := strings.TrimPrefix(string(b), "\ufeff")
 	if strings.Contains(strings.ToLower(s), "elicitation") {
 		return true
 	}
 	ls := strings.SplitAfter(s, "\n")
-	if strings.TrimSpace(ls[0]) != "---" {
+	if !strings.HasPrefix(ls[0], "---") {
 		return false
 	}
 	front := s
 	for i, l := range ls[1:] {
-		if strings.TrimSpace(l) == "---" {
+		if rest, ok := strings.CutPrefix(l, "---"); ok && strings.TrimLeftFunc(rest, jsSpace) == "" {
 			front = strings.Join(ls[:i+1], "")
 			break
 		}
 	}
-	return strings.Contains(front, `\`) || strings.Contains(front, "!!")
+	for i := 0; i < len(front); i++ {
+		if front[i] == '\\' {
+			if i++; i == len(front) || !strings.Contains(plainEscapes, front[i:i+1]) {
+				return true
+			}
+		}
+	}
+	for l := range strings.Lines(front) {
+		if strings.HasPrefix(l, "%") { // a directive: %TAG names a handle for any tag
+			return true
+		}
+	}
+	return tagRe.MatchString(front)
 }
+
+// tagRe is a YAML tag that could make a scalar spell a word otherwise: a
+// handle, !! or !word!, or a verbatim tag, !<…>.
+var tagRe = regexp.MustCompile(`![0-9A-Za-z-]*!|!<`)
+
+// jsSpace is JavaScript's \s: Go's white space less U+0085, and U+FEFF.
+func jsSpace(r rune) bool {
+	return r != '\u0085' && unicode.IsSpace(r) || r == '\ufeff'
+}
+
+// plainEscapes are the characters after a \ in a YAML 1.2 double-quoted
+// scalar that make one that is no letter: \0 \a \b \t \<tab> \n \v \f \r
+// \e \<space> \" \/ \\ \N \_ \L \P. A \ anywhere else, read in pairs, is
+// one of those or a literal \ of another scalar, so the pairs hold.
+const plainEscapes = "0abt\tnvfre \"/\\N_LP"
 
 // strs is v's strings: v itself, or those of a list.
 func strs(v any) []string {

@@ -173,14 +173,14 @@ func gateShim(env Env, p config.Paths) (shim, why string) {
 		return "", notPane
 	}
 	if _, err := os.Stat(filepath.Join(shim, "gate", "on")); err != nil {
-		return "", "rapt ui could not require Claude Code's sandbox for its panes (it can't run here, a setting weakens it, or rapt ui started before 'rapt experiment on claude-gate'): see 'rapt integration status'"
+		return "", "rapt ui couldn't require Claude Code's sandbox for its panes"
 	}
 	return shim, ""
 }
 
 // notPane is why a 'rapt mcp' outside a running rapt ui pane's claude has
 // no gate.
-const notPane = "this Claude Code is not the claude of a running rapt ui pane"
+const notPane = "this claude is not a running rapt ui pane's"
 
 // gateSession is ccgate.Gate.Session for the 'rapt mcp' that runs with env:
 // the gate only on Linux and macOS, in a rapt ui pane's claude that
@@ -188,7 +188,7 @@ const notPane = "this Claude Code is not the claude of a running rapt ui pane"
 func gateSession(env Env, p config.Paths) func() (why, hook string) {
 	return func() (string, string) {
 		if runtime.GOOS == "windows" {
-			return "Claude Code has no sandbox on Windows to keep the agent from rapt's key", ""
+			return "Claude Code has no sandbox on Windows", ""
 		}
 		shim, why := gateShim(env, p)
 		if why != "" {
@@ -201,7 +201,7 @@ func gateSession(env Env, p config.Paths) func() (why, hook string) {
 			err = json.Unmarshal(b, &r)
 		}
 		if start, ok := procStart(ppid); err != nil || !ok || r.Start != start {
-			return "rapt has no record of this claude starting with rapt's sandbox settings (one started with --settings, --add-dir, --plugin-dir, --agents or --setting-sources has none)", ""
+			return "this claude didn't start with rapt ui's settings alone", ""
 		}
 		return "", r.Hook
 	}
