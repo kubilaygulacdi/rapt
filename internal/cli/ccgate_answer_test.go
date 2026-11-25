@@ -55,9 +55,9 @@ func TestClaudeGateAnswer(t *testing.T) {
 		// A checkbox from an older dialog, or one Claude Code returns as
 		// checked, changes nothing: typed text is the person's answer.
 		{name: "send, a stray dontknow", form: map[string]any{"A2": typed, "dontknow": true, "choice": "send"}, want: "rapt: your human sent it (threads/", sent: byHuman},
-		// A field that comes back missing is not an empty answer: nothing
-		// goes, nothing is written (the SDK refuses one of another type).
-		{name: "a field missing", form: map[string]any{"choice": "send"}, want: ": nothing was sent (the dialog gave back no text for Q2). The draft waits for your human in rapt's Inbox.", inDraft: []string{"[needs_human]", "TODO(rapt) A2"}},
+		// A field left out is one left empty: Claude Code 2.1.332 returns no
+		// untouched text field (the SDK refuses one of another type).
+		{name: "send, a field left out", form: map[string]any{"choice": "send"}, want: "rapt: your human sent it (threads/", sent: "**A2.** [not_found]\n"},
 		{name: "send, left empty", form: map[string]any{"A2": " \r\n", "choice": "send"}, want: "rapt: your human sent it (threads/", sent: "**A2.** [not_found]\n"},
 		{name: "the agent's note", form: map[string]any{"A2": "Only the owner knows when refund events ship!", "choice": "send"}, want: "the text holds the agent's note to you on A2",
 			inDraft: []string{"**A2.** [by_human] Only the owner"}, nope: []string{"TODO(rapt)"}},
@@ -214,6 +214,8 @@ func TestClaudeGateNotFound(t *testing.T) {
 	}{
 		{"typed", "Next Monday.", []string{"**A1.** [by_human] Next Monday.\n", "**A2.** [by_human] Ada's fields.\n", "## Still open\n\nNone.\n"}, []string{"no deploy config"}},
 		{"left empty", "", []string{"**A1.** [not_found] (not found) The repo has no deploy config.\n", "**A2.** [by_human] Ada's fields.\n", "## Still open\n\nQ1\n"}, nil},
+		// Claude Code returns no untouched field: left out is left empty.
+		{"left out", "-", []string{"**A1.** [not_found] (not found) The repo has no deploy config.\n", "**A2.** [by_human] Ada's fields.\n", "## Still open\n\nQ1\n"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tm, core, _, ask := agentTeam(t)
@@ -230,7 +232,11 @@ func TestClaudeGateNotFound(t *testing.T) {
 				if wantAll(t, "the short view", sum, "not found: The repo has no deploy config."); strings.Contains(sum, "(not found)") {
 					t.Errorf("the short view says not found twice: %q", sum)
 				}
-				return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"A1": c.a1, "A2": "Ada's fields.", "choice": "send"}}
+				form := map[string]any{"A1": c.a1, "A2": "Ada's fields.", "choice": "send"}
+				if c.a1 == "-" {
+					delete(form, "A1")
+				}
+				return &sdk.ElicitResult{Action: "accept", Content: form}
 			}
 			bora := mcpWith(t, tm, "bora", core, p.opts(), gateEnv(t, tm, "bora", claude, ""))
 			callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": answers}, false, "rapt: your human sent it (threads/")
@@ -243,6 +249,13 @@ func TestClaudeGateNotFound(t *testing.T) {
 				}
 			}
 			callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: your answer to "+thread+" was sent.")
+			// A draft of his deleted since, not the one sent (discarded):
+			// no longer "sent".
+			paths := config.Paths{Data: filepath.Join(tm.homes["bora"], "data")}
+			if _, err := audit.New(audit.Path(paths)).Append(audit.Entry{Event: audit.DraftDeleted, Thread: thread, MsgID: "01M8ZZZZZZZZZZZZZZZZZZZZZZ"}); err != nil {
+				t.Fatal(err)
+			}
+			callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: no draft answer to "+thread+" waits in rapt.")
 		})
 	}
 }

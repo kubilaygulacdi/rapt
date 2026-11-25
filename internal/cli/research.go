@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 
+	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
@@ -128,6 +129,19 @@ func draftWaiting(_ context.Context, env Env, thread string) (bool, error) {
 	}
 	ds, err := drafts.New(drafts.Dir(p), nil).List()
 	return slices.ContainsFunc(ds, func(d message.Message) bool { return d.Thread == thread && d.Kind == message.KindAnswer }), err
+}
+
+// draftDeleted is the message id of the last draft of mine deleted in
+// thread, by the audit log: sent (Approve deletes it) or discarded.
+func draftDeleted(p config.Paths, thread string) (string, error) {
+	es, err := audit.New(audit.Path(p)).Read()
+	id := ""
+	for _, e := range es {
+		if e.Event == audit.DraftDeleted && e.Thread == thread {
+			id = e.MsgID
+		}
+	}
+	return id, err
 }
 
 // lockFile waits for, and takes, a flock on the file at name, made 0600 in

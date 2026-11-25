@@ -76,6 +76,7 @@ tells, in rapt's words, whether one waits.`,
 					return m, err
 				}
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
+				d.Deleted = func(_ context.Context, thread string) (string, error) { return draftDeleted(p, thread) }
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
 			// The gate only for a rapt ui pane's claude that has it as this

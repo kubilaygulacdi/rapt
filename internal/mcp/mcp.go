@@ -48,6 +48,9 @@ type Deps struct {
 	Incoming  func(ctx context.Context, thread string) (Incoming, error)
 	Draft     func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error)
 	Waiting   func(ctx context.Context, thread string) (bool, error) // a draft answer of mine waits in thread
+	// Deleted is the message id of the last draft of mine deleted in
+	// thread, sent or discarded, "" for none.
+	Deleted func(ctx context.Context, thread string) (string, error)
 	// Pane: the agent is the claude of a rapt ui pane, whose person
 	// approves and delivers in rapt's inbox beside it: the tools point
 	// there, never to a command, and ask the agent to say so briefly.
