@@ -42,7 +42,8 @@ const maxFile = 8 << 20
 // installed_plugins.json and known_marketplaces.json, and what Claude Code
 // (2.1.332) reads hooks from: in each plugin installed (installPath),
 // .claude-plugin/plugin.json, plugin.json, hooks/hooks.json and every .md
-// outside node_modules; in each marketplace (installLocation),
+// outside node_modules, as in each skill that holds .claude-plugin (Claude
+// Code loads it as a plugin); in each marketplace (installLocation),
 // .claude-plugin/marketplace.json; the files a manifest's or marketplace
 // entry's "hooks" names; and the managed settings. Directories are followed
 // through symlinks, each once. A .json file could name one if any of its
@@ -142,9 +143,21 @@ func (s Settings) Check() (seen, hook string) {
 		}
 	}
 	md := func(p string) bool { return strings.HasSuffix(p, ".md") }
+	plugin := func(r string) { // a plugin's root
+		look(filepath.Join(r, ".claude-plugin", "plugin.json"), jsonFile)
+		look(filepath.Join(r, "plugin.json"), jsonFile)
+		look(filepath.Join(r, "hooks", "hooks.json"), jsonFile)
+		walk(r, md, "node_modules")
+	}
 	project := func(d string) {
 		look(filepath.Join(d, "settings.json"), jsonFile)
 		look(filepath.Join(d, "settings.local.json"), jsonFile)
+		skills, _ := os.ReadDir(filepath.Join(d, "skills"))
+		for _, e := range skills { // a skill with .claude-plugin is a plugin, loaded as one
+			if _, err := os.Stat(filepath.Join(d, "skills", e.Name(), ".claude-plugin")); err == nil {
+				plugin(filepath.Join(d, "skills", e.Name()))
+			}
+		}
 		for _, sub := range []string{"agents", "skills", "commands"} {
 			walk(filepath.Join(d, sub), md, "")
 		}
@@ -180,15 +193,12 @@ func (s Settings) Check() (seen, hook string) {
 		if !filepath.IsAbs(r) {
 			continue
 		}
-		look(filepath.Join(r, ".claude-plugin", "plugin.json"), jsonFile)
-		look(filepath.Join(r, "plugin.json"), jsonFile)
-		look(filepath.Join(r, "hooks", "hooks.json"), jsonFile)
 		for _, n := range entryHooks {
 			if !filepath.IsAbs(n) {
 				look(filepath.Join(r, n), jsonFile)
 			}
 		}
-		walk(r, md, "node_modules")
+		plugin(r)
 	}
 	for _, r := range s.Roots {
 		if filepath.IsAbs(r) {

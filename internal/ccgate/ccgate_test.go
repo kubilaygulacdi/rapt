@@ -45,8 +45,9 @@ func TestResumeUnknown(t *testing.T) {
 
 // TestCheck: anything Claude Code reads that could name an Elicitation
 // hook, however spelled, or hook modules, names its file: settings and
-// managed settings, agents, skills and commands, an installed plugin's
-// (wherever it is) manifest, hooks and every .md, a marketplace's
+// managed settings, agents, skills and commands, the manifest, hooks and
+// every .md of an installed plugin (wherever it is) or of a skill that
+// holds .claude-plugin, a marketplace's
 // marketplace.json, the file a manifest's or marketplace entry's hooks
 // names, a directory a setting adds, through symlinks. A file Claude Code
 // doesn't read hooks from (a plugin's node_modules, a plugin not
@@ -77,6 +78,9 @@ func TestCheck(t *testing.T) {
 	put(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"p","hooks":"./h.txt","skills":"./tools"}`)
 	put(filepath.Join(plugin, "h.txt"), `{"hooks":"./h.txt"}`) // names itself: read once
 	put(filepath.Join(plugin, "hooks", "hooks.json"), `{"modules":[],"hooks":{},"x":{"modules":""}}`)
+	skillPlugin, projectPlugin := filepath.Join(home, "skills", "sp"), filepath.Join(root, ".claude", "skills", "rp")
+	put(filepath.Join(skillPlugin, ".claude-plugin", "plugin.json"), `{"name":"sp","hooks":"./sh.json"}`)
+	put(filepath.Join(projectPlugin, ".claude-plugin", "keep"), "")
 	body, front := "# Hooks\nAn Elicitation hook answers the dialog.\n", "---\nhooks: {Elicitation: []}\n---\n"
 	for f, data := range map[string]string{
 		filepath.Join(plugin, "README.md"): body, filepath.Join(plugin, "skills", "k", "references", "elicitation.md"): body,
@@ -86,6 +90,7 @@ func TestCheck(t *testing.T) {
 		filepath.Join(plugin, "node_modules", "x", "skills", "s", "SKILL.md"): front, filepath.Join(plugins, "cache", "m", "p", "1.0.0", "hooks", "hooks.json"): `{"hooks":{"Elicitation":[]}}`,
 		filepath.Join(plugins, "cache", "m", "p", "1.0.0", "skills", "s", "SKILL.md"): front, filepath.Join(market, "plugins", "p", "hooks", "hooks.json"): `{"hooks":{"Elicitation":[]}}`,
 		filepath.Join(market, "plugins", "p", "agents", "a.md"): front, filepath.Join(plugins, "plugin-catalog-cache.json"): "{ // Elicitation",
+		filepath.Join(skillPlugin, "node_modules", "x", "SKILL.md"): front, filepath.Join(home, "skills", "s", "hooks", "hooks.json"): `{"hooks":{"Elicitation":[]}}`,
 	} {
 		put(f, data)
 	}
@@ -110,6 +115,8 @@ func TestCheck(t *testing.T) {
 		filepath.Join(plugin, "hooks", "hooks.json"), filepath.Join(plugin, ".claude-plugin", "plugin.json"), filepath.Join(plugin, "plugin.json"), filepath.Join(plugin, "h.txt"),
 		filepath.Join(plugin, "SKILL.md"), filepath.Join(plugin, "tools", "t", "SKILL.md"), filepath.Join(plugin, "skills", "k", "references", "elicitation.md"), filepath.Join(plugin, "docs", "x.md"),
 		filepath.Join(local, "hooks", "hooks.json"), filepath.Join(local, "agents", "l.md"),
+		filepath.Join(skillPlugin, ".claude-plugin", "plugin.json"), filepath.Join(skillPlugin, "hooks", "hooks.json"), filepath.Join(skillPlugin, "sh.json"), filepath.Join(skillPlugin, "docs", "x.md"),
+		filepath.Join(projectPlugin, "plugin.json"), filepath.Join(projectPlugin, "hooks", "hooks.json"),
 		filepath.Join(market, ".claude-plugin", "marketplace.json"), filepath.Join(plugin, "entry.json"),
 		filepath.Join(extra, ".claude", "settings.json"), filepath.Join(extra, ".claude", "skills", "e", "SKILL.md"),
 		filepath.Join(managed, "managed-settings.json"), filepath.Join(managed, "managed-settings.d", "10.json"),
