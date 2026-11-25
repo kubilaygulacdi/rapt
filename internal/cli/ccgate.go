@@ -232,6 +232,11 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 		s.Homes = append(s.Homes, d)
 	}
 	s.Homes = slices.Compact(s.Homes)
+	for _, v := range ccgate.PluginVars {
+		if env.Getenv(v) != "" {
+			s.Moved = cmp.Or(s.Moved, v)
+		}
+	}
 	if env.Getwd != nil {
 		if wd, err := env.Getwd(); err == nil {
 			top, _ := repoTop(ctx, env, wd)

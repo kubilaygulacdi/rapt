@@ -18,11 +18,16 @@ import (
 // Settings are the directories where Claude Code reads hooks: Homes, its
 // user directories (~/.claude first, then $CLAUDE_CONFIG_DIR); Roots, the
 // directory it runs in and its repo's top; Managed, the managed settings'
-// directory ("" for none).
+// directory ("" for none); Moved, a variable set in claude's environment
+// that moves where it finds plugins, which Check doesn't follow ("" for
+// none).
 type Settings struct {
-	Homes, Roots []string
-	Managed      string
+	Homes, Roots   []string
+	Managed, Moved string
 }
+
+// PluginVars are the variables that move where Claude Code finds plugins.
+var PluginVars = []string{"CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR"}
 
 // maxFile is the largest file Check reads; a larger one counts as holding
 // a hook.
@@ -33,60 +38,27 @@ const maxFile = 8 << 20
 // name an Elicitation hook, "" if none could. It reads, in each home and
 // root's .claude, and in each .claude of a directory a settings file adds
 // (permissions.additionalDirectories): settings.json, settings.local.json
-// and every .md under agents, skills and commands; in each home's
-// plugins, outside node_modules, the files Claude Code reads a plugin's
-// hooks from (pluginFile) and the file a plugin's "hooks" names; and the
-// managed settings. Directories are followed through symlinks, each
-// once. A .json file could name one if any of its strings, decoded, holds
-// "elicitation" in any case, or if it doesn't parse; a .md file if it holds
-// that word, or its front matter (mdHook) holds what could spell it
-// otherwise: a YAML escape other than those of plainEscapes (\x, \u, \U
-// spell letters, a \ before a line break joins two lines' words), a YAML
-// tag (!!, !word!, !<…>) or a directive (a line starting with %). Another
-// file a plugin names is read as JSON.
+// and every .md under agents, skills and commands; in each home's plugins,
+// installed_plugins.json and known_marketplaces.json, and what Claude Code
+// (2.1.332) reads hooks from: in each plugin installed (installPath),
+// .claude-plugin/plugin.json, plugin.json, hooks/hooks.json and every .md
+// outside node_modules; in each marketplace (installLocation),
+// .claude-plugin/marketplace.json; the files a manifest's or marketplace
+// entry's "hooks" names; and the managed settings. Directories are followed
+// through symlinks, each once. A .json file could name one if any of its
+// strings, decoded, holds "elicitation" in any case, if it names hook
+// modules (a "modules" key that isn't empty: code Check can't read), or if
+// it doesn't parse; a .md file if its front matter (mdHook) could. An index
+// counts if it doesn't parse, names a relative path, or is missing while
+// plugins exists; s.Moved counts as "$" and its name.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
 	done := map[string]bool{}
-	var more []string // additionalDirectories
-	var look func(p string, asJSON bool)
-	look = func(p string, asJSON bool) {
-		real, err := filepath.EvalSymlinks(p)
-		if err != nil || done[real] {
-			return
-		}
-		done[real] = true
-		st, err := os.Stat(real)
-		if err != nil || st.IsDir() {
-			return
-		}
-		f, err := os.Open(real)
-		var b []byte
-		if err == nil {
-			b, err = io.ReadAll(io.LimitReader(f, maxFile+1))
-			f.Close()
-		}
-		fmt.Fprintf(h, "%q %d %d %x\n", p, st.Size(), st.ModTime().UnixNano(), sha256.Sum256(b))
-		var named []string
-		bad := err != nil || len(b) > maxFile
-		if !bad && (asJSON || strings.HasSuffix(p, ".json")) {
-			named, bad = jsonHook(b, func(k string, v any) {
-				if k == "additionalDirectories" {
-					more = append(more, strs(v)...)
-				}
-			})
-		} else if !bad {
-			bad = mdHook(b)
-		}
-		if bad {
-			hook = cmp.Or(hook, p)
-		}
-		for _, n := range named { // a plugin's "hooks" file, from its root or this directory
-			if !filepath.IsAbs(n) {
-				look(filepath.Join(filepath.Dir(filepath.Dir(p)), n), true)
-				look(filepath.Join(filepath.Dir(p), n), true)
-			}
-		}
+	var more, installed, markets, entryHooks []string // additionalDirectories, installPath, installLocation, a marketplace entry's hooks
+	if s.Moved != "" {
+		hook = "$" + s.Moved
 	}
+	var look func(p string, k kind)
 	walk := func(dir string, want func(string) bool, skip string) { // skip: a directory name not entered
 		var in func(dir string, depth int)
 		in = func(dir string, depth int) {
@@ -98,33 +70,125 @@ func (s Settings) Check() (seen, hook string) {
 			ents, _ := os.ReadDir(real)
 			for _, e := range ents {
 				p := filepath.Join(dir, e.Name())
-				if st, err := os.Stat(p); err == nil && st.IsDir() && e.Name() != skip {
-					in(p, depth+1)
-				} else if err == nil && want(p) { // look skips a directory
-					look(p, false)
+				if st, err := os.Stat(p); err == nil && st.IsDir() {
+					if e.Name() != skip {
+						in(p, depth+1)
+					}
+				} else if err == nil && want(p) {
+					look(p, mdFile)
 				}
 			}
 		}
 		in(dir, 0)
 	}
+	look = func(p string, k kind) {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil || done[real] {
+			return
+		}
+		st, err := os.Stat(real)
+		if err != nil || st.IsDir() {
+			return
+		}
+		done[real] = true
+		f, err := os.Open(real)
+		var b []byte
+		if err == nil {
+			b, err = io.ReadAll(io.LimitReader(f, maxFile+1))
+			f.Close()
+		}
+		fmt.Fprintf(h, "%q %d %d %x\n", p, st.Size(), st.ModTime().UnixNano(), sha256.Sum256(b))
+		var named []string
+		bad := err != nil || len(b) > maxFile
+		switch {
+		case bad:
+		case k == indexFile:
+			bad = !json.Valid(b)
+			jsonHook(b, func(k string, v any) {
+				if k == "installPath" || k == "installLocation" {
+					for _, d := range strs(v) {
+						bad = bad || !filepath.IsAbs(d)
+						if k == "installPath" {
+							installed = append(installed, d)
+						} else {
+							markets = append(markets, d)
+						}
+					}
+				}
+			})
+		case k == jsonFile || strings.HasSuffix(p, ".json"):
+			modules := false
+			named, bad = jsonHook(b, func(k string, v any) {
+				if k == "additionalDirectories" {
+					more = append(more, strs(v)...)
+				}
+				modules = modules || k == "modules" && !empty(v)
+			})
+			bad = bad || modules
+			if filepath.Base(p) == "marketplace.json" {
+				entryHooks = append(entryHooks, named...)
+			}
+		default:
+			bad = mdHook(b)
+		}
+		if bad {
+			hook = cmp.Or(hook, p)
+		}
+		for _, n := range named { // a "hooks" file, from a plugin's root or this directory
+			if !filepath.IsAbs(n) {
+				look(filepath.Join(filepath.Dir(filepath.Dir(p)), n), jsonFile)
+				look(filepath.Join(filepath.Dir(p), n), jsonFile)
+			}
+		}
+	}
 	md := func(p string) bool { return strings.HasSuffix(p, ".md") }
 	project := func(d string) {
-		look(filepath.Join(d, "settings.json"), true)
-		look(filepath.Join(d, "settings.local.json"), true)
+		look(filepath.Join(d, "settings.json"), jsonFile)
+		look(filepath.Join(d, "settings.local.json"), jsonFile)
 		for _, sub := range []string{"agents", "skills", "commands"} {
 			walk(filepath.Join(d, sub), md, "")
 		}
 	}
 	if s.Managed != "" {
-		look(filepath.Join(s.Managed, "managed-settings.json"), true)
+		look(filepath.Join(s.Managed, "managed-settings.json"), jsonFile)
 		walk(filepath.Join(s.Managed, "managed-settings.d"), func(p string) bool { return strings.HasSuffix(p, ".json") }, "")
 	}
 	for _, d := range s.Homes {
-		if filepath.IsAbs(d) {
-			project(d)
-			plugins := filepath.Join(d, "plugins")
-			walk(plugins, func(p string) bool { return pluginFile(plugins, p) }, "node_modules")
+		if !filepath.IsAbs(d) {
+			continue
 		}
+		project(d)
+		plugins := filepath.Join(d, "plugins")
+		for _, name := range []string{"installed_plugins.json", "known_marketplaces.json"} {
+			index := filepath.Join(plugins, name)
+			if _, err := os.Stat(plugins); err == nil {
+				if _, err := os.Stat(index); err != nil {
+					hook = cmp.Or(hook, index)
+				}
+			}
+			look(index, indexFile)
+		}
+		look(filepath.Join(plugins, "installed_plugins_v2.json"), indexFile) // an older list, if left
+	}
+	for _, m := range markets {
+		if filepath.IsAbs(m) {
+			look(filepath.Join(m, ".claude-plugin", "marketplace.json"), jsonFile)
+			look(m, jsonFile) // a marketplace that is its file
+		}
+	}
+	for _, r := range installed {
+		if !filepath.IsAbs(r) {
+			continue
+		}
+		look(filepath.Join(r, ".claude-plugin", "plugin.json"), jsonFile)
+		look(filepath.Join(r, "plugin.json"), jsonFile)
+		look(filepath.Join(r, "hooks", "hooks.json"), jsonFile)
+		for _, n := range entryHooks {
+			if !filepath.IsAbs(n) {
+				look(filepath.Join(r, n), jsonFile)
+			}
+		}
+		walk(r, md, "node_modules")
 	}
 	for _, r := range s.Roots {
 		if filepath.IsAbs(r) {
@@ -148,32 +212,29 @@ func (s Settings) Check() (seen, hook string) {
 	return fmt.Sprintf("%x", h.Sum(nil)), hook
 }
 
-// pluginFile reports whether Check reads p, a file under plugins. Claude
-// Code (2.1.332) reads a plugin's hooks from its .claude-plugin/plugin.json,
-// a plugin.json at its root and its hooks/hooks.json (and the files its
-// "hooks" names, which Check follows), and its agents', skills' and
-// commands' front matter; a marketplace's .claude-plugin/marketplace.json
-// can hold a plugin's hooks too. Any other file, a package's tsconfig.json
-// with comments say, holds none.
-func pluginFile(plugins, p string) bool {
-	rel, err := filepath.Rel(plugins, p)
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	base, dirs := parts[len(parts)-1], parts[:len(parts)-1]
-	dir := ""
-	if len(dirs) > 0 {
-		dir = dirs[len(dirs)-1]
-	}
-	switch {
-	case strings.HasSuffix(base, ".json"):
-		return base == "plugin.json" || dir == ".claude-plugin" && base == "marketplace.json" || dir == "hooks" && base == "hooks.json"
-	case strings.HasSuffix(base, ".md"):
-		return slices.ContainsFunc(dirs, func(d string) bool { return d == "agents" || d == "skills" || d == "commands" })
+// empty reports whether v, a JSON value, holds nothing.
+func empty(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case string:
+		return v == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
 	}
 	return false
 }
+
+// kind is how Check reads a file.
+type kind int
+
+const (
+	mdFile    kind = iota // front matter, or JSON if it ends in .json
+	jsonFile              // JSON
+	indexFile             // installed_plugins.json, known_marketplaces.json: where plugins and marketplaces are
+)
 
 // jsonHook reads b, JSON, token by token, so every key and string is seen
 // decoded, and each repeated key: hook is whether one holds
@@ -239,12 +300,10 @@ func jsonHook(b []byte, each func(key string, v any)) (named []string, hook bool
 // front matter at /^---\s*\n/, with JavaScript's \s, which holds U+FEFF
 // too; so any first line that starts with --- opens it here, which only
 // reads more. It ends at the first line that is --- and JavaScript white
-// space only (jsSpace), no sooner than Claude Code's end.
+// space only (jsSpace), no sooner than Claude Code's end. Only front matter
+// can hold a hook: a file without it holds none, and its body never counts.
 func mdHook(b []byte) bool {
 	s := strings.TrimPrefix(string(b), "\ufeff")
-	if strings.Contains(strings.ToLower(s), "elicitation") {
-		return true
-	}
 	ls := strings.SplitAfter(s, "\n")
 	if !strings.HasPrefix(ls[0], "---") {
 		return false
@@ -255,6 +314,9 @@ func mdHook(b []byte) bool {
 			front = strings.Join(ls[:i+1], "")
 			break
 		}
+	}
+	if strings.Contains(strings.ToLower(front), "elicitation") {
+		return true
 	}
 	for i := 0; i < len(front); i++ {
 		if front[i] == '\\' {
