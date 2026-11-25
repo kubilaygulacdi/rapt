@@ -33,9 +33,10 @@ const maxFile = 8 << 20
 // name an Elicitation hook, "" if none could. It reads, in each home and
 // root's .claude, and in each .claude of a directory a settings file adds
 // (permissions.additionalDirectories): settings.json, settings.local.json
-// and every .md under agents, skills and commands; in each home, every
-// .md and .json under plugins, and the file a plugin's "hooks" names; and
-// the managed settings. Directories are followed through symlinks, each
+// and every .md under agents, skills and commands; in each home's
+// plugins, outside node_modules, the files Claude Code reads a plugin's
+// hooks from (pluginFile) and the file a plugin's "hooks" names; and the
+// managed settings. Directories are followed through symlinks, each
 // once. A .json file could name one if any of its strings, decoded, holds
 // "elicitation" in any case, or if it doesn't parse; a .md file if it holds
 // that word, or its front matter (mdHook) holds what could spell it
@@ -86,7 +87,7 @@ func (s Settings) Check() (seen, hook string) {
 			}
 		}
 	}
-	walk := func(dir string, want func(string) bool) {
+	walk := func(dir string, want func(string) bool, skip string) { // skip: a directory name not entered
 		var in func(dir string, depth int)
 		in = func(dir string, depth int) {
 			real, err := filepath.EvalSymlinks(dir)
@@ -97,9 +98,9 @@ func (s Settings) Check() (seen, hook string) {
 			ents, _ := os.ReadDir(real)
 			for _, e := range ents {
 				p := filepath.Join(dir, e.Name())
-				if st, err := os.Stat(p); err == nil && st.IsDir() {
+				if st, err := os.Stat(p); err == nil && st.IsDir() && e.Name() != skip {
 					in(p, depth+1)
-				} else if err == nil && want(p) {
+				} else if err == nil && want(p) { // look skips a directory
 					look(p, false)
 				}
 			}
@@ -107,22 +108,22 @@ func (s Settings) Check() (seen, hook string) {
 		in(dir, 0)
 	}
 	md := func(p string) bool { return strings.HasSuffix(p, ".md") }
-	mdOrJSON := func(p string) bool { return md(p) || strings.HasSuffix(p, ".json") }
 	project := func(d string) {
 		look(filepath.Join(d, "settings.json"), true)
 		look(filepath.Join(d, "settings.local.json"), true)
 		for _, sub := range []string{"agents", "skills", "commands"} {
-			walk(filepath.Join(d, sub), md)
+			walk(filepath.Join(d, sub), md, "")
 		}
 	}
 	if s.Managed != "" {
 		look(filepath.Join(s.Managed, "managed-settings.json"), true)
-		walk(filepath.Join(s.Managed, "managed-settings.d"), func(p string) bool { return strings.HasSuffix(p, ".json") })
+		walk(filepath.Join(s.Managed, "managed-settings.d"), func(p string) bool { return strings.HasSuffix(p, ".json") }, "")
 	}
 	for _, d := range s.Homes {
 		if filepath.IsAbs(d) {
 			project(d)
-			walk(filepath.Join(d, "plugins"), mdOrJSON)
+			plugins := filepath.Join(d, "plugins")
+			walk(plugins, func(p string) bool { return pluginFile(plugins, p) }, "node_modules")
 		}
 	}
 	for _, r := range s.Roots {
@@ -145,6 +146,33 @@ func (s Settings) Check() (seen, hook string) {
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), hook
+}
+
+// pluginFile reports whether Check reads p, a file under plugins. Claude
+// Code (2.1.332) reads a plugin's hooks from its .claude-plugin/plugin.json,
+// a plugin.json at its root and its hooks/hooks.json (and the files its
+// "hooks" names, which Check follows), and its agents', skills' and
+// commands' front matter; a marketplace's .claude-plugin/marketplace.json
+// can hold a plugin's hooks too. Any other file, a package's tsconfig.json
+// with comments say, holds none.
+func pluginFile(plugins, p string) bool {
+	rel, err := filepath.Rel(plugins, p)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	base, dirs := parts[len(parts)-1], parts[:len(parts)-1]
+	dir := ""
+	if len(dirs) > 0 {
+		dir = dirs[len(dirs)-1]
+	}
+	switch {
+	case strings.HasSuffix(base, ".json"):
+		return base == "plugin.json" || dir == ".claude-plugin" && base == "marketplace.json" || dir == "hooks" && base == "hooks.json"
+	case strings.HasSuffix(base, ".md"):
+		return slices.ContainsFunc(dirs, func(d string) bool { return d == "agents" || d == "skills" || d == "commands" })
+	}
+	return false
 }
 
 // jsonHook reads b, JSON, token by token, so every key and string is seen

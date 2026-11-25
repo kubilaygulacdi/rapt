@@ -44,8 +44,8 @@ func TestResumeUnknown(t *testing.T) {
 
 // TestCheck: anything Claude Code reads that could name an Elicitation
 // hook, however spelled, names its file: settings and managed settings,
-// agents, skills and commands, every .md and .json under plugins and the
-// file a plugin's hooks names, a directory a setting adds, through
+// agents, skills and commands, the files a plugin's hooks come from
+// (pluginFile) and the file a plugin's hooks names, a directory a setting adds, through
 // symlinks; a file that can't name one does not; any change to a file read
 // changes the fingerprint.
 func TestCheck(t *testing.T) {
@@ -67,6 +67,10 @@ func TestCheck(t *testing.T) {
 	put(filepath.Join(home, "plugins", "cache", "m", "p", "README.md"), "C:\\x !! no front matter\n---\n")
 	put(filepath.Join(home, "skills", "s", "SKILL.md"), "---\nname: s\n---\nC:\\x !!\n")
 	put(filepath.Join(home, "plugins", "cache", "m", "p", ".claude-plugin", "plugin.json"), `{"name":"p","hooks":"./h.txt"}`)
+	for _, f := range []string{"node_modules/human-id/tsconfig.json", "node_modules/x/hooks/hooks.json", "node_modules/x/.claude-plugin/plugin.json", "node_modules/x/skills/s/SKILL.md", "package.json", "docs/hooks.md", "hooks/other.json"} {
+		put(filepath.Join(home, "plugins", "cache", "m", "p", filepath.FromSlash(f)), "{ // Elicitation\n\"a\": 1 }")
+	}
+	put(filepath.Join(home, "plugins", "installed_plugins.json"), "{ // not hooks")
 	if err := os.Symlink(filepath.Join(home, "skills"), filepath.Join(home, "skills", "s", "loop")); err != nil {
 		t.Fatal(err)
 	}
@@ -86,8 +90,8 @@ func TestCheck(t *testing.T) {
 		filepath.Join(root, ".claude", "settings.json"),
 		filepath.Join(root, ".claude", "agents", "a.md"), filepath.Join(home, "skills", "s", "SKILL.md"),
 		filepath.Join(root, ".claude", "commands", "c.md"), filepath.Join(home, "skills", "x", "SKILL.md"),
-		filepath.Join(plugin, "hooks", "hooks.json"), filepath.Join(plugin, ".claude-plugin", "plugin.json"),
-		filepath.Join(plugin, "skills", "k", "SKILL.md"), filepath.Join(plugin, "agents", "a.md"), filepath.Join(plugin, "h.txt"),
+		filepath.Join(plugin, "hooks", "hooks.json"), filepath.Join(plugin, ".claude-plugin", "plugin.json"), filepath.Join(plugin, "plugin.json"),
+		filepath.Join(plugin, "skills", "k", "SKILL.md"), filepath.Join(plugin, "agents", "a.md"), filepath.Join(plugin, "commands", "c.md"), filepath.Join(plugin, "h.txt"),
 		filepath.Join(home, "plugins", "marketplaces", "m", ".claude-plugin", "marketplace.json"),
 		filepath.Join(extra, ".claude", "settings.json"), filepath.Join(extra, ".claude", "skills", "e", "SKILL.md"),
 		filepath.Join(managed, "managed-settings.json"), filepath.Join(managed, "managed-settings.d", "10.json"),
@@ -124,6 +128,37 @@ func TestCheck(t *testing.T) {
 	os.Chtimes(p, time.Now(), time.Now().Add(time.Hour))
 	if again, _ := s.Check(); again == now {
 		t.Error("a new time does not change the fingerprint")
+	}
+}
+
+// TestPluginFile: under plugins, only the files Claude Code reads a
+// plugin's hooks from count.
+func TestPluginFile(t *testing.T) {
+	plugins := filepath.Join(t.TempDir(), "plugins")
+	for _, c := range []struct {
+		p    string
+		want bool
+	}{
+		{"cache/m/p/1.3.1/.claude-plugin/plugin.json", true},
+		{"cache/m/p/1.3.1/plugin.json", true},
+		{"cache/m/p/1.3.1/hooks/hooks.json", true},
+		{"marketplaces/m/.claude-plugin/marketplace.json", true},
+		{"cache/m/p/1.3.1/skills/s/SKILL.md", true},
+		{"cache/m/p/1.3.1/agents/a.md", true},
+		{"cache/m/p/1.3.1/commands/c.md", true},
+		{"cache/m/p/1.3.1/node_modules/human-id/tsconfig.json", false},
+		{"cache/m/p/1.3.1/package.json", false},
+		{"cache/m/p/1.3.1/hooks/other.json", false},
+		{"cache/m/p/1.3.1/hooks.json", false},
+		{"cache/m/p/1.3.1/marketplace.json", false},
+		{"cache/m/p/1.3.1/README.md", false},
+		{"cache/m/p/1.3.1/skills/s/run.sh", false},
+		{"installed_plugins.json", false},
+		{"known_marketplaces.json", false},
+	} {
+		if got := pluginFile(plugins, filepath.Join(plugins, filepath.FromSlash(c.p))); got != c.want {
+			t.Errorf("%s: %v, want %v", c.p, got, c.want)
+		}
 	}
 }
 
