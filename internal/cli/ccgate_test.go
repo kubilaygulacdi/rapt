@@ -420,11 +420,10 @@ func TestProcStart(t *testing.T) {
 // which the dialog's fallback line leaves out; none with it off.
 func TestGateCheck(t *testing.T) {
 	home, claude, wd := t.TempDir(), t.TempDir(), t.TempDir()
+	vars := map[string]string{"RAPT_HOME": home, "CLAUDE_CONFIG_DIR": claude, "HOME": wd}
 	env := Env{Stdout: io.Discard, Stderr: io.Discard,
-		Getenv: func(k string) string {
-			return map[string]string{"RAPT_HOME": home, "CLAUDE_CONFIG_DIR": claude, "HOME": wd}[k]
-		},
-		Getwd: func() (string, error) { return wd, nil },
+		Getenv: func(k string) string { return vars[k] },
+		Getwd:  func() (string, error) { return wd, nil },
 	}
 	if c := gateCheck(context.Background(), env); c != nil {
 		t.Errorf("experiment off: %+v", c)
@@ -445,5 +444,10 @@ func TestGateCheck(t *testing.T) {
 	writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"Elicitation":[]}}`})
 	if c := gateCheck(context.Background(), env); len(c) != 1 || c[0].OK || c[0].Detail != filepath.Join(claude, "settings.json")+" could name an Elicitation hook, which could answer its dialog in your place, so the dialog stays closed: change or remove it, then restart claude" {
 		t.Errorf("a hook: %+v", c)
+	}
+	os.Remove(filepath.Join(claude, "settings.json"))
+	vars["CLAUDE_CODE_PLUGIN_SEED_DIR"] = filepath.Join(wd, "seed")
+	if c := gateCheck(context.Background(), env); len(c) != 1 || c[0].OK || !strings.HasPrefix(c[0].Detail, "$CLAUDE_CODE_PLUGIN_SEED_DIR could name") {
+		t.Errorf("plugins moved: %+v", c)
 	}
 }
