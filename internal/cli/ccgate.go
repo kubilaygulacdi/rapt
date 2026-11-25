@@ -22,24 +22,37 @@ import (
 )
 
 // experiments, in rapt's config directory, names the experiments the
-// person turned on ('rapt experiment on'), one per line. The agent's
-// sandbox can't read or write it.
+// person turned on ('rapt experiment on'), one per line, and, as -name,
+// those they turned off. The agent's sandbox can't read or write it.
 const experiments = "experiments"
 
-// experimentOn reports whether the person turned on name, in rapt's config
-// directory at p.
+// defaultOn are the experiments on unless the person turns them off.
+var defaultOn = []string{ccgate.Experiment}
+
+// experimentOn reports whether name is on, in rapt's config directory at
+// p: turned on, or on by default with no experiments file at all. A file
+// that names neither name nor -name, as 'rapt experiment off' left one
+// before claude-gate was on by default, or one rapt can't read, is off.
 func experimentOn(p config.Paths, name string) bool {
-	return slices.Contains(experimentList(p), name)
+	l, err := experimentList(p)
+	switch {
+	case slices.Contains(l, "-"+name):
+		return false
+	case slices.Contains(l, name):
+		return true
+	}
+	return errors.Is(err, fs.ErrNotExist) && slices.Contains(defaultOn, name)
 }
 
-func experimentList(p config.Paths) (on []string) {
-	b, _ := os.ReadFile(filepath.Join(p.Config, experiments))
+// experimentList is the lines of the experiments file: name, or -name.
+func experimentList(p config.Paths) (on []string, err error) {
+	b, err := os.ReadFile(filepath.Join(p.Config, experiments))
 	for l := range strings.Lines(string(b)) {
 		if l = strings.TrimSpace(l); l != "" {
 			on = append(on, l)
 		}
 	}
-	return on
+	return on, err
 }
 
 func experimentCmd() *command {
@@ -48,31 +61,36 @@ func experimentCmd() *command {
 		args:  "[on|off <name>]",
 		short: "Turn an experiment on or off for you, or list those on",
 		long: `Turn an experiment on or off for you, kept in rapt's config directory, or
-with no arguments list those on. One experiment exists:
+with no arguments list those on. One exists, on unless you turn it off:
 
 claude-gate: in a rapt ui pane's claude, on Linux and macOS, rapt asks you
-whether to send a draft in Claude Code's own dialog, instead of only in
-rapt's inbox. A claude started with --settings, --add-dir, --plugin-dir,
---agents or --setting-sources of yours, or elsewhere, keeps the inbox.
-Restart rapt ui after turning it on.`,
+whether to send a draft in Claude Code's own dialog, with a field for
+each answer left to you, as well as in rapt's inbox. A claude started
+with --settings, --add-dir, --plugin-dir, --agents or --setting-sources
+of yours, or elsewhere, keeps the inbox only. Restart rapt ui after
+turning it on or off.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
-			on := experimentList(p)
+			on, _ := experimentList(p)
 			if len(args) == 0 {
-				for _, n := range on {
-					fmt.Fprintln(env.Stdout, n)
+				for _, n := range []string{ccgate.Experiment} {
+					if experimentOn(p, n) {
+						fmt.Fprintln(env.Stdout, n)
+					}
 				}
 				return nil
 			}
 			if len(args) != 2 || args[0] != "on" && args[0] != "off" || args[1] != ccgate.Experiment {
 				return usageError{"want on or off and an experiment's name: " + ccgate.Experiment}
 			}
-			on = slices.DeleteFunc(on, func(n string) bool { return n == args[1] })
+			on = slices.DeleteFunc(on, func(n string) bool { return n == args[1] || n == "-"+args[1] })
 			if args[0] == "on" {
 				on = append(on, args[1])
+			} else {
+				on = append(on, "-"+args[1])
 			}
 			if err := os.MkdirAll(p.Config, 0o700); err != nil {
 				return fmt.Errorf("create rapt's config directory: %w", err)
@@ -95,9 +113,10 @@ Restart rapt ui after turning it on.`,
 }
 
 // gateFlags are claude's flags that would replace or add to what rapt ui
-// gives a pane's claude, or read hooks rapt can't see: a claude started
-// with one gets no gate.
-var gateFlags = []string{"--settings", "--add-dir", "--plugin-dir", "--agents", "--setting-sources"}
+// gives a pane's claude, or read hooks rapt can't see, or run it headless,
+// with no person at its dialog (-p and its streams): a claude started with
+// one gets no gate, nor one whose standard input is no terminal.
+var gateFlags = []string{"--settings", "--add-dir", "--plugin-dir", "--agents", "--setting-sources", "-p", "--print", "--input-format", "--output-format"}
 
 // gateRecord, in a workspace's shim directory under gate/<claude's PID>,
 // is what 'rapt claude-start' saw as that claude started: the first file
@@ -130,10 +149,10 @@ func claudeStartCmd() *command {
 			if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("remove an old record: %w", err)
 			}
-			if slices.ContainsFunc(args, func(a string) bool {
+			if env.IsTerminal == nil || !env.IsTerminal() || slices.ContainsFunc(args, func(a string) bool {
 				return slices.ContainsFunc(gateFlags, func(f string) bool { return a == f || strings.HasPrefix(a, f+"=") })
 			}) {
-				return nil
+				return nil // a headless claude, or one whose settings rapt doesn't read
 			}
 			start, ok := procStart(os.Getppid())
 			if _, why := gateShim(env, p); why != "" || !ok {
@@ -246,14 +265,20 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 	return s
 }
 
+// explicit reports whether the person turned claude-gate on themselves.
+func explicit(p config.Paths) bool {
+	l, _ := experimentList(p)
+	return slices.Contains(l, ccgate.Experiment)
+}
+
 // gateCheck is the claude-gate line of 'rapt integration status', if the
 // person turned it on: whether a hook file Claude Code reads here, which
 // keeps rapt's dialog closed, names that file, as the dialog's fallback
 // line can't.
 func gateCheck(ctx context.Context, env Env) []integration.Check {
 	p, err := config.Resolve(env.Getenv)
-	if err != nil || !experimentOn(p, ccgate.Experiment) {
-		return nil
+	if err != nil || !experimentOn(p, ccgate.Experiment) || runtime.GOOS == "windows" && !explicit(p) {
+		return nil // on Windows, only if the person turned it on
 	}
 	c := integration.Check{Name: ccgate.Experiment, OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
 	if runtime.GOOS == "windows" {

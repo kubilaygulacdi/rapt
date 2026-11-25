@@ -9,7 +9,7 @@ import (
 )
 
 // TestPaneHints: a rapt ui pane's agent is pointed to rapt's Outbox and
-// asked to tell its human in one line, never given a command; any other
+// asked to tell its human briefly, never given a command; any other
 // agent gets the commands for its human's terminal.
 func TestPaneHints(t *testing.T) {
 	ctx := context.Background()
@@ -37,7 +37,7 @@ func TestPaneHints(t *testing.T) {
 		got := strings.Join(all, "\n")
 		cs.Close()
 		ss.Wait()
-		want, not := []string{"approves it in rapt's inbox", "It waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.",
+		want, not := []string{"approves it in rapt's inbox", "It waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.",
 			"delivers it to you in rapt's Outbox; nothing else is shown", "delivered to you in rapt,"}, []string{"rapt approve", "rapt deliver", "terminal"}
 		if !pane {
 			want, not = []string{"runs 'rapt approve <thread>' in their own terminal", "Ask your human to run 'rapt approve T-7f3k9q' in their own terminal.",

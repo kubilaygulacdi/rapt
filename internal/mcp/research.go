@@ -128,7 +128,8 @@ func (d Deps) draftAnswer(ctx context.Context, req *sdk.CallToolRequest, a draft
 }
 
 // draftStatus is rapt's fixed line on whether a draft answer of mine waits
-// in thread.
+// in thread, or, if none does and the thread's latest message is an answer
+// of mine with no draft of mine discarded since, that it was sent.
 func (d Deps) draftStatus(ctx context.Context, _ *sdk.CallToolRequest, a threadArgs) (*sdk.CallToolResult, any, error) {
 	if !message.ValidThreadID(a.Thread) {
 		return nil, nil, fmt.Errorf("%.20q is not a thread id like T-7f3k9q", a.Thread)
@@ -139,6 +140,32 @@ func (d Deps) draftStatus(ctx context.Context, _ *sdk.CallToolRequest, a threadA
 	}
 	if waits {
 		return text(fmt.Sprintf("rapt: a draft answer to %s waits in rapt for your human's OK; nothing was sent.", a.Thread)), nil, nil
+	}
+	if d.Open != nil {
+		f, err := d.Open(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		_, msgs, err := f.Thread(a.Thread)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := len(msgs) - 1; i >= 0; i-- { // the latest valid message
+			if msgs[i].Err == nil {
+				if m := msgs[i].Msg; m.Kind == message.KindAnswer && m.From == f.Me.Handle {
+					last := ""
+					if d.Deleted != nil {
+						if last, err = d.Deleted(ctx, a.Thread); err != nil {
+							return nil, nil, err
+						}
+					}
+					if last == "" || last == m.ID { // sending deletes the draft it sent
+						return text(fmt.Sprintf("rapt: your answer to %s was sent.", a.Thread)), nil, nil
+					}
+				}
+				break
+			}
+		}
 	}
 	return text(fmt.Sprintf("rapt: no draft answer to %s waits in rapt.", a.Thread)), nil, nil
 }

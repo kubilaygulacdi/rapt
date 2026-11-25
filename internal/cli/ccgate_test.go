@@ -132,8 +132,8 @@ func TestClaudeGateAsk(t *testing.T) {
 		{name: "cancel", next: act("cancel"), want: "chose not now", kept: true},
 		{name: "no choice", next: act("accept"), want: "chose not now", kept: true},
 		{name: "discard", next: choose("discard"), want: "rapt: your human discarded the draft in T-"},
-		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no file path and no other command.", kept: true},
-		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox. Tell your human in one line, with no file path and no other command.", kept: true},
+		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
+		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
 		{name: "hook mid-dialog", next: func(*sdk.ElicitParams) *sdk.ElicitResult {
 			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"ElicitationResult":[]}}`})
 			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
@@ -201,40 +201,50 @@ func TestClaudeGateAsk(t *testing.T) {
 		"questions": []string{"Is it ok?"}, "answer_format": "f"}, "nothing was sent (rapt's dialog couldn't open here: the scanner flags it). The draft waits for your human in rapt's Outbox.")
 	none := mcpWith(t, tm, "ada", wd, nil, gateEnv(t, tm, "ada", claude, ""))
 	callTool(t, none, "rapt_draft_request", goodArgs, false, "(rapt's dialog couldn't open here: this client shows no form dialog)")
-	// No gate where Claude Code read a hook at its start, nor outside a
-	// rapt ui pane's claude rapt recorded: another session, a gone
-	// workspace, another parent; with the experiment off, the old words.
+	// No dialog where Claude Code read a hook at its start, and the gate's
+	// words why; outside a rapt ui pane's claude rapt recorded as it
+	// started (another session, a gone workspace, another parent, a
+	// workspace started before the gate was on) no gate at all, and the
+	// plain words, as with the gate off.
 	started := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), gateEnv(t, tm, "ada", claude, "/x/settings.json"))
 	if out := callTool(t, started, "rapt_draft_request", goodArgs, false, "(rapt's dialog couldn't open here: a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude)"); strings.Contains(out, "/x/") {
 		t.Errorf("a path for the agent: %q", out)
 	}
-	notPane, flags := "(rapt's dialog couldn't open here: this claude is not a running rapt ui pane's)", "(rapt's dialog couldn't open here: this claude didn't start with rapt ui's settings alone)"
+	plainWords := "; nothing was sent. It waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands."
 	for _, c := range []struct {
 		env  func(map[string]string)
 		want string
 	}{
-		{func(e map[string]string) { e["RAPT_SHIM"] = "" }, notPane},
-		{func(e map[string]string) { e["RAPT_SHIM"] = strings.Repeat("A", 26) }, notPane},
+		{func(e map[string]string) { e["RAPT_SHIM"] = "" }, plainWords},
+		{func(e map[string]string) { e["RAPT_SHIM"] = strings.Repeat("A", 26) }, plainWords},
 		{func(e map[string]string) { // the workspace is gone: no one holds its lock
 			shim := filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"])
 			os.Rename(filepath.Join(shim, ".lock"), filepath.Join(shim, ".lock.old"))
 			writeRepo(t, shim, map[string]string{".lock": ""})
-		}, notPane},
+		}, plainWords},
 		{func(e map[string]string) {
 			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", strconv.Itoa(os.Getppid())))
-		}, flags},
+		}, plainWords},
 		{func(e map[string]string) { // a record of another process that had this PID
 			b, _ := json.Marshal(gateRecord{Start: "1"})
 			writeRepo(t, filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate"), map[string]string{strconv.Itoa(os.Getppid()): string(b)})
-		}, flags},
+		}, plainWords},
 		{func(e map[string]string) {
 			os.Remove(filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", "on"))
-		}, "(rapt's dialog couldn't open here: rapt ui started before the claude-gate experiment was on: restart rapt ui)"},
+		}, plainWords},
 	} {
 		e := gateEnv(t, tm, "ada", claude, "")
 		c.env(e)
-		callTool(t, mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e), "rapt_draft_request", goodArgs, false, c.want)
+		if out := callTool(t, mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e), "rapt_draft_request", goodArgs, false, c.want); strings.Contains(out, "dialog") {
+			t.Errorf("the gate's words where it is not: %q", out)
+		}
 	}
+	// The default, no experiments file at all, in a pane without the gate:
+	// the plain words too.
+	if err := os.Remove(filepath.Join(tm.homes["ada"], "config", "experiments")); err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), map[string]string{"CLAUDE_CONFIG_DIR": claude, "HOME": t.TempDir()}), "rapt_draft_request", goodArgs, false, plainWords)
 	e := gateEnv(t, tm, "ada", claude, "")
 	// A 'rapt mcp' that is no rapt ui pane's (no --research) has no gate,
 	// and the CLI's words.
@@ -242,7 +252,7 @@ func TestClaudeGateAsk(t *testing.T) {
 	Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k] }})
 	plain := mcpWith(t, tm, "ada", wd, (&person{t: t}).opts(), e)
-	callTool(t, plain, "rapt_draft_request", goodArgs, false, "; nothing was sent. It waits for your human in rapt's Outbox. Tell your human in one line, with no command and no file path.") // the experiment off
+	callTool(t, plain, "rapt_draft_request", goodArgs, false, plainWords) // the experiment off
 }
 
 // grepLine is the line of s holding each of subs.
@@ -269,6 +279,7 @@ func TestClaudeStart(t *testing.T) {
 	claude := t.TempDir()
 	e := gateEnv(t, tm, "ada", claude, "old")
 	record := filepath.Join(tm.homes["ada"], "data", "shim", e["RAPT_SHIM"], "gate", strconv.Itoa(os.Getppid()))
+	noTTY := false // claude's standard input is no terminal
 	start := func(args ...string) (hook string, ok bool) {
 		t.Helper()
 		writeRepo(t, filepath.Dir(record), map[string]string{filepath.Base(record): `{"hook":"","start":"stale"}`})
@@ -279,7 +290,8 @@ func TestClaudeStart(t *testing.T) {
 				}
 				return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k]
 			},
-			Getwd: func() (string, error) { return claude, nil },
+			Getwd:      func() (string, error) { return claude, nil },
+			IsTerminal: func() bool { return !noTTY },
 		}); code != 0 {
 			t.Fatalf("claude-start %q: %d", args, code)
 		}
@@ -307,11 +319,19 @@ func TestClaudeStart(t *testing.T) {
 	if hook, ok := start(); !ok || hook != filepath.Join(claude, "settings.json") {
 		t.Errorf("a hook: %q, %v", hook, ok)
 	}
-	for _, f := range []string{"--settings={}", "--settings", "--add-dir=/x", "--plugin-dir", "--agents={}", "--setting-sources=user"} {
+	for _, f := range []string{"--settings={}", "--settings", "--add-dir=/x", "--plugin-dir", "--agents={}", "--setting-sources=user",
+		"-p", "--print", "--input-format=stream-json", "--output-format", "--output-format=json"} {
 		if _, ok := start("-c", f); ok {
 			t.Errorf("%s: recorded", f)
 		}
 	}
+	// A claude whose input is no terminal is a headless one, run through
+	// the shim by a command: no person sits at its dialog.
+	noTTY = true
+	if _, ok := start(); ok {
+		t.Error("recorded with no terminal")
+	}
+	noTTY = false
 	Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k] }})
 	if _, ok := start(); ok {
@@ -339,7 +359,7 @@ func TestClaudeHooks(t *testing.T) {
 	}
 }
 
-// TestExperiment: 'rapt experiment' turns claude-gate on and off in rapt's
+// TestExperiment: claude-gate is on by default; 'rapt experiment' turns it on and off in rapt's
 // config directory, 0600, and lists what is on.
 func TestExperiment(t *testing.T) {
 	home := t.TempDir()
@@ -350,6 +370,9 @@ func TestExperiment(t *testing.T) {
 		return out.String(), code
 	}
 	p := config.Paths{Config: filepath.Join(home, "config")}
+	if out, _ := run(); !experimentOn(p, "claude-gate") || out != "claude-gate\n" {
+		t.Errorf("not on by default: %q", out)
+	}
 	for _, c := range []struct {
 		args []string
 		code int
@@ -362,12 +385,31 @@ func TestExperiment(t *testing.T) {
 			t.Errorf("%q: exit %d, on %v", c.args, code, experimentOn(p, "claude-gate"))
 		}
 	}
+	if out, _ := run(); out != "" {
+		t.Errorf("list, off: %q", out)
+	}
 	run("on", "claude-gate")
 	if out, _ := run(); out != "claude-gate\n" {
 		t.Errorf("list: %q", out)
 	}
 	if st, err := os.Stat(filepath.Join(p.Config, "experiments")); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("experiments: %v, %v", st, err)
+	}
+	// Only no file at all is the default: an empty one, as 'rapt experiment
+	// off' left it before claude-gate was on by default, and one rapt can't
+	// read are off.
+	for name, make := range map[string]func(string) error{
+		"empty":      func(f string) error { return os.WriteFile(f, nil, 0o600) },
+		"unreadable": func(f string) error { return os.Mkdir(f, 0o700) },
+	} {
+		f := filepath.Join(p.Config, "experiments")
+		os.RemoveAll(f)
+		if err := make(f); err != nil {
+			t.Fatal(err)
+		}
+		if experimentOn(p, "claude-gate") {
+			t.Errorf("an %s experiments file: on", name)
+		}
 	}
 }
 
@@ -429,13 +471,19 @@ func TestGateCheck(t *testing.T) {
 		Getenv: func(k string) string { return vars[k] },
 		Getwd:  func() (string, error) { return wd, nil },
 	}
+	want := integration.Check{Name: "claude-gate", OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
+	if c := gateCheck(context.Background(), env); runtime.GOOS == "windows" && c != nil || runtime.GOOS != "windows" && (len(c) != 1 || !reflect.DeepEqual(c[0], want)) {
+		t.Errorf("on by default: %+v", c) // on Windows, no line
+	}
+	if code := Run(context.Background(), []string{"experiment", "off", "claude-gate"}, env); code != 0 {
+		t.Fatalf("rapt experiment off: %d", code)
+	}
 	if c := gateCheck(context.Background(), env); c != nil {
 		t.Errorf("experiment off: %+v", c)
 	}
 	if code := Run(context.Background(), []string{"experiment", "on", "claude-gate"}, env); code != 0 {
 		t.Fatalf("rapt experiment on: %d", code)
 	}
-	want := integration.Check{Name: "claude-gate", OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
 	if runtime.GOOS == "windows" {
 		want = integration.Check{Name: "claude-gate", Detail: "on, but not on Windows: drafts wait in rapt's inbox"}
 	}

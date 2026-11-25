@@ -75,6 +75,28 @@ func TestFill(t *testing.T) {
 	}
 }
 
+// TestFillNotFound: a [not_found] answer the person writes becomes
+// [by_human] with their text, in place of the agent's line, sources and
+// detail, and leaves Still open; one they leave out stays as it was.
+func TestFillNotFound(t *testing.T) {
+	body := "## Answers\n\n**A1.** [not_found] (not found) No deploy config.\n  Sources: a.go:1@abc1234\n  Detail:\n    looked in\n\n    deploy/\n\n**A2.** [not_found] No staging docs.\n\n**A3.** [answered] Yes.\n\n## Still open\n\nQ1, Q2\n"
+	want := "## Answers\n\n**A1.** [by_human] Next Monday.\n    Ask Bora.\n\n**A2.** [not_found] No staging docs.\n\n**A3.** [answered] Yes.\n\n## Still open\n\nQ2\n"
+	if got := Fill(body, map[int]Human{1: {Text: "Next Monday.\nAsk Bora."}, 2: {}}); got != want {
+		t.Errorf("Fill =\n%s\nwant\n%s", got, want)
+	}
+	all := strings.Replace(want, "**A2.** [not_found] No staging docs.", "**A2.** [by_human] Ada.", 1)
+	if got := Fill(body, map[int]Human{1: {Text: "Next Monday.\nAsk Bora."}, 2: {Text: "Ada."}}); got != strings.Replace(all, "Q2\n", "None.\n", 1) {
+		t.Errorf("Fill, both =\n%s", got)
+	}
+	m := message.Message{Kind: message.KindAnswer, Body: body + "\n**A4.** [needs_human]\n**A5.** [by_human] Mine.\n"}
+	if got := Unanswered(m); !reflect.DeepEqual(got, []int{1, 2, 4}) {
+		t.Errorf("Unanswered = %v", got)
+	}
+	if got := Unanswered(message.Message{Kind: message.KindRequest, Body: body}); got != nil {
+		t.Errorf("Unanswered of a request = %v", got)
+	}
+}
+
 func TestNeeds(t *testing.T) {
 	for _, body := range []string{
 		fillBody,
