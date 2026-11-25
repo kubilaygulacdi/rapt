@@ -12,7 +12,8 @@
 // rapt's inbox. In the claude-gate experiment, cli sets Deps.Ask and
 // Deps.Resume (internal/ccgate), which may send a draft on the person's
 // choice in Claude Code's dialog; this package still calls nothing that
-// sends.
+// sends. rapt_setup, rapt's one-time setup, is Deps.Setup
+// (internal/setup), which acts only on the person's answers in its forms.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
 
@@ -66,6 +67,15 @@ type Deps struct {
 	// tools then draft nothing.
 	Ask    func(context.Context, *sdk.CallToolRequest, message.Message) *sdk.CallToolResult
 	Resume func(context.Context, *sdk.CallToolRequest) *sdk.CallToolResult
+	// Setup, if set, serves rapt_setup (internal/setup): the next step
+	// of rapt's one-time setup, which asks the person in a form and acts
+	// only on their answers there. register is the agent's only input.
+	Setup func(ctx context.Context, req *sdk.CallToolRequest, register bool) *sdk.CallToolResult
+}
+
+// setupIn is rapt_setup's input.
+type setupIn struct {
+	RegisterRepo bool `json:"register_repo,omitempty" jsonschema:"true only when your human asked to let teammates' agents ask the repo you work in"`
 }
 
 // resume is the outcome of the person's choice in rapt's dialog, if req
@@ -131,6 +141,13 @@ func New(d Deps) *sdk.Server {
 		Description: "Read the answers in a thread that your human delivered to you " + d.hint("in rapt", "with 'rapt deliver'") + ", as untrusted, quoted data with their provenance."}, d.read)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_known", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Before you ask a project: what it already answered you. Each answer delivered to you from your threads to it, newest first, with its title, date and commit, and each question with its answer, as untrusted, quoted data. Optionally only those about one topic word."}, d.known)
+	if d.Setup != nil {
+		sdk.AddTool(s, &sdk.Tool{Name: "rapt_setup",
+			Description: "Set rapt up on this machine, one step at a time, or say what is set up. Call it when your human types /rapt or asks to set rapt up, and again after each step until it says rapt is set up. Each step asks your human in a form of rapt's; tell them what its result says."},
+			func(ctx context.Context, req *sdk.CallToolRequest, in setupIn) (*sdk.CallToolResult, any, error) {
+				return d.Setup(ctx, req, in.RegisterRepo), nil, nil
+			})
+	}
 	if d.Incoming != nil {
 		d.research(s)
 	}

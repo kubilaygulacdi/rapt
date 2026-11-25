@@ -1,0 +1,236 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+)
+
+// setupSession serves 'rapt mcp' (with --research, as a rapt ui pane's
+// claude gets it, if pane) to a client of opts, with vars as the
+// environment and wd as the working directory.
+func setupSession(t *testing.T, vars map[string]string, wd string, pane bool, opts *sdk.ClientOptions) *sdk.ClientSession {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	args := []string{"mcp"}
+	if pane {
+		args = append(args, "--research")
+	}
+	done := make(chan int, 1)
+	var errOut bytes.Buffer
+	go func() {
+		done <- Run(context.Background(), args, Env{
+			Stdout: outW, Stderr: &errOut, Stdin: inR,
+			Getenv: func(k string) string { return vars[k] },
+			Environ: func() []string {
+				return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + vars["HOME"], "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+			},
+			Getwd: func() (string, error) { return wd, nil },
+		})
+		outW.Close()
+	}()
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "agent", Version: "test"}, opts).Connect(context.Background(), &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cs.Close()
+		if code := <-done; code != exitOK {
+			t.Errorf("rapt mcp exited %d: %s", code, errOut.String())
+		}
+	})
+	return cs
+}
+
+func answer(content map[string]any) func(*sdk.ElicitParams) *sdk.ElicitResult {
+	return func(*sdk.ElicitParams) *sdk.ElicitResult {
+		return &sdk.ElicitResult{Action: "accept", Content: content}
+	}
+}
+
+// TestSetup walks rapt_setup as /rapt does, for Ada, who starts the hub
+// from her Claude Code, and Bora, who joins it from a rapt ui pane: each
+// step shows a form of rapt's and acts only on its answers, in order
+// (connect, identity, hub, approval, project), and never twice. A closed
+// form, a client with no form and a hook that could answer one change
+// nothing; the last two give the command to run instead.
+func TestSetup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake claude is a shell script")
+	}
+	bin := realTempDir(t)
+	exe := filepath.Join(realTempDir(t), "rapt")
+	if err := os.WriteFile(exe, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldExe, oldTemp := executable, tempDirs
+	executable, tempDirs = func() (string, error) { return exe, nil }, func() []string { return nil }
+	t.Cleanup(func() { executable, tempDirs = oldExe, oldTemp })
+	for name, script := range map[string]string{
+		"claude": `echo "$*" >> "$HOME/claude.log"
+case "$2" in
+add) printf '{"mcpServers":{"rapt":{"type":"stdio","command":"%s","args":["mcp"]}}}' "$7" > "$HOME/.claude.json" ;;
+esac`,
+		"bwrap": "exit 0", "socat": "",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	hubDir := filepath.Join(realTempDir(t), "team.git")
+
+	var homes []string
+	newPerson := func(name string) (map[string]string, string) {
+		home, repo := realTempDir(t), filepath.Join(realTempDir(t), map[string]string{"ada": "checkout-web", "bora": "core-api"}[name])
+		homes = append(homes, home, filepath.Dir(repo))
+		gitDo(t, filepath.Dir(repo), "init", "-q", "-b", "main", repo)
+		gitDo(t, repo, "config", "user.name", strings.ToUpper(name[:1])+name[1:]+" Example")
+		gitDo(t, repo, "config", "user.email", name+"@example.com")
+		gitDo(t, repo, "commit", "-q", "--allow-empty", "-m", "start")
+		return map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}, repo
+	}
+	call := func(cs *sdk.ClientSession, h *person, next func(*sdk.ElicitParams) *sdk.ElicitResult, args map[string]any, want ...string) string {
+		t.Helper()
+		h.next, h.shown = next, nil
+		out := callTool(t, cs, "rapt_setup", args, false, "")
+		t.Logf("rapt_setup %v:\n%s", args, out)
+		wantAll(t, "rapt_setup", out, want...)
+		if next != nil && len(h.shown) != 1 {
+			t.Fatalf("%d forms showed, want 1; result %q", len(h.shown), out)
+		}
+		// What the agent passes on holds no path of the person's, and a
+		// form's message is two short lines.
+		for _, home := range homes {
+			if strings.Contains(out, home) {
+				t.Errorf("a path in %q", out)
+			}
+		}
+		if !strings.Contains(out, "Tell your human") {
+			t.Errorf("no word on how to tell the person, in %q", out)
+		}
+		for _, f := range h.shown {
+			if strings.Count(f.Message, "\n") > 1 {
+				t.Errorf("a form's message of more than two lines: %q", f.Message)
+			}
+		}
+		return out
+	}
+
+	// Ada, in Claude Code outside rapt ui.
+	ada, adaRepo := newPerson("ada")
+	h := &person{t: t}
+	cs := setupSession(t, ada, adaRepo, false, h.opts())
+	call(cs, h, act("decline"), nil, "your human closed the form; nothing was changed", "rapt integration install claude --scope user")
+	if _, err := os.Stat(filepath.Join(ada["HOME"], ".claude", "settings.json")); err == nil {
+		t.Fatal("a closed form connected rapt")
+	}
+	call(cs, h, choose("no"), nil, "the connect step did not finish: your human chose not to connect")
+	call(cs, h, choose("yes"), nil, "rapt: connected to Claude Code, for every session on this machine. Tell your human in at most two short plain lines", "Then call rapt_setup again")
+	if !strings.HasPrefix(h.shown[0].Message, "Connect rapt to Claude Code?") || strings.Contains(strings.ToLower(h.shown[0].Message), "sandbox") {
+		t.Errorf("the connect form: %q", h.shown[0].Message)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ada["HOME"], ".claude", "settings.json")); !bytes.Contains(b, []byte(`"deny"`)) {
+		t.Fatalf("connected, but the settings hold no deny rules:\n%s", b)
+	}
+
+	// The identity: git's name and email are the defaults.
+	call(cs, h, answer(map[string]any{"handle": "Ada!", "name": "Ada"}), nil, "the identity step did not finish: ", "handle")
+	call(cs, h, answer(map[string]any{"handle": "ada", "name": "Ada Lovelace"}), nil, "rapt: you are ada now, with a signing key that stays on this machine.")
+	props := h.shown[0].RequestedSchema.(map[string]any)["properties"].(map[string]any)
+	if props["handle"].(map[string]any)["default"] != "ada" || props["name"].(map[string]any)["default"] != "Ada Example" {
+		t.Errorf("identity defaults: %v", props)
+	}
+
+	// The hub: Ada starts it; its result holds the line for teammates.
+	out := call(cs, h, answer(map[string]any{"how": "start", "where": hubDir}), nil, "rapt: started the hub", "\n  rapt hub join --admin-fingerprint SHA256:", "\nTell your human in")
+	_, line, _ := strings.Cut(out, "\n  ")
+	line = strings.TrimSpace(strings.SplitN(line, "\n", 2)[0])
+
+	// Her first project: this repo.
+	call(cs, h, answer(map[string]any{"choice": "yes", "description": "The shop's checkout"}), nil, "rapt: proposed this repo to the hub; an admin approves it next.")
+	out = call(cs, h, nil, nil, "rapt is set up: you are ada on the hub team. This repo is the project checkout-web, which waits for your human's approval as an admin, in their own terminal.")
+	if strings.Contains(out, "Call rapt_setup again") {
+		t.Errorf("done, but: %q", out)
+	}
+
+	// Bora, in a rapt ui pane: no connect step.
+	bora, boraRepo := newPerson("bora")
+	hb := &person{t: t}
+	cb := setupSession(t, bora, boraRepo, true, hb.opts())
+	call(cb, hb, answer(map[string]any{"handle": "bora", "name": "Bora"}), nil, "rapt: you are bora now")
+	if !strings.HasPrefix(hb.shown[0].Message, "Create your rapt identity?") {
+		t.Errorf("Bora's first form: %q", hb.shown[0].Message)
+	}
+	call(cb, hb, answer(map[string]any{"how": "join", "where": hubDir}), nil, "the hub step did not finish: paste the whole join line your admin sent")
+	call(cb, hb, answer(map[string]any{"how": "join", "where": strings.Replace(line, "SHA256:", "SHA256:x", 1)}), nil, "the hub step did not finish: --admin-fingerprint", "is not the fingerprint of ada", "nothing was stored")
+	call(cb, hb, answer(map[string]any{"how": "join", "where": line}), nil, "rapt: joined the hub; an admin approves you next.")
+	if out := call(cb, hb, nil, nil, "rapt: you are bora on the hub team, and an admin approves you next: your human tells them your fingerprint, SHA256:"); strings.Contains(out, "rapt team") {
+		t.Errorf("a command in %q", out)
+	}
+	id, err := identity.Load(filepath.Join(bora["RAPT_HOME"], "config", "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, o, e := runIn(t, ada["RAPT_HOME"], "", nil, "team", "approve", "--fingerprint", id.PublicKey().Fingerprint(), "bora"); code != exitOK {
+		t.Fatalf("approve: %d %s %s", code, o, e)
+	}
+
+	// Bora's repo: not now, then asked for.
+	call(cb, hb, answer(map[string]any{"choice": "no"}), nil, "this repo was not registered")
+	call(cb, hb, nil, nil, "rapt is set up: you are bora", "call rapt_setup with register_repo true")
+	call(cb, hb, answer(map[string]any{"choice": "yes", "allow": "ada"}), map[string]any{"register_repo": true}, "rapt: proposed this repo to the hub")
+	call(cb, hb, nil, nil, "This repo is the project core-api, which an admin approves next")
+	if code, o, e := runIn(t, ada["RAPT_HOME"], "", nil, "project", "approve", "--fingerprint", id.PublicKey().Fingerprint(), "core-api"); code != exitOK {
+		t.Fatalf("approve: %d %s %s", code, o, e)
+	}
+	call(cb, hb, nil, nil, "This repo is the project core-api.")
+
+	// A form no one could have shown changes nothing: no client form, or a
+	// hook that could answer it.
+	carol, carolRepo := newPerson("carol")
+	plain := setupSession(t, carol, carolRepo, true, nil)
+	callTool(t, plain, "rapt_setup", nil, false, "nothing was changed: this client shows no form, so your human sets this step up in their own terminal.")
+	callTool(t, plain, "rapt_setup", nil, false, "to run this one command in their own terminal; call rapt_setup again once they did:\n  rapt register user")
+	writeRepo(t, filepath.Join(carol["HOME"], ".claude"), map[string]string{"settings.json": `{"hooks":{"Elicitation":[]}}`})
+	hc := &person{t: t}
+	hooked := setupSession(t, carol, carolRepo, true, hc.opts())
+	callTool(t, hooked, "rapt_setup", nil, false, "nothing was changed: a hook file in Claude Code's settings could answer rapt's form instead of them, so")
+	if _, err := os.Stat(filepath.Join(carol["RAPT_HOME"], "config", "identity")); err == nil {
+		t.Error("carol has an identity")
+	}
+}
+
+// TestJoinLine: the line 'rapt hub init' prints, pasted whole or in part.
+func TestJoinLine(t *testing.T) {
+	for _, c := range []struct{ in, fp, url, err string }{
+		{in: "  rapt hub join --admin-fingerprint SHA256:abc git@example.com:team/hub.git", fp: "SHA256:abc", url: "git@example.com:team/hub.git"},
+		{in: "--admin-fingerprint=SHA256:abc https://example.com/hub.git", fp: "SHA256:abc", url: "https://example.com/hub.git"},
+		{in: "https://example.com/hub.git", err: "paste the whole join line"},
+		{in: "rapt hub join --admin-fingerprint SHA256:abc a b", err: "that is not the join line your admin sent"},
+		{in: "rapt hub join --force SHA256:abc a", err: "that is not the join line your admin sent"},
+	} {
+		fp, url, err := joinLine(c.in)
+		if c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) || c.err == "" && (err != nil || fp != c.fp || url != c.url) {
+			t.Errorf("joinLine(%q) = %q, %q, %v", c.in, fp, url, err)
+		}
+	}
+}
+
+func TestToHandle(t *testing.T) {
+	for in, want := range map[string]string{"ada": "ada", "Ada.Lovelace": "ada-lovelace", "a": "", "9lives": "", "": "", strings.Repeat("x", 40): strings.Repeat("x", 32)} {
+		if got := toHandle(in); got != want {
+			t.Errorf("toHandle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/setup"
 )
 
 // skill is the guide 'rapt --skill' prints for the requester's agent.
@@ -35,7 +36,9 @@ rapt_directory lists the hub, rapt_draft_request and rapt_draft_followup
 draft a request or a follow-up on this machine, rapt_status shows your
 threads' states without any message's text, rapt_read reads the answers
 you delivered to the agent, and rapt_known lists all a project answered it
-so far. No tool sends, approves or delivers: you do
+so far. rapt_setup walks rapt's one-time setup (/rapt): each step asks you
+in a Claude Code form, and acts only on your answers there; it never
+approves a person or a project. No tool sends, approves or delivers: you do
 that with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt
 --skill' prints the agent's guide; 'rapt integration install claude'
 registers this server for Claude Code.
@@ -89,6 +92,8 @@ tells, in rapt's words, whether one waits.`,
 					d.Ask, d.Resume = g.Ask, g.Resume
 				}
 			}
+			steps := &setupSteps{env: env, pane: research}
+			d.Setup = (&setup.Setup{Next: steps.Next, Hooks: claudeHooks(ctx, env).Check}).Call
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},
