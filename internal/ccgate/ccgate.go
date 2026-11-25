@@ -61,14 +61,16 @@ type shown struct {
 	left         []int
 }
 
-// Outcomes, all the agent learns of a dialog.
+// Outcomes, all the agent learns of a dialog; text adds how to tell the
+// person.
 const (
-	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s. Tell your human in one line, with no file path and no other command."
-	kept    = "nothing was sent (%v). Your human's answers are saved in the draft, which waits for their OK in rapt's %s. Tell your human in one line, with no file path and no other command."
-	dropped = "nothing was sent (%v). Your human's answers were not kept: something other than them could have given them. The draft waits for your human in rapt's %s. Tell your human in one line, with no file path and no other command."
-	notNow  = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
-	gone    = "rapt: your human discarded the draft in %s; nothing was sent."
-	unknown = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
+	waits      = "nothing was sent (%v). The draft waits for your human in rapt's %s."
+	kept       = "nothing was sent (%v). Your human's answers are saved in the draft, which waits for their OK in rapt's %s."
+	dropped    = "nothing was sent (%v). Your human's answers were not kept: something other than them could have given them. The draft waits for your human in rapt's %s."
+	notNow     = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
+	notNowKept = "rapt: your human chose not now; nothing was sent. Their answers are saved in the draft in %s, in rapt's Inbox."
+	gone       = "rapt: your human discarded the draft in %s; nothing was sent."
+	unknown    = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
 )
 
 // box is the section of rapt's inbox where m, a draft, waits: Outbox for
@@ -80,12 +82,13 @@ func box(m message.Message) string {
 	return "Outbox"
 }
 
+// text is an outcome for the agent, with how to tell the person.
 func text(format string, a ...any) *sdk.CallToolResult {
-	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...)}}}
+	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...) + " Tell your human " + message.Relay + "."}}}
 }
 
-// Ask shows the person the dialog for m, my draft just saved: its
-// [needs_human] answers to write, else whether to send it.
+// Ask shows the person the one dialog for m, my draft just saved: whether
+// to send it, with a field for each answer left to them to write.
 func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message) *sdk.CallToolResult {
 	saved := fmt.Sprintf("rapt: draft %s saved at seq %d; ", m.Thread, m.Seq)
 	cant := "rapt's dialog couldn't open here: "
@@ -97,10 +100,12 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 	if err != nil {
 		return text(saved+waits, cant+err.Error(), box(m))
 	}
-	if left := needed(m.Body); m.Kind == message.KindAnswer && len(left) > 0 {
-		return g.questions(f, m, left, saved)
+	var r *sdk.CallToolResult
+	if left := flow.Needs(m); len(left) > 0 {
+		r, why = g.questions(f, m, left)
+	} else {
+		r, why = g.send(ctx, f, m)
 	}
-	r, why := g.send(ctx, f, m)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -123,28 +128,20 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	// The verdict again, not the bytes: another Claude Code session on the
 	// machine rewrites files rapt reads (its plugin lists) without a hook.
 	why, hooked := g.check(req)
-	got := func(id string) *sdk.ElicitResult {
-		r, _ := req.Params.InputResponses[id].(*sdk.ElicitResult)
-		if r == nil || r.Action != "accept" {
-			return nil
-		}
-		return r
+	r, _ := req.Params.InputResponses["send"].(*sdk.ElicitResult)
+	if r != nil && r.Action != "accept" {
+		r = nil
 	}
 	if s.left != nil {
-		return g.answered(ctx, s, got, why, hooked)
+		return g.answered(ctx, s, r, why, hooked)
 	}
 	if why != "" {
 		return text("rapt: "+s.thread+": "+waits, why, s.box)
 	}
-	r := got("send")
 	if r == nil || r.Content["choice"] == "later" {
 		return text(notNow, s.thread)
 	}
-	f, err := g.Open(ctx)
-	unlock := func() {}
-	if err == nil {
-		unlock, err = f.Lock(s.thread)
-	}
+	f, unlock, err := g.lock(ctx, s.thread)
 	if err != nil {
 		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
@@ -164,11 +161,32 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	o, err := f.Prepare(m)
 	if err == nil && hash(o.Bytes) != s.sum {
 		err = fmt.Errorf("the draft changed after the dialog showed it")
-	} else if err == nil && len(scan.Scan(string(o.Bytes))) > 0 {
+	}
+	return g.approve(ctx, f, s, o, err, waits)
+}
+
+// lock opens my flow and takes the approve lock of thread.
+func (g *Gate) lock(ctx context.Context, thread string) (*flow.Flow, func(), error) {
+	f, err := g.Open(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlock, err := f.Lock(thread)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, unlock, nil
+}
+
+// approve sends o, prepared from the draft s showed (err if it couldn't
+// be), unless the scanner flags it, as the approve screen does, under the
+// approve lock the caller holds; fallback is the outcome if nothing goes.
+func (g *Gate) approve(ctx context.Context, f *flow.Flow, s shown, o flow.Outgoing, err error, fallback string) *sdk.CallToolResult {
+	if err == nil && len(scan.Scan(string(o.Bytes))) > 0 {
 		err = fmt.Errorf("the scanner flags it")
 	}
 	if err != nil {
-		return text("rapt: "+s.thread+": "+waits, err, s.box)
+		return text("rapt: "+s.thread+": "+fallback, err, s.box)
 	}
 	sent, commit, err := f.Approve(ctx, o, o.Msg.Thread)
 	switch {
@@ -177,11 +195,11 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	case sent:
 		return text("rapt: your human sent it (%s, hub commit %s).", o.Path, cmp.Or(commit, "unknown"))
 	}
-	return text("rapt: "+s.thread+": "+waits, err, s.box)
+	return text("rapt: "+s.thread+": "+fallback, err, s.box)
 }
 
 // check is why no dialog may stand for the approve screen now, "" if one
-// may; hooked if the reason is a hook that could have answered it.
+// may.
 func (g *Gate) check(req *sdk.CallToolRequest) (why string, hooked bool) {
 	var c *sdk.ElicitationCapabilities
 	if req.Session != nil {
@@ -194,11 +212,14 @@ func (g *Gate) check(req *sdk.CallToolRequest) (why string, hooked bool) {
 	if g.Session != nil {
 		why, first = g.Session()
 	}
+	// A hook could have answered whatever the first reason is: what came
+	// back then is never the person's for sure.
+	hooked = first != "" || hook != ""
 	switch {
 	case why != "":
-		return why, false
+		return why, hooked
 	case c == nil || c.Form == nil && c.URL != nil:
-		return "this client shows no form dialog", false
+		return "this client shows no form dialog", hooked
 	case first != "":
 		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude", true
 	case hook != "":
@@ -246,23 +267,27 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message) (*sdk.CallToolResult,
 		return nil, "the scanner flags it"
 	}
 	req, asked := f.About(m)
+	h := hash(o.Bytes)
+	msg := fmt.Sprintf("%s\nrapt sends exactly these %d bytes, sha256 %s…; rapt's inbox shows every line.", flow.Ask(m, req, false, f.Name), len(o.Bytes), h[:16])
+	schema := map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{"choice": choice(f, m, asked)}}
+	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},
+		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""
+}
+
+// choice is a dialog's send choice for m, my draft, with flow.Summary of
+// it, the short view the approve screen shows, as its description. Not now
+// is the default and first: Enter, Enter, as a person typing might press
+// it, takes it; Send is last, chosen on purpose.
+func choice(f *flow.Flow, m, asked message.Message) map[string]any {
 	var sum []string
 	for _, l := range flow.Summary(m, asked, f.Name) {
 		sum = append(sum, l.Lead+l.Text)
 	}
-	h := hash(o.Bytes)
-	msg := fmt.Sprintf("%s\nrapt sends exactly these %d bytes, sha256 %s…; rapt's inbox shows every line.", flow.Ask(m, req, false, f.Name), len(o.Bytes), h[:16])
-	// Not now is the default and first: Enter, Enter, as a person typing
-	// might press it, takes it; Send is last, chosen on purpose.
-	schema := map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{
-		"choice": map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "default": "later", "oneOf": []any{
-			map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
-			map[string]any{"const": "discard", "title": "Discard the draft"},
-			map[string]any{"const": "send", "title": "Send it now"},
-		}},
+	return map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "default": "later", "oneOf": []any{
+		map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
+		map[string]any{"const": "discard", "title": "Discard the draft"},
+		map[string]any{"const": "send", "title": "Send it now"},
 	}}
-	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},
-		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""
 }
 
 // show returns reqs as the input requests of a result, under a request

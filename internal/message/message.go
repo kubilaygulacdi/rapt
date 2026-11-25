@@ -256,3 +256,7 @@ func checkBody(body string, sections []string) error {
 	}
 	return nil
 }
+
+// Relay is how an agent passes on to its person what rapt tells it, in
+// rapt ui and its tools: "tell your human " + Relay.
+const Relay = "in at most two short plain lines, with no headings, no sources, no file paths and no commands"

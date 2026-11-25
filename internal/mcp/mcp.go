@@ -50,7 +50,7 @@ type Deps struct {
 	Waiting   func(ctx context.Context, thread string) (bool, error) // a draft answer of mine waits in thread
 	// Pane: the agent is the claude of a rapt ui pane, whose person
 	// approves and delivers in rapt's inbox beside it: the tools point
-	// there, never to a command, and ask the agent to say so in one line.
+	// there, never to a command, and ask the agent to say so briefly.
 	Pane bool
 	// Drafted, if set, learns each request or follow-up drafted here: rapt
 	// ui hands its answer back to this session, and does not tell it the
@@ -85,7 +85,7 @@ func (d Deps) ask(ctx context.Context, req *sdk.CallToolRequest, m message.Messa
 
 // relay asks the agent of a rapt ui pane to tell its person what waits for
 // them in rapt, briefly.
-const relay = " Tell your human in one line, with no command and no file path."
+const relay = " Tell your human " + message.Relay + "."
 
 // hint is pane for the agent of a rapt ui pane, whose person approves and
 // delivers in rapt's inbox, else cli, a command for their terminal.

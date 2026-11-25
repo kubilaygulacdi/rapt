@@ -24,7 +24,7 @@ func TestResumeUnknown(t *testing.T) {
 	for _, s := range []string{"forged", ""} {
 		r := gate.Resume(context.Background(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{RequestState: s, InputResponses: sdk.InputResponseMap{
 			"send": &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}}}})
-		if r.Content[0].(*sdk.TextContent).Text != unknown {
+		if r.Content[0].(*sdk.TextContent).Text != text(unknown).Content[0].(*sdk.TextContent).Text {
 			t.Errorf("state %q: %v", s, r.Content[0])
 		}
 	}

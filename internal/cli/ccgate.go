@@ -22,16 +22,21 @@ import (
 )
 
 // experiments, in rapt's config directory, names the experiments the
-// person turned on ('rapt experiment on'), one per line. The agent's
-// sandbox can't read or write it.
+// person turned on ('rapt experiment on'), one per line, and, as -name,
+// those they turned off. The agent's sandbox can't read or write it.
 const experiments = "experiments"
 
-// experimentOn reports whether the person turned on name, in rapt's config
-// directory at p.
+// defaultOn are the experiments on unless the person turns them off.
+var defaultOn = []string{ccgate.Experiment}
+
+// experimentOn reports whether name is on, in rapt's config directory at
+// p: turned on, or on by default and not turned off.
 func experimentOn(p config.Paths, name string) bool {
-	return slices.Contains(experimentList(p), name)
+	l := experimentList(p)
+	return !slices.Contains(l, "-"+name) && (slices.Contains(l, name) || slices.Contains(defaultOn, name))
 }
 
+// experimentList is the lines of the experiments file: name, or -name.
 func experimentList(p config.Paths) (on []string) {
 	b, _ := os.ReadFile(filepath.Join(p.Config, experiments))
 	for l := range strings.Lines(string(b)) {
@@ -48,13 +53,14 @@ func experimentCmd() *command {
 		args:  "[on|off <name>]",
 		short: "Turn an experiment on or off for you, or list those on",
 		long: `Turn an experiment on or off for you, kept in rapt's config directory, or
-with no arguments list those on. One experiment exists:
+with no arguments list those on. One exists, on unless you turn it off:
 
 claude-gate: in a rapt ui pane's claude, on Linux and macOS, rapt asks you
-whether to send a draft in Claude Code's own dialog, instead of only in
-rapt's inbox. A claude started with --settings, --add-dir, --plugin-dir,
---agents or --setting-sources of yours, or elsewhere, keeps the inbox.
-Restart rapt ui after turning it on.`,
+whether to send a draft in Claude Code's own dialog, with a field for
+each answer left to you, as well as in rapt's inbox. A claude started
+with --settings, --add-dir, --plugin-dir, --agents or --setting-sources
+of yours, or elsewhere, keeps the inbox only. Restart rapt ui after
+turning it on or off.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			p, err := config.Resolve(env.Getenv)
 			if err != nil {
@@ -62,17 +68,21 @@ Restart rapt ui after turning it on.`,
 			}
 			on := experimentList(p)
 			if len(args) == 0 {
-				for _, n := range on {
-					fmt.Fprintln(env.Stdout, n)
+				for _, n := range []string{ccgate.Experiment} {
+					if experimentOn(p, n) {
+						fmt.Fprintln(env.Stdout, n)
+					}
 				}
 				return nil
 			}
 			if len(args) != 2 || args[0] != "on" && args[0] != "off" || args[1] != ccgate.Experiment {
 				return usageError{"want on or off and an experiment's name: " + ccgate.Experiment}
 			}
-			on = slices.DeleteFunc(on, func(n string) bool { return n == args[1] })
+			on = slices.DeleteFunc(on, func(n string) bool { return n == args[1] || n == "-"+args[1] })
 			if args[0] == "on" {
 				on = append(on, args[1])
+			} else {
+				on = append(on, "-"+args[1])
 			}
 			if err := os.MkdirAll(p.Config, 0o700); err != nil {
 				return fmt.Errorf("create rapt's config directory: %w", err)
@@ -252,8 +262,8 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 // line can't.
 func gateCheck(ctx context.Context, env Env) []integration.Check {
 	p, err := config.Resolve(env.Getenv)
-	if err != nil || !experimentOn(p, ccgate.Experiment) {
-		return nil
+	if err != nil || !experimentOn(p, ccgate.Experiment) || runtime.GOOS == "windows" && !slices.Contains(experimentList(p), ccgate.Experiment) {
+		return nil // on Windows, only if the person turned it on
 	}
 	c := integration.Check{Name: ccgate.Experiment, OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
 	if runtime.GOOS == "windows" {

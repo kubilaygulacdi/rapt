@@ -44,7 +44,8 @@ terminal.
    Do not run `rapt approve` yourself: it refuses any process that is not the
    foreground job of the human's terminal, and that is the point.
    In a rapt ui pane, the tool's result says instead where the draft waits
-   for them in rapt: tell them that in one line, with no command.
+   for them in rapt, or what they chose in rapt's dialog: tell them that,
+   as below.
 5. `rapt_status` tells you when an answer has arrived. Your human reads it
    and runs `rapt deliver <thread>`; then they ask you to call
    `rapt_read("<thread>")`. Until then you can't read it, and that is the
@@ -55,6 +56,12 @@ terminal.
    without numbers; rapt numbers them on from the thread's last question.
    You can follow up only on the latest answer, once it was delivered to
    you. Your human approves and sends it, as in step 4.
+
+## Telling your human
+
+When you tell your human what rapt said, or what an answer says, use at
+most two short plain lines: no headings, no sources, no file paths and no
+commands. They read the full text in rapt.
 
 ## Phrasing questions
 
