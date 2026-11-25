@@ -248,6 +248,7 @@ func TestShimSweep(t *testing.T) {
 	if !locked(t, foreign) {
 		t.Error("the live shim lost its lock")
 	}
+	runtime.KeepAlive(live) // its open lock file is the lock: unreachable, it could be closed
 }
 
 func TestShimStart(t *testing.T) {
