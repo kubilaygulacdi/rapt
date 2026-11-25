@@ -33,7 +33,7 @@ func needed(body string) (left []int) {
 // questions returns one dialog for each of left, m's [needs_human]
 // answers: the question, framed as the asker's words, the agent's note,
 // framed as its own, and a field for the person's answer.
-func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, saved string) *sdk.CallToolResult {
+func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, saved string) *sdk.CallToolResult {
 	b, err := message.Render(m)
 	if err != nil {
 		return text(saved+waits, "rapt's dialog couldn't open here: "+err.Error(), box(m))
@@ -51,19 +51,27 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, save
 		a := strconv.Itoa(n)
 		who := f.Name(req.From)
 		msg := fmt.Sprintf("%s asks %s: Q%s is left to you.\nQ%s. %s\nrapt sends nothing before you confirm your answer in the next dialog.", who, req.To.Project, a, a, qs[a])
-		desc := fmt.Sprintf("Q%s, in %s's words: %s\nThe agent's note to you, its words, never sent: %s", a, who, cmp.Or(qs[a], "(not found)"), cmp.Or(notes[a], "none"))
+		desc := fmt.Sprintf("Q%s, in %s's words: %s\nThe agent's note to you, its words, never sent: %s\nLeave it empty if you don't know: Q%s goes as not found, still open.", a, who, cmp.Or(qs[a], "(not found)"), cmp.Or(notes[a], "none"), a)
+		// One field and nothing else: Claude Code 2.1.332 showed an "I
+		// don't know" checkbox left alone as checked, and returned it so.
 		reqs["A"+a] = &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
-			"answer":   map[string]any{"type": "string", "title": "Your answer", "description": desc},
-			"dontknow": map[string]any{"type": "boolean", "title": "I don't know: Q" + a + " goes as not found, still open", "default": false},
+			"answer": map[string]any{"type": "string", "title": "Your answer", "description": desc},
 		}}}
 	}
-	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), seen: seen, box: box(m), left: left})
+	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), box: box(m), left: left})
 }
 
 // answered writes the person's answers into the draft s showed, as
 // 'rapt approve --edit' would, then shows the send dialog for it, all
-// under the thread's approve lock.
-func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult) *sdk.CallToolResult {
+// under the thread's approve lock; unless why says why no dialog may stand
+// for the approve screen now: then the answers wait in the draft, unsent,
+// and the approve screen shows every line of them before anything goes.
+// If the reason is a hook (hooked), the text may be the hook's, not the
+// person's: none of it goes into the draft.
+func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult, why string, hooked bool) *sdk.CallToolResult {
+	if hooked {
+		return text("rapt: "+s.thread+": "+dropped, why, s.box)
+	}
 	mine := map[int]human{}
 	for _, n := range s.left {
 		r := got(fmt.Sprint("A", n))
@@ -71,11 +79,8 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 			return text(notNow, s.thread)
 		}
 		a, _ := r.Content["answer"].(string)
-		h := human{text: lines(a)}
-		h.dontKnow, _ = r.Content["dontknow"].(bool)
-		if h.text == "" && !h.dontKnow {
-			return text("rapt: "+s.thread+": "+waits, fmt.Sprintf("you left A%d empty", n), s.box)
-		}
+		h := human{text: lines(a)} // typed: [by_human]; left empty: not found, still open
+		h.dontKnow = h.text == ""
 		mine[n] = h
 	}
 	f, err := g.Open(ctx)
@@ -99,12 +104,16 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 		unlock()
 		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
+	if why != "" {
+		unlock()
+		return text("rapt: "+s.thread+": "+kept, why, s.box)
+	}
 	// Still under the lock: the bytes the send dialog shows are the
 	// answers just written, with nothing between.
-	r, why := g.sendLocked(f, m, s.seen)
+	r, why := g.sendLocked(f, m)
 	unlock()
 	if why != "" {
-		return text("rapt: "+s.thread+": your answers are kept in the draft; "+waits, why, s.box)
+		return text("rapt: "+s.thread+": "+kept, why, s.box)
 	}
 	return r
 }

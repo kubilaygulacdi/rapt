@@ -138,6 +138,10 @@ func TestClaudeGateAsk(t *testing.T) {
 			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"ElicitationResult":[]}}`})
 			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
 		}, want: ": nothing was sent (a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox.", kept: true},
+		{name: "settings changed, no hook", next: func(*sdk.ElicitParams) *sdk.ElicitResult {
+			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"PreToolUse":[]}}`})
+			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
+		}, want: "rapt: your human sent it (threads/", sent: true},
 		{name: "send", next: choose("send"), want: "rapt: your human sent it (threads/", sent: true},
 	} {
 		os.Remove(filepath.Join(claude, "settings.json"))
