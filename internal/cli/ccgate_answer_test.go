@@ -13,7 +13,10 @@ import (
 // gone, then the send dialog shows those bytes and his send sends them,
 // without the agent's note. "I don't know" makes Q2 [not_found] and still
 // open. His answer holding the agent's note goes to the inbox, and so does
-// anything when he declines or leaves the answer empty.
+// anything when he declines or leaves the answer empty. Files rapt reads
+// that change while the dialog is open, with no hook (another session's
+// plugin lists), change nothing; a hook that appears keeps his answer in
+// the draft, unsent.
 func TestClaudeGateAnswer(t *testing.T) {
 	const note = "Only the owner knows when refund events ship."
 	answers := []map[string]any{
@@ -24,6 +27,7 @@ func TestClaudeGateAnswer(t *testing.T) {
 		name          string
 		answer        map[string]any // in the dialog for Q2; nil declines it
 		send          string         // the choice in the send dialog; "" shows none
+		during        func(claude string)
 		want          string
 		sent          bool
 		inDraft, nope []string
@@ -35,17 +39,32 @@ func TestClaudeGateAnswer(t *testing.T) {
 		{name: "don't know", answer: map[string]any{"answer": "", "dontknow": true}, send: "later", want: "chose not now",
 			inDraft: []string{"**A2.** [not_found]\n", "## Still open\n\nQ2\n"}, nope: []string{"TODO(rapt)", note}},
 		{name: "by human", answer: map[string]any{"answer": "Yes, by March.\r\n\r\nWe add refund.paid first.  ", "dontknow": false}, send: "send", want: "rapt: your human sent it (threads/", sent: true},
+		{name: "another session", answer: map[string]any{"answer": "Yes, by March.\r\n\r\nWe add refund.paid first.  "}, send: "send", want: "rapt: your human sent it (threads/", sent: true,
+			during: func(claude string) {
+				writeRepo(t, claude, map[string]string{"plugins/known_marketplaces.json": `{"m":{"installLocation":"/nowhere/m","lastUpdated":"2026-11-25T14:30:00Z"}}`,
+					"skills/synced/x/manifest.json": `{"round":2}`, "skills/synced/x/SKILL.md": "---\nname: x\n---\nround 2\n", "settings.json": `{"hooks":{"PreToolUse":[]}}`})
+			}},
+		{name: "hook mid-dialog", answer: map[string]any{"answer": "Yes, by March."}, want: ": nothing was sent (a hook file could answer it: see 'rapt integration status'). Your human's answers are saved in the draft in rapt's Inbox, ready to send. Tell your human in one line, with no file path and no other command.",
+			inDraft: []string{"**A2.** [by_human] Yes, by March.\n"}, nope: []string{"[needs_human]", "TODO(rapt)", note},
+			during: func(claude string) {
+				writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"Elicitation":[]}}`})
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tm, core, _, ask := agentTeam(t)
 			thread := ask(reqBody)
 			p := &person{t: t}
+			claude := t.TempDir()
+			writeRepo(t, claude, map[string]string{"plugins/installed_plugins.json": `{"version":2,"plugins":{}}`, "plugins/known_marketplaces.json": `{}`})
 			var shown string
 			p.next = func(e *sdk.ElicitParams) *sdk.ElicitResult {
 				if len(p.shown) == 1 {
 					wantAll(t, "the dialog for Q2", e.Message, "Ada asks core-api: Q2 is left to you.\nQ2. ", "rapt sends nothing before you confirm")
 					props := e.RequestedSchema.(map[string]any)["properties"].(map[string]any)
 					wantAll(t, "Q2's field", props["answer"].(map[string]any)["description"].(string), "in Ada's words: ", "The agent's note to you, its words, never sent: "+note)
+					if c.during != nil {
+						c.during(claude)
+					}
 					if c.answer == nil {
 						return &sdk.ElicitResult{Action: "decline"}
 					}
@@ -55,7 +74,7 @@ func TestClaudeGateAnswer(t *testing.T) {
 				wantAll(t, "the send dialog", e.Message, "Send your answer to Ada", "sha256 "+sum(shown)[:16])
 				return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": c.send}}
 			}
-			bora := mcpWith(t, tm, "bora", core, p.opts(), gateEnv(t, tm, "bora", t.TempDir(), ""))
+			bora := mcpWith(t, tm, "bora", core, p.opts(), gateEnv(t, tm, "bora", claude, ""))
 			callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": answers}, false, c.want)
 			if want := map[bool]int{true: 2, false: 1}[c.send != ""]; len(p.shown) != want {
 				t.Errorf("%d dialogs", len(p.shown))

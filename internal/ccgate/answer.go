@@ -33,7 +33,7 @@ func needed(body string) (left []int) {
 // questions returns one dialog for each of left, m's [needs_human]
 // answers: the question, framed as the asker's words, the agent's note,
 // framed as its own, and a field for the person's answer.
-func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, saved string) *sdk.CallToolResult {
+func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, saved string) *sdk.CallToolResult {
 	b, err := message.Render(m)
 	if err != nil {
 		return text(saved+waits, "rapt's dialog couldn't open here: "+err.Error(), box(m))
@@ -57,13 +57,15 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int, seen, save
 			"dontknow": map[string]any{"type": "boolean", "title": "I don't know: Q" + a + " goes as not found, still open", "default": false},
 		}}}
 	}
-	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), seen: seen, box: box(m), left: left})
+	return g.show(reqs, shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: hash(b), box: box(m), left: left})
 }
 
 // answered writes the person's answers into the draft s showed, as
 // 'rapt approve --edit' would, then shows the send dialog for it, all
-// under the thread's approve lock.
-func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult) *sdk.CallToolResult {
+// under the thread's approve lock; unless why says why no dialog may stand
+// for the approve screen now: then the answers wait in the draft, unsent,
+// and the approve screen shows every line of them before anything goes.
+func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.ElicitResult, why string) *sdk.CallToolResult {
 	mine := map[int]human{}
 	for _, n := range s.left {
 		r := got(fmt.Sprint("A", n))
@@ -99,12 +101,16 @@ func (g *Gate) answered(ctx context.Context, s shown, got func(string) *sdk.Elic
 		unlock()
 		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
+	if why != "" {
+		unlock()
+		return text("rapt: "+s.thread+": "+kept, why, s.box)
+	}
 	// Still under the lock: the bytes the send dialog shows are the
 	// answers just written, with nothing between.
-	r, why := g.sendLocked(f, m, s.seen)
+	r, why := g.sendLocked(f, m)
 	unlock()
 	if why != "" {
-		return text("rapt: "+s.thread+": your answers are kept in the draft; "+waits, why, s.box)
+		return text("rapt: "+s.thread+": "+kept, why, s.box)
 	}
 	return r
 }

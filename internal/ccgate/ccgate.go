@@ -52,11 +52,11 @@ type Gate struct {
 
 // shown is a dialog rapt showed: the draft it is about and the SHA-256 of
 // its bytes then; with left, the [needs_human] answers it asked the person
-// for, else whether to send those bytes. seen is the Hooks fingerprint.
+// for, else whether to send those bytes.
 type shown struct {
 	thread       string
 	seq, version int
-	sum, seen    string
+	sum          string
 	box          string // where the draft waits in rapt's inbox (box)
 	left         []int
 }
@@ -64,6 +64,7 @@ type shown struct {
 // Outcomes, all the agent learns of a dialog.
 const (
 	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s. Tell your human in one line, with no file path and no other command."
+	kept    = "nothing was sent (%v). Your human's answers are saved in the draft in rapt's %s, ready to send. Tell your human in one line, with no file path and no other command."
 	notNow  = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
 	gone    = "rapt: your human discarded the draft in %s; nothing was sent."
 	unknown = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
@@ -87,7 +88,7 @@ func text(format string, a ...any) *sdk.CallToolResult {
 func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message) *sdk.CallToolResult {
 	saved := fmt.Sprintf("rapt: draft %s saved at seq %d; ", m.Thread, m.Seq)
 	cant := "rapt's dialog couldn't open here: "
-	seen, why := g.check(req)
+	why := g.check(req)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -96,9 +97,9 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 		return text(saved+waits, cant+err.Error(), box(m))
 	}
 	if left := needed(m.Body); m.Kind == message.KindAnswer && len(left) > 0 {
-		return g.questions(f, m, left, seen, saved)
+		return g.questions(f, m, left, saved)
 	}
-	r, why := g.send(ctx, f, m, seen)
+	r, why := g.send(ctx, f, m)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -118,13 +119,9 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	if !ok {
 		return text(unknown)
 	}
-	seen, why := g.check(req)
-	if why == "" && seen != s.seen {
-		why = "Claude Code's settings changed while the dialog was open"
-	}
-	if why != "" {
-		return text("rapt: "+s.thread+": "+waits, why, s.box)
-	}
+	// The verdict again, not the bytes: another Claude Code session on the
+	// machine rewrites files rapt reads (its plugin lists) without a hook.
+	why := g.check(req)
 	got := func(id string) *sdk.ElicitResult {
 		r, _ := req.Params.InputResponses[id].(*sdk.ElicitResult)
 		if r == nil || r.Action != "accept" {
@@ -133,7 +130,10 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 		return r
 	}
 	if s.left != nil {
-		return g.answered(ctx, s, got)
+		return g.answered(ctx, s, got, why)
+	}
+	if why != "" {
+		return text("rapt: "+s.thread+": "+waits, why, s.box)
 	}
 	r := got("send")
 	if r == nil || r.Content["choice"] == "later" {
@@ -179,31 +179,31 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	return text("rapt: "+s.thread+": "+waits, err, s.box)
 }
 
-// check is the Hooks fingerprint, and why no dialog may stand for the
-// approve screen now, "" if one may.
-func (g *Gate) check(req *sdk.CallToolRequest) (seen, why string) {
+// check is why no dialog may stand for the approve screen now, "" if one
+// may.
+func (g *Gate) check(req *sdk.CallToolRequest) (why string) {
 	var c *sdk.ElicitationCapabilities
 	if req.Session != nil {
 		if p := req.Session.InitializeParams(); p != nil && p.Capabilities != nil {
 			c = p.Capabilities.Elicitation
 		}
 	}
-	seen, hook := g.Hooks.Check()
+	_, hook := g.Hooks.Check()
 	why, first := "rapt can't tell this is a rapt ui pane's claude", ""
 	if g.Session != nil {
 		why, first = g.Session()
 	}
 	switch {
 	case why != "":
-		return seen, why
+		return why
 	case c == nil || c.Form == nil && c.URL != nil:
-		return seen, "this client shows no form dialog"
+		return "this client shows no form dialog"
 	case first != "":
-		return seen, "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
+		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
 	case hook != "":
-		return seen, "a hook file could answer it: see 'rapt integration status'"
+		return "a hook file could answer it: see 'rapt integration status'"
 	}
-	return seen, ""
+	return ""
 }
 
 // same is my draft s showed, unless it changed since: other bytes, or gone.
@@ -221,18 +221,18 @@ func (g *Gate) same(f *flow.Flow, s shown) (message.Message, error) {
 
 // send moves m to its thread's next seq if need be, prepares it and returns
 // the send dialog for its exact bytes; why says why it can't.
-func (g *Gate) send(ctx context.Context, f *flow.Flow, m message.Message, seen string) (*sdk.CallToolResult, string) {
+func (g *Gate) send(ctx context.Context, f *flow.Flow, m message.Message) (*sdk.CallToolResult, string) {
 	unlock, err := f.Lock(m.Thread)
 	if err != nil {
 		return nil, err.Error()
 	}
 	defer unlock()
-	return g.sendLocked(f, m, seen)
+	return g.sendLocked(f, m)
 }
 
 // sendLocked is send, under the approve lock of m's thread, which the
 // caller holds.
-func (g *Gate) sendLocked(f *flow.Flow, m message.Message, seen string) (*sdk.CallToolResult, string) {
+func (g *Gate) sendLocked(f *flow.Flow, m message.Message) (*sdk.CallToolResult, string) {
 	m, err := f.Renumber(m)
 	var o flow.Outgoing
 	if err == nil {
@@ -261,7 +261,7 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message, seen string) (*sdk.Ca
 		}},
 	}}
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},
-		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, seen: seen, box: box(m)}), ""
+		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""
 }
 
 // show returns reqs as the input requests of a result, under a request
