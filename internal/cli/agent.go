@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -77,9 +78,15 @@ tells, in rapt's words, whether one waits.`,
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
-			if research && experimentOn(p, ccgate.Experiment) { // the gate is only for a rapt ui pane's claude
-				g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: gateSession(env, p)}
-				d.Ask, d.Resume = g.Ask, g.Resume
+			// The gate only for a rapt ui pane's claude that has it as this
+			// starts: a pane on Windows, of a workspace started before it was
+			// on, or of a claude started with flags of the person's keeps the
+			// plain words, as with the gate off.
+			if session := gateSession(env, p); research && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
+				if why, _ := session(); why == "" {
+					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session}
+					d.Ask, d.Resume = g.Ask, g.Resume
+				}
 			}
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,9 +15,11 @@ import (
 )
 
 // questions returns the one dialog for m, my draft answer with left, its
-// answers a person must still write: a field for each, the question framed
-// as the asker's words and the agent's note as its own, and the send
-// choice. It moves m to its thread's next seq first if need be, under the
+// answers a person could still write (flow.Unanswered): a field for each,
+// the question framed as the asker's words and, for one the person must
+// write, the agent's note as its own; and the send choice. Every answer
+// the agent found nothing for gets a field too: whether the person knows
+// is not the agent's call. It moves m to its thread's next seq first if need be, under the
 // thread's approve lock.
 func (g *Gate) questions(f *flow.Flow, m message.Message, left []int) (*sdk.CallToolResult, string) {
 	unlock, err := f.Lock(m.Thread)
@@ -37,20 +40,23 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int) (*sdk.Call
 	}
 	req, asked := f.About(m)
 	qs, notes := flow.Asks(asked, m)
-	who := f.Name(req.From)
+	who, must := f.Name(req.From), flow.Needs(m)
 	props := map[string]any{}
 	var names []string
 	for _, n := range left {
 		names = append(names, fmt.Sprint("Q", n))
+		desc := fmt.Sprintf("Q%d, in %s's words: %s\nThe agent's note to you, its words, never sent: %s\nLeave it empty if you don't know: on Send, Q%d goes as not found, still open.",
+			n, who, cmp.Or(qs[n], "(no question text)"), cmp.Or(notes[n], "none"), n)
+		if !slices.Contains(must, n) {
+			desc = fmt.Sprintf("Q%d, in %s's words: %s\nNot in the code. Add it if you know; leave empty to send it as not found.", n, who, cmp.Or(qs[n], "(no question text)"))
+		}
 		// One text field and nothing else: Claude Code 2.1.332 showed an
 		// "I don't know" checkbox left alone as checked, and returned it so.
-		props[fmt.Sprint("A", n)] = map[string]any{"type": "string", "title": fmt.Sprintf("Q%d: your answer", n),
-			"description": fmt.Sprintf("Q%d, in %s's words: %s\nThe agent's note to you, its words, never sent: %s\nLeave it empty if you don't know: on Send, Q%d goes as not found, still open.",
-				n, who, cmp.Or(qs[n], "(not found)"), cmp.Or(notes[n], "none"), n)}
+		props[fmt.Sprint("A", n)] = map[string]any{"type": "string", "title": fmt.Sprintf("Q%d: your answer", n), "description": desc}
 	}
 	h := hash(b)
 	props["choice"] = choice(f, m, asked)
-	msg := fmt.Sprintf("%s\n%s left to you: write your answer below, then choose.\nrapt sends this draft (%d bytes, sha256 %s…) with your answers written in; rapt's inbox shows every line.",
+	msg := fmt.Sprintf("%s\n%s left to you: write your answer below, then choose.\nrapt sends this draft (%d bytes, sha256 %s…) with your answers written in and its TODO(rapt) lines removed; rapt's inbox shows every line.",
 		flow.Ask(m, req, false, f.Name), strings.Join(names, ", "), len(b), h[:16])
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: map[string]any{
 		"type": "object", "required": []string{"choice"}, "properties": props}}},
@@ -59,8 +65,9 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int) (*sdk.Call
 
 // answered acts on r, the person's form for s, a draft answer: their text
 // goes into the draft as 'rapt approve --edit' would, through flow.Fill,
-// [by_human] for each answer typed and, on Send, [not_found] for each left
-// empty; then Send sends it, Not now leaves it, Discard deletes it, all
+// [by_human] for each answer typed and, on Send, [not_found] for each one
+// they must write left empty (one the agent found nothing for stays as
+// it was); then Send sends it, Not now leaves it, Discard deletes it, all
 // under the thread's approve lock. Unless why says why no dialog may stand
 // for the approve screen now: then what they typed waits in the draft,
 // unsent, and the approve screen shows every line before anything goes;
@@ -79,14 +86,9 @@ func (g *Gate) answered(ctx context.Context, s shown, r *sdk.ElicitResult, why s
 	}
 	pick, _ := r.Content["choice"].(string)
 	send := pick == "send" && why == ""
-	mine := map[int]flow.Human{}
-	for _, n := range s.left {
-		a, _ := r.Content[fmt.Sprint("A", n)].(string)
-		switch t := flow.Typed(a); {
-		case t != "":
-			mine[n] = flow.Human{Text: t}
-		case send:
-			mine[n] = flow.Human{DontKnow: true}
+	for _, n := range s.left { // a field that came back as no text: not the person's empty answer
+		if _, ok := r.Content[fmt.Sprint("A", n)].(string); !ok {
+			return text("rapt: "+s.thread+": "+waits, fmt.Sprintf("the dialog gave back no text for Q%d", n), s.box)
 		}
 	}
 	f, unlock, err := g.lock(ctx, s.thread)
@@ -97,6 +99,16 @@ func (g *Gate) answered(ctx context.Context, s shown, r *sdk.ElicitResult, why s
 	m, err := g.same(f, s)
 	if err != nil {
 		return text("rapt: "+s.thread+": "+waits, err, s.box)
+	}
+	mine, must := map[int]flow.Human{}, flow.Needs(m)
+	for _, n := range s.left {
+		a := r.Content[fmt.Sprint("A", n)].(string)
+		switch t := flow.Typed(a); {
+		case t != "":
+			mine[n] = flow.Human{Text: t}
+		case send && slices.Contains(must, n):
+			mine[n] = flow.Human{DontKnow: true}
+		}
 	}
 	if pick == "discard" && why == "" {
 		if err := f.Drafts.Delete(m.Thread, m.Seq, m.Version); err != nil {

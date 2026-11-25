@@ -132,6 +132,11 @@ func TestSummary(t *testing.T) {
   3. Three? — answered by Bora: Yes.
   4. Four? — needs a person …
      more: 1 line`},
+		// The agent's own "(not found)" or "Not found:" is said once.
+		{"not found, said again", message.Message{Kind: message.KindAnswer, From: "bora", Body: "## Answers\n\n**A1.** [not_found] (not found) The repo has no deploy config.\n**A2.** [not_found] Not found: no staging docs.\n**A3.** [not_found] Not found anywhere I looked.\n"},
+			asking("**Q1.** When does it go live?\n**Q2.** Whom to ask?\n**Q3.** Where?\n"), `  1. When does it go live? — not found: The repo has no deploy config.
+  2. Whom to ask? — not found: no staging docs.
+  3. Where? — not found: Not found anywhere I looked.`},
 	}
 	for _, c := range cases {
 		if got := laid(Summary(c.m, c.ask, names), 100); got != c.want {

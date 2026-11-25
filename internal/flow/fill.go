@@ -48,6 +48,29 @@ func Needs(m message.Message) (left []int) {
 	return left
 }
 
+// notFoundRe is an **A<n>.** line the agent answered [not_found].
+var notFoundRe = regexp.MustCompile(`^\*\*A([0-9]+)\.\*\* \[not_found\]`)
+
+// Unanswered is, in body order, every answer of m, an answer, a person
+// could still write: those they must (Needs), and those the agent found
+// nothing for ([not_found]), which they may know.
+func Unanswered(m message.Message) (left []int) {
+	if m.Kind != message.KindAnswer {
+		return nil
+	}
+	for l := range strings.SplitSeq(m.Body, "\n") {
+		n, ok := open(l)
+		if sm := notFoundRe.FindStringSubmatch(l); sm != nil {
+			n, _ = strconv.Atoi(sm[1])
+			ok = true
+		}
+		if ok && !slices.Contains(left, n) {
+			left = append(left, n)
+		}
+	}
+	return left
+}
+
 // Asks is, by number, the text of each question of asked, the message
 // draft answers, and the agent's note in draft on each needs_human
 // answer: both Printable, for a person to read before answering.
@@ -80,13 +103,27 @@ func Typed(s string) string {
 // Fill is body, a draft answer, with each of its answers in mine that a
 // person must still write (Needs) made [by_human] with the person's text,
 // or [not_found] and added to Still open, in place of the line and any
-// indented lines under it; every TODO(rapt) line goes, as 'rapt approve
+// indented lines under it; and each [not_found] one in mine with text made
+// [by_human] with it, in place of the agent's line, sources and detail,
+// and taken off Still open. Every TODO(rapt) line goes, as 'rapt approve
 // --edit' asks. Every line of the text after its first is indented four
 // spaces, so none starts a line rapt reads. Unfinished and Prepare still
 // check the result.
 func Fill(body string, mine map[int]Human) string {
 	var out []string
-	var dontKnow []int
+	var dontKnow, found []int
+	text := func(l string, h Human) string { // l with the person's text after it
+		if h.Text == "" {
+			return l
+		}
+		tl := strings.Split(h.Text, "\n")
+		for j := 1; j < len(tl); j++ {
+			if tl[j] != "" {
+				tl[j] = "    " + tl[j]
+			}
+		}
+		return l + " " + strings.Join(tl, "\n")
+	}
 	ls := strings.Split(body, "\n")
 	for i := 0; i < len(ls); i++ {
 		l := ls[i]
@@ -96,7 +133,17 @@ func Fill(body string, mine map[int]Human) string {
 			}
 			continue
 		}
-		if n, ok := open(l); ok {
+		if sm := notFoundRe.FindStringSubmatch(l); sm != nil {
+			n, _ := strconv.Atoi(sm[1])
+			if h := mine[n]; h.Text != "" {
+				// The agent's text, sources and detail are indented, a blank
+				// line inside the detail too.
+				for i+1 < len(ls) && (strings.HasPrefix(ls[i+1], "  ") || ls[i+1] == "" && i+2 < len(ls) && strings.HasPrefix(ls[i+2], "    ")) {
+					i++
+				}
+				l, found = text(fmt.Sprintf("**A%d.** [by_human]", n), h), append(found, n)
+			}
+		} else if n, ok := open(l); ok {
 			h, ok := mine[n]
 			for ok && i+1 < len(ls) && strings.HasPrefix(ls[i+1], "    ") {
 				i++
@@ -108,14 +155,8 @@ func Fill(body string, mine map[int]Human) string {
 			default:
 				l = fmt.Sprintf("**A%d.** [by_human]", n)
 			}
-			if ok && h.Text != "" {
-				tl := strings.Split(h.Text, "\n")
-				for j := 1; j < len(tl); j++ {
-					if tl[j] != "" {
-						tl[j] = "    " + tl[j]
-					}
-				}
-				l += " " + strings.Join(tl, "\n")
+			if ok {
+				l = text(l, h)
 			}
 		}
 		out = append(out, l)
@@ -123,7 +164,7 @@ func Fill(body string, mine map[int]Human) string {
 	body = strings.Join(out, "\n")
 	const head = "\n## Still open\n\n"
 	i := strings.LastIndex(body, head)
-	if i < 0 || len(dontKnow) == 0 {
+	if i < 0 || len(dontKnow)+len(found) == 0 {
 		return body
 	}
 	line, after, _ := strings.Cut(body[i+len(head):], "\n")
@@ -134,10 +175,14 @@ func Fill(body string, mine map[int]Human) string {
 		}
 	}
 	qs = append(qs, dontKnow...)
+	qs = slices.DeleteFunc(qs, func(n int) bool { return slices.Contains(found, n) })
 	slices.Sort(qs)
 	var names []string
 	for _, n := range slices.Compact(qs) {
 		names = append(names, fmt.Sprint("Q", n))
+	}
+	if len(names) == 0 {
+		names = []string{"None."}
 	}
 	return body[:i+len(head)] + strings.Join(names, ", ") + "\n" + after
 }

@@ -68,7 +68,7 @@ const (
 	kept       = "nothing was sent (%v). Your human's answers are saved in the draft, which waits for their OK in rapt's %s."
 	dropped    = "nothing was sent (%v). Your human's answers were not kept: something other than them could have given them. The draft waits for your human in rapt's %s."
 	notNow     = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
-	notNowKept = "rapt: your human chose not now; nothing was sent. Their answers are saved in the draft in %s, in rapt's Inbox."
+	notNowKept = "rapt: your human chose not now; nothing was sent. Their answers are saved in the draft in %s, in rapt's inbox."
 	gone       = "rapt: your human discarded the draft in %s; nothing was sent."
 	unknown    = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
 )
@@ -101,7 +101,7 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 		return text(saved+waits, cant+err.Error(), box(m))
 	}
 	var r *sdk.CallToolResult
-	if left := flow.Needs(m); len(left) > 0 {
+	if left := flow.Unanswered(m); len(left) > 0 {
 		r, why = g.questions(f, m, left)
 	} else {
 		r, why = g.send(ctx, f, m)

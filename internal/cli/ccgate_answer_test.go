@@ -55,6 +55,9 @@ func TestClaudeGateAnswer(t *testing.T) {
 		// A checkbox from an older dialog, or one Claude Code returns as
 		// checked, changes nothing: typed text is the person's answer.
 		{name: "send, a stray dontknow", form: map[string]any{"A2": typed, "dontknow": true, "choice": "send"}, want: "rapt: your human sent it (threads/", sent: byHuman},
+		// A field that comes back missing is not an empty answer: nothing
+		// goes, nothing is written (the SDK refuses one of another type).
+		{name: "a field missing", form: map[string]any{"choice": "send"}, want: ": nothing was sent (the dialog gave back no text for Q2). The draft waits for your human in rapt's Inbox.", inDraft: []string{"[needs_human]", "TODO(rapt) A2"}},
 		{name: "send, left empty", form: map[string]any{"A2": " \r\n", "choice": "send"}, want: "rapt: your human sent it (threads/", sent: "**A2.** [not_found]\n"},
 		{name: "the agent's note", form: map[string]any{"A2": "Only the owner knows when refund events ship!", "choice": "send"}, want: "the text holds the agent's note to you on A2",
 			inDraft: []string{"**A2.** [by_human] Only the owner"}, nope: []string{"TODO(rapt)"}},
@@ -115,7 +118,7 @@ func TestClaudeGateAnswer(t *testing.T) {
 			p.next = func(e *sdk.ElicitParams) *sdk.ElicitResult {
 				shown = draftMsg(t, tm, "bora", thread)
 				b, _ := message.Render(shown)
-				wantAll(t, "the dialog", e.Message, "Send your answer to Ada", "\nQ2 left to you: write your answer below, then choose.\n", "sha256 "+sum(string(b))[:16])
+				wantAll(t, "the dialog", e.Message, "Send your answer to Ada", "\nQ2 left to you: write your answer below, then choose.\n", "with your answers written in and its TODO(rapt) lines removed;", "sha256 "+sum(string(b))[:16])
 				props := e.RequestedSchema.(map[string]any)["properties"].(map[string]any)
 				wantAll(t, "Q2's field", props["A2"].(map[string]any)["description"].(string), "in Ada's words: ", "The agent's note to you, its words, never sent: "+note, "Leave it empty if you don't know: on Send, Q2 goes as not found, still open.")
 				choice := props["choice"].(map[string]any)
@@ -191,4 +194,55 @@ func draftMsg(t *testing.T, tm *team, name, thread string) message.Message {
 	}
 	t.Fatalf("no draft of %s in %s", name, thread)
 	return message.Message{}
+}
+
+// TestClaudeGateNotFound: an answer the agent found nothing for gets a
+// field in the one dialog too, whatever the agent judged: typed, it goes
+// [by_human] and leaves Still open; left empty, it stays as the agent
+// wrote it. The dialog's short view says "not found" once. Once his answer
+// is sent, rapt_draft_status says so.
+func TestClaudeGateNotFound(t *testing.T) {
+	answers := []map[string]any{
+		{"id": "Q1", "status": "not_found", "answer": "(not found) The repo has no deploy config.", "sources": []string{"src/refunds/job.go:40"}},
+		{"id": "Q2", "status": "needs_human", "answer": "Only the owner knows.", "sources": []string{}},
+	}
+	for _, c := range []struct {
+		name    string
+		a1      string
+		sent    []string
+		notSent []string
+	}{
+		{"typed", "Next Monday.", []string{"**A1.** [by_human] Next Monday.\n", "**A2.** [by_human] Ada's fields.\n", "## Still open\n\nNone.\n"}, []string{"no deploy config"}},
+		{"left empty", "", []string{"**A1.** [not_found] (not found) The repo has no deploy config.\n", "**A2.** [by_human] Ada's fields.\n", "## Still open\n\nQ1\n"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tm, core, _, ask := agentTeam(t)
+			thread := ask(reqBody)
+			p := &person{t: t}
+			claude := t.TempDir()
+			writeRepo(t, claude, map[string]string{"plugins/installed_plugins.json": `{"version":2,"plugins":{}}`, "plugins/known_marketplaces.json": `{}`})
+			p.next = func(e *sdk.ElicitParams) *sdk.ElicitResult {
+				wantAll(t, "the dialog", e.Message, "\nQ1, Q2 left to you: write your answer below, then choose.\n")
+				props := e.RequestedSchema.(map[string]any)["properties"].(map[string]any)
+				wantAll(t, "Q1's field", props["A1"].(map[string]any)["description"].(string), "Q1, in Ada's words: Where does a refund change state?\nNot in the code. Add it if you know; leave empty to send it as not found.")
+				wantAll(t, "Q2's field", props["A2"].(map[string]any)["description"].(string), "The agent's note to you, its words, never sent: Only the owner knows.")
+				sum := props["choice"].(map[string]any)["description"].(string)
+				if wantAll(t, "the short view", sum, "not found: The repo has no deploy config."); strings.Contains(sum, "(not found)") {
+					t.Errorf("the short view says not found twice: %q", sum)
+				}
+				return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"A1": c.a1, "A2": "Ada's fields.", "choice": "send"}}
+			}
+			bora := mcpWith(t, tm, "bora", core, p.opts(), gateEnv(t, tm, "bora", claude, ""))
+			callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": answers}, false, "rapt: your human sent it (threads/")
+			files := hubFiles(t, tm)
+			got := gitIn(t, tm.remote, "show", "main:"+strings.TrimSpace(grepLine(files, "/002-", ".md")))
+			wantAll(t, "the answer sent", got, c.sent...)
+			for _, n := range c.notSent {
+				if strings.Contains(got, n) {
+					t.Errorf("the answer sent holds %q:\n%s", n, got)
+				}
+			}
+			callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: your answer to "+thread+" was sent.")
+		})
+	}
 }

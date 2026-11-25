@@ -119,6 +119,18 @@ func Brief(m, asked message.Message, name func(string) string) []Line {
 	return append(out, Summary(m, asked, name)...)
 }
 
+// unsaid is text without a lead that says w, a status, again: "(not
+// found)", "Not found:", "not found -", "Not found."
+func unsaid(text, w string) string {
+	t := strings.TrimSpace(text)
+	for _, p := range []string{"(" + w + ")", w + ":", w + " -", w + "."} {
+		if len(t) >= len(p) && strings.EqualFold(t[:len(p)], p) {
+			return strings.TrimSpace(t[len(p):])
+		}
+	}
+	return text
+}
+
 // Summary is what m, a valid message, says, short, as a gate's short view
 // and the thread view show it (docs/design.md §2.4). A request or a
 // follow-up: each question on one line, how many other lines of text it
@@ -188,7 +200,11 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			}
 			answered = true
 			b := block(lines[i+1:])
-			first, rest := sentence(a[3])
+			said := a[3]
+			if w, ok := status[a[2]]; ok && a[2] != "by_human" {
+				said = unsaid(said, w) // "not found: (not found) …" says it once
+			}
+			first, rest := sentence(said)
 			text := short(first, shortA)
 			rest = (rest || b.more > 0) && text == clean(first)
 			if w, ok := status[a[2]]; ok {
