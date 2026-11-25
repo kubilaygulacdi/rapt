@@ -85,6 +85,14 @@ main() {
 		esac
 		;;
 	esac
+
+	# With Claude Code, rapt setup adds rapt's MCP server and /rapt; /rapt asks for the rest.
+	echo
+	if [ -t 1 ] && command -v claude >/dev/null 2>&1; then
+		"$dir/rapt" setup || echo "rapt setup did not finish; run 'rapt setup' to try again."
+	else
+		echo "Using Claude Code? Run 'rapt setup', then type /rapt in a new Claude session."
+	fi
 }
 
 fetch() {

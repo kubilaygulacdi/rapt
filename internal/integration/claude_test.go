@@ -1073,3 +1073,37 @@ func TestGitHelperHome(t *testing.T) {
 	}
 	plan(t, c, true, "Add /.claude/settings.local.json and /.claude/skills/rapt/ to ")
 }
+
+// TestInstallBare: 'rapt setup' adds only the skill and the MCP server,
+// with no settings and no word of the sandbox; the full install later adds
+// the rules alone, and uninstall removes all of it.
+func TestInstallBare(t *testing.T) {
+	c, ran := fakeClaude(t, "user")
+	file := filepath.Join(c.Home, "settings.json")
+	writeFile(t, file, mine)
+	c.Bare = true
+	p := plan(t, c, true, "Write the skill "+c.skill(), "Register rapt's MCP server: claude mcp add --scope user rapt -- "+c.Exe+" mcp")
+	for _, no := range []string{file, "sandbox", "Note:"} {
+		if strings.Contains(p.Text, no) {
+			t.Errorf("the bare plan says %q:\n%s", no, p.Text)
+		}
+	}
+	apply(t, p)
+	if readFile(t, file) != mine || readFile(t, c.skill()) == "" || len(*ran) != 1 {
+		t.Fatalf("after the bare install: settings changed %v, skill %q, ran %q", readFile(t, file) != mine, readFile(t, c.skill()), *ran)
+	}
+	if p := plan(t, c, true); !p.Empty() {
+		t.Errorf("a second bare install plans:\n%s", p.Text)
+	}
+
+	c.Bare = false
+	p = plan(t, c, true, `+       "Read(/`+c.Rapt.Config+`/**)",`)
+	if strings.Contains(p.Text, "Write the skill") || strings.Contains(p.Text, "MCP server") {
+		t.Errorf("the full install after the bare one plans the skill or the server again:\n%s", p.Text)
+	}
+	apply(t, p)
+	apply(t, plan(t, c, false, "Remove the skill", "Remove Claude Code's MCP server rapt"))
+	if got := readFile(t, file); got != mine {
+		t.Errorf("after uninstall the settings are\n%s\nwant\n%s", got, mine)
+	}
+}

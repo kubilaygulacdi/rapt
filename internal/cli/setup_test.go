@@ -140,8 +140,29 @@ esac`,
 		return h.shown[0].RequestedSchema.(map[string]any)["properties"].(map[string]any)[field].(map[string]any)["description"].(string)
 	}
 
-	// Ada, in Claude Code outside rapt ui.
+	// Ada, in Claude Code outside rapt ui: 'rapt setup' registers rapt's
+	// MCP server and /rapt, and nothing else, so /rapt asks to connect.
 	ada, adaRepo := newPerson("ada")
+	for range 2 {
+		var out, errOut bytes.Buffer
+		code := Run(context.Background(), []string{"setup"}, Env{Stdout: &out, Stderr: &errOut,
+			Getenv:  func(k string) string { return ada[k] },
+			Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + ada["HOME"]} },
+			Getwd:   func() (string, error) { return adaRepo, nil },
+		})
+		if code != exitOK || out.String() != "rapt is in Claude Code: its MCP server and /rapt, for every session on this machine.\nStart a new Claude session and type /rapt.\n" {
+			t.Fatalf("rapt setup: %d %q %q", code, out.String(), errOut.String())
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(ada["HOME"], ".claude", "skills", "rapt", "SKILL.md")); !bytes.Contains(b, []byte("rapt_setup")) {
+		t.Errorf("rapt setup wrote no skill that calls rapt_setup:\n%s", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(ada["HOME"], ".claude", "settings.json")); err == nil {
+		t.Errorf("rapt setup wrote settings:\n%s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ada["HOME"], "claude.log")); strings.Count(string(b), "mcp add --scope user rapt") != 1 {
+		t.Errorf("claude ran:\n%s", b)
+	}
 	h := &person{t: t}
 	cs := setupSession(t, ada, adaRepo, false, h.opts())
 	call(cs, h, act("decline"), nil, "your human closed the form; nothing was changed", "rapt integration install claude --scope user")
