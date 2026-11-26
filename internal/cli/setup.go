@@ -438,7 +438,7 @@ func joinCmd(fp, url string) string {
 // starts its field's description; no description holds a newline.
 func (s *setupSteps) shareStep(line, fp string) *setup.Step {
 	return &setup.Step{
-		Name: "share",
+		Name:    "share",
 		Message: "Your hub is ready. Send teammates this join line:\n" + line,
 		Manual:  "rapt hub status",
 		Schema:  choice("Your fingerprint", fp+": check it with each teammate in person or on a call ('rapt hub status' in your terminal shows both again)", [2]string{"ok", "I have it"}),
