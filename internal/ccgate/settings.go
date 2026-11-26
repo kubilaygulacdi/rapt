@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -286,7 +285,9 @@ func (s Settings) Check() (seen, hook string) {
 	for _, e := range extra { // and reads a marketplace a setting adds, or points a known name elsewhere
 		same := e.source != nil && len(known[e.name]) > 0
 		for _, src := range known[e.name] {
-			same = same && reflect.DeepEqual(src, e.source)
+			a, err1 := json.Marshal(src) // map keys sorted: the same value, the same bytes
+			b, err2 := json.Marshal(e.source)
+			same = same && err1 == nil && err2 == nil && bytes.Equal(a, b)
 		}
 		if !same {
 			hook = cmp.Or(hook, e.file)
