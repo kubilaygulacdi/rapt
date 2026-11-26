@@ -86,7 +86,7 @@ the session asks you about: you type your answer in rapt's own dialog
 				d.Deleted = func(_ context.Context, thread string) (string, error) { return draftDeleted(p, thread) }
 				d.Left = func(ctx context.Context, thread string) ([]raptmcp.Left, error) { return draftLeft(ctx, env, thread) }
 				d.DontKnow = func(ctx context.Context, thread string, n int) (message.Message, []int, error) {
-					return answerLeft(ctx, env, thread, n, "", true)
+					return answerLeft(ctx, env, thread, n, "", true, "", "")
 				}
 				d.Recheck = func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error) {
 					m, err := recheckAnswer(ctx, env, thread, a)
@@ -104,8 +104,8 @@ the session asks you about: you type your answer in rapt's own dialog
 			if session := gateSession(env, p); research && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
 				if why, _ := session(); why == "" {
 					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session}
-					g.Write = func(ctx context.Context, thread string, n int, text string) (message.Message, []int, error) {
-						return answerLeft(ctx, env, thread, n, text, false)
+					g.Write = func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error) {
+						return answerLeft(ctx, env, thread, n, text, false, draft, answers)
 					}
 					d.Type = g.Type
 					d.Ask, d.Resume = g.Ask, g.Resume

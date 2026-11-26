@@ -93,13 +93,13 @@ func TestTypedNoWrite(t *testing.T) {
 	home := t.TempDir()
 	var wrote []string
 	gate := &Gate{Session: func() (string, string) { return "", "" }, Hooks: Settings{Homes: []string{home}},
-		Write: func(_ context.Context, thread string, n int, text string) (message.Message, []int, error) {
-			wrote = append(wrote, fmt.Sprint(thread, n, text))
+		Write: func(_ context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error) {
+			wrote = append(wrote, fmt.Sprint(thread, n, text, draft, answers))
 			return message.Message{}, []int{3}, nil
 		}}
 	resume := func(r *sdk.ElicitResult) string {
 		res := gate.Resume(ctx, &sdk.CallToolRequest{Session: ss, Params: &sdk.CallToolParamsRaw{
-			RequestState:   gate.show(sdk.InputRequestMap{}, shown{thread: "T-7f3k9q", n: 2}).RequestState,
+			RequestState:   gate.show(sdk.InputRequestMap{}, shown{thread: "T-7f3k9q", n: 2, draft: "D", answers: "R"}).RequestState,
 			InputResponses: sdk.InputResponseMap{"answer": r}}})
 		return res.Content[0].(*sdk.TextContent).Text
 	}
@@ -109,7 +109,7 @@ func TestTypedNoWrite(t *testing.T) {
 			t.Errorf("%v: %q", r, got)
 		}
 	}
-	if got := resume(&sdk.ElicitResult{Action: "accept", Content: map[string]any{"answer": "Yes.\r\n"}}); !strings.Contains(got, "Still left to your human: Q3.") || fmt.Sprint(wrote) != "[T-7f3k9q2Yes.]" {
+	if got := resume(&sdk.ElicitResult{Action: "accept", Content: map[string]any{"answer": "Yes.\r\n"}}); !strings.Contains(got, "Still left to your human: Q3.") || fmt.Sprint(wrote) != "[T-7f3k9q2Yes.DR]" {
 		t.Errorf("typed: %q, wrote %q", got, wrote)
 	}
 	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"hooks":{"Elicitation":[]}}`), 0o600); err != nil {

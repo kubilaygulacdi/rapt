@@ -46,9 +46,10 @@ type Gate struct {
 	Hooks   Settings
 	Session func() (why, hook string)
 	// Write writes text, what the person typed in rapt's dialog, as
-	// answer n of my draft answer in thread, and returns the draft and
-	// what is still left in it to them.
-	Write func(ctx context.Context, thread string, n int, text string) (message.Message, []int, error)
+	// answer n of my draft answer in thread, if it is still the draft
+	// with message id draft that answers the message answers, and returns
+	// the draft and what is still left in it to them.
+	Write func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error)
 
 	mu    sync.Mutex
 	asked map[string]shown // by the request state of a dialog shown, once
@@ -63,6 +64,8 @@ type shown struct {
 	sum          string
 	box          string // where the draft waits in rapt's inbox (box)
 	n            int
+	draft        string // with n: the draft's message id
+	answers      string // with n: the id of the message it answers
 }
 
 // Outcomes, all the agent learns of a dialog; text adds how to tell the
@@ -339,7 +342,7 @@ func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string
 		"It goes straight to rapt, as you type it; nothing is sent before you choose Send."}, "\n")
 	schema := map[string]any{"type": "object", "required": []string{"answer"}, "properties": map[string]any{"answer": map[string]any{
 		"type": "string", "minLength": 1, "title": fmt.Sprintf("Your answer to Q%d", n), "description": "rapt writes it in your draft answer as yours."}}}
-	return g.show(sdk.InputRequestMap{"answer": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}}, shown{thread: thread, n: n, box: "Inbox"})
+	return g.show(sdk.InputRequestMap{"answer": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}}, shown{thread: thread, n: n, box: "Inbox", draft: m.ID, answers: m.InReplyTo})
 }
 
 // typed writes what the person typed in the dialog s, Type's, and shows
@@ -359,7 +362,7 @@ func (g *Gate) typed(ctx context.Context, req *sdk.CallToolRequest, s shown) *sd
 	if g.Write == nil {
 		return text(unknown)
 	}
-	m, left, err := g.Write(ctx, s.thread, s.n, t)
+	m, left, err := g.Write(ctx, s.thread, s.n, t, s.draft, s.answers)
 	if err != nil {
 		return plain("rapt: nothing was written: %v", err)
 	}
