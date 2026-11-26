@@ -609,7 +609,11 @@ func TestReviewExeAgentWritable(t *testing.T) {
 			if x.settings != "" {
 				writeFile(t, c.Settings(), x.settings)
 			}
-			refused(t, c, ran, "the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install rapt outside this project and any temp directory first")
+			fix := "Run this in the repo you start Claude Code in, with rapt installed outside it"
+			if name == "go run temp dir" {
+				fix = "Install rapt outside any temp directory first"
+			}
+			refused(t, c, ran, "the agent could replace it, and Claude Code runs MCP servers outside the sandbox. "+fix)
 			refused(t, c, ran, cmp.Or(x.want, "under "+c.HomeDir+", where Claude Code may run"))
 		})
 	}
@@ -1082,6 +1086,18 @@ func TestInstallBare(t *testing.T) {
 	file := filepath.Join(c.Home, "settings.json")
 	writeFile(t, file, mine)
 	c.Bare = true
+	// It writes nothing in the settings, so it needn't read them; the full
+	// install still refuses settings it can't parse.
+	writeFile(t, file, "{")
+	if _, err := c.Install(); err != nil {
+		t.Errorf("the bare install refuses settings it can't parse: %v", err)
+	}
+	c.Bare = false
+	if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
+		t.Errorf("the full install with settings it can't parse: %v", err)
+	}
+	c.Bare = true
+	writeFile(t, file, mine)
 	p := plan(t, c, true, "Write the skill "+c.skill(), "Register rapt's MCP server: claude mcp add --scope user rapt -- "+c.Exe+" mcp")
 	for _, no := range []string{file, "sandbox", "Note:"} {
 		if strings.Contains(p.Text, no) {
@@ -1105,5 +1121,75 @@ func TestInstallBare(t *testing.T) {
 	apply(t, plan(t, c, false, "Remove the skill", "Remove Claude Code's MCP server rapt"))
 	if got := readFile(t, file); got != mine {
 		t.Errorf("after uninstall the settings are\n%s\nwant\n%s", got, mine)
+	}
+}
+
+// TestInstallBareWherever: 'rapt setup' runs wherever the person's
+// terminal is, often their home or /, not where Claude Code will run, so
+// it installs a binary in ~/.local/bin from there; the full install, which
+// adds the rules for that directory's sessions, still refuses it, saying
+// why. A binary in a temp directory is refused either way.
+func TestInstallBareWherever(t *testing.T) {
+	for _, wd := range []string{"home", "/"} {
+		c, _ := fakeClaude(t, "user")
+		c.Exe = filepath.Join(c.HomeDir, ".local", "bin", "rapt")
+		writeFile(t, c.Exe, "")
+		writeFile(t, filepath.Join(c.HomeDir, ".git", "HEAD"), "ref: refs/heads/main\n") // dotfiles
+		c.Root, c.Cwd = c.HomeDir, c.HomeDir
+		if wd == "/" {
+			c.Root, c.Cwd = "/", "/"
+		}
+		c.Bare = true
+		if _, err := c.Install(); err != nil {
+			t.Errorf("rapt setup from %s: %v", wd, err)
+		}
+		c.Bare = false
+		if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), ", where Claude Code may run: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Run this in the repo you start Claude Code in") {
+			t.Errorf("the full install from %s: %v", wd, err)
+		}
+	}
+	c, _ := fakeClaude(t, "user")
+	c.Temp, c.Bare = []string{filepath.Dir(filepath.Dir(c.Exe))}, true
+	if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), "in the temp directory") || !strings.Contains(err.Error(), "Install rapt outside any temp directory first") {
+		t.Errorf("rapt setup of a binary in a temp directory: %v", err)
+	}
+}
+
+// TestReviewBareExeInRepo (review of PR #92): the bare install, which
+// doesn't check its working directory, still refuses a binary inside a
+// repo, where a Claude session's agent could replace it: there directly,
+// through a symlink from ~/.local/bin, or in a linked work tree, whatever
+// the repo's config says its work tree is.
+func TestReviewBareExeInRepo(t *testing.T) {
+	for name, x := range map[string]func(c *Claude, repo string){
+		"in the repo": func(c *Claude, repo string) { c.Exe = filepath.Join(repo, "bin", "rapt") },
+		"a link from ~/.local/bin": func(c *Claude, repo string) {
+			c.Exe = filepath.Join(c.HomeDir, ".local", "bin", "rapt")
+			os.MkdirAll(filepath.Dir(c.Exe), 0o700)
+			if err := os.Symlink(filepath.Join(repo, "bin", "rapt"), c.Exe); err != nil {
+				t.Skip(err)
+			}
+		},
+		"core.worktree elsewhere": func(c *Claude, repo string) {
+			c.Exe = filepath.Join(repo, "bin", "rapt")
+			writeFile(t, filepath.Join(repo, ".git", "config"), "[core]\n\tworktree = "+c.HomeDir+"\n")
+		},
+		"a linked work tree": func(c *Claude, repo string) {
+			os.RemoveAll(filepath.Join(repo, ".git"))
+			writeFile(t, filepath.Join(repo, ".git"), "gitdir: /elsewhere\n")
+			c.Exe = filepath.Join(repo, "bin", "rapt")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := fakeClaude(t, "user")
+			c.Root, c.Cwd, c.Bare = "/", "/", true
+			repo := filepath.Join(c.HomeDir, "src", "rapt")
+			writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+			writeFile(t, filepath.Join(repo, "bin", "rapt"), "")
+			x(c, repo)
+			if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), "rapt is inside the repo "+evalOr(repo)+", ") || !strings.HasSuffix(err.Error(), "put it in ~/.local/bin (outside any repo) first") {
+				t.Errorf("rapt setup of %s: %v", c.Exe, err)
+			}
+		})
 	}
 }
