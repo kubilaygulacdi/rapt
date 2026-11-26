@@ -465,7 +465,32 @@ func (c Claude) paths() error {
 		}
 		return fmt.Errorf("rapt is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. %s", c.Exe, why, fix)
 	}
+	if top := c.repoOf(c.Exe); c.Bare && top != "" {
+		return fmt.Errorf("rapt is inside the repo %s, where a Claude session's agent could replace it, and Claude Code runs MCP servers outside the sandbox: put it in ~/.local/bin (outside any repo) first", top)
+	}
 	return nil
+}
+
+// repoOf is the top of the git work tree that the directory path really
+// is in (its symlinks resolved), "" if none or if that top is the home
+// directory, a dotfiles repo, which Claude Code is not run in. The work
+// tree is found as git finds one, by the nearest .git (a directory, or a
+// file of a linked work tree or a submodule), not by asking git: the
+// repo's own config, which an agent in it could write, may name any
+// directory as its work tree (core.worktree). Bare, which runs wherever
+// the person's terminal is, checks this instead of that directory.
+func (c Claude) repoOf(path string) string {
+	home, _ := os.Stat(c.HomeDir)
+	for d := filepath.Dir(evalOr(path)); ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			if st, err := os.Stat(d); err != nil || home == nil || !os.SameFile(st, home) {
+				return d
+			}
+		}
+		if d == filepath.Dir(d) {
+			return ""
+		}
+	}
 }
 
 // below reports whether c is a project on Windows run below the repo's
@@ -576,7 +601,8 @@ func (c Claude) writable(path string) string {
 // project and the working directory: it runs wherever the person's
 // terminal is, often their home, not where Claude Code will run, and its
 // rules, the binary's among them, come later, with the repo of the session
-// that adds them.
+// that adds them; paths refuses, instead, a binary inside any repo
+// (repoOf).
 func (c Claude) where(path string) (why string, temp bool) {
 	real := evalOr(path)
 	type root struct {
