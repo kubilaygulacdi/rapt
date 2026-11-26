@@ -149,6 +149,7 @@ esac`,
 		t.Fatal("a closed form connected rapt")
 	}
 	call(cs, h, choose("no"), nil, "the connect step did not finish: your human chose not to connect")
+	before := setupSession(t, ada, adaRepo, false, h.opts()) // a session started before the rules
 	call(cs, h, choose("yes"), nil, "rapt: connected to Claude Code, for every session on this machine. For the next step your human starts a new Claude session")
 	if !strings.HasPrefix(h.shown[0].Message, "Connect rapt to Claude Code?") || !strings.Contains(shows(h, "choice"), "turns on Claude Code's command sandbox") {
 		t.Errorf("the connect form: %q, %q", h.shown[0].Message, shows(h, "choice"))
@@ -159,6 +160,7 @@ esac`,
 	// The session that connected may not have the rules: no key is made
 	// in it.
 	call(cs, h, nil, nil, "rapt is connected to Claude Code. The next step needs a new Claude session")
+	call(before, h, nil, nil, "rapt is connected to Claude Code. The next step needs a new Claude session")
 
 	// The identity, in a new session: git's name and email are the defaults.
 	cs = setupSession(t, ada, adaRepo, false, h.opts())
@@ -190,7 +192,10 @@ esac`,
 
 	// Her first project: this repo.
 	call(cs, h, answer(map[string]any{"choice": "yes", "description": "The shop's checkout"}), nil, "rapt: proposed this repo to the hub; an admin approves it next.")
-	out := call(cs, h, nil, nil, `rapt is set up: you are ada on the hub "team". This repo is the project checkout-web, which waits for your human's approval as an admin, in their own terminal.`)
+	if !strings.HasPrefix(h.shown[0].Message, `Let teammates' agents ask this repo, "checkout-web"?`) {
+		t.Errorf("the project form: %q", h.shown[0].Message)
+	}
+	out := call(cs, h, nil, nil, `rapt is set up: you are ada on the hub "team". As its admin, your human finds the line teammates join with in 'rapt hub status', in their own terminal. This repo is the project checkout-web, which waits for your human's approval as an admin, in their own terminal.`)
 	if strings.Contains(out, "Call rapt_setup again") {
 		t.Errorf("done, but: %q", out)
 	}
@@ -286,6 +291,8 @@ func TestHubPlace(t *testing.T) {
 		"file:///srv/hub.git":              "error",
 		"http://example.com/hub.git":       "error",
 		"-oProxyCommand=x:y":               "error",
+		"ssh://-oProxyCommand=x/hub.git":   "error",
+		"ssh://git@-oProxyCommand=x/h.git": "error",
 		"/var/rapt-temp/hub":               "error",
 		repo + "/hub":                      "error",
 		"~/my hub":                         "error",

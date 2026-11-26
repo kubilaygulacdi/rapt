@@ -160,16 +160,16 @@ func hubStatusCmd() *command {
 			if err := noArgs(args); err != nil {
 				return err
 			}
-			_, id, err := hubOpts(env)
-			if err != nil {
-				return err
-			}
 			g, err := openHub(env)
 			if err != nil {
 				return err
 			}
 			if err := printHub(ctx, env.Stdout, g); err != nil {
 				return err
+			}
+			_, id, err := hubOpts(env)
+			if err != nil {
+				return nil // no identity: nothing of mine to show
 			}
 			fp := id.PublicKey().Fingerprint()
 			fmt.Fprintf(env.Stdout, "\nYou are %s, fingerprint %s.\n", id.Handle, fp)

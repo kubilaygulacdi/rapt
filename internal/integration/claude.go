@@ -325,6 +325,17 @@ type Added struct {
 	Theirs      json.RawMessage     `json:"theirs,omitempty"` // the rapt MCP server --replace replaced
 	Exclude     []string            `json:"exclude,omitempty"`
 	ExcludeFile string              `json:"exclude_file,omitempty"`
+	RulesAt     time.Time           `json:"rules_at,omitzero"` // when install last added the rules: a Claude session started before may lack them
+}
+
+// RulesAt is when install last added rapt's rules at c's scope, as its
+// record says; zero if never.
+func (c Claude) RulesAt() time.Time {
+	rec := map[string]Added{}
+	if b, err := os.ReadFile(c.record()); err != nil || json.Unmarshal(b, &rec) != nil {
+		return time.Time{}
+	}
+	return rec[c.Settings()].RulesAt
 }
 
 func (c Claude) user() bool { return c.Scope == "user" }
@@ -715,6 +726,7 @@ func (c Claude) Install() (Plan, error) {
 	}
 	ready := c.Ready()
 	return c.plan(func(o *object, a *Added, p *Plan) error {
+		a.RulesAt = time.Now().UTC() // kept only if this install changes something
 		for _, l := range c.lists() {
 			path, want := l[0].(string), l[1].([]string)
 			err := edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -366,12 +367,50 @@ func repoGit(ctx context.Context, env Env, dir string, args ...string) (string, 
 
 // repoTop is the top of the git work tree dir is in, as a path of this OS:
 // git prints C:/… even on Windows, where Go's paths are C:\….
+// The top must hold dir and its .git must be the git directory git uses
+// there: the repo's own config, which an agent can write, may name any
+// directory as the work tree (core.worktree).
 func repoTop(ctx context.Context, env Env, dir string) (string, error) {
 	top, err := repoGit(ctx, env, dir, "rev-parse", "--show-toplevel")
-	if top != "" {
-		top = filepath.Clean(filepath.FromSlash(top))
+	if err != nil || top == "" {
+		return "", cmp.Or(err, errors.New("git names no work tree"))
 	}
-	return top, err
+	top = filepath.Clean(filepath.FromSlash(top))
+	gd, err := repoGit(ctx, env, dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	dotgit := filepath.Join(top, ".git")
+	if b, err := os.ReadFile(dotgit); err == nil { // a linked work tree's or a submodule's: gitdir: <dir>
+		if d, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: "); ok {
+			dotgit = filepath.FromSlash(d)
+			if !filepath.IsAbs(dotgit) {
+				dotgit = filepath.Join(top, dotgit)
+			}
+		}
+	}
+	if !samePlace(dotgit, filepath.FromSlash(gd)) || !below(dir, top) {
+		return "", fmt.Errorf("git names %s as this repo's work tree, which is not where it runs: its config's core.worktree?", top)
+	}
+	return top, nil
+}
+
+// samePlace reports whether a and b are one file, through symlinks.
+func samePlace(a, b string) bool {
+	sa, err1 := os.Stat(a)
+	sb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(sa, sb)
+}
+
+// below reports whether dir is top or below it, through symlinks.
+func below(dir, top string) bool {
+	d, err1 := filepath.EvalSymlinks(dir)
+	t, err2 := filepath.EvalSymlinks(top)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	r, err := filepath.Rel(t, d)
+	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
 }
 
 // scpRe is git's scp form, [user@]host:path. A user holding : or @, or a

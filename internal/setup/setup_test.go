@@ -3,9 +3,9 @@ package setup
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -29,9 +29,9 @@ func TestCall(t *testing.T) {
 		{name: "hook added", during: func(f *fake) { f.hook = "/x/settings.json" }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: a hook file in Claude Code's settings could answer rapt's form instead of them." + relay},
 		{name: "fails", during: func(f *fake) { f.err = errors.New("no hub.") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: the step step did not finish: no hub." + relay + " Call rapt_setup to try again.", ran: true},
 		{name: "fails with a path", during: func(f *fake) {
-			f.err = errors.New(`open /home/ada/rapt/x: denied, "C:\\Users\\ada\\x" at SHA256:a/b https://example.com/h.git`)
+			f.err = errors.New(`open /home/ada/rapt/x: denied, "C:\\Users\\ada\\x" at SHA256:a/b https://example.com/h.git, at:/home/ada and C:/Users/ada`)
 		}, answer: &sdk.ElicitResult{Action: "accept"},
-			want: `did not finish: open a path: denied, "a path" at a fingerprint https://example.com/h.git.`, ran: true},
+			want: `did not finish: open a path: denied, "a path" at a fingerprint https://example.com/h.git, at:a path and a path.`, ran: true},
 		{name: "locked", during: func(f *fake) { f.locked = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: another step runs"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -73,14 +73,16 @@ func TestCall(t *testing.T) {
 		t.Error("an answer to no form ran a step")
 	}
 
-	// Forms left open are capped.
+	// While a form is open, rapt shows no other; one left open too long
+	// no longer counts.
 	f.done = false
-	for i := range 2 * maxAsked {
-		s.asked[fmt.Sprint(i)] = asked{step: "step"}
+	s.asked = map[string]asked{"open": {step: "step", at: time.Now()}}
+	if got := call(t, serve(t, s, func(*sdk.ElicitParams) *sdk.ElicitResult { t.Error("a second form showed"); return nil })); got != busy {
+		t.Errorf("a second form: %q", got)
 	}
-	call(t, serve(t, s, func(*sdk.ElicitParams) *sdk.ElicitResult { return &sdk.ElicitResult{Action: "decline"} }))
-	if len(s.asked) > maxAsked {
-		t.Errorf("%d forms open", len(s.asked))
+	s.asked["open"] = asked{step: "step", at: time.Now().Add(-openFor - time.Minute)}
+	if got := call(t, serve(t, s, func(*sdk.ElicitParams) *sdk.ElicitResult { return &sdk.ElicitResult{Action: "decline"} })); !strings.Contains(got, "your human closed the form") {
+		t.Errorf("after the open form's time: %q", got)
 	}
 }
 

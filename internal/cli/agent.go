@@ -9,6 +9,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -92,7 +93,7 @@ tells, in rapt's words, whether one waits.`,
 					d.Ask, d.Resume = g.Ask, g.Resume
 				}
 			}
-			steps := &setupSteps{env: env, pane: research}
+			steps := &setupSteps{env: env, pane: research, since: time.Now()}
 			d.Setup = (&setup.Setup{Next: steps.Next, Hooks: claudeHooks(ctx, env).Check, Lock: steps.lock}).Call
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})

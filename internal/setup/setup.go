@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -54,15 +55,17 @@ type Setup struct {
 	asked map[string]asked // by the request state of a form shown, once
 }
 
-// asked is a form shown: its step, and register.
+// asked is a form shown: its step, register, and when.
 type asked struct {
 	step     string
 	register bool
+	at       time.Time
 }
 
-// maxAsked is how many forms may be open at once; a new one past it drops
-// another.
-const maxAsked = 32
+// openFor is how long a form shown waits for its answers. While one does,
+// rapt shows no other, so no call of the agent's can close the person's
+// form.
+const openFor = 10 * time.Minute
 
 // Outcomes the agent learns, with how to tell the person: briefly, as
 // for every outcome of rapt's (message.Relay), but for terminal, where one
@@ -73,6 +76,7 @@ const (
 	nothing  = "rapt: nothing was changed: %s." + relay + " Call rapt_setup to try again."
 	notDone  = "rapt: the %s step did not finish: %s." + relay + " Call rapt_setup to try again."
 	unknown  = "rapt: nothing was changed: this answers no form rapt has open. Call rapt_setup to try again."
+	busy     = "rapt: nothing was changed: a form of rapt's is open already. Your human answers or closes it first; then call rapt_setup again."
 	terminal = " Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal; call rapt_setup again once they did:\n  %s"
 	closed   = "rapt: your human closed the form; nothing was changed. If no form showed, this session can't show one." + terminal
 	byHand   = "rapt: nothing was changed: %s, so your human sets this step up in their own terminal." + terminal
@@ -82,11 +86,11 @@ func text(format string, a ...any) *sdk.CallToolResult {
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...)}}}
 }
 
-// absPath is an absolute path in an error: from / or a drive, at the start
-// or after a space, a quote, a bracket or = (so a URL's or a fingerprint's
-// / is not one), up to a space, a quote or a bracket, without the
+// absPath is an absolute path in an error: from / (not //, as in a URL)
+// or a drive (C:\ or C:/), at the start or after a space, a quote, a
+// bracket, = or :, up to a space, a quote or a bracket, without the
 // punctuation that ends it.
-var absPath = regexp.MustCompile(`(^|[\s"'(=])(?:/|[A-Za-z]:\\)(?:[^\s"')]*[^\s"'):,;.])?`)
+var absPath = regexp.MustCompile(`(^|[\s"'(=:])(?:/[^/\s"')]|/$|[A-Za-z]:[\\/])(?:[^\s"')]*[^\s"'):,;.])?`)
 
 // fingerprint is a key's fingerprint in an error.
 var fingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]+`)
@@ -95,7 +99,7 @@ var fingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]+`)
 // every absolute path in it as "a path", and every fingerprint as "a
 // fingerprint": the person reads fingerprints in rapt's forms only.
 func why(err error) string {
-	s := fingerprint.ReplaceAllString(absPath.ReplaceAllString(err.Error(), "${1}a path"), "a fingerprint")
+	s := absPath.ReplaceAllString(fingerprint.ReplaceAllString(err.Error(), "a fingerprint"), "${1}a path")
 	return strings.TrimSuffix(s, ".")
 }
 
@@ -117,16 +121,19 @@ func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, register boo
 	}
 	state := rand.Text()
 	s.mu.Lock()
+	for k, a := range s.asked {
+		if time.Since(a.at) > openFor {
+			delete(s.asked, k)
+		}
+	}
+	if len(s.asked) > 0 {
+		s.mu.Unlock()
+		return text(busy)
+	}
 	if s.asked == nil {
 		s.asked = map[string]asked{}
 	}
-	for k := range s.asked {
-		if len(s.asked) < maxAsked {
-			break
-		}
-		delete(s.asked, k)
-	}
-	s.asked[state] = asked{st.Name, register}
+	s.asked[state] = asked{st.Name, register, time.Now()}
 	s.mu.Unlock()
 	return &sdk.CallToolResult{RequestState: state, InputRequests: sdk.InputRequestMap{
 		st.Name: &sdk.ElicitParams{Mode: "form", Message: st.Message, RequestedSchema: st.Schema}}}
