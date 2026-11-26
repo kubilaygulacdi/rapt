@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
@@ -181,7 +183,9 @@ func (s *setupSteps) waiting(f *flow.Flow, done string) setup.Done {
 		}
 		b = append(b, fmt.Sprintf("Waiting for you in rapt's inbox (%d): %s. Your human acts on them in %s; no tool of yours can.", len(rows), strings.Join(l, "; "), where))
 	}
-	var names, cmds []string
+	// Teammates' joins and projects are approved after checking their
+	// fingerprints; my own projects need no such check.
+	var names, mine, cmds []string
 	if f.Reg.IsAdmin(f.Me.Handle) {
 		people, _, _ := f.Reg.Pending()
 		for _, p := range people {
@@ -189,13 +193,31 @@ func (s *setupSteps) waiting(f *flow.Flow, done string) setup.Done {
 		}
 		projects, _, _ := f.Reg.Projects()
 		for _, p := range projects {
-			if len(p.Pending()) > 0 {
-				names, cmds = append(names, "the project "+p.Slug), append(cmds, "rapt project approve "+p.Slug)
+			pending := p.Pending()
+			if len(pending) == 0 {
+				continue
+			}
+			cmds = append(cmds, "rapt project approve "+p.Slug)
+			if slices.ContainsFunc(pending, func(v *registry.ProjectVersion) bool { return v.Author != f.Me.Handle }) {
+				names = append(names, "the project "+p.Slug)
+			} else {
+				mine = append(mine, p.Slug)
 			}
 		}
 	}
-	if len(cmds) > 0 {
+	if len(names) > 0 {
 		b = append(b, fmt.Sprintf("As an admin, your human approves %s in their own terminal, after checking each fingerprint in person or on a call.", and(names)))
+	}
+	if len(mine) > 0 {
+		own := "their own project"
+		if len(mine) > 1 {
+			own += "s"
+		}
+		say := "As an admin, your human approves %s %s in their own terminal."
+		if len(names) > 0 {
+			say = "They approve %s %s there too."
+		}
+		b = append(b, fmt.Sprintf(say, own, and(mine)))
 	}
 	return setup.Done{Text: strings.Join(b, " "), Commands: cmds}
 }
@@ -410,14 +432,16 @@ func joinCmd(fp, url string) string {
 }
 
 // shareStep shows the admin who just started the hub, in rapt's own form,
-// the line teammates join with and their fingerprint.
+// the line teammates join with and their fingerprint. Claude Code shows a
+// field's description as one line, cut at the terminal's width, so the
+// join line is a line of the message of its own, and the fingerprint
+// starts its field's description; no description holds a newline.
 func (s *setupSteps) shareStep(line, fp string) *setup.Step {
 	return &setup.Step{
 		Name: "share",
-		Message: "Your hub is ready: send teammates the join line below.\n" +
-			"They check your fingerprint with you in person or on a call.",
-		Manual: "rapt hub status",
-		Schema: choice("The join line for teammates", line+"\nYour fingerprint: "+fp+"\n'rapt hub status' in your terminal shows both again.", [2]string{"ok", "I have it"}),
+		Message: "Your hub is ready. Send teammates this join line:\n" + line,
+		Manual:  "rapt hub status",
+		Schema:  choice("Your fingerprint", fp+": check it with each teammate in person or on a call ('rapt hub status' in your terminal shows both again)", [2]string{"ok", "I have it"}),
 		Do: func(context.Context, map[string]any) (string, error) {
 			s.mu.Lock()
 			s.share, s.sawFP = "", true
@@ -435,7 +459,7 @@ func (s *setupSteps) fingerprintStep(team, who, fp string) *setup.Step {
 		Message: "An admin of " + team + " approves " + who + " next.\n" +
 			"Tell them your fingerprint, below, in person or on a call.",
 		Manual: "rapt hub status",
-		Schema: choice("Your fingerprint", fp+"\n'rapt hub status' in your terminal shows it again.", [2]string{"ok", "I have it"}),
+		Schema: choice("Your fingerprint", fp+" ('rapt hub status' in your terminal shows it again)", [2]string{"ok", "I have it"}),
 		Do: func(context.Context, map[string]any) (string, error) {
 			s.mu.Lock()
 			s.sawFP = true
@@ -566,7 +590,7 @@ func (s *setupSteps) projectStep(top string) *setup.Step {
 			if err := s.run(ctx, args...); err != nil {
 				return "", err
 			}
-			return "rapt: proposed this repo to the hub; an admin approves it next.", nil
+			return "rapt: your human chose \"Yes, register it\" in rapt's form, so rapt proposed this repo to the hub, as they asked; an admin approves it next.", nil
 		},
 	}
 }
