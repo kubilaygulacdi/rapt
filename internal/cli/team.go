@@ -76,8 +76,9 @@ terminal also works. A version that replaces the teammate's current key needs
 			case v == nil:
 				return errors.New("no version pending above the current one matches --version and --fingerprint; nothing was stored")
 			}
+			// A key rotation is checked with its owner always, even to my own key.
 			replaces := p.Current != nil && p.Current.Key != v.Key
-			if !ownKey(env, id, v.Key, fmt.Sprintf("%s v%d", p.Handle, v.N)) {
+			if replaces || !ownKey(env, id, v.Key, fmt.Sprintf("%s v%d", p.Handle, v.N)) {
 				if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's v%d key", p.Handle, v.N), replaces); err != nil {
 					return err
 				}
