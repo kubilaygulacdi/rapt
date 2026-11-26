@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -64,7 +63,7 @@ func (d Deps) research(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Say, in rapt's own words, whether a draft answer to an incoming request waits in rapt for your human's OK, and which of its questions are left to them. Call it once the rapt-research subagent has finished, instead of relaying what it replied."}, d.draftStatus)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_answer_left",
-		Description: "Write your human's own answer to a question rapt_draft_status left to them into the draft answer, exactly as they typed it, or, with dont_know, that they don't know. Never an answer of yours. When none is left, rapt asks your human whether to send it, in its own dialog or in rapt's inbox. Nothing is sent without their OK."}, d.answerLeft)
+		Description: "For a question rapt_draft_status left to your human: show them rapt's own dialog to type their answer in, which goes straight to rapt; or, with dont_know, write that they don't know. You never pass on their words. When none is left, rapt asks your human whether to send it, in its own dialog or in rapt's inbox. Nothing is sent without their OK."}, d.answerLeft)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_recheck", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "When your human asks their agent to check a question rapt_draft_status left to them again: say how to send it back to the rapt-research subagent, with their hint. Nothing is written or sent."}, d.recheck)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_request", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
@@ -201,7 +200,7 @@ func leftLine(thread string, left []Left) string {
 		qs = append(qs, fmt.Sprint("Q", l.N))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "rapt: the draft answer to %s leaves %s to your human; nothing was sent. Ask your human about them with AskUserQuestion, at most 4 questions per call, each the question's text below as it is, with two options, \"Let my agent check\" and \"Don't know: send it as not found\", while your human types their own answer as free text. Then, for each: their answer, rapt_answer_left with thread %s, the question and their text exactly as they typed it; \"Let my agent check\", ask whether they have a hint for it, then rapt_recheck with thread %s, the question and the hint; \"Don't know\", rapt_answer_left with dont_know. Never answer one yourself, and never change their words. If your human wants to send what there is, call rapt_answer_left with dont_know for each one left.\n\n",
+	fmt.Fprintf(&b, "rapt: the draft answer to %s leaves %s to your human; nothing was sent. Ask your human about them with AskUserQuestion, at most 4 questions per call, each the question's text below as it is, with three options, \"I'll type it\", \"Let my agent check\" and \"Don't know: send it as not found\". Then, for each: \"I'll type it\", or an answer they wrote in, rapt_answer_left with thread %s and the question: rapt opens its own dialog for them to type their answer in (only what they type there counts; never pass on their words); \"Let my agent check\", ask whether they have a hint for it, then rapt_recheck with thread %s, the question and the hint; \"Don't know\", rapt_answer_left with dont_know. Never answer one yourself. If your human wants to send what there is, call rapt_answer_left with dont_know for each one left.\n\n",
 		thread, strings.Join(qs, ", "), thread, thread)
 	var data []string
 	for _, l := range left {
@@ -218,7 +217,6 @@ func leftLine(thread string, left []Left) string {
 type answerLeftArgs struct {
 	Thread   string `json:"thread" jsonschema:"the thread id, like T-7f3k9q"`
 	Q        string `json:"q" jsonschema:"the question left to your human, like Q3"`
-	Text     string `json:"text,omitempty" jsonschema:"your human's answer, exactly as they typed it"`
 	DontKnow bool   `json:"dont_know,omitempty" jsonschema:"true if your human doesn't know: the question goes as not found"`
 }
 
@@ -233,19 +231,32 @@ func (d Deps) answerLeft(ctx context.Context, req *sdk.CallToolRequest, a answer
 		return nil, nil, fmt.Errorf("nothing was written: %.20q is not a thread id like T-7f3k9q", a.Thread)
 	}
 	n, err := question(a.Q)
-	if err == nil && (strings.TrimSpace(a.Text) == "") == !a.DontKnow {
-		err = fmt.Errorf("give either your human's text or dont_know")
+	var left []Left
+	if err == nil && d.Left != nil {
+		left, err = d.Left(ctx, a.Thread)
 	}
-	if err != nil || d.AnswerLeft == nil {
-		return nil, nil, fmt.Errorf("nothing was written: %w", cmp.Or(err, fmt.Errorf("no draft answers here")))
+	if err == nil && !slices.ContainsFunc(left, func(l Left) bool { return l.N == n }) {
+		err = fmt.Errorf("Q%d is not left to your human in the draft answer to %s", n, a.Thread)
 	}
-	m, left, err := d.AnswerLeft(ctx, a.Thread, n, a.Text, a.DontKnow)
 	if err != nil {
 		return nil, nil, fmt.Errorf("nothing was written: %w", err)
 	}
-	if len(left) > 0 {
+	if !a.DontKnow {
+		if d.Type == nil {
+			return text(fmt.Sprintf("rapt: nothing was written: rapt's dialog can't open here. Your human can answer Q%d in rapt's Inbox, where the draft waits.%s", n, relay)), nil, nil
+		}
+		return d.Type(ctx, req, a.Thread, n), nil, nil
+	}
+	if d.DontKnow == nil {
+		return nil, nil, fmt.Errorf("nothing was written: no draft answers here")
+	}
+	m, still, err := d.DontKnow(ctx, a.Thread, n)
+	if err != nil {
+		return nil, nil, fmt.Errorf("nothing was written: %w", err)
+	}
+	if len(still) > 0 {
 		var qs []string
-		for _, l := range left {
+		for _, l := range still {
 			qs = append(qs, fmt.Sprint("Q", l))
 		}
 		return text(fmt.Sprintf("rapt: Q%d is in the draft answer %s; nothing was sent. Still left to your human: %s. Ask them as rapt_draft_status said.", n, a.Thread, strings.Join(qs, ", "))), nil, nil

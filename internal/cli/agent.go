@@ -49,8 +49,9 @@ read-only rapt-research subagent, which rapt's hook lets only that
 subagent call: rapt_request reads an incoming request to the repo's
 project and rapt_draft_answer saves a draft answer to it; rapt_draft_status
 tells, in rapt's words, whether one waits and what it leaves to you, which
-the session asks you about and writes in with rapt_answer_left, or sends
-back to the subagent with rapt_recheck.`,
+the session asks you about: you type your answer in rapt's own dialog
+(rapt_answer_left), or it sends the question back to the subagent
+(rapt_recheck).`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
 		},
@@ -84,8 +85,8 @@ back to the subagent with rapt_recheck.`,
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Deleted = func(_ context.Context, thread string) (string, error) { return draftDeleted(p, thread) }
 				d.Left = func(ctx context.Context, thread string) ([]raptmcp.Left, error) { return draftLeft(ctx, env, thread) }
-				d.AnswerLeft = func(ctx context.Context, thread string, n int, text string, dontKnow bool) (message.Message, []int, error) {
-					return answerLeft(ctx, env, thread, n, text, dontKnow)
+				d.DontKnow = func(ctx context.Context, thread string, n int) (message.Message, []int, error) {
+					return answerLeft(ctx, env, thread, n, "", true)
 				}
 				d.Recheck = func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error) {
 					m, err := recheckAnswer(ctx, env, thread, a)
@@ -103,6 +104,10 @@ back to the subagent with rapt_recheck.`,
 			if session := gateSession(env, p); research && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
 				if why, _ := session(); why == "" {
 					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session}
+					g.Write = func(ctx context.Context, thread string, n int, text string) (message.Message, []int, error) {
+						return answerLeft(ctx, env, thread, n, text, false)
+					}
+					d.Type = g.Type
 					d.Ask, d.Resume = g.Ask, g.Resume
 				}
 			}

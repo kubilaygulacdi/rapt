@@ -74,6 +74,52 @@ func TestResumeNoSend(t *testing.T) {
 	}
 }
 
+// TestTypedNoWrite: what the person typed in rapt's dialog is written
+// only when they accepted it with text, and only while no hook could have
+// answered the dialog for them.
+func TestTypedNoWrite(t *testing.T) {
+	ctx := context.Background()
+	ct, st := sdk.NewInMemoryTransports()
+	ss, err := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: "test"}, nil).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "claude", Version: "test"}, &sdk.ClientOptions{
+		ElicitationHandler: func(context.Context, *sdk.ElicitRequest) (*sdk.ElicitResult, error) { return nil, nil }}).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	home := t.TempDir()
+	var wrote []string
+	gate := &Gate{Session: func() (string, string) { return "", "" }, Hooks: Settings{Homes: []string{home}},
+		Write: func(_ context.Context, thread string, n int, text string) (message.Message, []int, error) {
+			wrote = append(wrote, fmt.Sprint(thread, n, text))
+			return message.Message{}, []int{3}, nil
+		}}
+	resume := func(r *sdk.ElicitResult) string {
+		res := gate.Resume(ctx, &sdk.CallToolRequest{Session: ss, Params: &sdk.CallToolParamsRaw{
+			RequestState:   gate.show(sdk.InputRequestMap{}, shown{thread: "T-7f3k9q", n: 2}).RequestState,
+			InputResponses: sdk.InputResponseMap{"answer": r}}})
+		return res.Content[0].(*sdk.TextContent).Text
+	}
+	for _, r := range []*sdk.ElicitResult{{Action: "decline"}, {Action: "cancel", Content: map[string]any{"answer": "x"}}, {Action: "accept"},
+		{Action: "accept", Content: map[string]any{"answer": " \r\n "}}, {Action: "accept", Content: map[string]any{"answer": 7}}} {
+		if got := resume(r); !strings.HasPrefix(got, "rapt: your human typed no answer to Q2; nothing was written or sent.") {
+			t.Errorf("%v: %q", r, got)
+		}
+	}
+	if got := resume(&sdk.ElicitResult{Action: "accept", Content: map[string]any{"answer": "Yes.\r\n"}}); !strings.Contains(got, "Still left to your human: Q3.") || fmt.Sprint(wrote) != "[T-7f3k9q2Yes.]" {
+		t.Errorf("typed: %q, wrote %q", got, wrote)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"hooks":{"Elicitation":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resume(&sdk.ElicitResult{Action: "accept", Content: map[string]any{"answer": "No."}}); !strings.HasPrefix(got, "rapt: nothing was written (a hook file could answer it") || len(wrote) != 1 {
+		t.Errorf("with a hook: %q, wrote %q", got, wrote)
+	}
+}
+
 // TestAskLeft: a draft answer with an answer only a person can write
 // gets no dialog, whoever asks: it couldn't go out.
 func TestAskLeft(t *testing.T) {
