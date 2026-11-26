@@ -64,7 +64,7 @@ func (d Deps) research(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Say, in rapt's own words, whether a draft answer to an incoming request waits in rapt for your human's OK, and which of its questions are left to them. Call it once the rapt-research subagent has finished, instead of relaying what it replied."}, d.draftStatus)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_answer_left",
-		Description: "Write your human's own answer to a question rapt_draft_status left to them into the draft answer, exactly as they typed it, or, with dont_know, that they don't know. Never an answer of yours. When none is left, rapt shows your human its dialog: send, or not now. Nothing is sent without it."}, d.answerLeft)
+		Description: "Write your human's own answer to a question rapt_draft_status left to them into the draft answer, exactly as they typed it, or, with dont_know, that they don't know. Never an answer of yours. When none is left, rapt asks your human whether to send it, in its own dialog or in rapt's inbox. Nothing is sent without their OK."}, d.answerLeft)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_recheck", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "When your human asks their agent to check a question rapt_draft_status left to them again: say how to send it back to the rapt-research subagent, with their hint. Nothing is written or sent."}, d.recheck)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_request", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},

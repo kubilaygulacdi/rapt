@@ -1,8 +1,13 @@
 package cli
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/drafts"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -74,7 +79,7 @@ func TestClaudeGateAnswer(t *testing.T) {
 				wantAll(t, "the dialog", e.Message, "Press → to choose, then Enter.\nSend your answer to Ada", "sha256 "+sum(shown)[:16])
 				desc := e.RequestedSchema.(map[string]any)["properties"].(map[string]any)["choice"].(map[string]any)["description"].(string)
 				if c.sent != "" && strings.Contains(c.sent, "by_human") {
-					wantAll(t, "the dialog's answers", desc, "Written in as your answers, through Claude: check each.\n  A2. "+strings.TrimSuffix(strings.TrimPrefix(c.sent, "**A2.** [by_human] "), "\n"))
+					wantAll(t, "the dialog's answers", desc, "Written in by Claude from what you said: check each.\n  A2. "+strings.TrimSuffix(strings.TrimPrefix(c.sent, "**A2.** [by_human] "), "\n"))
 				}
 				return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": c.choice}}
 			}
@@ -161,4 +166,32 @@ func TestClaudeGateNotFound(t *testing.T) {
 			callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: your answer to "+thread+" was sent.")
 		})
 	}
+}
+
+// TestClaudeGateSettled: a question the person said they don't know, of
+// one the agent found nothing for, is not sent back to the agent; and that
+// holds for that draft alone: discarded and drafted again, it is left to
+// them again.
+func TestClaudeGateSettled(t *testing.T) {
+	answers := []map[string]any{
+		{"id": "Q1", "status": "not_found", "answer": "(not found) The repo has no deploy config.", "sources": []string{"src/refunds/job.go:40"}},
+		{"id": "Q2", "status": "needs_human", "answer": "Only the owner knows.", "sources": []string{}},
+	}
+	tm, thread, bora, _ := answerSetup(t, answers)
+	callTool(t, bora, "rapt_answer_left", map[string]any{"thread": thread, "q": "Q1", "dont_know": true}, false, "Still left to your human: Q2.")
+	callTool(t, bora, "rapt_recheck", map[string]any{"thread": thread, "q": "Q1"}, true, "Q1 is not left to your human")
+	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "only": "Q1", "answers": []map[string]any{
+		{"id": "Q1", "status": "answered", "answer": "In advance().", "sources": []string{"src/refunds/job.go:40"}}}}, true, "Q1 is not left to your human")
+	wantAll(t, "the draft", draftOf(t, tm, "bora", thread), "**A1.** [not_found] (not found) The repo has no deploy config.")
+	paths := config.Paths{Data: filepath.Join(tm.homes["bora"], "data")}
+	ds := drafts.New(drafts.Dir(paths), audit.New(audit.Path(paths))) // as rapt's discard deletes it
+	all, err := ds.List()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("%d drafts: %v", len(all), err)
+	}
+	if err := ds.Delete(all[0].Thread, all[0].Seq, all[0].Version); err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": answers}, false, "nothing was sent.")
+	callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "leaves Q1, Q2 to your human")
 }

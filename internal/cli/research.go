@@ -159,21 +159,23 @@ func draftLeft(ctx context.Context, env Env, thread string) ([]raptmcp.Left, err
 
 // settledFile keeps, on this machine only, the questions of my draft
 // answer in thread the agent found nothing for and the person said they
-// don't know either: answered, as far as they go.
+// don't know either: answered, as far as they go. It holds for that draft
+// alone: a draft discarded, sent or made again (each a new message id)
+// leaves it void.
 func settledFile(f *flow.Flow, thread string) string {
 	return filepath.Join(f.Data, "settled", thread+".json")
 }
 
 type settled struct {
-	Answers string `json:"answers"` // the id of the message the draft answers
-	Qs      []int  `json:"qs"`
+	Draft string `json:"draft"` // the draft's message id
+	Qs    []int  `json:"qs"`
 }
 
 // unsettled is flow.Unanswered of m, my draft answer, less what the person
-// settled (settledFile) for the message it answers.
+// settled (settledFile) in it.
 func unsettled(f *flow.Flow, m message.Message) []int {
 	var s settled
-	if b, err := os.ReadFile(settledFile(f, m.Thread)); err == nil && json.Unmarshal(b, &s) == nil && s.Answers == m.InReplyTo {
+	if b, err := os.ReadFile(settledFile(f, m.Thread)); err == nil && json.Unmarshal(b, &s) == nil && s.Draft == m.ID {
 		return slices.DeleteFunc(flow.Unanswered(m), func(n int) bool { return slices.Contains(s.Qs, n) })
 	}
 	return flow.Unanswered(m)
@@ -186,8 +188,8 @@ func settle(f *flow.Flow, m message.Message, n int) error {
 	if b, err := os.ReadFile(name); err == nil {
 		_ = json.Unmarshal(b, &s)
 	}
-	if s.Answers != m.InReplyTo {
-		s = settled{Answers: m.InReplyTo}
+	if s.Draft != m.ID {
+		s = settled{Draft: m.ID}
 	}
 	s.Qs = append(s.Qs, n)
 	b, _ := json.Marshal(s)
@@ -288,6 +290,9 @@ func recheckAnswer(ctx context.Context, env Env, thread string, a flow.AgentAnsw
 	m, err := myDraft(f, thread)
 	if err == nil && m.InReplyTo != in.Msg.ID {
 		err = fmt.Errorf("thread %s changed: the draft answers a message that is no longer the one to answer", thread)
+	}
+	if err == nil && !slices.Contains(unsettled(f, m), n) { // the person said they don't know: theirs to send so
+		err = fmt.Errorf("Q%d is not left to your human in the draft answer to %s", n, thread)
 	}
 	if err != nil {
 		return m, err

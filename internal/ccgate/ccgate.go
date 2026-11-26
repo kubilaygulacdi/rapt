@@ -285,7 +285,7 @@ func choice(f *flow.Flow, m, asked message.Message) map[string]any {
 		// Written in through rapt_answer_left, from what the person told
 		// Claude: rapt can't tell their words from the model's, so each
 		// shows in full here, before anything goes.
-		sum = append(sum, "Written in as your answers, through Claude: check each.")
+		sum = append(sum, "Written in by Claude from what you said: check each.")
 		sum = append(sum, mine...)
 	}
 	return map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "oneOf": []any{
