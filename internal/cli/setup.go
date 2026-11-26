@@ -56,7 +56,7 @@ type setupSteps struct {
 }
 
 // Next is setup.Setup's Next; register asks to register this repo.
-func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, string, error) {
+func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setup.Done, error) {
 	env := s.env
 	s.mu.Lock()
 	share, sawFP := s.share, s.sawFP
@@ -64,36 +64,36 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	if !s.pane {
 		c, at, done, err := isConnected(ctx, env)
 		if err != nil {
-			return nil, "", err
+			return nil, setup.Done{}, err
 		}
 		if !done {
-			return s.connectStep(c), "", nil
+			return s.connectStep(c), setup.Done{}, nil
 		}
 		// A session started before the rules were added may lack them: no
 		// key is made in it.
 		if at.After(s.since) {
-			return nil, "rapt is connected to Claude Code. The next step needs a new Claude session, which has rapt's new rules: your human starts one and types /rapt there.", nil
+			return nil, setup.Done{Text: "rapt is connected to Claude Code. The next step needs a new Claude session, which has rapt's new rules: your human starts one and types /rapt there."}, nil
 		}
 	}
 	p, err := config.Resolve(env.Getenv)
 	if err != nil {
-		return nil, "", fmt.Errorf("resolve paths: %w", err)
+		return nil, setup.Done{}, fmt.Errorf("resolve paths: %w", err)
 	}
 	id, err := identity.Load(identity.Dir(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return s.identityStep(ctx), "", nil
+		return s.identityStep(ctx), setup.Done{}, nil
 	} else if err != nil {
-		return nil, "", fmt.Errorf("load identity: %w", err)
+		return nil, setup.Done{}, fmt.Errorf("load identity: %w", err)
 	}
 	fp := id.PublicKey().Fingerprint()
 	if _, err := openHub(env); errors.Is(err, hub.ErrNotJoined) {
-		return s.hubStep(), "", nil
+		return s.hubStep(), setup.Done{}, nil
 	} else if err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	}
 	f, err := openFlow(ctx, env)
 	if err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	}
 	g, r := f.Hub, f.Reg
 	team := "your hub" // its URL may be a path
@@ -101,15 +101,15 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 		team = fmt.Sprintf("the hub %.40q", in.Name) // the hub's own words
 	}
 	if _, ok, err := r.Member(id.Handle); err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	} else if !ok && !sawFP {
-		return s.fingerprintStep(team, "you", fp), "", nil
+		return s.fingerprintStep(team, "you", fp), setup.Done{}, nil
 	} else if !ok {
-		return nil, fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next, with the fingerprint rapt's form showed your human. Call rapt_setup again once they did.",
-			id.Handle, team), nil
+		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next, with the fingerprint rapt's form showed your human. Call rapt_setup again once they did.",
+			id.Handle, team)}, nil
 	}
 	if share != "" {
-		return s.shareStep(share, fp), "", nil
+		return s.shareStep(share, fp), setup.Done{}, nil
 	}
 	done := fmt.Sprintf("rapt is set up: you are %s on %s.", id.Handle, team)
 	if r.IsAdmin(id.Handle) {
@@ -117,7 +117,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	}
 	projects, err := responder.LoadProjects(p)
 	if err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	}
 	top := ""
 	if env.Getwd != nil {
@@ -135,7 +135,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 		case r.IsAdmin(id.Handle):
 			done += ", which waits for your human's approval as an admin, in their own terminal"
 		case !sawFP:
-			return s.fingerprintStep(team, "your project "+slug, fp), "", nil
+			return s.fingerprintStep(team, "your project "+slug, fp), setup.Done{}, nil
 		default:
 			done += ", which an admin approves next, with the fingerprint rapt's form showed your human"
 		}
@@ -150,7 +150,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	case !register && (len(projects) > 0 || declined):
 		return nil, s.waiting(f, done+" This repo is not a rapt project. If your human wants teammates' agents to ask it, call rapt_setup with register_repo true."), nil
 	}
-	return s.projectStep(top), "", nil
+	return s.projectStep(top), setup.Done{}, nil
 }
 
 // waiting is done, then what waits for me in rapt: the inbox's rows that
@@ -158,7 +158,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 // the people and projects waiting for my approval. It names threads,
 // projects and handles only, never text another person wrote. Approving
 // is a terminal's alone, so its commands are the ones the agent passes on.
-func (s *setupSteps) waiting(f *flow.Flow, done string) string {
+func (s *setupSteps) waiting(f *flow.Flow, done string) setup.Done {
 	b := []string{done}
 	rows, err := inbox.NeedsMe(f, now())
 	switch {
@@ -173,7 +173,7 @@ func (s *setupSteps) waiting(f *flow.Flow, done string) string {
 			if w.Outbox {
 				to = "to " + w.Project
 			}
-			l = append(l, fmt.Sprintf("%s %s: %s", w.Thread, to, strings.TrimSuffix(w.What, ".")))
+			l = append(l, fmt.Sprintf("%s %s: %s", w.Thread, to, strings.TrimSuffix(setup.Scrub(w.What), "."))) // rapt's words, with an error's at times
 		}
 		where := "rapt's window, which running rapt in a terminal opens"
 		if s.pane {
@@ -195,10 +195,9 @@ func (s *setupSteps) waiting(f *flow.Flow, done string) string {
 		}
 	}
 	if len(cmds) > 0 {
-		b = append(b, fmt.Sprintf("As an admin, your human approves %s in their own terminal, after checking each fingerprint in person or on a call. Tell your human in at most two short plain lines, with no headings, no sources and no file paths, and give them these commands as they are:\n  %s",
-			and(names), strings.Join(cmds, "\n  ")))
+		b = append(b, fmt.Sprintf("As an admin, your human approves %s in their own terminal, after checking each fingerprint in person or on a call.", and(names)))
 	}
-	return strings.Join(b, " ")
+	return setup.Done{Text: strings.Join(b, " "), Commands: cmds}
 }
 
 // and is l as words: a, b and c.
