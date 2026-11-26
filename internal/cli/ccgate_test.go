@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -130,7 +131,6 @@ func TestClaudeGateAsk(t *testing.T) {
 		{name: "not now", next: choose("later"), want: "rapt: your human chose not now; nothing was sent. The draft in T-", kept: true},
 		{name: "decline", next: act("decline"), want: "chose not now", kept: true},
 		{name: "cancel", next: act("cancel"), want: "chose not now", kept: true},
-		{name: "no choice", next: act("accept"), want: "chose not now", kept: true},
 		{name: "discard", next: choose("discard"), want: "rapt: your human discarded the draft in T-"},
 		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
 		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
@@ -172,11 +172,14 @@ func TestClaudeGateAsk(t *testing.T) {
 		}
 		if len(p.shown) > 0 {
 			e := p.shown[0]
-			wantAll(t, c.name, e.Message, "Ask Bora about core-api — Refund webhook: checkout-web and core-api?\nrapt sends exactly these ", "sha256 "+sum(shown)[:16]+"…")
-			// Not now first and the default: Enter, Enter takes it.
+			wantAll(t, c.name, e.Message, "Press → to choose, then Enter.\nAsk Bora about core-api — Refund webhook: checkout-web and core-api?\nrapt sends exactly these ", "sha256 "+sum(shown)[:16]+"…")
+			// No default, and required: Enter, Enter takes no choice the
+			// person didn't make (Claude Code refuses Accept). Not now
+			// first, Send last.
 			d, _ := e.RequestedSchema.(map[string]any)
 			choice, _ := d["properties"].(map[string]any)["choice"].(map[string]any)
-			if one, _ := choice["oneOf"].([]any); len(one) != 3 || choice["default"] != "later" || one[0].(map[string]any)["const"] != "later" || one[2].(map[string]any)["const"] != "send" {
+			_, def := choice["default"]
+			if one, _ := choice["oneOf"].([]any); len(one) != 3 || def || fmt.Sprint(d["required"]) != "[choice]" || one[0].(map[string]any)["const"] != "later" || one[2].(map[string]any)["const"] != "send" {
 				t.Errorf("%s: schema %#v", c.name, e.RequestedSchema)
 			}
 		}
