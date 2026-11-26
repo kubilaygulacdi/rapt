@@ -176,7 +176,8 @@ func hubStatusCmd() *command {
 			if info, err := g.Info(); err == nil && slices.ContainsFunc(info.Admins, func(a hub.Admin) bool {
 				return a.Handle == id.Handle && a.PublicKey == id.PublicKey().String()
 			}) {
-				fmt.Fprintf(env.Stdout, "Teammates join with:\n  %s\n", joinCmd(fp, g.Config().URL))
+				// The line alone, nothing else on it, to copy whole.
+				fmt.Fprintf(env.Stdout, "Teammates join with this line; send it to them:\n%s\n", joinCmd(fp, g.Config().URL))
 			}
 			return nil
 		},

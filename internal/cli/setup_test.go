@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -132,6 +133,11 @@ esac`,
 			if strings.Count(f.Message, "\n") > 1 {
 				t.Errorf("a form's message of more than two lines: %q", f.Message)
 			}
+			// Claude Code cuts a form's lines at the window's width: no
+			// form shows the join line, which may not fit.
+			if b, _ := json.Marshal(f); strings.Contains(string(b), "--admin-fingerprint SHA256:") {
+				t.Errorf("a form shows a join line: %s", b)
+			}
 			// Claude Code shows a description as one line.
 			for name, p := range f.RequestedSchema.(map[string]any)["properties"].(map[string]any) {
 				if d, _ := p.(map[string]any)["description"].(string); strings.Contains(d, "\n") {
@@ -219,16 +225,17 @@ esac`,
 	if _, err := os.Stat(filepath.Join(adaRepo, "hub")); err == nil {
 		t.Fatal("a hub in the repo")
 	}
-	call(cs, h, answer(map[string]any{"how": "start", "where": hubDir}), nil, "rapt: started the hub, with your human as its admin; rapt's next form shows them the line")
-	call(cs, h, answer(map[string]any{"choice": "ok"}), nil, "rapt: your human has the join line for teammates, from rapt's form.")
-	// The join line is a line of its own, the fingerprint starts its field.
-	_, line, _ := strings.Cut(h.shown[0].Message, "\n")
+	call(cs, h, answer(map[string]any{"how": "start", "where": hubDir}), nil, "rapt: started the hub, with your human as its admin; rapt's next form shows them their fingerprint")
+	call(cs, h, answer(map[string]any{"choice": "ok"}), nil, "rapt: your human has their fingerprint for teammates, from rapt's form")
+	// The form shows the fingerprint, which fits a line, and sends her to
+	// her terminal for the join line, which may not: no form shows it.
 	fp, _, _ := strings.Cut(shows(h, "choice"), ": ")
-	if !strings.HasPrefix(line, "rapt hub join --admin-fingerprint "+fp+" ") || !strings.HasSuffix(line, " "+hubDir) || !fingerprint.MatchString(fp) {
+	if !fingerprint.MatchString(fp) || !strings.Contains(h.shown[0].Message, "run 'rapt hub status' in your terminal") || strings.Contains(h.shown[0].Message, "rapt hub join") {
 		t.Fatalf("the share form shows %q, %q", h.shown[0].Message, shows(h, "choice"))
 	}
-	if _, o, _ := runIn(t, ada["RAPT_HOME"], "", nil, "hub", "status"); !strings.Contains(o, "Teammates join with:\n  "+line+"\n") {
-		t.Errorf("hub status:\n%s", o)
+	line := joinCmd(fp, hubDir)
+	if _, o, _ := runIn(t, ada["RAPT_HOME"], "", nil, "hub", "status"); !strings.Contains(o, "\n"+line+"\n") {
+		t.Errorf("hub status has no line that is only the join line:\n%s", o)
 	}
 
 	// Her first project: this repo.
