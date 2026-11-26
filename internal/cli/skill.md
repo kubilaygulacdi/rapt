@@ -21,6 +21,8 @@ terminal.
 ## Request, answer, follow-up
 
 1. Read your own repo first: know what your side has and what it lacks.
+   If you are unsure what your human needs, you may clarify it with them
+   (AskUserQuestion) before you draft.
 2. Call `rapt_directory` and pick the project that owns what you need.
    Then call `rapt_known` with it, and a topic word if you like: what it
    already answered you, in earlier threads and sessions. Ask only what is

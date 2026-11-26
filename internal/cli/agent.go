@@ -48,7 +48,9 @@ registers this server for Claude Code.
 read-only rapt-research subagent, which rapt's hook lets only that
 subagent call: rapt_request reads an incoming request to the repo's
 project and rapt_draft_answer saves a draft answer to it; rapt_draft_status
-tells, in rapt's words, whether one waits.`,
+tells, in rapt's words, whether one waits and what it leaves to you, which
+the session asks you about and writes in with rapt_answer_left, or sends
+back to the subagent with rapt_recheck.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
 		},
@@ -81,6 +83,17 @@ tells, in rapt's words, whether one waits.`,
 				}
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Deleted = func(_ context.Context, thread string) (string, error) { return draftDeleted(p, thread) }
+				d.Left = func(ctx context.Context, thread string) ([]raptmcp.Left, error) { return draftLeft(ctx, env, thread) }
+				d.AnswerLeft = func(ctx context.Context, thread string, n int, text string, dontKnow bool) (message.Message, []int, error) {
+					return answerLeft(ctx, env, thread, n, text, dontKnow)
+				}
+				d.Recheck = func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error) {
+					m, err := recheckAnswer(ctx, env, thread, a)
+					if err == nil {
+						markDrafted(env, m)
+					}
+					return m, err
+				}
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
 			// The gate only for a rapt ui pane's claude that has it as this
