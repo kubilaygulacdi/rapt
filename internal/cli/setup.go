@@ -52,9 +52,9 @@ type setupSteps struct {
 	since time.Time // when this process, and so its Claude session, started
 
 	mu       sync.Mutex
-	declined bool   // the person said not now to registering this repo
-	share    string // the join line of the hub this process started, until the person saw it
-	sawFP    bool   // the person saw their fingerprint in rapt's form
+	declined bool // the person said not now to registering this repo
+	share    bool // this process started the hub, and the person hasn't seen its share form yet
+	sawFP    bool // the person saw their fingerprint in rapt's form
 }
 
 // Next is setup.Setup's Next; register asks to register this repo.
@@ -110,8 +110,8 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next, with the fingerprint rapt's form showed your human. Call rapt_setup again once they did.",
 			id.Handle, team)}, nil
 	}
-	if share != "" {
-		return s.shareStep(share, fp), setup.Done{}, nil
+	if share {
+		return s.shareStep(fp), setup.Done{}, nil
 	}
 	done := fmt.Sprintf("rapt is set up: you are %s on %s.", id.Handle, team)
 	if r.IsAdmin(id.Handle) {
@@ -397,8 +397,8 @@ func (s *setupSteps) hubStep() *setup.Step {
 	}
 }
 
-// started starts a hub at where, with me as its admin. The line teammates
-// join with waits for rapt's next form (shareStep), not for the agent.
+// started starts a hub at where, with me as its admin. My fingerprint for
+// teammates waits for rapt's next form (shareStep), not for the agent.
 func (s *setupSteps) started(ctx context.Context, where string) (string, error) {
 	where, err := hubPlace(ctx, s.env, where)
 	if err != nil {
@@ -407,22 +407,10 @@ func (s *setupSteps) started(ctx context.Context, where string) (string, error) 
 	if err := s.run(ctx, "hub", "init", where); err != nil {
 		return "", err
 	}
-	p, err := config.Resolve(s.env.Getenv)
-	if err != nil {
-		return "", fmt.Errorf("resolve paths: %w", err)
-	}
-	id, err := identity.Load(identity.Dir(p))
-	if err != nil {
-		return "", fmt.Errorf("load identity: %w", err)
-	}
-	g, err := openHub(s.env)
-	if err != nil {
-		return "", err
-	}
 	s.mu.Lock()
-	s.share = joinCmd(id.PublicKey().Fingerprint(), g.Config().URL)
+	s.share = true
 	s.mu.Unlock()
-	return "rapt: started the hub, with your human as its admin; rapt's next form shows them the line teammates join with.", nil
+	return "rapt: started the hub, with your human as its admin; rapt's next form shows them their fingerprint for teammates.", nil
 }
 
 // joinCmd is the line teammates join the hub at url with, whose admin's
@@ -432,21 +420,24 @@ func joinCmd(fp, url string) string {
 }
 
 // shareStep shows the admin who just started the hub, in rapt's own form,
-// the line teammates join with and their fingerprint. Claude Code shows a
-// field's description as one line, cut at the terminal's width, so the
-// join line is a line of the message of its own, and the fingerprint
-// starts its field's description; no description holds a newline.
-func (s *setupSteps) shareStep(line, fp string) *setup.Step {
+// their fingerprint, and sends them to their terminal for the line
+// teammates join with. Claude Code cuts each line of a form at the
+// window's width, and the join line, with a hub's real URL, rarely fits:
+// a cut line copied is useless, so no form shows it; 'rapt hub status'
+// prints it on a line of its own. The fingerprint starts its field's
+// description, which Claude Code shows as one line.
+func (s *setupSteps) shareStep(fp string) *setup.Step {
 	return &setup.Step{
-		Name:    "share",
-		Message: "Your hub is ready. Send teammates this join line:\n" + line,
-		Manual:  "rapt hub status",
-		Schema:  choice("Your fingerprint", fp+": check it with each teammate in person or on a call ('rapt hub status' in your terminal shows both again)", [2]string{"ok", "I have it"}),
+		Name: "share",
+		Message: "Your hub is ready.\n" +
+			"For the join line to send teammates, run 'rapt hub status' in your terminal.",
+		Manual: "rapt hub status",
+		Schema: choice("Your fingerprint", fp+": teammates check it with you in person or on a call", [2]string{"ok", "I have it"}),
 		Do: func(context.Context, map[string]any) (string, error) {
 			s.mu.Lock()
-			s.share, s.sawFP = "", true
+			s.share, s.sawFP = false, true
 			s.mu.Unlock()
-			return "rapt: your human has the join line for teammates, from rapt's form.", nil
+			return "rapt: your human has their fingerprint for teammates, from rapt's form, which also told them where to copy the join line from.", nil
 		},
 	}
 }

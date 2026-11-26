@@ -229,8 +229,10 @@ valid card, its owners change it without approval.`,
 					printChanges(env.Stdout, b, []*registry.ProjectVersion{c})
 				}
 			}
-			if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's key (%s v%d's author)", v.Author, p.Slug, v.N), false); err != nil {
-				return err
+			if !ownKey(env, id, v.Key, fmt.Sprintf("%s v%d", p.Slug, v.N)) {
+				if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's key (%s v%d's author)", v.Author, p.Slug, v.N), false); err != nil {
+					return err
+				}
 			}
 			files, err := r.CountersignProject(id, p, v.N)
 			if err == nil {
