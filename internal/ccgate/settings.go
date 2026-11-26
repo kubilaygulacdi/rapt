@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -58,18 +59,25 @@ const maxFile = 8 << 20
 // fresh Claude Code has plugins but neither, and no cache); s.Moved
 // counts as "$" and its name. What Claude Code could load at its start
 // without a list naming it counts too: a settings file's enabledPlugins
-// entry no list installs, or extraKnownMarketplaces entry no list knows;
+// entry no list installs, or extraKnownMarketplaces entry no list knows
+// by that name and source;
 // a home's seed-admin or dev-mods that holds anything; in plugins/synced (claude.ai's
 // plugins), anything but a bucket's empty marker and, in each <id>, its
-// marks, its manifest and .meta.json files (read as JSON) and plugins
-// (read as installed ones). A home's remote-settings.json (claude.ai's)
+// .last-complete-round mark, its .marketplaces.json, manifest and
+// .meta.json files (read as JSON) and plugins (read as installed ones). A home's remote-settings.json (claude.ai's)
 // is read as a settings file.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
 	done := map[string]bool{}
-	var more, installed, markets, entryHooks []string  // additionalDirectories, installPath, installLocation, a marketplace entry's hooks
-	var enabled, extra [][2]string                     // a settings file's enabledPlugins and extraKnownMarketplaces: the name, the file
-	ids, known := map[string]bool{}, map[string]bool{} // the plugins installed, the marketplaces known
+	var more, installed, markets, entryHooks []string // additionalDirectories, installPath, installLocation, a marketplace entry's hooks
+	var enabled []([2]string)                         // a settings file's enabledPlugins: the name, the file
+	type market struct {
+		name, file string
+		source     any
+	}
+	var extra []market          // a settings file's extraKnownMarketplaces
+	ids := map[string]bool{}    // the plugins installed
+	known := map[string][]any{} // the marketplaces known: their sources
 	if s.Moved != "" {
 		hook = "$" + s.Moved
 	}
@@ -127,7 +135,8 @@ func (s Settings) Check() (seen, hook string) {
 			}
 			for n := range names {
 				if filepath.Base(p) == "known_marketplaces.json" {
-					known[n] = true
+					e, _ := names[n].(map[string]any)
+					known[n] = append(known[n], e["source"])
 				} else {
 					ids[n] = true
 				}
@@ -156,7 +165,8 @@ func (s Settings) Check() (seen, hook string) {
 					modules = modules || !ok && !empty(v)
 					for n, on := range m {
 						if k == "extraKnownMarketplaces" {
-							extra = append(extra, [2]string{n, p})
+							e, _ := on.(map[string]any)
+							extra = append(extra, market{n, p, e["source"]})
 						} else if on != false {
 							enabled = append(enabled, [2]string{n, p})
 						}
@@ -210,10 +220,10 @@ func (s Settings) Check() (seen, hook string) {
 					switch n := f.Name(); {
 					case err != nil:
 						hook = cmp.Or(hook, q)
-					case n == ".marketplaces.json" || n == ".last-complete-round":
+					case n == ".last-complete-round":
 					case st.IsDir():
 						plugin(q) // read as if installed: what could load, scanned
-					case n == "manifest.json" || strings.HasSuffix(n, ".meta.json"):
+					case n == ".marketplaces.json" || n == "manifest.json" || strings.HasSuffix(n, ".meta.json"):
 						look(q, jsonFile)
 					default:
 						hook = cmp.Or(hook, q)
@@ -273,9 +283,13 @@ func (s Settings) Check() (seen, hook string) {
 			hook = cmp.Or(hook, e[1])
 		}
 	}
-	for _, e := range extra { // and reads a marketplace a setting adds
-		if !known[e[0]] {
-			hook = cmp.Or(hook, e[1])
+	for _, e := range extra { // and reads a marketplace a setting adds, or points a known name elsewhere
+		same := e.source != nil && len(known[e.name]) > 0
+		for _, src := range known[e.name] {
+			same = same && reflect.DeepEqual(src, e.source)
+		}
+		if !same {
+			hook = cmp.Or(hook, e.file)
 		}
 	}
 	for _, m := range markets {

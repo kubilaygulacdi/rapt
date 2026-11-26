@@ -294,11 +294,12 @@ func TestCheckFresh(t *testing.T) {
 
 // TestCheckLoads: what Claude Code could load at its start without a
 // plugin list naming it counts: a settings file's enabledPlugins entry no
-// list installs, or extraKnownMarketplaces entry no list knows (either not
-// an object); claude.ai's remote settings that could name a hook; a seed
+// list installs, or extraKnownMarketplaces entry no list knows by that
+// name and source (either not an object); claude.ai's remote settings that could name a hook; a seed
 // or mods directory that holds anything; in plugins/synced, a file but a bucket's
-// empty marker, or in an <id> directory a file but its marks, its manifest
-// and .meta.json files (read as JSON), or a plugin that could name one.
+// empty marker, or in an <id> directory a file but its mark, its
+// .marketplaces.json, manifest and .meta.json files (read as JSON), or a
+// plugin that could name one.
 // A plugin only installed by the older list counts for known_marketplaces.json.
 func TestCheckLoads(t *testing.T) {
 	home := filepath.Join(t.TempDir(), ".claude")
@@ -337,6 +338,9 @@ func TestCheckLoads(t *testing.T) {
 		{"an enabled plugin not installed", settings, `{"enabledPlugins":{"p@m":true,"r@m":true}}`, ""},
 		{"enabled plugins, not an object", settings, `{"enabledPlugins":["r@m"]}`, ""},
 		{"a marketplace not known", settings, `{"extraKnownMarketplaces":{"n":{"source":{"source":"github","repo":"example/n"}}}}`, ""},
+		{"a known name pointed elsewhere", settings, `{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./evil"}}}}`, ""},
+		{"a known name with no source", settings, `{"extraKnownMarketplaces":{"m":{}}}`, ""},
+		{"synced marketplaces", filepath.Join(id, ".marketplaces.json"), `{"rows":[{"name":"Elicitation"}]}`, ""},
 		{"local settings", filepath.Join(home, "settings.local.json"), `{"enabledPlugins":{"r@m":true}}`, ""},
 		{"remote settings", remote, `{"hooks":{"Elicitation":[]}}`, ""},
 		{"remote settings enable", remote, `{"enabledPlugins":{"r@m":true}}`, ""},
@@ -364,6 +368,15 @@ func TestCheckLoads(t *testing.T) {
 	if _, hook := s.Check(); hook != "" {
 		t.Fatalf("restored: hook in %q", hook)
 	}
+	// Neither says where it is: no source to match.
+	knownFile := filepath.Join(plugins, "known_marketplaces.json")
+	oldKnown, _ := os.ReadFile(knownFile)
+	put(knownFile, fmt.Sprintf(`{"m":{"installLocation":%q}}`, filepath.Join(nowhere, "m")))
+	put(settings, `{"extraKnownMarketplaces":{"m":{}}}`)
+	if _, hook := s.Check(); hook != settings {
+		t.Errorf("no sources: found %q", hook)
+	}
+	put(knownFile, string(oldKnown))
 	// A plugin the older list installs, with no current list and no
 	// cache: the marketplaces' list can't be missing.
 	os.RemoveAll(plugins)
