@@ -152,6 +152,19 @@ func confirm(env Env, name, given, want, who string, flagOnly bool) error {
 	return nil
 }
 
+// ownKey reports whether key, a pending version's verified author key, is
+// this rapt home's own identity key, compared as keys, never by handle: a
+// card can name my handle with another key. Then the person has no
+// fingerprint to check with anyone, and ownKey says so in one line about
+// what.
+func ownKey(env Env, id identity.Identity, key identity.PublicKey, what string) bool {
+	if key == (identity.PublicKey{}) || key != id.PublicKey() {
+		return false
+	}
+	fmt.Fprintf(env.Stdout, "%s is by you (your own key): no fingerprint to check.\n", what)
+	return true
+}
+
 func hubStatusCmd() *command {
 	return &command{
 		name:  "status",

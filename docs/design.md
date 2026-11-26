@@ -307,7 +307,7 @@ type Harness interface {
 | `rapt hub join [--admin-fingerprint SHA256:…] <git-url\|path>` | Fetches the hub's `main` branch, verifies `hub.json` and `hub.json.sig`, shows the hub id, name and every admin's fingerprint, and pins them only once the user confirms the fingerprint of the admin who signed `hub.json` (§4.2). Then publishes the joiner's people card, pending until an admin runs `rapt team approve <handle>`. Unconfirmed, it stores nothing. |
 | `rapt hub status` | Shows the URL (credentials redacted), hub id, name, admins, local tip and last sync. |
 | `rapt hub sync` | Fetches, adopts the new tip if it only adds files, and reports how many files are new. |
-| `rapt team approve [--fingerprint SHA256:…] [--version N] <handle>` | An admin picks one of the handle's versions pending above its current one, confirms its fingerprint and countersigns it. |
+| `rapt team approve [--fingerprint SHA256:…] [--version N] <handle>` | An admin picks one of the handle's versions pending above its current one, confirms its fingerprint and countersigns it. A version whose verified author key is the admin's own identity key (compared as keys, never by handle) needs no fingerprint; the same holds for `rapt project approve`. |
 | `rapt team list` | Syncs, then lists each person's approved card version, the pending or invalid versions above it, fingerprints and the admin marker. |
 
 - **One hub per rapt home** in v1: `init` and `join` refuse if this `RAPT_HOME` is already in one.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -279,4 +280,47 @@ func TestRepoTopWorktree(t *testing.T) {
 			t.Errorf("with core.worktree %s, repoTop = %q", wt, got)
 		}
 	}
+}
+
+// TestApproveOwnKey: an admin approving a version written with their own
+// identity key has no fingerprint to check; one written with another key,
+// even by a rapt home whose identity has their handle, still asks for it.
+func TestApproveOwnKey(t *testing.T) {
+	tm := newTeam(t, "ada", "ada2", "bora") // ada2: the handle ada, another key
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	tm.wd["ada"] = repo(t, "checkout-web", "https://example.com/team/checkout-web.git")
+	tm.run("ada", "", exitOK, "", "", "register", "project")
+	tm.run("bora", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	// hub join refuses ada2 (an admin's card must carry the admin's key), so
+	// ada2 gets ada's copy of the hub instead.
+	b, err := os.ReadFile(filepath.Join(tm.homes["ada"], "config", "hub.json"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(tm.homes["ada2"], "config", "hub.json"), b, 0o600)
+	}
+	if err == nil {
+		err = os.CopyFS(filepath.Join(tm.homes["ada2"], "data", "hub.git"), os.DirFS(filepath.Join(tm.homes["ada"], "data", "hub.git")))
+	}
+	if err == nil { // as private as rapt keeps them
+		err = filepath.WalkDir(filepath.Join(tm.homes["ada2"], "data"), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				err = os.Chmod(p, 0o700)
+			}
+			return err
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, who := range []string{"ada2", "ada"} {
+		for _, args := range [][]string{{"project", "approve", "checkout-web"}, {"team", "approve", "bora"}} {
+			if who == "ada" && args[0] == "project" {
+				continue
+			}
+			if out := tm.run(who, "", exitError, "", "not confirmed", args...); strings.Contains(out, "by you") {
+				t.Errorf("%s: rapt %s takes another key as theirs:\n%s", who, strings.Join(args, " "), out)
+			}
+		}
+	}
+	tm.run("ada", "", exitOK, "checkout-web v1 is by you (your own key): no fingerprint to check.\nApproved checkout-web v1.", "", "project", "approve", "checkout-web")
 }

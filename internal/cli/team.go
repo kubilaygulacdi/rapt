@@ -77,8 +77,10 @@ terminal also works. A version that replaces the teammate's current key needs
 				return errors.New("no version pending above the current one matches --version and --fingerprint; nothing was stored")
 			}
 			replaces := p.Current != nil && p.Current.Key != v.Key
-			if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's v%d key", p.Handle, v.N), replaces); err != nil {
-				return err
+			if !ownKey(env, id, v.Key, fmt.Sprintf("%s v%d", p.Handle, v.N)) {
+				if err := confirm(env, "fingerprint", fp, v.Key.Fingerprint(), fmt.Sprintf("%s's v%d key", p.Handle, v.N), replaces); err != nil {
+					return err
+				}
 			}
 			files, err := r.Countersign(id, p, v.N)
 			if err == nil {
