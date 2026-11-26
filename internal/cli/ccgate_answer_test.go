@@ -118,11 +118,11 @@ func TestClaudeGateAnswer(t *testing.T) {
 			p.next = func(e *sdk.ElicitParams) *sdk.ElicitResult {
 				shown = draftMsg(t, tm, "bora", thread)
 				b, _ := message.Render(shown)
-				wantAll(t, "the dialog", e.Message, "Send your answer to Ada", "\nQ2 left to you: write your answer below, then choose.\n", "with your answers written in and its TODO(rapt) lines removed;", "sha256 "+sum(string(b))[:16])
+				wantAll(t, "the dialog", e.Message, "Press → to choose, then Enter.\nSend your answer to Ada", "\nQ2 left to you: write your answer below, then choose. rapt sends", "with your answers written in and its TODO(rapt) lines removed;", "sha256 "+sum(string(b))[:16])
 				props := e.RequestedSchema.(map[string]any)["properties"].(map[string]any)
 				wantAll(t, "Q2's field", props["A2"].(map[string]any)["description"].(string), "in Ada's words: ", "The agent's note to you, its words, never sent: "+note, "Leave it empty if you don't know: on Send, Q2 goes as not found, still open.")
 				choice := props["choice"].(map[string]any)
-				if len(props) != 2 || choice["default"] != "later" {
+				if _, def := choice["default"]; len(props) != 2 || def {
 					t.Errorf("the dialog's fields: %v", props)
 				}
 				changeDraft = false
@@ -224,7 +224,7 @@ func TestClaudeGateNotFound(t *testing.T) {
 			claude := t.TempDir()
 			writeRepo(t, claude, map[string]string{"plugins/installed_plugins.json": `{"version":2,"plugins":{}}`, "plugins/known_marketplaces.json": `{}`})
 			p.next = func(e *sdk.ElicitParams) *sdk.ElicitResult {
-				wantAll(t, "the dialog", e.Message, "\nQ1, Q2 left to you: write your answer below, then choose.\n")
+				wantAll(t, "the dialog", e.Message, "\nQ1, Q2 left to you: write your answer below, then choose. rapt sends")
 				props := e.RequestedSchema.(map[string]any)["properties"].(map[string]any)
 				wantAll(t, "Q1's field", props["A1"].(map[string]any)["description"].(string), "Q1, in Ada's words: Where does a refund change state?\nNot in the code. Add it if you know; leave empty to send it as not found.")
 				wantAll(t, "Q2's field", props["A2"].(map[string]any)["description"].(string), "The agent's note to you, its words, never sent: Only the owner knows.")

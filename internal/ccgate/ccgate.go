@@ -268,22 +268,28 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message) (*sdk.CallToolResult,
 	}
 	req, asked := f.About(m)
 	h := hash(o.Bytes)
-	msg := fmt.Sprintf("%s\nrapt sends exactly these %d bytes, sha256 %s…; rapt's inbox shows every line.", flow.Ask(m, req, false, f.Name), len(o.Bytes), h[:16])
+	msg := fmt.Sprintf("%s\n%s\nrapt sends exactly these %d bytes, sha256 %s…; rapt's inbox shows every line.", keys, flow.Ask(m, req, false, f.Name), len(o.Bytes), h[:16])
 	schema := map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{"choice": choice(f, m, asked)}}
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},
 		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""
 }
 
+// keys is a dialog's first line: how to choose. In Claude Code 2.1.332
+// Enter on the choice's row goes to Accept and never opens it; → does.
+const keys = "Press → to choose, then Enter."
+
 // choice is a dialog's send choice for m, my draft, with flow.Summary of
-// it, the short view the approve screen shows, as its description. Not now
-// is the default and first: Enter, Enter, as a person typing might press
-// it, takes it; Send is last, chosen on purpose.
+// it, the short view the approve screen shows, as its description. It has
+// no default, and the schema requires it: Claude Code 2.1.332 then refuses
+// Accept until the person picks one ("This field is required"), so Enter,
+// Enter never takes a choice they didn't make (a default Not now did, and
+// read as Send to someone who meant it). Send is last, chosen on purpose.
 func choice(f *flow.Flow, m, asked message.Message) map[string]any {
 	var sum []string
 	for _, l := range flow.Summary(m, asked, f.Name) {
 		sum = append(sum, l.Lead+l.Text)
 	}
-	return map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "default": "later", "oneOf": []any{
+	return map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "oneOf": []any{
 		map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
 		map[string]any{"const": "discard", "title": "Discard the draft"},
 		map[string]any{"const": "send", "title": "Send it now"},

@@ -56,8 +56,10 @@ func (g *Gate) questions(f *flow.Flow, m message.Message, left []int) (*sdk.Call
 	}
 	h := hash(b)
 	props["choice"] = choice(f, m, asked)
-	msg := fmt.Sprintf("%s\n%s left to you: write your answer below, then choose.\nrapt sends this draft (%d bytes, sha256 %s…) with your answers written in and its TODO(rapt) lines removed; rapt's inbox shows every line.",
-		flow.Ask(m, req, false, f.Name), strings.Join(names, ", "), len(b), h[:16])
+	// Claude Code shows a message's first 3 lines: the keys, what it asks,
+	// and what is left to the person, then what rapt sends.
+	msg := fmt.Sprintf("%s\n%s\n%s left to you: write your answer below, then choose. rapt sends this draft (%d bytes, sha256 %s…) with your answers written in and its TODO(rapt) lines removed; rapt's inbox shows every line.",
+		keys, flow.Ask(m, req, false, f.Name), strings.Join(names, ", "), len(b), h[:16])
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: map[string]any{
 		"type": "object", "required": []string{"choice"}, "properties": props}}},
 		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m), left: left}), ""
