@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -73,6 +74,30 @@ func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, a
 			name, strings.Join(args, " "), code, stdout, stderr, wantCode, wantOut, wantErr)
 	}
 	return stdout
+}
+
+// copyHub gives to's rapt home a copy of from's hub, as private as rapt
+// keeps it: for a home hub join would refuse.
+func (tm *team) copyHub(from, to string) {
+	tm.t.Helper()
+	b, err := os.ReadFile(filepath.Join(tm.homes[from], "config", "hub.json"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(tm.homes[to], "config", "hub.json"), b, 0o600)
+	}
+	if err == nil {
+		err = os.CopyFS(filepath.Join(tm.homes[to], "data", "hub.git"), os.DirFS(filepath.Join(tm.homes[from], "data", "hub.git")))
+	}
+	if err == nil {
+		err = filepath.WalkDir(filepath.Join(tm.homes[to], "data"), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				err = os.Chmod(p, 0o700)
+			}
+			return err
+		})
+	}
+	if err != nil {
+		tm.t.Fatal(err)
+	}
 }
 
 // notJoined checks that name's rapt home holds no hub.
@@ -295,4 +320,42 @@ func TestApproveReplacement(t *testing.T) {
 	tm.member("ada", "bora", tm.ids["bora"].PublicKey())
 	tm.run("ada", "", exitOK, "Approved bora v2.", "", "team", "approve", "--fingerprint", tm.fp("bora2"), "bora")
 	tm.member("bora", "bora", tm.ids["bora2"].PublicKey())
+}
+
+// TestApproveRotationOwnKey: a version that replaces a member's key keeps
+// its fingerprint prompt even when the new key is the approving admin's
+// own: a rotation is checked with its owner, always.
+func TestApproveRotationOwnKey(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "bora2", "ada2")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	tm.run("bora", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
+	tm.run("bora2", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote) // a new key for bora
+	// ada2: the admin handle ada, with bora's new key as its own.
+	tm.copyHub("ada", "ada2")
+	from, to := filepath.Join(tm.homes["bora2"], "config", "identity"), filepath.Join(tm.homes["ada2"], "config", "identity")
+	var info map[string]any
+	b, err := os.ReadFile(filepath.Join(from, "identity.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &info)
+	}
+	if err == nil {
+		info["handle"] = "ada"
+		b, _ = json.Marshal(info)
+		err = os.WriteFile(filepath.Join(to, "identity.json"), b, 0o600)
+	}
+	if err == nil {
+		b, err = os.ReadFile(filepath.Join(from, "key.pem"))
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(to, "key.pem"), b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := tm.run("ada2", tm.fp("bora2")+"\n", exitError, "  v2  pending  "+tm.fp("bora2"), "then pass it with --fingerprint", "team", "approve", "bora")
+	if strings.Contains(out, "by you") {
+		t.Errorf("a rotation to the admin's own key skipped its prompt:\n%s", out)
+	}
+	tm.member("ada", "bora", tm.ids["bora"].PublicKey())
 }
