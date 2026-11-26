@@ -458,8 +458,12 @@ func (c Claude) paths() error {
 			return fmt.Errorf("rapt's %s %s is not on a drive letter, the only Windows form Claude Code's rules are documented for, so they could miss it: use a path such as C:\\… (RAPT_HOME sets rapt's directories)", x[0], x[1])
 		}
 	}
-	if why := c.writable(c.Exe); why != "" {
-		return fmt.Errorf("rapt is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Install rapt outside this project and any temp directory first (go install, or copy it to ~/.local/bin)", c.Exe, why)
+	if why, temp := c.where(c.Exe); why != "" {
+		fix := "Run this in the repo you start Claude Code in, with rapt installed outside it (go install, or copy it to ~/.local/bin)"
+		if temp {
+			fix = "Install rapt outside any temp directory first (go install, or copy it to ~/.local/bin)"
+		}
+		return fmt.Errorf("rapt is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. %s", c.Exe, why, fix)
 	}
 	return nil
 }
@@ -554,30 +558,46 @@ func (c Claude) unlinked(path string, f func() error) error {
 	return f()
 }
 
-// writable says why the agent's sandbox may let it write path, "" if not:
-// under the project being installed, its work tree or the working
-// directory, which Claude Code runs in and its sandbox lets it write, or
-// under a temp directory. A binary elsewhere is fine, ~/.local/bin even in
-// a home directory that is a git repo, unless that home is the project.
 // Writable says where path is when the agent could replace it there: under
 // the repo or the working directory, or in a temp directory; "" if not.
 func (c Claude) Writable(path string) string { return c.writable(path) }
 
 func (c Claude) writable(path string) string {
+	why, _ := c.where(path)
+	return why
+}
+
+// where says why the agent's sandbox may let it write path, "" if not, and
+// whether that is because path is in a temp directory: under the project
+// being installed, its work tree or the working directory, which Claude
+// Code runs in and its sandbox lets it write, or under a temp directory. A
+// binary elsewhere is fine, ~/.local/bin even in a home directory that is a
+// git repo, unless that home is the project. Bare ('rapt setup') skips the
+// project and the working directory: it runs wherever the person's
+// terminal is, often their home, not where Claude Code will run, and its
+// rules, the binary's among them, come later, with the repo of the session
+// that adds them.
+func (c Claude) where(path string) (why string, temp bool) {
 	real := evalOr(path)
-	var roots [][2]string
-	for _, d := range []string{c.Root, c.Cwd} {
-		roots = append(roots, [2]string{d, "under " + d + ", where Claude Code may run"})
+	type root struct {
+		dir, why string
+		temp     bool
 	}
-	for _, t := range c.Temp {
-		roots = append(roots, [2]string{t, "in the temp directory " + t})
-	}
-	for _, r := range roots {
-		if within(real, r[0]) || within(real, evalOr(r[0])) {
-			return r[1]
+	var roots []root
+	if !c.Bare {
+		for _, d := range []string{c.Root, c.Cwd} {
+			roots = append(roots, root{d, "under " + d + ", where Claude Code may run", false})
 		}
 	}
-	return ""
+	for _, t := range c.Temp {
+		roots = append(roots, root{t, "in the temp directory " + t, true})
+	}
+	for _, r := range roots {
+		if within(real, r.dir) || within(real, evalOr(r.dir)) {
+			return r.why, r.temp
+		}
+	}
+	return "", false
 }
 
 // within reports whether path is dir or below it: by name, or because one
@@ -699,9 +719,9 @@ func (c Claude) settings() []setting {
 
 // Install plans rapt's install at c's scope: what the settings file, the
 // skill, the MCP registration and, in a project, git's exclude file lack.
-// It refuses what check refuses, a settings file it can't parse, a skill
-// named rapt that is not rapt's, and, without Replace, a rapt MCP server
-// rapt did not register. Where the sandbox can't run it says so and goes
+// It refuses what check refuses, a settings file it can't parse (but in
+// Bare, which writes nothing in it), a skill named rapt that is not rapt's,
+// and, without Replace, a rapt MCP server rapt did not register. Where the sandbox can't run it says so and goes
 // on, unless Strict. Bare plans only the skill and the MCP server (and,
 // in a project, git's exclude file).
 func (c Claude) Install() (Plan, error) {
@@ -950,6 +970,10 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 		return Plan{}, fmt.Errorf("read rapt's record or the settings: %w", err)
 	}
 	o, err := parse(old)
+	if err != nil && install && c.Bare { // Bare writes nothing in it
+		o, err = parse(nil)
+		old = nil
+	}
 	if err != nil {
 		return Plan{}, fmt.Errorf("%s is not valid JSON (%v): rapt changes nothing in it; fix it first", file, err)
 	}

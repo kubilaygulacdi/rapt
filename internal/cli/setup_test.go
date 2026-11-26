@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"os"
@@ -144,12 +145,22 @@ esac`,
 	// Ada, in Claude Code outside rapt ui: 'rapt setup' registers rapt's
 	// MCP server and /rapt, and nothing else, so /rapt asks to connect.
 	ada, adaRepo := newPerson("ada")
-	for range 2 {
+	// In a rapt ui pane, claude is rapt's own shim: rapt setup refuses.
+	var paneOut, paneErr bytes.Buffer
+	if code := Run(context.Background(), []string{"setup"}, Env{Stdout: &paneOut, Stderr: &paneErr,
+		Getenv: func(k string) string { return cmp.Or(map[string]string{"RAPT_SHIM": "T0KEN"}[k], ada[k]) },
+		Getwd:  func() (string, error) { return adaRepo, nil },
+	}); code != exitError || !strings.Contains(paneErr.String(), "run 'rapt setup' in a normal terminal") || paneOut.Len() != 0 {
+		t.Errorf("rapt setup in a pane: %d %q %q", code, paneOut.String(), paneErr.String())
+	}
+	// It runs wherever the person's terminal is, as install.sh's, from /
+	// too, which holds rapt's binary; twice changes nothing more.
+	for _, wd := range []string{"/", ada["HOME"]} {
 		var out, errOut bytes.Buffer
 		code := Run(context.Background(), []string{"setup"}, Env{Stdout: &out, Stderr: &errOut,
 			Getenv:  func(k string) string { return ada[k] },
 			Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + ada["HOME"]} },
-			Getwd:   func() (string, error) { return adaRepo, nil },
+			Getwd:   func() (string, error) { return wd, nil },
 		})
 		if code != exitOK || out.String() != "rapt is in Claude Code: its MCP server and /rapt, for every session on this machine.\nStart a new Claude session and type /rapt.\n" {
 			t.Fatalf("rapt setup: %d %q %q", code, out.String(), errOut.String())
