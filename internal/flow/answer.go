@@ -251,31 +251,9 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 	var open []string
 	for _, a := range answers {
 		n := "A" + strings.TrimPrefix(a.ID, "Q")
-		var at []string
-		for _, s := range a.Sources {
-			at = append(at, s+"@"+short)
-		}
+		ans.WriteString(renderAnswer(a, short))
 		if a.Status == "needs_human" {
-			// Only TODO(rapt) lines, which approve refuses, carry the
-			// agent's text: the human writes the answer.
-			fmt.Fprintf(&ans, "**%s.** [needs_human]\n", n)
-			if note := strings.Join(strings.Fields(a.Answer), " "); note != "" {
-				fmt.Fprintf(&ans, "TODO(rapt) %s: the agent's note: %s\n", n, note)
-			} else {
-				fmt.Fprintf(&ans, "TODO(rapt) %s: %s\n", n, noAnswer)
-			}
-			if len(at) > 0 {
-				fmt.Fprintf(&ans, "TODO(rapt) %s: the agent's sources: %s\n", n, strings.Join(at, ", "))
-			}
-			fmt.Fprintf(&ans, "TODO(rapt) %s: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add %s to Still open; then delete these TODO(rapt) lines.\n\n", n, a.ID)
 			continue
-		}
-		fmt.Fprintf(&ans, "**%s.** [%s] %s\n", n, a.Status, strings.TrimPrefix(indent(strings.TrimSpace(a.Answer)), "    "))
-		if len(at) > 0 {
-			fmt.Fprintf(&ans, "  Sources: %s\n", strings.Join(at, ", "))
-		}
-		if d := indent(a.Detail); d != "" {
-			fmt.Fprintf(&ans, "%s\n%s\n", detailHead, d)
 		}
 		for _, s := range a.Sources {
 			file := s
@@ -292,7 +270,6 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 		if a.Status == "not_found" {
 			open = append(open, a.ID)
 		}
-		ans.WriteString("\n")
 	}
 	for _, file := range files {
 		fmt.Fprintf(&srcs, "- %s (%s)\n", file, strings.Join(cited[file], ", "))
@@ -312,6 +289,41 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 }
 
 // detailHead starts an answer's detail block, after its text and sources.
+// renderAnswer is a's block in an answer's markdown, AnswerBody's, its
+// sources at the commit short, with the blank line after it.
+func renderAnswer(a AgentAnswer, short string) string {
+	var ans strings.Builder
+	n := "A" + strings.TrimPrefix(a.ID, "Q")
+	var at []string
+	for _, s := range a.Sources {
+		at = append(at, s+"@"+short)
+	}
+	if a.Status == "needs_human" {
+		// Only TODO(rapt) lines, which approve refuses, carry the
+		// agent's text: the human writes the answer.
+		fmt.Fprintf(&ans, "**%s.** [needs_human]\n", n)
+		if note := strings.Join(strings.Fields(a.Answer), " "); note != "" {
+			fmt.Fprintf(&ans, "TODO(rapt) %s: the agent's note: %s\n", n, note)
+		} else {
+			fmt.Fprintf(&ans, "TODO(rapt) %s: %s\n", n, noAnswer)
+		}
+		if len(at) > 0 {
+			fmt.Fprintf(&ans, "TODO(rapt) %s: the agent's sources: %s\n", n, strings.Join(at, ", "))
+		}
+		fmt.Fprintf(&ans, "TODO(rapt) %s: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add %s to Still open; then delete these TODO(rapt) lines.\n\n", n, a.ID)
+		return ans.String()
+	}
+	fmt.Fprintf(&ans, "**%s.** [%s] %s\n", n, a.Status, strings.TrimPrefix(indent(strings.TrimSpace(a.Answer)), "    "))
+	if len(at) > 0 {
+		fmt.Fprintf(&ans, "  Sources: %s\n", strings.Join(at, ", "))
+	}
+	if d := indent(a.Detail); d != "" {
+		fmt.Fprintf(&ans, "%s\n%s\n", detailHead, d)
+	}
+	ans.WriteString("\n")
+	return ans.String()
+}
+
 const detailHead = "  Detail:"
 
 // indent is s without its leading and trailing blank lines, each line

@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -50,27 +51,22 @@ type Gate struct {
 	asked map[string]shown // by the request state of a dialog shown, once
 }
 
-// shown is a dialog rapt showed: the draft it is about and the SHA-256 of
-// its bytes then; with left, the [needs_human] answers it asked the person
-// for, else whether to send those bytes.
+// shown is a dialog rapt showed, whether to send a draft: the draft it is
+// about and the SHA-256 of its bytes then.
 type shown struct {
 	thread       string
 	seq, version int
 	sum          string
 	box          string // where the draft waits in rapt's inbox (box)
-	left         []int
 }
 
 // Outcomes, all the agent learns of a dialog; text adds how to tell the
 // person.
 const (
-	waits      = "nothing was sent (%v). The draft waits for your human in rapt's %s."
-	kept       = "nothing was sent (%v). Your human's answers are saved in the draft, which waits for their OK in rapt's %s."
-	dropped    = "nothing was sent (%v). Your human's answers were not kept: something other than them could have given them. The draft waits for your human in rapt's %s."
-	notNow     = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
-	notNowKept = "rapt: your human chose not now; nothing was sent. Their answers are saved in the draft in %s, in rapt's inbox."
-	gone       = "rapt: your human discarded the draft in %s; nothing was sent."
-	unknown    = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
+	waits   = "nothing was sent (%v). The draft waits for your human in rapt's %s."
+	notNow  = "rapt: your human chose not now; nothing was sent. The draft in %s waits in rapt's inbox."
+	gone    = "rapt: your human discarded the draft in %s; nothing was sent."
+	unknown = "rapt: nothing was sent: this answers no dialog rapt has open. Any draft waits in rapt's inbox."
 )
 
 // box is the section of rapt's inbox where m, a draft, waits: Outbox for
@@ -87,12 +83,21 @@ func text(format string, a ...any) *sdk.CallToolResult {
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...) + " Tell your human " + message.Relay + "."}}}
 }
 
-// Ask shows the person the one dialog for m, my draft just saved: whether
-// to send it, with a field for each answer left to them to write.
+// Ask shows the person the dialog for m, my draft just saved: whether to
+// send it. A draft answer with answers only a person can write
+// ([needs_human]) gets none: the pane's main session asks them about each
+// in Claude Code (rapt_draft_status), and the last answer written opens it.
 func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message) *sdk.CallToolResult {
 	saved := fmt.Sprintf("rapt: draft %s saved at seq %d; ", m.Thread, m.Seq)
 	cant := "rapt's dialog couldn't open here: "
-	why, _ := g.check(req)
+	if left := flow.Needs(m); len(left) > 0 {
+		var qs []string
+		for _, n := range left {
+			qs = append(qs, fmt.Sprint("Q", n))
+		}
+		return text(saved+"nothing was sent. %s left to your human: rapt_draft_status says how the main session asks them.", strings.Join(qs, ", "))
+	}
+	why := g.check(req)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -100,12 +105,7 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 	if err != nil {
 		return text(saved+waits, cant+err.Error(), box(m))
 	}
-	var r *sdk.CallToolResult
-	if left := flow.Unanswered(m); len(left) > 0 {
-		r, why = g.questions(f, m, left)
-	} else {
-		r, why = g.send(ctx, f, m)
-	}
+	r, why := g.send(ctx, f, m)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -127,18 +127,15 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	}
 	// The verdict again, not the bytes: another Claude Code session on the
 	// machine rewrites files rapt reads (its plugin lists) without a hook.
-	why, hooked := g.check(req)
+	why := g.check(req)
 	r, _ := req.Params.InputResponses["send"].(*sdk.ElicitResult)
 	if r != nil && r.Action != "accept" {
 		r = nil
 	}
-	if s.left != nil {
-		return g.answered(ctx, s, r, why, hooked)
-	}
 	if why != "" {
 		return text("rapt: "+s.thread+": "+waits, why, s.box)
 	}
-	if r == nil || r.Content["choice"] == "later" {
+	if r == nil || r.Content["choice"] != "send" && r.Content["choice"] != "discard" { // later, none, or any other
 		return text(notNow, s.thread)
 	}
 	f, unlock, err := g.lock(ctx, s.thread)
@@ -155,8 +152,6 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 			return text("rapt: "+s.thread+": "+waits, err, s.box)
 		}
 		return text(gone, s.thread)
-	case r.Content["choice"] != "send":
-		return text(notNow, s.thread)
 	}
 	o, err := f.Prepare(m)
 	if err == nil && hash(o.Bytes) != s.sum {
@@ -200,7 +195,7 @@ func (g *Gate) approve(ctx context.Context, f *flow.Flow, s shown, o flow.Outgoi
 
 // check is why no dialog may stand for the approve screen now, "" if one
 // may.
-func (g *Gate) check(req *sdk.CallToolRequest) (why string, hooked bool) {
+func (g *Gate) check(req *sdk.CallToolRequest) (why string) {
 	var c *sdk.ElicitationCapabilities
 	if req.Session != nil {
 		if p := req.Session.InitializeParams(); p != nil && p.Capabilities != nil {
@@ -212,20 +207,17 @@ func (g *Gate) check(req *sdk.CallToolRequest) (why string, hooked bool) {
 	if g.Session != nil {
 		why, first = g.Session()
 	}
-	// A hook could have answered whatever the first reason is: what came
-	// back then is never the person's for sure.
-	hooked = first != "" || hook != ""
 	switch {
 	case why != "":
-		return why, hooked
+		return why
 	case c == nil || c.Form == nil && c.URL != nil:
-		return "this client shows no form dialog", hooked
+		return "this client shows no form dialog"
 	case first != "":
-		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude", true
+		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
 	case hook != "":
-		return "a hook file could answer it: see 'rapt integration status'", true
+		return "a hook file could answer it: see 'rapt integration status'"
 	}
-	return "", false
+	return ""
 }
 
 // same is my draft s showed, unless it changed since: other bytes, or gone.
@@ -289,11 +281,44 @@ func choice(f *flow.Flow, m, asked message.Message) map[string]any {
 	for _, l := range flow.Summary(m, asked, f.Name) {
 		sum = append(sum, l.Lead+l.Text)
 	}
+	if mine := byHuman(m.Body); len(mine) > 0 {
+		// Written in through rapt_answer_left, from what the person told
+		// Claude: rapt can't tell their words from the model's, so each
+		// shows in full here, before anything goes.
+		sum = append(sum, "Written in as your answers, through Claude: check each.")
+		sum = append(sum, mine...)
+	}
 	return map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "oneOf": []any{
 		map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
 		map[string]any{"const": "discard", "title": "Discard the draft"},
 		map[string]any{"const": "send", "title": "Send it now"},
 	}}
+}
+
+// byHumanRe is a [by_human] answer's line.
+var byHumanRe = regexp.MustCompile(`^\*\*A([0-9]+)\.\*\* \[by_human\] ?(.*)$`)
+
+// byHuman is each [by_human] answer of body, in full, printable: "  A2. "
+// and its text, its further lines indented as written.
+func byHuman(body string) (out []string) {
+	ls := strings.Split(body, "\n")
+	for i := 0; i < len(ls); i++ {
+		sm := byHumanRe.FindStringSubmatch(ls[i])
+		if sm == nil {
+			continue
+		}
+		t := []string{"  A" + sm[1] + ". " + flow.Printable(sm[2])}
+		for i+1 < len(ls) && (strings.HasPrefix(ls[i+1], "    ") || ls[i+1] == "" && i+2 < len(ls) && strings.HasPrefix(ls[i+2], "    ")) {
+			i++
+			if ls[i] == "" {
+				t = append(t, "")
+			} else {
+				t = append(t, "    "+flow.Printable(strings.TrimPrefix(ls[i], "    ")))
+			}
+		}
+		out = append(out, strings.Join(t, "\n"))
+	}
+	return out
 }
 
 // show returns reqs as the input requests of a result, under a request

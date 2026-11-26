@@ -175,7 +175,7 @@ func TestMCPResearch(t *testing.T) {
 	if !wake.DraftedHere(shim, thread, 2) {
 		t.Error("the saved answer is not recorded as drafted in its pane")
 	}
-	callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: a draft answer to "+thread+" waits in rapt for your human's OK; nothing was sent.")
+	callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "rapt: the draft answer to "+thread+" leaves Q2 to your human; nothing was sent.") // TestClaudeGateAnswer
 	// A second run replaces nothing and piles no second draft.
 	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": []map[string]any{
 		{"id": "Q1", "status": "not_found", "answer": "Nothing.", "sources": []string{}},

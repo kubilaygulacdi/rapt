@@ -161,10 +161,15 @@ func Fill(body string, mine map[int]Human) string {
 		}
 		out = append(out, l)
 	}
-	body = strings.Join(out, "\n")
+	return stillOpen(strings.Join(out, "\n"), dontKnow, found)
+}
+
+// stillOpen is body, an answer's markdown, with add put on its Still open
+// line and drop taken off it, in order, once each.
+func stillOpen(body string, add, drop []int) string {
 	const head = "\n## Still open\n\n"
 	i := strings.LastIndex(body, head)
-	if i < 0 || len(dontKnow)+len(found) == 0 {
+	if i < 0 || len(add)+len(drop) == 0 {
 		return body
 	}
 	line, after, _ := strings.Cut(body[i+len(head):], "\n")
@@ -174,8 +179,8 @@ func Fill(body string, mine map[int]Human) string {
 			qs = append(qs, n)
 		}
 	}
-	qs = append(qs, dontKnow...)
-	qs = slices.DeleteFunc(qs, func(n int) bool { return slices.Contains(found, n) })
+	qs = append(qs, add...)
+	qs = slices.DeleteFunc(qs, func(n int) bool { return slices.Contains(drop, n) })
 	slices.Sort(qs)
 	var names []string
 	for _, n := range slices.Compact(qs) {
@@ -185,4 +190,86 @@ func Fill(body string, mine map[int]Human) string {
 		names = []string{"None."}
 	}
 	return body[:i+len(head)] + strings.Join(names, ", ") + "\n" + after
+}
+
+// Recheck is draft, my draft answer to q, with its answer a, the agent's
+// new run on one question the person sent it back to, at commit: a's
+// block, as AnswerBody renders it, in place of that question's, which
+// must be one a person could still write (Unanswered); the question put on
+// Still open or taken off it; a's files added to Sources used. It keeps
+// a's note, if any, for NoteIn, and saves the draft through Edit, under
+// the thread's approve lock, which the caller holds.
+func (f *Flow) Recheck(draft, q message.Message, commit string, a AgentAnswer) (message.Message, error) {
+	n, err := strconv.Atoi(strings.TrimPrefix(a.ID, "Q"))
+	if err != nil || !slices.Contains(Unanswered(draft), n) {
+		return draft, fmt.Errorf("%s is not a question left to your human in the draft answer to %s", a.ID, draft.Thread)
+	}
+	body := replaceAnswer(draft.Body, n, renderAnswer(a, commit[:min(7, len(commit))]))
+	if a.Status == "not_found" {
+		body = stillOpen(body, []int{n}, nil)
+	} else {
+		body = stillOpen(body, nil, []int{n})
+	}
+	body = cite(body, n, a.Sources)
+	if err := f.keepNotes(q, []AgentAnswer{a}); err != nil {
+		return draft, err
+	}
+	e := draft
+	e.Body = body
+	b, err := message.Render(e)
+	if err != nil {
+		return draft, err
+	}
+	return f.Edit(draft, b)
+}
+
+// replaceAnswer is body with answer n's block, its **A<n>.** line and the
+// lines up to the next answer or section, made block.
+func replaceAnswer(body string, n int, block string) string {
+	ls := strings.Split(body, "\n")
+	at := fmt.Sprintf("**A%d.** ", n)
+	for i, l := range ls {
+		if !strings.HasPrefix(l, at) {
+			continue
+		}
+		j := i + 1
+		for j < len(ls) && !strings.HasPrefix(ls[j], "**A") && !strings.HasPrefix(ls[j], "## ") {
+			j++
+		}
+		return strings.Join(append(append(slices.Clip(ls[:i]), strings.Split(strings.TrimSuffix(block, "\n"), "\n")...), ls[j:]...), "\n")
+	}
+	return body
+}
+
+// cite is body with answer n's sources' files on its Sources used list.
+func cite(body string, n int, sources []string) string {
+	const head = "## Sources used\n\n"
+	for _, s := range sources {
+		file := s
+		if m := sourceRe.FindStringSubmatch(s); m != nil {
+			file = m[1]
+		}
+		i := strings.Index(body, head)
+		if i < 0 {
+			return body
+		}
+		end := i + strings.Index(body[i:], "\n## Read first")
+		if end < i {
+			return body
+		}
+		sec := body[i:end]
+		an := fmt.Sprint("A", n)
+		if j := strings.Index(sec, "\n- "+file+" ("); j >= 0 {
+			k := strings.Index(sec[j+1:], ")")
+			if k >= 0 && !slices.Contains(strings.Split(sec[j+len("\n- "+file+" ("):j+1+k], ", "), an) {
+				sec = sec[:j+1+k] + ", " + an + sec[j+1+k:]
+			}
+		} else if strings.Contains(sec, "\nNone.\n") {
+			sec = strings.Replace(sec, "\nNone.\n", "\n- "+file+" ("+an+")\n", 1)
+		} else {
+			sec = strings.TrimRight(sec, "\n") + "\n- " + file + " (" + an + ")\n"
+		}
+		body = body[:i] + sec + body[end:]
+	}
+	return body
 }

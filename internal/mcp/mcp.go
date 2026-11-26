@@ -52,6 +52,16 @@ type Deps struct {
 	// Deleted is the message id of the last draft of mine deleted in
 	// thread, sent or discarded, "" for none.
 	Deleted func(ctx context.Context, thread string) (string, error)
+	// Left is each answer of my draft answer in thread a person could
+	// still write (flow.Unanswered), with the asker's question.
+	Left func(ctx context.Context, thread string) ([]Left, error)
+	// AnswerLeft writes the person's text, or that they don't know, as
+	// answer n of my draft answer in thread, and returns the draft and
+	// what is still left in it.
+	AnswerLeft func(ctx context.Context, thread string, n int, text string, dontKnow bool) (message.Message, []int, error)
+	// Recheck puts a, the research subagent's new run on one question
+	// the person sent back to it, in my draft answer in thread.
+	Recheck func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error)
 	// Pane: the agent is the claude of a rapt ui pane, whose person
 	// approves and delivers in rapt's inbox beside it: the tools point
 	// there, never to a command, and ask the agent to say so briefly.

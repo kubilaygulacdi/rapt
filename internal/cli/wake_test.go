@@ -243,7 +243,7 @@ func TestWakeSettings(t *testing.T) {
 		if rules != "" && (!slices.Equal(s.Permissions.Deny, []string{"Read(//data/**)"}) || !s.Sandbox.Enabled) {
 			t.Errorf("rapt's rules lost: %+v", s)
 		}
-		if !slices.Equal(s.Permissions.Allow, []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_known", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_draft_status"}) || len(s.Hooks) != 4 {
+		if !slices.Equal(s.Permissions.Allow, []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_known", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_draft_status", "mcp__rapt__rapt_answer_left", "mcp__rapt__rapt_recheck"}) || len(s.Hooks) != 4 {
 			t.Errorf("allow %q, hooks %v", s.Permissions.Allow, s.Hooks)
 		}
 		// A repo's settings, below --settings, can't turn the guard off.

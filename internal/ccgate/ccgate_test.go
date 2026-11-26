@@ -10,6 +10,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // TestResumeUnknown: a choice for a dialog rapt never showed, or showed
@@ -40,6 +42,44 @@ func TestResumeUnknown(t *testing.T) {
 	}
 	if r := gate.Resume(context.Background(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{}}); r != nil {
 		t.Errorf("a call with no choice: %v", r)
+	}
+}
+
+// TestResumeNoSend: in a session where the dialog may stand, accepted
+// with no content, with no choice, or with a choice that is neither Send
+// nor Discard, the dialog sends nothing and touches no draft: Not now.
+func TestResumeNoSend(t *testing.T) {
+	ctx := context.Background()
+	ct, st := sdk.NewInMemoryTransports()
+	ss, err := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: "test"}, nil).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "claude", Version: "test"}, &sdk.ClientOptions{
+		ElicitationHandler: func(context.Context, *sdk.ElicitRequest) (*sdk.ElicitResult, error) { return nil, nil }}).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	gate := &Gate{Session: func() (string, string) { return "", "" }, Hooks: Settings{Homes: []string{t.TempDir()}}} // no Open: a send would panic
+	for _, content := range []map[string]any{nil, {}, {"choice": "bogus"}, {"choice": 7}, {"choice": "later"}} {
+		r := gate.Resume(ctx, &sdk.CallToolRequest{Session: ss, Params: &sdk.CallToolParamsRaw{
+			RequestState:   gate.show(sdk.InputRequestMap{}, shown{thread: "T-7f3k9q"}).RequestState,
+			InputResponses: sdk.InputResponseMap{"send": &sdk.ElicitResult{Action: "accept", Content: content}}}})
+		if got := r.Content[0].(*sdk.TextContent).Text; !strings.HasPrefix(got, "rapt: your human chose not now; nothing was sent.") {
+			t.Errorf("%v: %q", content, got)
+		}
+	}
+}
+
+// TestAskLeft: a draft answer with an answer only a person can write
+// gets no dialog, whoever asks: it couldn't go out.
+func TestAskLeft(t *testing.T) {
+	gate := &Gate{} // no Open, no session: a dialog would panic or refuse
+	r := gate.Ask(context.Background(), &sdk.CallToolRequest{}, message.Message{Thread: "T-7f3k9q", Seq: 2, Kind: message.KindAnswer,
+		Body: "## Answers\n\n**A1.** [answered] x\n\n**A2.** [needs_human]\nTODO(rapt) A2: y\n"})
+	if got := r.Content[0].(*sdk.TextContent).Text; r.InputRequests != nil || !strings.HasPrefix(got, "rapt: draft T-7f3k9q saved at seq 2; nothing was sent. Q2 left to your human") {
+		t.Errorf("Ask = %q, %v", got, r.InputRequests)
 	}
 }
 

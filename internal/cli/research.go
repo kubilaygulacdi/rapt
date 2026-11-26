@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
@@ -118,6 +120,179 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 		run.Answers = append(run.Answers, flow.AgentAnswer(a))
 	}
 	return f.AgentReply(in.Msg, run, now())
+}
+
+// myDraft is my draft answer in thread, in f's drafts.
+func myDraft(f *flow.Flow, thread string) (message.Message, error) {
+	ds, err := f.Drafts.List()
+	if err != nil {
+		return message.Message{}, err
+	}
+	for _, d := range ds {
+		if d.Thread == thread && d.Kind == message.KindAnswer {
+			return d, nil
+		}
+	}
+	return message.Message{}, fmt.Errorf("no draft answer to %s waits in rapt", thread)
+}
+
+// draftLeft is each answer of my draft answer in thread a person could
+// still write, with the asker's question.
+func draftLeft(ctx context.Context, env Env, thread string) ([]raptmcp.Left, error) {
+	f, err := openFlow(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	m, err := myDraft(f, thread)
+	if err != nil {
+		return nil, err
+	}
+	_, asked := f.About(m)
+	qs, _ := flow.Asks(asked, m)
+	must := flow.Needs(m)
+	var left []raptmcp.Left
+	for _, n := range unsettled(f, m) {
+		left = append(left, raptmcp.Left{N: n, Question: qs[n], NotFound: !slices.Contains(must, n)})
+	}
+	return left, nil
+}
+
+// settledFile keeps, on this machine only, the questions of my draft
+// answer in thread the agent found nothing for and the person said they
+// don't know either: answered, as far as they go.
+func settledFile(f *flow.Flow, thread string) string {
+	return filepath.Join(f.Data, "settled", thread+".json")
+}
+
+type settled struct {
+	Answers string `json:"answers"` // the id of the message the draft answers
+	Qs      []int  `json:"qs"`
+}
+
+// unsettled is flow.Unanswered of m, my draft answer, less what the person
+// settled (settledFile) for the message it answers.
+func unsettled(f *flow.Flow, m message.Message) []int {
+	var s settled
+	if b, err := os.ReadFile(settledFile(f, m.Thread)); err == nil && json.Unmarshal(b, &s) == nil && s.Answers == m.InReplyTo {
+		return slices.DeleteFunc(flow.Unanswered(m), func(n int) bool { return slices.Contains(s.Qs, n) })
+	}
+	return flow.Unanswered(m)
+}
+
+// settle records n of m, my draft answer, as settled.
+func settle(f *flow.Flow, m message.Message, n int) error {
+	var s settled
+	name := settledFile(f, m.Thread)
+	if b, err := os.ReadFile(name); err == nil {
+		_ = json.Unmarshal(b, &s)
+	}
+	if s.Answers != m.InReplyTo {
+		s = settled{Answers: m.InReplyTo}
+	}
+	s.Qs = append(s.Qs, n)
+	b, _ := json.Marshal(s)
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return fmt.Errorf("record Q%d as settled: %w", n, err)
+	}
+	if err := os.WriteFile(name+".new", b, 0o600); err != nil {
+		return fmt.Errorf("record Q%d as settled: %w", n, err)
+	}
+	return os.Rename(name+".new", name)
+}
+
+// answerLeft writes text, the person's answer as they typed it, or that
+// they don't know, as answer n of my draft answer in thread, as 'rapt
+// approve --edit' would (flow.Fill), under the thread's approve lock,
+// refusing the agent's note as an answer; it returns the draft and what
+// is still left in it. A question the agent found nothing for stays as it
+// is when they don't know.
+func answerLeft(ctx context.Context, env Env, thread string, n int, text string, dontKnow bool) (message.Message, []int, error) {
+	f, err := openFlow(ctx, env)
+	if err != nil {
+		return message.Message{}, nil, err
+	}
+	unlock, err := f.Lock(thread)
+	if err != nil {
+		return message.Message{}, nil, err
+	}
+	defer unlock()
+	m, err := myDraft(f, thread)
+	if err != nil {
+		return m, nil, err
+	}
+	if !slices.Contains(unsettled(f, m), n) {
+		return m, nil, fmt.Errorf("Q%d is not left to your human in the draft answer to %s", n, thread)
+	}
+	h := flow.Human{Text: flow.Typed(text), DontKnow: dontKnow}
+	if dontKnow {
+		h.Text = ""
+	}
+	if !dontKnow || slices.Contains(flow.Needs(m), n) {
+		e := m
+		e.Body = flow.Fill(m.Body, map[int]flow.Human{n: h})
+		if err := f.NoteIn(e); err != nil {
+			return m, nil, err
+		}
+		b, err := message.Render(e)
+		if err == nil {
+			m, err = f.Edit(m, b)
+		}
+		if err != nil {
+			return m, nil, err
+		}
+	}
+	if dontKnow { // not found by the agent, nor by them: asked no more
+		if err := settle(f, m, n); err != nil {
+			return m, nil, err
+		}
+	}
+	return m, unsettled(f, m), nil
+}
+
+// recheckAnswer puts a, the research subagent's new run on one question
+// left to the person, in my draft answer in thread, checked as
+// draftAnswer checks a whole run, under the thread's approve lock.
+func recheckAnswer(ctx context.Context, env Env, thread string, a flow.AgentAnswer) (message.Message, error) {
+	in, f, l, err := incoming(ctx, env, thread)
+	if err != nil {
+		return message.Message{}, err
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(a.ID, "Q"))
+	if err != nil {
+		return message.Message{}, fmt.Errorf("%.10q is not a question like Q3", a.ID)
+	}
+	p, _ := config.Resolve(env.Getenv) // incoming resolved them
+	unlockRun, err := lockFile(filepath.Join(p.Data, "research.lock"))
+	if err != nil {
+		return message.Message{}, err
+	}
+	defer unlockRun()
+	out := []responder.Answer{{ID: a.ID, Status: a.Status, Answer: a.Answer, Sources: []string{}, Detail: a.Detail}}
+	for _, s := range a.Sources {
+		out[0].Sources = append(out[0].Sources, harness.TrimDir(runtime.GOOS, l.Path, s))
+	}
+	b, _ := json.Marshal(map[string][]responder.Answer{"answers": out})
+	var environ []string
+	if env.Environ != nil {
+		environ = env.Environ()
+	}
+	checked, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Deny: in.Deny, Env: environ}, b, []int{n})
+	if err != nil {
+		return message.Message{}, fmt.Errorf("the answer failed rapt's checks: %w", err)
+	}
+	unlock, err := f.Lock(thread)
+	if err != nil {
+		return message.Message{}, err
+	}
+	defer unlock()
+	m, err := myDraft(f, thread)
+	if err == nil && m.InReplyTo != in.Msg.ID {
+		err = fmt.Errorf("thread %s changed: the draft answers a message that is no longer the one to answer", thread)
+	}
+	if err != nil {
+		return m, err
+	}
+	return f.Recheck(m, in.Msg, in.Commit, flow.AgentAnswer(checked[0]))
 }
 
 // draftWaiting reports whether a draft answer of mine waits in thread, in

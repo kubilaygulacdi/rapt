@@ -20,10 +20,8 @@ import (
 // and Approve only in the CLI's approve command and the inbox TUI's approve
 // screen (inbox.confirm), which show the draft and read the typed thread id
 // on the terminal they are the foreground job of, and, in the claude-gate
-// gate, ccgate.approve, which only ccgate.Resume and ccgate.answered (which
-// only Resume calls) call,
-// on the person's choice in Claude Code's dialog for the bytes it showed
-// (with, for answered, the person's own answers written in). In
+// gate, ccgate.approve, which only ccgate.Resume calls, on the person's
+// choice in Claude Code's dialog for the bytes it showed. In
 // internal/hub, the unexported add, which writes any path, is used only by
 // Add (which refuses threads/) and AddMessage, and what add builds on, commit
 // and a "push" git call, only by add. No package imports reflect
@@ -44,8 +42,7 @@ func TestOneWayOut(t *testing.T) {
 	want := map[string][]string{
 		"AddMessage": {"internal/flow.Approve"},
 		"Approve":    {"internal/ccgate.approve", "internal/cli.approveCmd", "internal/tui/inbox.confirm"},
-		"approve":    {"internal/ccgate.answered", "internal/ccgate.Resume"},
-		"answered":   {"internal/ccgate.Resume"},
+		"approve":    {"internal/ccgate.Resume"},
 		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
 		"commit":     {"internal/hub.add"},
 		`"push"`:     {"internal/hub.add"},
@@ -58,7 +55,7 @@ func TestOneWayOut(t *testing.T) {
 	}
 	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
 	inboxOnly := map[string]bool{"confirm": true, "gateKey": true, "gateMsg": true}
-	ccgateOnly := map[string]bool{"approve": true, "answered": true}
+	ccgateOnly := map[string]bool{"approve": true}
 	gotGate := map[string][]string{}
 	got := map[string][]string{}
 	var banned []string
