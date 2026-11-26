@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -228,6 +229,65 @@ func TestCheck(t *testing.T) {
 	s.Moved = "CLAUDE_CODE_PLUGIN_CACHE_DIR"
 	if _, hook := s.Check(); hook != "$CLAUDE_CODE_PLUGIN_CACHE_DIR" {
 		t.Errorf("plugins moved: found %q", hook)
+	}
+}
+
+// TestCheckFresh: a fresh Claude Code's plugins holds the official
+// marketplace and claude.ai's synced list, but no installed_plugins.json
+// and no cache: no plugin is installed, so none holds a hook. Once the
+// cache holds anything, or the missing list is the marketplaces' while a
+// plugin is installed, the missing list counts.
+func TestCheckFresh(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".claude")
+	plugins, market := filepath.Join(home, "plugins"), filepath.Join(home, "plugins", "marketplaces", "official")
+	put := func(p, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	known, index := filepath.Join(plugins, "known_marketplaces.json"), filepath.Join(plugins, "installed_plugins.json")
+	put(known, fmt.Sprintf(`{"official":{"source":{"source":"github","repo":"example/official"},"installLocation":%q}}`, market))
+	put(filepath.Join(market, ".claude-plugin", "marketplace.json"), `{"name":"official","plugins":[{"name":"p","source":"./plugins/p"}]}`)
+	put(filepath.Join(market, "plugins", "p", "hooks", "hooks.json"), `{"hooks":{"Elicitation":[]}}`) // not installed
+	put(filepath.Join(plugins, "synced", "b_1", ".marketplaces.json"), `{"rows":[]}`)
+	put(filepath.Join(plugins, "synced", ".bucket-b_1"), "")
+	s := Settings{Homes: []string{home}}
+	if _, hook := s.Check(); hook != "" {
+		t.Fatalf("fresh: hook in %q", hook)
+	}
+	if err := os.MkdirAll(filepath.Join(plugins, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, hook := s.Check(); hook != "" {
+		t.Errorf("an empty cache: hook in %q", hook)
+	}
+	os.Remove(known)
+	if _, hook := s.Check(); hook != "" {
+		t.Errorf("no lists, no cache: hook in %q", hook)
+	}
+	put(index, fmt.Sprintf(`{"version":2,"plugins":{"p@official":[{"scope":"user","installPath":%q}]}}`, filepath.Join(home, "local")))
+	if _, hook := s.Check(); hook != known {
+		t.Errorf("a plugin installed, no marketplaces: found %q", hook)
+	}
+	os.Remove(index)
+	put(known, "{}")
+	put(filepath.Join(plugins, "cache", "official", "p", "1.0.0", "hooks", "hooks.json"), `{"hooks":{}}`)
+	if _, hook := s.Check(); hook != index {
+		t.Errorf("a cache without its list: found %q", hook)
+	}
+	os.RemoveAll(filepath.Join(plugins, "cache"))
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := os.Symlink(index, index); err != nil { // the list can't be read, so isn't known missing
+		t.Fatal(err)
+	}
+	if _, hook := s.Check(); hook != index {
+		t.Errorf("a list that loops: found %q", hook)
 	}
 }
 

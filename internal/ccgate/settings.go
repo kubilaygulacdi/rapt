@@ -5,8 +5,10 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,7 +53,10 @@ const maxFile = 8 << 20
 // modules (a "modules" key that isn't empty: code Check can't read), or if
 // it doesn't parse; a .md file if its front matter (mdHook) could. An index
 // counts if it doesn't parse, names a relative path, or is missing while
-// plugins exists; s.Moved counts as "$" and its name.
+// plugins exists and a plugin could load without it: plugins/cache holds
+// anything, or, for known_marketplaces.json, a plugin is installed (a
+// fresh Claude Code has plugins but neither, and no cache); s.Moved
+// counts as "$" and its name.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
 	done := map[string]bool{}
@@ -172,10 +177,15 @@ func (s Settings) Check() (seen, hook string) {
 		}
 		project(d)
 		plugins := filepath.Join(d, "plugins")
+		_, err := os.Stat(plugins)
+		cached := err == nil && !emptyDir(filepath.Join(plugins, "cache"))
+		before := len(installed)
 		for _, name := range []string{"installed_plugins.json", "known_marketplaces.json"} {
 			index := filepath.Join(plugins, name)
 			if _, err := os.Stat(plugins); err == nil {
-				if _, err := os.Stat(index); err != nil {
+				// A fresh install has no installed_plugins.json: missing,
+				// a list means none, unless a plugin could load without it.
+				if _, err := os.Stat(index); err != nil && (!errors.Is(err, fs.ErrNotExist) || cached || len(installed) > before) {
 					hook = cmp.Or(hook, index)
 				}
 			}
@@ -220,6 +230,13 @@ func (s Settings) Check() (seen, hook string) {
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), hook
+}
+
+// emptyDir reports whether dir is missing or holds nothing; one it can't
+// read isn't.
+func emptyDir(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	return errors.Is(err, fs.ErrNotExist) || err == nil && len(ents) == 0
 }
 
 // empty reports whether v, a JSON value, holds nothing.
