@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -252,4 +253,30 @@ func hubRead(tm *team, name, path string) ([]byte, error) {
 		return nil, err
 	}
 	return g.Read(path)
+}
+
+// TestRepoTopWorktree: the repo's own config, which an agent can write,
+// can't make another directory the repo's top (core.worktree); a linked
+// work tree and a subdirectory still find theirs.
+func TestRepoTopWorktree(t *testing.T) {
+	r := repo(t, "checkout-web", "https://example.com/team/checkout-web.git")
+	other := repo(t, "core-api", "https://example.com/team/core-api.git")
+	sub := filepath.Join(r, "src")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(realTempDir(t), "linked")
+	gitDo(t, r, "worktree", "add", "-q", linked)
+	env := Env{Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r} }}
+	for dir, want := range map[string]string{r: r, sub: r, linked: linked} {
+		if got, err := repoTop(context.Background(), env, dir); err != nil || got != want {
+			t.Errorf("repoTop(%s) = %q, %v; want %q", dir, got, err, want)
+		}
+	}
+	for _, wt := range []string{other, filepath.Dir(r)} {
+		gitDo(t, r, "config", "core.worktree", wt)
+		if got, err := repoTop(context.Background(), env, sub); err == nil {
+			t.Errorf("with core.worktree %s, repoTop = %q", wt, got)
+		}
+	}
 }

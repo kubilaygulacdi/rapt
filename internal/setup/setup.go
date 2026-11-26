@@ -1,0 +1,203 @@
+// Package setup is rapt_setup, the one-time setup that the person's own
+// Claude Code walks through /rapt: connecting rapt to Claude Code, the
+// identity and its signing key, the hub, and the project of the repo the
+// session works in. Each step asks the person in a Claude Code form, as
+// the MCP input requests of the tool's result; Claude Code shows it and
+// calls the tool again with their answers, which this process alone reads
+// and acts on. What the person must read exactly, as a fingerprint or the
+// line teammates join with, is in a form too, never in what the agent
+// passes on. The agent passes nothing a step uses, and learns only the
+// outcome, in rapt's words. Where a form can't stand for the person (a
+// client with no form dialog, a hook that could answer it), nothing changes
+// and the agent gets the command the person runs in their own terminal
+// instead. A step runs only if it is still the next one when the answers
+// come back, under a lock, so a second session, or setup done by hand
+// meanwhile, never makes it run twice.
+package setup
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kubilaygulacdi/rapt/internal/message"
+)
+
+// A Step is what setup still needs. Name is its id; Message and Schema are
+// its form; Manual is the command the person runs in their own terminal
+// when no form may stand for them; Do acts on the form's answers and says,
+// in rapt's words, what it did.
+type Step struct {
+	Name, Message, Manual string
+	Schema                map[string]any
+	Do                    func(ctx context.Context, in map[string]any) (string, error)
+}
+
+// Setup serves rapt_setup. Next returns the first step left, or nil and
+// what is set up; register says the agent asked to register the repo it
+// works in, which the person still confirms in the step's form. Hooks names
+// the first file Claude Code reads hooks from that could answer a form for
+// the person, "" if none could (ccgate.Settings.Check). Lock, if set, is
+// held from the check that a step is still the next one to the end of its
+// Do, so two sessions never run one step twice.
+type Setup struct {
+	Next  func(ctx context.Context, register bool) (*Step, string, error)
+	Hooks func() (seen, hook string)
+	Lock  func() (unlock func(), err error)
+
+	mu    sync.Mutex
+	asked map[string]asked // by the request state of a form shown, once
+}
+
+// asked is a form shown: its step, register, and when.
+type asked struct {
+	step     string
+	register bool
+	at       time.Time
+}
+
+// openFor is how long a form shown waits for its answers. While one does,
+// rapt shows no other, so no call of the agent's can close the person's
+// form.
+const openFor = 10 * time.Minute
+
+// Outcomes the agent learns, with how to tell the person: briefly, as
+// for every outcome of rapt's (message.Relay), but for terminal, where one
+// command is the only way left.
+const (
+	relay    = " Tell your human " + message.Relay + "."
+	again    = " Then call rapt_setup again for the next step."
+	nothing  = "rapt: nothing was changed: %s." + relay + " Call rapt_setup to try again."
+	notDone  = "rapt: the %s step did not finish: %s." + relay + " Call rapt_setup to try again."
+	unknown  = "rapt: nothing was changed: this answers no form rapt has open. Call rapt_setup to try again."
+	busy     = "rapt: nothing was changed: a form of rapt's is open already. Your human answers or closes it first; then call rapt_setup again."
+	terminal = " Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal; call rapt_setup again once they did:\n  %s"
+	closed   = "rapt: your human closed the form; nothing was changed. If no form showed, this session can't show one." + terminal
+	byHand   = "rapt: nothing was changed: %s, so your human sets this step up in their own terminal." + terminal
+)
+
+func text(format string, a ...any) *sdk.CallToolResult {
+	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...)}}}
+}
+
+// absPath is an absolute path in an error: from / (not //, as in a URL)
+// or a drive (C:\ or C:/), at the start or after a space, a quote, a
+// bracket, = or :, up to a space, a quote or a bracket, without the
+// punctuation that ends it.
+var absPath = regexp.MustCompile(`(^|[\s"'(=:])(?:/[^/\s"')]|/$|[A-Za-z]:[\\/])(?:[^\s"')]*[^\s"'):,;.])?`)
+
+// fingerprint is a key's fingerprint in an error.
+var fingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]+`)
+
+// why is err as the agent may learn it: without a trailing period, with
+// every absolute path in it as "a path", and every fingerprint as "a
+// fingerprint": the person reads fingerprints in rapt's forms only.
+func why(err error) string {
+	s := absPath.ReplaceAllString(fingerprint.ReplaceAllString(err.Error(), "a fingerprint"), "${1}a path")
+	return strings.TrimSuffix(s, ".")
+}
+
+// Call is rapt_setup: the form of the next step, the outcome of the
+// person's answers to one, or what is set up.
+func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, register bool) *sdk.CallToolResult {
+	if req.Params != nil && req.Params.InputResponses != nil {
+		return s.resume(ctx, req)
+	}
+	st, done, err := s.Next(ctx, register)
+	switch {
+	case err != nil:
+		return text(nothing, why(err))
+	case st == nil:
+		return text("%s", strings.TrimSpace(done)+relay)
+	}
+	if no := s.check(req); no != "" {
+		return text(byHand, no, st.Manual)
+	}
+	state := rand.Text()
+	s.mu.Lock()
+	for k, a := range s.asked {
+		if time.Since(a.at) > openFor {
+			delete(s.asked, k)
+		}
+	}
+	if len(s.asked) > 0 {
+		s.mu.Unlock()
+		return text(busy)
+	}
+	if s.asked == nil {
+		s.asked = map[string]asked{}
+	}
+	s.asked[state] = asked{st.Name, register, time.Now()}
+	s.mu.Unlock()
+	return &sdk.CallToolResult{RequestState: state, InputRequests: sdk.InputRequestMap{
+		st.Name: &sdk.ElicitParams{Mode: "form", Message: st.Message, RequestedSchema: st.Schema}}}
+}
+
+// resume acts on the person's answers to a form Call showed. The hook
+// verdict is checked again, not the bytes of the files: another session
+// rewrites some of them (its plugin lists) with no hook in them.
+func (s *Setup) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallToolResult {
+	s.mu.Lock()
+	a, ok := s.asked[req.Params.RequestState]
+	delete(s.asked, req.Params.RequestState)
+	s.mu.Unlock()
+	if !ok {
+		return text(unknown)
+	}
+	if no := s.check(req); no != "" {
+		return text(nothing, no)
+	}
+	if s.Lock != nil {
+		unlock, err := s.Lock()
+		if err != nil {
+			return text(nothing, why(err))
+		}
+		defer unlock()
+	}
+	st, _, err := s.Next(ctx, a.register)
+	switch {
+	case err != nil:
+		return text(nothing, why(err))
+	case st == nil || st.Name != a.step:
+		return text("rapt: that step is done already." + again)
+	}
+	r, _ := req.Params.InputResponses[a.step].(*sdk.ElicitResult)
+	if r == nil || r.Action != "accept" {
+		return text(closed, st.Manual)
+	}
+	out, err := st.Do(ctx, r.Content)
+	if err != nil {
+		return text(notDone, st.Name, why(err))
+	}
+	return text("%s", strings.TrimSpace(out)+relay+again)
+}
+
+// check is why no form may stand for the person now, "" if one may.
+func (s *Setup) check(req *sdk.CallToolRequest) string {
+	var c *sdk.ElicitationCapabilities
+	if req.Session != nil {
+		if p := req.Session.InitializeParams(); p != nil && p.Capabilities != nil {
+			c = p.Capabilities.Elicitation
+		}
+	}
+	_, hook := s.Hooks()
+	switch {
+	case c == nil || c.Form == nil && c.URL != nil:
+		return "this client shows no form"
+	case hook != "":
+		return "a hook file in Claude Code's settings could answer rapt's form instead of them"
+	}
+	return ""
+}
+
+// Text is the answer named key of a form, trimmed; "" if none.
+func Text(in map[string]any, key string) string {
+	s, _ := in[key].(string)
+	return strings.TrimSpace(s)
+}
