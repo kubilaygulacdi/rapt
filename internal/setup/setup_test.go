@@ -8,6 +8,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // TestCall: a step runs on the person's answers only while it is still the
@@ -73,6 +75,12 @@ func TestCall(t *testing.T) {
 		t.Error("an answer to no form ran a step")
 	}
 
+	// Commands, which only a terminal can run, come as they are.
+	d := Done{Text: "set up.", Commands: []string{"rapt team approve bora"}}
+	if got := d.say(); got != "set up."+commands+"\n  rapt team approve bora" || strings.Contains(got, message.Relay) {
+		t.Errorf("done with commands: %q", got)
+	}
+
 	// While a form is open, rapt shows no other; one left open too long
 	// no longer counts.
 	f.done = false
@@ -99,15 +107,15 @@ func (f *fake) lock() (func(), error) {
 	return func() {}, nil
 }
 
-func (f *fake) next(context.Context, bool) (*Step, string, error) {
+func (f *fake) next(context.Context, bool) (*Step, Done, error) {
 	if f.done {
-		return nil, "all set", nil
+		return nil, Done{Text: "all set"}, nil
 	}
 	return &Step{Name: "step", Message: "Do the step?", Manual: "rapt step", Schema: map[string]any{"type": "object"},
 		Do: func(_ context.Context, in map[string]any) (string, error) {
 			f.ran = true
 			return "did " + Text(in, "x"), f.err
-		}}, "", nil
+		}}, Done{}, nil
 }
 
 // serve is a client of s's rapt_setup whose person answers each form with

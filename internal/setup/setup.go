@@ -39,6 +39,14 @@ type Step struct {
 	Do                    func(ctx context.Context, in map[string]any) (string, error)
 }
 
+// Done is what is set up, when no step is left: Text, in rapt's words,
+// and Commands, which the agent gives its person as they are: what only
+// their terminal does, as approving a teammate.
+type Done struct {
+	Text     string
+	Commands []string
+}
+
 // Setup serves rapt_setup. Next returns the first step left, or nil and
 // what is set up; register says the agent asked to register the repo it
 // works in, which the person still confirms in the step's form. Hooks names
@@ -47,7 +55,7 @@ type Step struct {
 // held from the check that a step is still the next one to the end of its
 // Do, so two sessions never run one step twice.
 type Setup struct {
-	Next  func(ctx context.Context, register bool) (*Step, string, error)
+	Next  func(ctx context.Context, register bool) (*Step, Done, error)
 	Hooks func() (seen, hook string)
 	Lock  func() (unlock func(), err error)
 
@@ -79,6 +87,7 @@ const (
 	busy     = "rapt: nothing was changed: a form of rapt's is open already. Your human answers or closes it first; then call rapt_setup again."
 	terminal = " Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal; call rapt_setup again once they did:\n  %s"
 	closed   = "rapt: your human closed the form; nothing was changed. If no form showed, this session can't show one." + terminal
+	commands = " Tell your human in at most two short plain lines, with no headings, no sources and no file paths, and give them these commands as they are:"
 	byHand   = "rapt: nothing was changed: %s, so your human sets this step up in their own terminal." + terminal
 )
 
@@ -95,12 +104,23 @@ var absPath = regexp.MustCompile(`(^|[\s"'(=:])(?:/[^/\s"')]|/$|[A-Za-z]:[\\/])(
 // fingerprint is a key's fingerprint in an error.
 var fingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]+`)
 
-// why is err as the agent may learn it: without a trailing period, with
-// every absolute path in it as "a path", and every fingerprint as "a
-// fingerprint": the person reads fingerprints in rapt's forms only.
-func why(err error) string {
-	s := absPath.ReplaceAllString(fingerprint.ReplaceAllString(err.Error(), "a fingerprint"), "${1}a path")
-	return strings.TrimSuffix(s, ".")
+// why is err as the agent may learn it (Scrub), without a trailing period.
+func why(err error) string { return strings.TrimSuffix(Scrub(err.Error()), ".") }
+
+// Scrub is s as the agent may learn it: every absolute path in it as "a
+// path", and every fingerprint as "a fingerprint", which the person reads
+// in rapt's forms only.
+func Scrub(s string) string {
+	return absPath.ReplaceAllString(fingerprint.ReplaceAllString(s, "a fingerprint"), "${1}a path")
+}
+
+// say is d as the agent learns it, with how to tell the person.
+func (d Done) say() string {
+	t := strings.TrimSpace(d.Text)
+	if len(d.Commands) == 0 {
+		return t + relay
+	}
+	return t + commands + "\n  " + strings.Join(d.Commands, "\n  ")
 }
 
 // Call is rapt_setup: the form of the next step, the outcome of the
@@ -114,7 +134,7 @@ func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, register boo
 	case err != nil:
 		return text(nothing, why(err))
 	case st == nil:
-		return text("%s", strings.TrimSpace(done)+relay)
+		return text("%s", done.say())
 	}
 	if no := s.check(req); no != "" {
 		return text(byHand, no, st.Manual)

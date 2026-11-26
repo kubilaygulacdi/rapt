@@ -17,12 +17,14 @@ import (
 	"unicode"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
 // setupSteps is rapt_setup's next step for this machine and the repo env
@@ -54,7 +56,7 @@ type setupSteps struct {
 }
 
 // Next is setup.Setup's Next; register asks to register this repo.
-func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, string, error) {
+func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setup.Done, error) {
 	env := s.env
 	s.mu.Lock()
 	share, sawFP := s.share, s.sawFP
@@ -62,51 +64,52 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	if !s.pane {
 		c, at, done, err := isConnected(ctx, env)
 		if err != nil {
-			return nil, "", err
+			return nil, setup.Done{}, err
 		}
 		if !done {
-			return s.connectStep(c), "", nil
+			return s.connectStep(c), setup.Done{}, nil
 		}
 		// A session started before the rules were added may lack them: no
 		// key is made in it.
 		if at.After(s.since) {
-			return nil, "rapt is connected to Claude Code. The next step needs a new Claude session, which has rapt's new rules: your human starts one and types /rapt there.", nil
+			return nil, setup.Done{Text: "rapt is connected to Claude Code. The next step needs a new Claude session, which has rapt's new rules: your human starts one and types /rapt there."}, nil
 		}
 	}
 	p, err := config.Resolve(env.Getenv)
 	if err != nil {
-		return nil, "", fmt.Errorf("resolve paths: %w", err)
+		return nil, setup.Done{}, fmt.Errorf("resolve paths: %w", err)
 	}
 	id, err := identity.Load(identity.Dir(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return s.identityStep(ctx), "", nil
+		return s.identityStep(ctx), setup.Done{}, nil
 	} else if err != nil {
-		return nil, "", fmt.Errorf("load identity: %w", err)
+		return nil, setup.Done{}, fmt.Errorf("load identity: %w", err)
 	}
 	fp := id.PublicKey().Fingerprint()
 	if _, err := openHub(env); errors.Is(err, hub.ErrNotJoined) {
-		return s.hubStep(), "", nil
+		return s.hubStep(), setup.Done{}, nil
 	} else if err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	}
-	g, r, err := loadTeam(ctx, env)
+	f, err := openFlow(ctx, env)
 	if err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	}
+	g, r := f.Hub, f.Reg
 	team := "your hub" // its URL may be a path
 	if in, err := g.Info(); err == nil && in.Name != "" {
 		team = fmt.Sprintf("the hub %.40q", in.Name) // the hub's own words
 	}
 	if _, ok, err := r.Member(id.Handle); err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	} else if !ok && !sawFP {
-		return s.fingerprintStep(team, "you", fp), "", nil
+		return s.fingerprintStep(team, "you", fp), setup.Done{}, nil
 	} else if !ok {
-		return nil, fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next, with the fingerprint rapt's form showed your human. Call rapt_setup again once they did.",
-			id.Handle, team), nil
+		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next, with the fingerprint rapt's form showed your human. Call rapt_setup again once they did.",
+			id.Handle, team)}, nil
 	}
 	if share != "" {
-		return s.shareStep(share, fp), "", nil
+		return s.shareStep(share, fp), setup.Done{}, nil
 	}
 	done := fmt.Sprintf("rapt is set up: you are %s on %s.", id.Handle, team)
 	if r.IsAdmin(id.Handle) {
@@ -114,7 +117,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 	}
 	projects, err := responder.LoadProjects(p)
 	if err != nil {
-		return nil, "", err
+		return nil, setup.Done{}, err
 	}
 	top := ""
 	if env.Getwd != nil {
@@ -132,22 +135,77 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, stri
 		case r.IsAdmin(id.Handle):
 			done += ", which waits for your human's approval as an admin, in their own terminal"
 		case !sawFP:
-			return s.fingerprintStep(team, "your project "+slug, fp), "", nil
+			return s.fingerprintStep(team, "your project "+slug, fp), setup.Done{}, nil
 		default:
 			done += ", which an admin approves next, with the fingerprint rapt's form showed your human"
 		}
-		return nil, done + ".", nil
+		return nil, s.waiting(f, done+"."), nil
 	}
 	s.mu.Lock()
 	declined := s.declined && !register
 	s.mu.Unlock()
 	switch {
 	case top == "":
-		return nil, done + " To let teammates' agents ask a repo of yours, start Claude Code in it and call rapt_setup there.", nil
+		return nil, s.waiting(f, done+" To let teammates' agents ask a repo of yours, start Claude Code in it and call rapt_setup there."), nil
 	case !register && (len(projects) > 0 || declined):
-		return nil, done + " This repo is not a rapt project. If your human wants teammates' agents to ask it, call rapt_setup with register_repo true.", nil
+		return nil, s.waiting(f, done+" This repo is not a rapt project. If your human wants teammates' agents to ask it, call rapt_setup with register_repo true."), nil
 	}
-	return s.projectStep(top), "", nil
+	return s.projectStep(top), setup.Done{}, nil
+}
+
+// waiting is done, then what waits for me in rapt: the inbox's rows that
+// need me (inbox.NeedsMe) and where I act on them, and, if I am an admin,
+// the people and projects waiting for my approval. It names threads,
+// projects and handles only, never text another person wrote. Approving
+// is a terminal's alone, so its commands are the ones the agent passes on.
+func (s *setupSteps) waiting(f *flow.Flow, done string) setup.Done {
+	b := []string{done}
+	rows, err := inbox.NeedsMe(f, now())
+	switch {
+	case err != nil:
+		b = append(b, "rapt could not read what waits for you in its inbox now.")
+	case len(rows) == 0:
+		b = append(b, "Nothing waits for you in rapt's inbox.")
+	default:
+		var l []string
+		for _, w := range rows {
+			to := "to your " + w.Project
+			if w.Outbox {
+				to = "to " + w.Project
+			}
+			l = append(l, fmt.Sprintf("%s %s: %s", w.Thread, to, strings.TrimSuffix(setup.Scrub(w.What), "."))) // rapt's words, with an error's at times
+		}
+		where := "rapt's window, which running rapt in a terminal opens"
+		if s.pane {
+			where = "this rapt window's inbox"
+		}
+		b = append(b, fmt.Sprintf("Waiting for you in rapt's inbox (%d): %s. Your human acts on them in %s; no tool of yours can.", len(rows), strings.Join(l, "; "), where))
+	}
+	var names, cmds []string
+	if f.Reg.IsAdmin(f.Me.Handle) {
+		people, _, _ := f.Reg.Pending()
+		for _, p := range people {
+			names, cmds = append(names, p.Handle), append(cmds, "rapt team approve "+p.Handle)
+		}
+		projects, _, _ := f.Reg.Projects()
+		for _, p := range projects {
+			if len(p.Pending()) > 0 {
+				names, cmds = append(names, "the project "+p.Slug), append(cmds, "rapt project approve "+p.Slug)
+			}
+		}
+	}
+	if len(cmds) > 0 {
+		b = append(b, fmt.Sprintf("As an admin, your human approves %s in their own terminal, after checking each fingerprint in person or on a call.", and(names)))
+	}
+	return setup.Done{Text: strings.Join(b, " "), Commands: cmds}
+}
+
+// and is l as words: a, b and c.
+func and(l []string) string {
+	if len(l) < 2 {
+		return strings.Join(l, "")
+	}
+	return strings.Join(l[:len(l)-1], ", ") + " and " + l[len(l)-1]
 }
 
 // lock is setup.Setup's Lock: an flock on <config>/setup.lock, so two
