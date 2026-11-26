@@ -55,10 +55,15 @@ type Deps struct {
 	// Left is each answer of my draft answer in thread a person could
 	// still write (flow.Unanswered), with the asker's question.
 	Left func(ctx context.Context, thread string) ([]Left, error)
-	// AnswerLeft writes the person's text, or that they don't know, as
-	// answer n of my draft answer in thread, and returns the draft and
-	// what is still left in it.
-	AnswerLeft func(ctx context.Context, thread string, n int, text string, dontKnow bool) (message.Message, []int, error)
+	// DontKnow writes that the person doesn't know answer n of my draft
+	// answer in thread, and returns the draft and what is still left in
+	// it.
+	DontKnow func(ctx context.Context, thread string, n int) (message.Message, []int, error)
+	// Type, which only the claude-gate experiment sets (internal/ccgate),
+	// shows the person rapt's own dialog to type their answer to question
+	// n of my draft answer in thread: their words go to rapt, never
+	// through the agent.
+	Type func(ctx context.Context, req *sdk.CallToolRequest, thread string, n int) *sdk.CallToolResult
 	// Recheck puts a, the research subagent's new run on one question
 	// the person sent back to it, in my draft answer in thread.
 	Recheck func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error)

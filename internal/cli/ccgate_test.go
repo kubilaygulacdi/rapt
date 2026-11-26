@@ -172,14 +172,17 @@ func TestClaudeGateAsk(t *testing.T) {
 		}
 		if len(p.shown) > 0 {
 			e := p.shown[0]
-			wantAll(t, c.name, e.Message, "Press → to choose, then Enter.\nAsk Bora about core-api — Refund webhook: checkout-web and core-api?\nrapt sends exactly these ", "sha256 "+sum(shown)[:16]+"…")
+			wantAll(t, c.name, e.Message, "Ask Bora about core-api — Refund webhook: checkout-web and core-api?\n1. ", "\nrapt's inbox shows every line; rapt sends exactly these ", "sha256 "+sum(shown)[:16]+"…")
+			if n := strings.Count(e.Message, "\n"); n != 2 { // Claude Code shows 3 lines
+				t.Errorf("%s: %d lines", c.name, n+1)
+			}
 			// No default, and required: Enter, Enter takes no choice the
 			// person didn't make (Claude Code refuses Accept). Not now
 			// first, Send last.
 			d, _ := e.RequestedSchema.(map[string]any)
 			choice, _ := d["properties"].(map[string]any)["choice"].(map[string]any)
 			_, def := choice["default"]
-			if one, _ := choice["oneOf"].([]any); len(one) != 3 || def || fmt.Sprint(d["required"]) != "[choice]" || one[0].(map[string]any)["const"] != "later" || one[2].(map[string]any)["const"] != "send" {
+			if one, _ := choice["oneOf"].([]any); len(one) != 3 || def || choice["description"] != "Press → to choose, then Enter." || fmt.Sprint(d["required"]) != "[choice]" || one[0].(map[string]any)["const"] != "later" || one[2].(map[string]any)["const"] != "send" {
 				t.Errorf("%s: schema %#v", c.name, e.RequestedSchema)
 			}
 		}

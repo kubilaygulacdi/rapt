@@ -22,7 +22,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -46,18 +45,27 @@ type Gate struct {
 	Open    func(context.Context) (*flow.Flow, error)
 	Hooks   Settings
 	Session func() (why, hook string)
+	// Write writes text, what the person typed in rapt's dialog, as
+	// answer n of my draft answer in thread, if it is still the draft
+	// with message id draft that answers the message answers, and returns
+	// the draft and what is still left in it to them.
+	Write func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error)
 
 	mu    sync.Mutex
 	asked map[string]shown // by the request state of a dialog shown, once
 }
 
-// shown is a dialog rapt showed, whether to send a draft: the draft it is
-// about and the SHA-256 of its bytes then.
+// shown is a dialog rapt showed: whether to send a draft, the draft it is
+// about and the SHA-256 of its bytes then; or, with n, the person's
+// answer to question n of my draft answer in thread.
 type shown struct {
 	thread       string
 	seq, version int
 	sum          string
 	box          string // where the draft waits in rapt's inbox (box)
+	n            int
+	draft        string // with n: the draft's message id
+	answers      string // with n: the id of the message it answers
 }
 
 // Outcomes, all the agent learns of a dialog; text adds how to tell the
@@ -80,7 +88,12 @@ func box(m message.Message) string {
 
 // text is an outcome for the agent, with how to tell the person.
 func text(format string, a ...any) *sdk.CallToolResult {
-	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...) + " Tell your human " + message.Relay + "."}}}
+	return plain(format+" Tell your human "+message.Relay+".", a...)
+}
+
+// plain is a result for the agent, as it is.
+func plain(format string, a ...any) *sdk.CallToolResult {
+	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(format, a...)}}}
 }
 
 // Ask shows the person the dialog for m, my draft just saved: whether to
@@ -124,6 +137,9 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	g.mu.Unlock()
 	if !ok {
 		return text(unknown)
+	}
+	if s.n > 0 {
+		return g.typed(ctx, req, s)
 	}
 	// The verdict again, not the bytes: another Claude Code session on the
 	// machine rewrites files rapt reads (its plugin lists) without a hook.
@@ -260,65 +276,123 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message) (*sdk.CallToolResult,
 	}
 	req, asked := f.About(m)
 	h := hash(o.Bytes)
-	msg := fmt.Sprintf("%s\n%s\nrapt sends exactly these %d bytes, sha256 %s…; rapt's inbox shows every line.", keys, flow.Ask(m, req, false, f.Name), len(o.Bytes), h[:16])
-	schema := map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{"choice": choice(f, m, asked)}}
+	var sum []string
+	for _, l := range flow.Summary(m, asked, f.Name) {
+		sum = append(sum, strings.TrimSpace(l.Lead+l.Text))
+	}
+	msg := strings.Join([]string{flow.Ask(m, req, false, f.Name), line(strings.Join(sum, " · ")),
+		fmt.Sprintf("rapt's inbox shows every line; rapt sends exactly these %d bytes, sha256 %s…", len(o.Bytes), h[:16])}, "\n")
+	schema := map[string]any{"type": "object", "required": []string{"choice"}, "properties": map[string]any{"choice": choice}}
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}},
 		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""
 }
 
-// keys is a dialog's first line: how to choose. In Claude Code 2.1.332
-// Enter on the choice's row goes to Accept and never opens it; → does.
-const keys = "Press → to choose, then Enter."
+// Claude Code 2.1.332 shows a dialog's message as its first 3 lines,
+// then "… (+N more lines)", and each line, title and description on one
+// line cut at the terminal's width, a line break in a description as
+// U+FFFD, whatever the terminal's size (checked live). So a dialog's
+// message is 3 lines, with no more than a line of the short view, and
+// each description one short line; rapt's inbox shows the rest.
 
-// choice is a dialog's send choice for m, my draft, with flow.Summary of
-// it, the short view the approve screen shows, as its description. It has
-// no default, and the schema requires it: Claude Code 2.1.332 then refuses
-// Accept until the person picks one ("This field is required"), so Enter,
-// Enter never takes a choice they didn't make (a default Not now did, and
-// read as Send to someone who meant it). Send is last, chosen on purpose.
-func choice(f *flow.Flow, m, asked message.Message) map[string]any {
-	var sum []string
-	for _, l := range flow.Summary(m, asked, f.Name) {
-		sum = append(sum, l.Lead+l.Text)
+// line is s, printable, as one line of at most 300 bytes.
+func line(s string) string {
+	s = flow.Printable(strings.Join(strings.Fields(s), " "))
+	if len(s) > 300 {
+		s = strings.ToValidUTF8(s[:300], "") + " …"
 	}
-	if mine := byHuman(m.Body); len(mine) > 0 {
-		// Written in through rapt_answer_left, from what the person told
-		// Claude: rapt can't tell their words from the model's, so each
-		// shows in full here, before anything goes.
-		sum = append(sum, "Written in by Claude from what you said: check each.")
-		sum = append(sum, mine...)
-	}
-	return map[string]any{"type": "string", "title": "Send it?", "description": strings.Join(sum, "\n"), "oneOf": []any{
-		map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
-		map[string]any{"const": "discard", "title": "Discard the draft"},
-		map[string]any{"const": "send", "title": "Send it now"},
-	}}
+	return s
 }
 
-// byHumanRe is a [by_human] answer's line.
-var byHumanRe = regexp.MustCompile(`^\*\*A([0-9]+)\.\*\* \[by_human\] ?(.*)$`)
+// keys says how to choose: in Claude Code 2.1.332 Enter on the choice's
+// row goes to Accept and never opens it; → does.
+const keys = "Press → to choose, then Enter."
 
-// byHuman is each [by_human] answer of body, in full, printable: "  A2. "
-// and its text, its further lines indented as written.
-func byHuman(body string) (out []string) {
-	ls := strings.Split(body, "\n")
-	for i := 0; i < len(ls); i++ {
-		sm := byHumanRe.FindStringSubmatch(ls[i])
-		if sm == nil {
-			continue
+// choice is a dialog's send choice. It has no default, and the schema
+// requires it: Claude Code 2.1.332 then refuses Accept until the person
+// picks one ("This field is required"), so Enter, Enter never takes a
+// choice they didn't make (a default Not now did, and read as Send to
+// someone who meant it). Send is last, chosen on purpose.
+var choice = map[string]any{"type": "string", "title": "Send it?", "description": keys, "oneOf": []any{
+	map[string]any{"const": "later", "title": "Not now: it waits in rapt's inbox"},
+	map[string]any{"const": "discard", "title": "Discard the draft"},
+	map[string]any{"const": "send", "title": "Send it now"},
+}}
+
+// Type shows the person a dialog to type their answer to question n of
+// my draft answer in thread, one the draft leaves to them: what they type
+// goes from Claude Code's dialog to rapt, never through the model. Resume
+// writes it (Write) and, once none is left, shows the send dialog.
+func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string, n int) *sdk.CallToolResult {
+	inbox := fmt.Sprintf("Your human can answer Q%d in rapt's Inbox, where the draft waits.", n)
+	if why := g.check(req); why != "" {
+		return text("rapt: nothing was written (rapt's dialog couldn't open here: %s). %s", why, inbox)
+	}
+	f, err := g.Open(ctx)
+	var m message.Message
+	if err == nil {
+		m, err = answerDraft(f, thread)
+	}
+	if err != nil {
+		return text("rapt: nothing was written (%v). %s", err, inbox)
+	}
+	_, asked := f.About(m)
+	qs, _ := flow.Asks(asked, m)
+	msg := strings.Join([]string{"Type your answer, then press Enter twice.",
+		line(fmt.Sprintf("Q%d, %s asked: %s", n, f.Name(asked.From), qs[n])),
+		"It goes straight to rapt, as you type it; nothing is sent before you choose Send."}, "\n")
+	schema := map[string]any{"type": "object", "required": []string{"answer"}, "properties": map[string]any{"answer": map[string]any{
+		"type": "string", "minLength": 1, "title": fmt.Sprintf("Your answer to Q%d", n), "description": "rapt writes it in your draft answer as yours."}}}
+	return g.show(sdk.InputRequestMap{"answer": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}}, shown{thread: thread, n: n, box: "Inbox", draft: m.ID, answers: m.InReplyTo})
+}
+
+// typed writes what the person typed in the dialog s, Type's, and shows
+// the send dialog once no answer is left to them.
+func (g *Gate) typed(ctx context.Context, req *sdk.CallToolRequest, s shown) *sdk.CallToolResult {
+	if why := g.check(req); why != "" {
+		return text("rapt: nothing was written (%s). Your human can answer Q%d in rapt's Inbox, where the draft waits.", why, s.n)
+	}
+	r, _ := req.Params.InputResponses["answer"].(*sdk.ElicitResult)
+	t := ""
+	if r != nil && r.Action == "accept" {
+		t, _ = r.Content["answer"].(string)
+	}
+	if t = flow.Typed(t); t == "" {
+		return plain("rapt: your human typed no answer to Q%d; nothing was written or sent. Ask them what they want to do about it, as rapt_draft_status said.", s.n)
+	}
+	if g.Write == nil {
+		return text(unknown)
+	}
+	m, left, err := g.Write(ctx, s.thread, s.n, t, s.draft, s.answers)
+	if err != nil {
+		return plain("rapt: nothing was written: %v", err)
+	}
+	if len(left) > 0 {
+		var qs []string
+		for _, l := range left {
+			qs = append(qs, fmt.Sprint("Q", l))
 		}
-		t := []string{"  A" + sm[1] + ". " + flow.Printable(sm[2])}
-		for i+1 < len(ls) && (strings.HasPrefix(ls[i+1], "    ") || ls[i+1] == "" && i+2 < len(ls) && strings.HasPrefix(ls[i+2], "    ")) {
-			i++
-			if ls[i] == "" {
-				t = append(t, "")
-			} else {
-				t = append(t, "    "+flow.Printable(strings.TrimPrefix(ls[i], "    ")))
-			}
-		}
-		out = append(out, strings.Join(t, "\n"))
+		return plain("rapt: your human's answer to Q%d is in the draft answer %s; nothing was sent. Still left to your human: %s. Ask them as rapt_draft_status said.", s.n, s.thread, strings.Join(qs, ", "))
+	}
+	f, err := g.Open(ctx)
+	if err != nil {
+		return text("rapt: "+s.thread+": "+waits, err, s.box)
+	}
+	out, why := g.send(ctx, f, m)
+	if why != "" {
+		return text("rapt: "+s.thread+": "+waits, "rapt's dialog couldn't open here: "+why, s.box)
 	}
 	return out
+}
+
+// answerDraft is my draft answer in thread.
+func answerDraft(f *flow.Flow, thread string) (message.Message, error) {
+	ds, err := f.Drafts.List()
+	for _, d := range ds {
+		if d.Thread == thread && d.Kind == message.KindAnswer {
+			return d, nil
+		}
+	}
+	return message.Message{}, cmp.Or(err, fmt.Errorf("no draft answer to %s waits in rapt", thread))
 }
 
 // show returns reqs as the input requests of a result, under a request
