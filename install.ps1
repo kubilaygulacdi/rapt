@@ -70,8 +70,16 @@
     # With Claude Code, rapt setup adds rapt's MCP server and /rapt; /rapt asks for the rest.
     Write-Host ''
     if (-not [Console]::IsOutputRedirected -and [Environment]::UserInteractive -and (Get-Command claude -ErrorAction SilentlyContinue)) {
-        try { & $exe setup } catch { }
-        if ($LASTEXITCODE) { Write-Host "rapt setup did not finish; run 'rapt setup' to try again." }
+        # Reset the exit code globally: a bare $LASTEXITCODE here would be a
+        # local of this script block, hiding rapt setup's.
+        $global:LASTEXITCODE = 0
+        $failed = "rapt setup did not finish; run 'rapt setup' to try again."
+        try {
+            & $exe setup
+            if ($global:LASTEXITCODE) { Write-Host $failed }
+        } catch {
+            Write-Host "$failed ($_)"
+        }
     } else {
         Write-Host "Using Claude Code? Run 'rapt setup', then type /rapt in a new Claude session."
     }

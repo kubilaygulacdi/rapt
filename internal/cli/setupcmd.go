@@ -32,6 +32,9 @@ user' takes it all out again. Without Claude Code, set rapt up by hand:
 			if len(args) != 0 {
 				return usageError{"setup takes no arguments"}
 			}
+			if env.Getenv("RAPT_SHIM") != "" { // its claude is rapt ui's shim
+				return errors.New("this is a rapt ui pane: run 'rapt setup' in a normal terminal")
+			}
 			bin, err := exec.LookPath("claude")
 			if err != nil {
 				return errors.New("Claude Code (claude) is not on your PATH: install it, then run 'rapt setup' again; without it, set rapt up by hand ('rapt help register')")
