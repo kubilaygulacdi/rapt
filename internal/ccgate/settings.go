@@ -59,7 +59,7 @@ const maxFile = 8 << 20
 // counts as "$" and its name. What Claude Code could load at its start
 // without a list naming it counts too: a settings file's enabledPlugins
 // entry no list installs, or extraKnownMarketplaces entry no list knows;
-// a home's seed-admin that holds anything; in plugins/synced (claude.ai's
+// a home's seed-admin or dev-mods that holds anything; in plugins/synced (claude.ai's
 // plugins), anything but a bucket's empty marker and, in each <id>, its
 // marks, its manifest and .meta.json files (read as JSON) and plugins
 // (read as installed ones). A home's remote-settings.json (claude.ai's)
@@ -245,8 +245,10 @@ func (s Settings) Check() (seen, hook string) {
 		}
 		project(d)
 		look(filepath.Join(d, "remote-settings.json"), jsonFile) // settings claude.ai sends
-		if seed := filepath.Join(d, "seed-admin"); !emptyDir(seed) {
-			hook = cmp.Or(hook, seed)
+		for _, dir := range []string{"seed-admin", "dev-mods"} { // seeded plugins; mods, which can hook tool calls
+			if p := filepath.Join(d, dir); !emptyDir(p) {
+				hook = cmp.Or(hook, p)
+			}
 		}
 		plugins := filepath.Join(d, "plugins")
 		_, err := os.Stat(plugins)

@@ -296,7 +296,7 @@ func TestCheckFresh(t *testing.T) {
 // plugin list naming it counts: a settings file's enabledPlugins entry no
 // list installs, or extraKnownMarketplaces entry no list knows (either not
 // an object); claude.ai's remote settings that could name a hook; a seed
-// directory that holds anything; in plugins/synced, a file but a bucket's
+// or mods directory that holds anything; in plugins/synced, a file but a bucket's
 // empty marker, or in an <id> directory a file but its marks, its manifest
 // and .meta.json files (read as JSON), or a plugin that could name one.
 // A plugin only installed by the older list counts for known_marketplaces.json.
@@ -341,6 +341,7 @@ func TestCheckLoads(t *testing.T) {
 		{"remote settings", remote, `{"hooks":{"Elicitation":[]}}`, ""},
 		{"remote settings enable", remote, `{"enabledPlugins":{"r@m":true}}`, ""},
 		{"a seed", filepath.Join(home, "seed-admin", "x"), "", filepath.Join(home, "seed-admin")},
+		{"a mod", filepath.Join(home, "dev-mods", "m", "mod.js"), "", filepath.Join(home, "dev-mods")},
 		{"a bucket with something in", filepath.Join(plugins, "synced", ".bucket-b_1"), "x", ""},
 		{"a file in synced", filepath.Join(plugins, "synced", "x.json"), "{}", ""},
 		{"a file in a synced id", filepath.Join(id, "loader.js"), "", ""},
