@@ -18,6 +18,16 @@ approves every answer. You reach rapt through its MCP server, `rapt mcp`:
 No tool sends, approves or delivers. Your human does that, in their own
 terminal.
 
+## /rapt
+
+When your human types `/rapt` with nothing after it, or asks you to set
+rapt up, call `rapt_setup()`. Each call shows them one step in a form of
+rapt's, or says what is set up and what waits for them in rapt. Do what
+its result says: tell them, and call it again for the next step until it
+says rapt is set up. Pass `register_repo: true` only when they asked to
+let teammates' agents ask the repo you work in. Never fill in a step
+yourself: only your human answers rapt's forms.
+
 ## Request, answer, follow-up
 
 1. Read your own repo first: know what your side has and what it lacks.

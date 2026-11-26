@@ -42,6 +42,8 @@ powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/in
 
 Both install the latest release (v0.1.0), check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
 
+**With Claude Code**, the installer then runs `rapt setup` (or run it yourself): it adds rapt's MCP server and `/rapt` to Claude Code, nothing else. Start a new Claude session and type `/rapt`: it walks you through the rest, one step at a time, each in a form Claude Code shows you.
+
 ### Build from source
 
 You need Go (the version in `go.mod`) and git:
@@ -53,6 +55,8 @@ install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agen
 ```
 
 ## Quick start
+
+With Claude Code, `rapt setup` and then `/rapt` do this for you. By hand:
 
 ```sh
 rapt register user --handle ada --name Ada   # your identity and signing key

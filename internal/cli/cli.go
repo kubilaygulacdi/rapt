@@ -58,6 +58,7 @@ func newRoot() *command {
 		registerCmd(),
 		replyCmd(),
 		responderCmd(),
+		setupCmd(),
 		showCmd(),
 		statusCmd(),
 		teamCmd(),
