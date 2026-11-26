@@ -56,11 +56,20 @@ const maxFile = 8 << 20
 // plugins exists and a plugin could load without it: plugins/cache holds
 // anything, or, for known_marketplaces.json, a plugin is installed (a
 // fresh Claude Code has plugins but neither, and no cache); s.Moved
-// counts as "$" and its name.
+// counts as "$" and its name. What Claude Code could load at its start
+// without a list naming it counts too: a settings file's enabledPlugins
+// entry no list installs, or extraKnownMarketplaces entry no list knows;
+// a home's seed-admin that holds anything; in plugins/synced (claude.ai's
+// plugins), anything but a bucket's empty marker and, in each <id>, its
+// marks, its manifest and .meta.json files (read as JSON) and plugins
+// (read as installed ones). A home's remote-settings.json (claude.ai's)
+// is read as a settings file.
 func (s Settings) Check() (seen, hook string) {
 	h := sha256.New()
 	done := map[string]bool{}
-	var more, installed, markets, entryHooks []string // additionalDirectories, installPath, installLocation, a marketplace entry's hooks
+	var more, installed, markets, entryHooks []string  // additionalDirectories, installPath, installLocation, a marketplace entry's hooks
+	var enabled, extra [][2]string                     // a settings file's enabledPlugins and extraKnownMarketplaces: the name, the file
+	ids, known := map[string]bool{}, map[string]bool{} // the plugins installed, the marketplaces known
 	if s.Moved != "" {
 		hook = "$" + s.Moved
 	}
@@ -110,6 +119,19 @@ func (s Settings) Check() (seen, hook string) {
 		case bad:
 		case k == indexFile:
 			bad = !json.Valid(b)
+			var top map[string]any
+			_ = json.Unmarshal(b, &top)
+			names := top
+			if filepath.Base(p) != "known_marketplaces.json" {
+				names, _ = top["plugins"].(map[string]any)
+			}
+			for n := range names {
+				if filepath.Base(p) == "known_marketplaces.json" {
+					known[n] = true
+				} else {
+					ids[n] = true
+				}
+			}
 			jsonHook(b, func(k string, v any) {
 				if k == "installPath" || k == "installLocation" {
 					for _, d := range strs(v) {
@@ -123,12 +145,23 @@ func (s Settings) Check() (seen, hook string) {
 				}
 			})
 		case k == jsonFile || strings.HasSuffix(p, ".json"):
-			modules := false
+			modules, settings := false, settingsFile(p)
 			named, bad = jsonHook(b, func(k string, v any) {
 				if k == "additionalDirectories" {
 					more = append(more, strs(v)...)
 				}
 				modules = modules || k == "modules" && !empty(v)
+				if settings && (k == "enabledPlugins" || k == "extraKnownMarketplaces") {
+					m, ok := v.(map[string]any)
+					modules = modules || !ok && !empty(v)
+					for n, on := range m {
+						if k == "extraKnownMarketplaces" {
+							extra = append(extra, [2]string{n, p})
+						} else if on != false {
+							enabled = append(enabled, [2]string{n, p})
+						}
+					}
+				}
 			})
 			bad = bad || modules
 			if filepath.Base(p) == "marketplace.json" {
@@ -154,6 +187,41 @@ func (s Settings) Check() (seen, hook string) {
 		look(filepath.Join(r, "hooks", "hooks.json"), jsonFile)
 		walk(r, md, "node_modules")
 	}
+	synced := func(dir string) { // the plugins claude.ai syncs: <id>/ and its .bucket-<id> marker
+		ents, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			hook = cmp.Or(hook, dir)
+		}
+		for _, e := range ents {
+			p := filepath.Join(dir, e.Name())
+			st, err := os.Stat(p)
+			switch {
+			case err == nil && st.Mode().IsRegular() && st.Size() == 0 && strings.HasPrefix(e.Name(), ".bucket-"):
+			case err != nil || !st.IsDir():
+				hook = cmp.Or(hook, p)
+			default:
+				in, err := os.ReadDir(p)
+				if err != nil {
+					hook = cmp.Or(hook, p)
+				}
+				for _, f := range in {
+					q := filepath.Join(p, f.Name())
+					st, err := os.Stat(q)
+					switch n := f.Name(); {
+					case err != nil:
+						hook = cmp.Or(hook, q)
+					case n == ".marketplaces.json" || n == ".last-complete-round":
+					case st.IsDir():
+						plugin(q) // read as if installed: what could load, scanned
+					case n == "manifest.json" || strings.HasSuffix(n, ".meta.json"):
+						look(q, jsonFile)
+					default:
+						hook = cmp.Or(hook, q)
+					}
+				}
+			}
+		}
+	}
 	project := func(d string) {
 		look(filepath.Join(d, "settings.json"), jsonFile)
 		look(filepath.Join(d, "settings.local.json"), jsonFile)
@@ -176,10 +244,15 @@ func (s Settings) Check() (seen, hook string) {
 			continue
 		}
 		project(d)
+		look(filepath.Join(d, "remote-settings.json"), jsonFile) // settings claude.ai sends
+		if seed := filepath.Join(d, "seed-admin"); !emptyDir(seed) {
+			hook = cmp.Or(hook, seed)
+		}
 		plugins := filepath.Join(d, "plugins")
 		_, err := os.Stat(plugins)
 		cached := err == nil && !emptyDir(filepath.Join(plugins, "cache"))
 		before := len(installed)
+		look(filepath.Join(plugins, "installed_plugins_v2.json"), indexFile) // an older list, if left
 		for _, name := range []string{"installed_plugins.json", "known_marketplaces.json"} {
 			index := filepath.Join(plugins, name)
 			if _, err := os.Stat(plugins); err == nil {
@@ -191,7 +264,17 @@ func (s Settings) Check() (seen, hook string) {
 			}
 			look(index, indexFile)
 		}
-		look(filepath.Join(plugins, "installed_plugins_v2.json"), indexFile) // an older list, if left
+		synced(filepath.Join(plugins, "synced"))
+	}
+	for _, e := range enabled { // Claude Code installs an enabled plugin it lacks when it starts
+		if !ids[e[0]] {
+			hook = cmp.Or(hook, e[1])
+		}
+	}
+	for _, e := range extra { // and reads a marketplace a setting adds
+		if !known[e[0]] {
+			hook = cmp.Or(hook, e[1])
+		}
 	}
 	for _, m := range markets {
 		if filepath.IsAbs(m) {
@@ -230,6 +313,17 @@ func (s Settings) Check() (seen, hook string) {
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), hook
+}
+
+// settingsFile reports whether p is a settings file: a home's or
+// project's settings.json or settings.local.json, a home's
+// remote-settings.json, or a managed one.
+func settingsFile(p string) bool {
+	switch filepath.Base(p) {
+	case "settings.json", "settings.local.json", "remote-settings.json", "managed-settings.json":
+		return true
+	}
+	return filepath.Base(filepath.Dir(p)) == "managed-settings.d"
 }
 
 // emptyDir reports whether dir is missing or holds nothing; one it can't

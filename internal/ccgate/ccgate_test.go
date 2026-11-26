@@ -1,6 +1,7 @@
 package ccgate
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -288,6 +289,89 @@ func TestCheckFresh(t *testing.T) {
 	}
 	if _, hook := s.Check(); hook != index {
 		t.Errorf("a list that loops: found %q", hook)
+	}
+}
+
+// TestCheckLoads: what Claude Code could load at its start without a
+// plugin list naming it counts: a settings file's enabledPlugins entry no
+// list installs, or extraKnownMarketplaces entry no list knows (either not
+// an object); claude.ai's remote settings that could name a hook; a seed
+// directory that holds anything; in plugins/synced, a file but a bucket's
+// empty marker, or in an <id> directory a file but its marks, its manifest
+// and .meta.json files (read as JSON), or a plugin that could name one.
+// A plugin only installed by the older list counts for known_marketplaces.json.
+func TestCheckLoads(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".claude")
+	plugins := filepath.Join(home, "plugins")
+	put := func(p, data string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	nowhere := t.TempDir()
+	put(filepath.Join(plugins, "installed_plugins.json"), fmt.Sprintf(`{"version":2,"plugins":{"p@m":[{"scope":"user","installPath":%q}]}}`, filepath.Join(nowhere, "p")))
+	put(filepath.Join(plugins, "known_marketplaces.json"), fmt.Sprintf(`{"m":{"source":{"source":"github","repo":"example/m"},"installLocation":%q}}`, filepath.Join(nowhere, "m")))
+	settings := put(filepath.Join(home, "settings.json"), `{"enabledPlugins":{"p@m":true,"q@m":false},"extraKnownMarketplaces":{"m":{"source":{"source":"github","repo":"example/m"}}}}`)
+	remote := put(filepath.Join(home, "remote-settings.json"), `{}`)
+	id := filepath.Join(plugins, "synced", "b_1")
+	put(filepath.Join(plugins, "synced", ".bucket-b_1"), "")
+	put(filepath.Join(id, ".marketplaces.json"), `{"rows":[]}`)
+	put(filepath.Join(id, ".last-complete-round"), "x")
+	manifest := put(filepath.Join(id, "manifest.json"), `{"plugins":[{"name":"finance","installationPreference":"available"}]}`)
+	put(filepath.Join(id, "finance.meta.json"), `{}`)
+	put(filepath.Join(id, "finance", ".claude-plugin", "plugin.json"), `{"name":"finance","enabledPlugins":{"r@m":true}}`) // only a settings file's counts
+	put(filepath.Join(id, "finance", "skills", "s", "SKILL.md"), "---\nname: s\n---\nAn Elicitation hook, in the body\n")
+	s := Settings{Homes: []string{home}}
+	if _, hook := s.Check(); hook != "" {
+		t.Fatalf("hook in %q", hook)
+	}
+	for _, c := range []struct {
+		name, file, data string
+		want             string // "" for the file
+	}{
+		{"an enabled plugin not installed", settings, `{"enabledPlugins":{"p@m":true,"r@m":true}}`, ""},
+		{"enabled plugins, not an object", settings, `{"enabledPlugins":["r@m"]}`, ""},
+		{"a marketplace not known", settings, `{"extraKnownMarketplaces":{"n":{"source":{"source":"github","repo":"example/n"}}}}`, ""},
+		{"local settings", filepath.Join(home, "settings.local.json"), `{"enabledPlugins":{"r@m":true}}`, ""},
+		{"remote settings", remote, `{"hooks":{"Elicitation":[]}}`, ""},
+		{"remote settings enable", remote, `{"enabledPlugins":{"r@m":true}}`, ""},
+		{"a seed", filepath.Join(home, "seed-admin", "x"), "", filepath.Join(home, "seed-admin")},
+		{"a bucket with something in", filepath.Join(plugins, "synced", ".bucket-b_1"), "x", ""},
+		{"a file in synced", filepath.Join(plugins, "synced", "x.json"), "{}", ""},
+		{"a file in a synced id", filepath.Join(id, "loader.js"), "", ""},
+		{"a synced manifest", manifest, `{"hooks":{"Elicitation":[]}}`, ""},
+		{"a synced plugin's hooks", filepath.Join(id, "finance", "hooks", "hooks.json"), `{"hooks":{"Elicitation":[]}}`, ""},
+		{"a synced plugin's skill", filepath.Join(id, "finance", "skills", "s", "SKILL.md"), "---\nhooks: {Elicitation: []}\n---\n", ""},
+	} {
+		old, err := os.ReadFile(c.file)
+		put(c.file, c.data)
+		want := cmp.Or(c.want, c.file)
+		if _, hook := s.Check(); hook != want {
+			t.Errorf("%s: found %q, want %q", c.name, hook, want)
+		}
+		if err == nil {
+			put(c.file, string(old))
+		} else if err := os.RemoveAll(cmp.Or(c.want, c.file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, hook := s.Check(); hook != "" {
+		t.Fatalf("restored: hook in %q", hook)
+	}
+	// A plugin the older list installs, with no current list and no
+	// cache: the marketplaces' list can't be missing.
+	os.RemoveAll(plugins)
+	v2 := filepath.Join(plugins, "installed_plugins_v2.json")
+	put(v2, fmt.Sprintf(`{"version":1,"plugins":{"p@m":[{"installPath":%q}]}}`, filepath.Join(nowhere, "p")))
+	put(filepath.Join(plugins, "installed_plugins.json"), `{"version":2,"plugins":{}}`)
+	put(settings, `{}`)
+	if _, hook := s.Check(); hook != filepath.Join(plugins, "known_marketplaces.json") {
+		t.Errorf("the older list: found %q", hook)
 	}
 }
 
