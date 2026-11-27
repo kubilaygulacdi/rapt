@@ -15,6 +15,7 @@ type vtEmu struct {
 	mu  sync.Mutex
 	e   *vt.Emulator
 	on  map[ansi.Mode]bool // modes the child set; x/vt keeps its own private
+	str strFilter
 	err error
 }
 
@@ -49,7 +50,7 @@ func (v *vtEmu) unlock() {
 func (v *vtEmu) Write(p []byte) (int, error) {
 	defer v.unlock()
 	if v.lock() {
-		_, _ = v.e.Write(p)
+		_, _ = v.e.Write(v.str.filter(p))
 	}
 	return len(p), nil
 }
@@ -165,4 +166,108 @@ func cell(c *uv.Cell) Cell {
 		out.Attrs |= Underline
 	}
 	return out
+}
+
+// strFilter keeps non-ASCII text inside a control string (OSC, DCS, SOS, PM,
+// APC) away from x/ansi's parser, which reads a UTF-8 byte there as a C1
+// control: the 0x9C in "✳" (E2 9C B3) ends an OSC as ST, and any lead byte
+// ends an SOS, PM or APC, so the rest of a window title lands on the screen.
+// Each UTF-8 sequence inside a string becomes one '?', any other byte from
+// 0x80 up becomes '?' too, except a lone 0x9C, which stays the 8-bit ST that
+// ends the string. rapt reads nothing out of these strings. Text outside them
+// passes untouched. The state carries over between writes, since a sequence
+// can be split between two reads from the PTY.
+type strFilter struct {
+	state uint8 // fGround, fEsc, fOSC or fStr
+	n     int   // continuation bytes still to come of the current rune
+}
+
+const (
+	fGround uint8 = iota // outside a string
+	fEsc                 // right after ESC
+	fOSC                 // in an OSC, which BEL also ends
+	fStr                 // in a DCS, SOS, PM or APC
+)
+
+// filter returns p with the bytes inside control strings made safe. It
+// returns p itself when nothing changes.
+func (f *strFilter) filter(p []byte) []byte {
+	var out []byte // nil until a byte changes
+	for i, b := range p {
+		c, keep := f.step(b)
+		if out == nil && (!keep || c != b) {
+			out = append(make([]byte, 0, len(p)), p[:i]...)
+		}
+		if out != nil && keep {
+			out = append(out, c)
+		}
+	}
+	if out == nil {
+		return p
+	}
+	return out
+}
+
+// step advances the state by b, mirroring x/ansi's parser, and returns the
+// byte to pass on in its place, if any.
+func (f *strFilter) step(b byte) (byte, bool) {
+	switch f.state {
+	case fOSC, fStr:
+		if f.n > 0 && b >= 0x80 && b <= 0xBF {
+			f.n-- // the rest of a rune already passed on as '?'
+			return 0, false
+		}
+		f.n = 0
+		switch {
+		case b == 0x1B:
+			f.state = fEsc
+		case b == 0x18 || b == 0x1A || b == 0x9C || (b == 0x07 && f.state == fOSC):
+			f.state = fGround // CAN or SUB abort; ST and BEL in an OSC end
+		case b >= 0x80:
+			f.n = utf8Tail(b)
+			return '?', true
+		}
+		return b, true
+	case fEsc:
+		switch b {
+		case ']':
+			f.state = fOSC
+			return b, true
+		case 'P', 'X', '^', '_':
+			f.state = fStr
+			return b, true
+		}
+		f.state = fGround
+	}
+	// Outside a string the parser takes a UTF-8 lead and then as many bytes
+	// as the rune needs, whatever they are.
+	if f.n > 0 {
+		f.n--
+		return b, true
+	}
+	switch {
+	case b == 0x1B:
+		f.state = fEsc
+	case b == 0x9D:
+		f.state = fOSC
+	case b == 0x90 || b == 0x98 || b == 0x9E || b == 0x9F:
+		f.state = fStr
+	default:
+		f.n = utf8Tail(b)
+	}
+	return b, true
+}
+
+// utf8Tail is how many continuation bytes follow the UTF-8 lead byte b, as
+// x/ansi's parser counts them: 0 for a byte that leads no rune.
+func utf8Tail(b byte) int {
+	switch {
+	case b >= 0xC2 && b <= 0xDF:
+		return 1
+	case b >= 0xE0 && b <= 0xEF:
+		return 2
+	case b >= 0xF0 && b <= 0xF4:
+		return 3
+	}
+	return 0
 }
