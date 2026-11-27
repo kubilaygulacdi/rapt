@@ -117,5 +117,6 @@ later.
 | #947 the alt screen keeps its own hidden scrollback | memory only | not handled |
 | `Read` and `Close` race on an unsynchronized flag | data race under `-race` | `Close` closes the reply pipe instead |
 | replies go into a synchronous pipe | a query blocks `Write` until read | a goroutine drains it into the session's input queue |
+| x/ansi (v0.11.9, also v0.12.0) reads a UTF-8 byte inside an OSC, DCS, SOS, PM or APC as a C1 control: 0x9C (in `✳`) ends the string as ST | the rest of Claude Code's window title is printed where its cursor sits, into the input line and dialogs | `strFilter` before x/vt turns each non-ASCII rune inside a control string into `?` (rapt reads nothing from them; ASCII payloads such as OSC 52 and OSC 8 pass as they are); a lone 0x9C still ends the string; text outside strings is untouched |
 | #1039 graphemes split across writes | a cluster split across PTY reads breaks | not handled |
 | #973 4 MiB parser buffer per emulator | memory per pane | not handled |
