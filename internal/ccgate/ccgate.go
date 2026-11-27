@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -50,6 +51,8 @@ type Gate struct {
 	// with message id draft that answers the message answers, and returns
 	// the draft and what is still left in it to them.
 	Write func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error)
+	// Now is the clock, time.Now if nil.
+	Now func() time.Time
 
 	mu    sync.Mutex
 	asked map[string]shown // by the request state of a dialog shown, once
@@ -64,9 +67,20 @@ type shown struct {
 	sum          string
 	box          string // where the draft waits in rapt's inbox (box)
 	n            int
-	draft        string // with n: the draft's message id
-	answers      string // with n: the id of the message it answers
+	draft        string    // with n: the draft's message id
+	answers      string    // with n: the id of the message it answers
+	at           time.Time // when rapt returned it
 }
+
+// quick is how soon after a send dialog showed an Accept counts as a key
+// the person pressed before they could read it: Enter takes Accept (focus
+// starts there), and a dialog that opens as they press Enter, after
+// typing an answer or in Claude's prompt, would take theirs.
+const quick = time.Second
+
+// tooQuick heads a send dialog shown again after an Accept that came too
+// quick.
+const tooQuick = "Too quick: shown again so you can read it. "
 
 // Outcomes, all the agent learns of a dialog; text adds how to tell the
 // person.
@@ -163,6 +177,13 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	if err != nil {
 		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}
+	if g.now().Sub(s.at) < quick { // not read: shown again, never sent
+		out, why := g.sendLocked(f, m, tooQuick)
+		if why != "" {
+			return text("rapt: "+s.thread+": "+waits, why, s.box)
+		}
+		return out
+	}
 	o, err := f.Prepare(m)
 	if err == nil && hash(o.Bytes) != s.sum {
 		err = fmt.Errorf("the draft changed after the dialog showed it")
@@ -251,12 +272,12 @@ func (g *Gate) send(ctx context.Context, f *flow.Flow, m message.Message) (*sdk.
 		return nil, err.Error()
 	}
 	defer unlock()
-	return g.sendLocked(f, m)
+	return g.sendLocked(f, m, "")
 }
 
 // sendLocked is send, under the approve lock of m's thread, which the
 // caller holds.
-func (g *Gate) sendLocked(f *flow.Flow, m message.Message) (*sdk.CallToolResult, string) {
+func (g *Gate) sendLocked(f *flow.Flow, m message.Message, head string) (*sdk.CallToolResult, string) {
 	m, err := f.Renumber(m)
 	var o flow.Outgoing
 	if err == nil {
@@ -274,7 +295,7 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message) (*sdk.CallToolResult,
 	for _, l := range flow.Summary(m, asked, f.Name) {
 		sum = append(sum, strings.TrimSpace(l.Lead+l.Text))
 	}
-	msg := strings.Join([]string{flow.Ask(m, req, false, f.Name), line(strings.Join(sum, " · ")),
+	msg := strings.Join([]string{head + flow.Ask(m, req, false, f.Name), line(strings.Join(sum, " · ")),
 		fmt.Sprintf("Accept sends it; Decline leaves it in rapt's inbox. %d bytes, sha256 %s…", len(o.Bytes), h[:16])}, "\n")
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: noFields}},
 		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""
@@ -321,7 +342,7 @@ func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string
 	}
 	_, asked := f.About(m)
 	qs, _ := flow.Asks(asked, m)
-	msg := strings.Join([]string{"Type your answer, then press Enter twice.",
+	msg := strings.Join([]string{"Type your answer, then Enter to finish it and Enter on Accept.",
 		line(fmt.Sprintf("Q%d, %s asked: %s", n, f.Name(asked.From), qs[n])),
 		"It goes straight to rapt, as you type it; nothing is sent before you choose Send."}, "\n")
 	schema := map[string]any{"type": "object", "required": []string{"answer"}, "properties": map[string]any{"answer": map[string]any{
@@ -383,6 +404,7 @@ func answerDraft(f *flow.Flow, thread string) (message.Message, error) {
 // state new to this process, which Resume takes once.
 func (g *Gate) show(reqs sdk.InputRequestMap, s shown) *sdk.CallToolResult {
 	state := rand.Text()
+	s.at = g.now()
 	g.mu.Lock()
 	if g.asked == nil {
 		g.asked = map[string]shown{}
@@ -390,6 +412,14 @@ func (g *Gate) show(reqs sdk.InputRequestMap, s shown) *sdk.CallToolResult {
 	g.asked[state] = s
 	g.mu.Unlock()
 	return &sdk.CallToolResult{InputRequests: reqs, RequestState: state}
+}
+
+// now is g's clock.
+func (g *Gate) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
 }
 
 func hash(b []byte) string {

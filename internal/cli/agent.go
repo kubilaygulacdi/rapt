@@ -27,6 +27,10 @@ import (
 //go:embed skill.md
 var skill string
 
+// gateNow is the clock of the gate in Claude Code: when it showed a send
+// dialog, and whether an Accept came too quick after. Tests replace it.
+var gateNow = time.Now
+
 func mcpCmd() *command {
 	var research bool
 	return &command{
@@ -103,7 +107,7 @@ the session asks you about: you type your answer in rapt's own dialog
 			// plain words, as with the gate off.
 			if session := gateSession(env, p); research && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
 				if why, _ := session(); why == "" {
-					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session}
+					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session, Now: gateNow}
 					g.Write = func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error) {
 						return answerLeft(ctx, env, thread, n, text, false, draft, answers)
 					}

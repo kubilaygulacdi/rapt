@@ -120,7 +120,7 @@ func TestClaudeGateAnswer(t *testing.T) {
 					t.Errorf("a dialog holds the agent's note: %q", e.Message)
 				}
 				if strings.HasPrefix(e.Message, "Type") {
-					wantAll(t, "the dialog to type in", e.Message, "Type your answer, then press Enter twice.\nQ2, Ada asked: Which refund fields are safe to send?\nIt goes straight to rapt")
+					wantAll(t, "the dialog to type in", e.Message, "Type your answer, then Enter to finish it and Enter on Accept.\nQ2, Ada asked: Which refund fields are safe to send?\nIt goes straight to rapt")
 					return
 				}
 				shown = draftOf(t, tm, "bora", thread)

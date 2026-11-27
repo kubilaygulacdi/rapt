@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,7 +63,22 @@ func sum(s string) string {
 	return hex.EncodeToString(b[:])
 }
 
-func init() { passwdHome = func() string { return "" } } // never the real home
+func init() {
+	passwdHome = func() string { return "" } // never the real home
+	gateNow = slowClock()                    // every Accept read first, unless a test says otherwise
+}
+
+// slowClock is a clock an hour later at each reading.
+func slowClock() func() time.Time {
+	var mu sync.Mutex
+	t := time.Now()
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		t = t.Add(time.Hour)
+		return t
+	}
+}
 
 // gateEnv turns the experiment on for name, and makes the 'rapt mcp' it
 // runs one of a rapt ui pane's claude that 'rapt claude-start' recorded
@@ -97,6 +113,64 @@ func gateEnv(t *testing.T, tm *team, name, claude, hook string) map[string]strin
 	}
 	t.Cleanup(func() { lock.Close() })
 	return map[string]string{"RAPT_SHIM": token, "CLAUDE_CONFIG_DIR": claude, "HOME": t.TempDir()}
+}
+
+// TestClaudeGateTooQuick: an Accept within a second of the send dialog
+// showing, as from an Enter pressed for something else, sends nothing: the
+// dialog shows again, for the same bytes, saying so; an Accept a second
+// after that sends. A Decline then is Not now, however quick.
+func TestClaudeGateTooQuick(t *testing.T) {
+	var mu sync.Mutex
+	clock := time.Now()
+	gateNow = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	t.Cleanup(func() { gateNow = slowClock() })
+	wait := func(d time.Duration) { mu.Lock(); clock = clock.Add(d); mu.Unlock() }
+	tm, _, _, _ := agentTeam(t)
+	claude, wd := t.TempDir(), t.TempDir()
+	p := &person{t: t}
+	ada := mcpWith(t, tm, "ada", wd, p.opts(), gateEnv(t, tm, "ada", claude, ""))
+	for _, c := range []struct {
+		name  string
+		after []time.Duration // before each Accept
+		want  string
+		sent  bool
+	}{
+		{"read", []time.Duration{time.Second}, "rapt: your human sent it (threads/", true},
+		{"too quick, then read", []time.Duration{999 * time.Millisecond, time.Second}, "rapt: your human sent it (threads/", true},
+		{"too quick twice, then declined", []time.Duration{0, 0, -1}, "rapt: your human chose not now; nothing was sent.", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p.shown, p.t = nil, t
+			i := 0
+			p.next = func(e *sdk.ElicitParams) *sdk.ElicitResult {
+				defer func() { i++ }()
+				if quick := strings.HasPrefix(e.Message, "Too quick: shown again so you can read it. Ask Bora about core-api"); quick != (i > 0) {
+					t.Errorf("dialog %d: %q", i, e.Message)
+				}
+				if i >= len(c.after) {
+					t.Errorf("dialog %d, of %d: %q", i+1, len(c.after), e.Message)
+					return &sdk.ElicitResult{Action: "cancel"}
+				}
+				if c.after[i] < 0 {
+					return &sdk.ElicitResult{Action: "decline"}
+				}
+				wait(c.after[i])
+				return &sdk.ElicitResult{Action: "accept"}
+			}
+			thread := threadRe.FindString(callTool(t, ada, "rapt_draft_request", goodArgs, false, c.want))
+			if len(p.shown) != len(c.after) {
+				t.Errorf("%d dialogs", len(p.shown))
+			}
+			for _, e := range p.shown[1:] { // the same bytes
+				if e.Message[strings.LastIndex(e.Message, "sha256"):] != p.shown[0].Message[strings.LastIndex(p.shown[0].Message, "sha256"):] {
+					t.Errorf("shown again for other bytes: %q", e.Message)
+				}
+			}
+			if onHub := strings.Contains(hubFiles(t, tm), thread); onHub != c.sent || (draftOf(t, tm, "ada", thread) != "") == c.sent {
+				t.Errorf("on the hub %v", onHub)
+			}
+		})
+	}
 }
 
 // TestClaudeGateAsk: with the experiment on, rapt_draft_request shows the
