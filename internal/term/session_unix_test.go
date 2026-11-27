@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/kubilaygulacdi/rapt/internal/testhome"
 )
 
 // TestMain: run under the name claude, the test binary is the program
@@ -25,7 +27,7 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m)) // never the real home
 }
 
 func sh(script string) []string { return []string{"sh", "-c", script} }

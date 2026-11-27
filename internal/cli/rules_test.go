@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/testhome"
 )
 
 // TestMain: run under the name claude, or with RAPT_FAKE_CLAUDE set, the
@@ -41,7 +42,7 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m)) // never the real home
 }
 
 // wipeArgv overwrites the process's argv memory, which os.Args points

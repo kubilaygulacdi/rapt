@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/testhome"
 )
 
 // With RAPT_TEST_HEXECHO set, the test binary is the child: it prints the
@@ -32,7 +33,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m)) // never the real home
 }
 
 func hexEcho(t *testing.T, setup string, cols, rows int) (*Model, *term.Session) {

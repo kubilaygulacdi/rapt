@@ -269,14 +269,16 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 		Probe: func() error { return integration.Probe(ctx, runtime.GOOS) },
 		Git:   func(args ...string) (string, error) { return repoGit(ctx, env, root, args...) },
 		Run: func(ctx context.Context, dir string, args ...string) error {
+			// claude writes Claude Code's state in the home of the
+			// environment it gets: never the process's own by default.
+			if env.Environ == nil {
+				return errors.New("run claude: no environment given, so rapt would run it with its own process's; nothing was changed")
+			}
 			cmd := exec.CommandContext(ctx, "claude", args...)
 			if err := harness.CheckBin(runtime.GOOS, cmd.Path); err != nil {
 				return err
 			}
-			cmd.Dir = dir
-			if env.Environ != nil {
-				cmd.Env = env.Environ()
-			}
+			cmd.Dir, cmd.Env = dir, env.Environ()
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("claude %s: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
 			}
