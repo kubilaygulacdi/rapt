@@ -30,8 +30,9 @@ func answerSetup(t *testing.T, answers []map[string]any) (tm *team, thread strin
 }
 
 // dialogs answers rapt's dialogs: in the one to type an answer in, typed
-// (accept) or act, if typed is ""; in a send dialog, choice. Each dialog
-// is 3 lines with one-line descriptions, as Claude Code shows in full.
+// (accept) or act, if typed is ""; in a send dialog, which has no field,
+// Accept if choice is "send", else Decline. Each dialog is 3 lines with
+// one-line descriptions, as Claude Code shows in full.
 func dialogs(t *testing.T, typed, act, choice string, check func(e *sdk.ElicitParams)) func(e *sdk.ElicitParams) *sdk.ElicitResult {
 	return func(e *sdk.ElicitParams) *sdk.ElicitResult {
 		if n := strings.Count(e.Message, "\n"); n != 2 {
@@ -52,7 +53,13 @@ func dialogs(t *testing.T, typed, act, choice string, check func(e *sdk.ElicitPa
 			}
 			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"answer": typed}}
 		}
-		return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": choice}}
+		if len(props) != 0 {
+			t.Errorf("a send dialog with fields: %v", props)
+		}
+		if choice == "send" {
+			return &sdk.ElicitResult{Action: "accept"}
+		}
+		return &sdk.ElicitResult{Action: "decline"}
 	}
 }
 
@@ -113,11 +120,11 @@ func TestClaudeGateAnswer(t *testing.T) {
 					t.Errorf("a dialog holds the agent's note: %q", e.Message)
 				}
 				if strings.HasPrefix(e.Message, "Type") {
-					wantAll(t, "the dialog to type in", e.Message, "Type your answer, then press Enter twice.\nQ2, Ada asked: Which refund fields are safe to send?\nIt goes straight to rapt")
+					wantAll(t, "the dialog to type in", e.Message, "Type your answer, then Enter to finish it and Enter on Accept.\nQ2, Ada asked: Which refund fields are safe to send?\nIt goes straight to rapt")
 					return
 				}
 				shown = draftOf(t, tm, "bora", thread)
-				wantAll(t, "the send dialog", e.Message, "Send your answer to Ada", "?\n1. Where does a refund change state? — In advance(). · 2. Which refund fields are safe to send? — ", "\nrapt's inbox shows every line; rapt sends exactly these", "sha256 "+sum(shown)[:16])
+				wantAll(t, "the send dialog", e.Message, "Send your answer to Ada", "?\n1. Where does a refund change state? — In advance(). · 2. Which refund fields are safe to send? — ", "\nAccept sends it; Decline leaves it in rapt's inbox. ", "sha256 "+sum(shown)[:16])
 			})
 			c.args["thread"] = thread
 			callTool(t, bora, "rapt_answer_left", c.args, c.err, c.want)
@@ -156,7 +163,7 @@ func TestClaudeGateNotFound(t *testing.T) {
 	}
 	send := func(p *person) {
 		p.next = func(*sdk.ElicitParams) *sdk.ElicitResult {
-			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
+			return &sdk.ElicitResult{Action: "accept"}
 		}
 	}
 	// Only a not_found answer left: still no dialog from the subagent.

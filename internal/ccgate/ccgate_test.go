@@ -47,9 +47,10 @@ func TestResumeUnknown(t *testing.T) {
 	}
 }
 
-// TestResumeNoSend: in a session where the dialog may stand, accepted
-// with no content, with no choice, or with a choice that is neither Send
-// nor Discard, the dialog sends nothing and touches no draft: Not now.
+// TestResumeNoSend: in a session where the dialog may stand, only Accept
+// on the send dialog sends: Decline, Esc (cancel), any other action, no
+// response, or an Accept under another dialog's key send nothing and
+// touch no draft: Not now.
 func TestResumeNoSend(t *testing.T) {
 	ctx := context.Background()
 	ct, st := sdk.NewInMemoryTransports()
@@ -64,12 +65,16 @@ func TestResumeNoSend(t *testing.T) {
 	}
 	defer cs.Close()
 	gate := &Gate{Session: func() (string, string) { return "", "" }, Hooks: Settings{Homes: []string{t.TempDir()}}} // no Open: a send would panic
-	for _, content := range []map[string]any{nil, {}, {"choice": "bogus"}, {"choice": 7}, {"choice": "later"}} {
+	for _, rs := range []sdk.InputResponseMap{
+		{"send": &sdk.ElicitResult{Action: "decline"}}, {"send": &sdk.ElicitResult{Action: "cancel"}},
+		{"send": &sdk.ElicitResult{Action: ""}}, {"send": &sdk.ElicitResult{Action: "Accept"}}, {"send": nil}, {},
+		{"answer": &sdk.ElicitResult{Action: "accept"}},
+	} {
 		r := gate.Resume(ctx, &sdk.CallToolRequest{Session: ss, Params: &sdk.CallToolParamsRaw{
 			RequestState:   gate.show(sdk.InputRequestMap{}, shown{thread: "T-7f3k9q"}).RequestState,
-			InputResponses: sdk.InputResponseMap{"send": &sdk.ElicitResult{Action: "accept", Content: content}}}})
+			InputResponses: rs}})
 		if got := r.Content[0].(*sdk.TextContent).Text; !strings.HasPrefix(got, "rapt: your human chose not now; nothing was sent.") {
-			t.Errorf("%v: %q", content, got)
+			t.Errorf("%v: %q", rs, got)
 		}
 	}
 }
