@@ -242,6 +242,28 @@ func TestClaudeAtHome(t *testing.T) {
 	}
 }
 
+// TestClaudeRunNeedsEnviron: with no environment given, rapt never runs
+// claude with its own process's, whose home is the real one.
+func TestClaudeRunNeedsEnviron(t *testing.T) {
+	bin, home := t.TempDir(), t.TempDir()
+	mark := filepath.Join(home, "ran")
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ntouch "+mark+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	vars := map[string]string{config.HomeVar(): home, "RAPT_HOME": filepath.Join(home, "rapt")}
+	c, err := claudeAt(context.Background(), Env{Getenv: func(k string) string { return vars[k] }}, "user", home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Run(context.Background(), home, "mcp", "list"); err == nil || !strings.Contains(err.Error(), "no environment given") {
+		t.Errorf("Run with no environment: %v", err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("claude ran with rapt's own environment")
+	}
+}
+
 // TestManagedDir (os-audit W14): status reads managed settings where Claude
 // Code does on each OS, Windows' C:\Program Files\ClaudeCode among them.
 func TestManagedDir(t *testing.T) {

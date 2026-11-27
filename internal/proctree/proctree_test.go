@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/kubilaygulacdi/rapt/internal/testhome"
 )
 
 // TestMain lets the test binary stand in for the commands the tests start:
@@ -31,7 +33,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m)) // never the real home
 }
 
 // helper is the test binary run as mode, with env added.

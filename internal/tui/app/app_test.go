@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/testhome"
 	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
 )
 
@@ -32,7 +33,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m)) // never the real home
 }
 
 // newApp opens a 100×30 workspace whose panes run the hex-echo child.
