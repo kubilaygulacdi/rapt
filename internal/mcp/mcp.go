@@ -77,7 +77,7 @@ type Deps struct {
 	Drafted func(message.Message)
 	// Ask and Resume, which only the claude-gate experiment sets
 	// (internal/ccgate), show the person a dialog for a draft just saved
-	// and act on their choice in it, sending only on theirs. Resume
+	// and act on their answer to it, sending only on their Accept. Resume
 	// returns nil unless the call carries a choice in a dialog: the draft
 	// tools then draft nothing.
 	Ask    func(context.Context, *sdk.CallToolRequest, message.Message) *sdk.CallToolResult

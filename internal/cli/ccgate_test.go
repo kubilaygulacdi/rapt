@@ -100,10 +100,10 @@ func gateEnv(t *testing.T, tm *team, name, claude, hook string) map[string]strin
 }
 
 // TestClaudeGateAsk: with the experiment on, rapt_draft_request shows the
-// person a dialog of rapt's words for the draft's exact bytes. Only their
-// send sends those bytes; not now, decline and cancel keep the draft for
-// the inbox, discard deletes it, and bytes changed while it showed are not
-// sent. A scanner flag, an Elicitation hook, before or during the dialog,
+// person a dialog of rapt's words for the draft's exact bytes, with no
+// field. Only their Accept sends those bytes, whatever content comes with
+// it; Decline and Esc (cancel) keep the draft for the inbox, and bytes
+// changed while it showed are not sent. A scanner flag, an Elicitation hook, before or during the dialog,
 // and a client with no form dialog never show one: the draft waits in the
 // inbox. The agent learns the outcome only.
 func TestClaudeGateAsk(t *testing.T) {
@@ -128,21 +128,20 @@ func TestClaudeGateAsk(t *testing.T) {
 		noDialog    bool
 		changeDraft bool
 	}{
-		{name: "not now", next: choose("later"), want: "rapt: your human chose not now; nothing was sent. The draft in T-", kept: true},
-		{name: "decline", next: act("decline"), want: "chose not now", kept: true},
+		{name: "decline", next: act("decline"), want: "rapt: your human chose not now; nothing was sent. The draft in T-", kept: true},
 		{name: "cancel", next: act("cancel"), want: "chose not now", kept: true},
-		{name: "discard", next: choose("discard"), want: "rapt: your human discarded the draft in T-"},
-		{name: "changed", next: choose("send"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
+		{name: "changed", next: act("accept"), changeDraft: true, want: ": nothing was sent (the draft changed after the dialog showed it). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
 		{name: "hook", settings: `{"hooks":{"Elicitation":[]}}`, noDialog: true, want: "saved at seq 1; nothing was sent (rapt's dialog couldn't open here: a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.", kept: true},
 		{name: "hook mid-dialog", next: func(*sdk.ElicitParams) *sdk.ElicitResult {
 			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"ElicitationResult":[]}}`})
-			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
+			return &sdk.ElicitResult{Action: "accept"}
 		}, want: ": nothing was sent (a hook file could answer it: see 'rapt integration status'). The draft waits for your human in rapt's Outbox.", kept: true},
 		{name: "settings changed, no hook", next: func(*sdk.ElicitParams) *sdk.ElicitResult {
 			writeRepo(t, claude, map[string]string{"settings.json": `{"hooks":{"PreToolUse":[]}}`})
-			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"choice": "send"}}
+			return &sdk.ElicitResult{Action: "accept"}
 		}, want: "rapt: your human sent it (threads/", sent: true},
-		{name: "send", next: choose("send"), want: "rapt: your human sent it (threads/", sent: true},
+		{name: "accept with content", next: choose("discard"), want: "rapt: your human sent it (threads/", sent: true},
+		{name: "accept", next: act("accept"), want: "rapt: your human sent it (threads/", sent: true},
 	} {
 		os.Remove(filepath.Join(claude, "settings.json"))
 		if c.settings != "" {
@@ -172,17 +171,12 @@ func TestClaudeGateAsk(t *testing.T) {
 		}
 		if len(p.shown) > 0 {
 			e := p.shown[0]
-			wantAll(t, c.name, e.Message, "Ask Bora about core-api — Refund webhook: checkout-web and core-api?\n1. ", "\nrapt's inbox shows every line; rapt sends exactly these ", "sha256 "+sum(shown)[:16]+"…")
+			wantAll(t, c.name, e.Message, "Ask Bora about core-api — Refund webhook: checkout-web and core-api?\n1. ", "\nAccept sends it; Decline leaves it in rapt's inbox. ", "sha256 "+sum(shown)[:16]+"…")
 			if n := strings.Count(e.Message, "\n"); n != 2 { // Claude Code shows 3 lines
 				t.Errorf("%s: %d lines", c.name, n+1)
 			}
-			// No default, and required: Enter, Enter takes no choice the
-			// person didn't make (Claude Code refuses Accept). Not now
-			// first, Send last.
-			d, _ := e.RequestedSchema.(map[string]any)
-			choice, _ := d["properties"].(map[string]any)["choice"].(map[string]any)
-			_, def := choice["default"]
-			if one, _ := choice["oneOf"].([]any); len(one) != 3 || def || choice["description"] != "Press → to choose, then Enter." || fmt.Sprint(d["required"]) != "[choice]" || one[0].(map[string]any)["const"] != "later" || one[2].(map[string]any)["const"] != "send" {
+			// No field: Claude Code's own Accept and Decline.
+			if d, _ := e.RequestedSchema.(map[string]any); fmt.Sprint(d) != "map[properties:map[] type:object]" {
 				t.Errorf("%s: schema %#v", c.name, e.RequestedSchema)
 			}
 		}
