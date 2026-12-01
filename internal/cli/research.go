@@ -150,9 +150,18 @@ func draftLeft(ctx context.Context, env Env, thread string) ([]raptmcp.Left, err
 	_, asked := f.About(m)
 	qs, _ := flow.Asks(asked, m)
 	must := flow.Needs(m)
+	ps := proposalsOf(f, m)
 	var left []raptmcp.Left
 	for _, n := range unsettled(f, m) {
-		left = append(left, raptmcp.Left{N: n, Question: qs[n], NotFound: !slices.Contains(must, n)})
+		l := raptmcp.Left{N: n, Question: qs[n], NotFound: !slices.Contains(must, n)}
+		if p, ok := ps[n]; ok && !l.NotFound {
+			if p.Status == "answered" {
+				l.Proposal = flow.Printable(flow.Block(p.answer(n), p.Commit))
+			} else {
+				l.NoProposal = true
+			}
+		}
+		left = append(left, l)
 	}
 	return left, nil
 }
@@ -253,27 +262,31 @@ func answerLeft(ctx context.Context, env Env, thread string, n int, text string,
 			return m, nil, err
 		}
 	}
+	if qs := proposalsOf(f, m); len(qs) > 0 { // answered otherwise: its proposal goes
+		delete(qs, n)
+		if err := keepProposals(f, m, qs); err != nil {
+			return m, nil, err
+		}
+	}
 	return m, unsettled(f, m), nil
 }
 
-// recheckAnswer puts a, the research subagent's new run on one question
-// left to the person, in my draft answer in thread, checked as
-// draftAnswer checks a whole run, under the thread's approve lock.
-func recheckAnswer(ctx context.Context, env Env, thread string, a flow.AgentAnswer) (message.Message, error) {
+// checkOne checks a, the research subagent's answer to one question of
+// thread's request (incoming), as draftAnswer checks a whole run, holding
+// research.lock until done is called, which it does itself on an error.
+func checkOne(ctx context.Context, env Env, thread string, a flow.AgentAnswer) (in raptmcp.Incoming, f *flow.Flow, n int, checked flow.AgentAnswer, done func(), err error) {
 	in, f, l, err := incoming(ctx, env, thread)
 	if err != nil {
-		return message.Message{}, err
+		return in, nil, 0, checked, nil, err
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(a.ID, "Q"))
-	if err != nil {
-		return message.Message{}, fmt.Errorf("%.10q is not a question like Q3", a.ID)
+	if n, err = strconv.Atoi(strings.TrimPrefix(a.ID, "Q")); err != nil {
+		return in, nil, 0, checked, nil, fmt.Errorf("%.10q is not a question like Q3", a.ID)
 	}
 	p, _ := config.Resolve(env.Getenv) // incoming resolved them
-	unlockRun, err := lockFile(filepath.Join(p.Data, "research.lock"))
+	done, err = lockFile(filepath.Join(p.Data, "research.lock"))
 	if err != nil {
-		return message.Message{}, err
+		return in, nil, 0, checked, nil, err
 	}
-	defer unlockRun()
 	out := []responder.Answer{{ID: a.ID, Status: a.Status, Answer: a.Answer, Sources: []string{}, Detail: a.Detail}}
 	for _, s := range a.Sources {
 		out[0].Sources = append(out[0].Sources, harness.TrimDir(runtime.GOOS, l.Path, s))
@@ -283,10 +296,23 @@ func recheckAnswer(ctx context.Context, env Env, thread string, a flow.AgentAnsw
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	checked, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Deny: in.Deny, Env: environ}, b, []int{n})
+	all, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Deny: in.Deny, Env: environ}, b, []int{n})
 	if err != nil {
-		return message.Message{}, fmt.Errorf("the answer failed rapt's checks: %w", err)
+		done()
+		return in, nil, 0, checked, nil, fmt.Errorf("the answer failed rapt's checks: %w", err)
 	}
+	return in, f, n, flow.AgentAnswer(all[0]), done, nil
+}
+
+// recheckAnswer puts a, the research subagent's new run on one question
+// left to the person, in my draft answer in thread, checked as
+// draftAnswer checks a whole run, under the thread's approve lock.
+func recheckAnswer(ctx context.Context, env Env, thread string, a flow.AgentAnswer) (message.Message, error) {
+	in, f, n, checked, done, err := checkOne(ctx, env, thread, a)
+	if err != nil {
+		return message.Message{}, err
+	}
+	defer done()
 	unlock, err := f.Lock(thread)
 	if err != nil {
 		return message.Message{}, err
@@ -302,7 +328,162 @@ func recheckAnswer(ctx context.Context, env Env, thread string, a flow.AgentAnsw
 	if err != nil {
 		return m, err
 	}
-	return f.Recheck(m, in.Msg, in.Commit, flow.AgentAnswer(checked[0]))
+	return f.Recheck(m, in.Msg, in.Commit, checked)
+}
+
+// Most a proposal may be, as flow.Block renders it: the person reads all
+// of it before choosing to send it.
+const (
+	proposalLines = 40
+	proposalBytes = 4096
+)
+
+// proposalsFile keeps, on this machine only, what the research subagent
+// proposed for questions only the person could answer ([needs_human]) in
+// my draft answer in thread: nothing goes into the draft until the person
+// chooses to send a proposal as their answer (useProposal). It holds for
+// that draft alone, as settledFile does.
+func proposalsFile(f *flow.Flow, thread string) string {
+	return filepath.Join(f.Data, "proposals", thread+".json")
+}
+
+// proposal is the agent's proposal for one question, checked as its
+// answers are, at Commit: Status answered, or not_found when it found
+// nothing to propose.
+type proposal struct {
+	Commit  string   `json:"commit"`
+	Status  string   `json:"status"`
+	Answer  string   `json:"answer"`
+	Sources []string `json:"sources"`
+	Detail  string   `json:"detail,omitempty"`
+}
+
+func (p proposal) answer(n int) flow.AgentAnswer {
+	return flow.AgentAnswer{ID: fmt.Sprint("Q", n), Status: p.Status, Answer: p.Answer, Sources: p.Sources, Detail: p.Detail}
+}
+
+type proposals struct {
+	Draft string           `json:"draft"` // the draft's message id
+	Qs    map[int]proposal `json:"qs"`
+}
+
+// proposalsOf are the proposals kept for m, my draft answer, by question.
+func proposalsOf(f *flow.Flow, m message.Message) map[int]proposal {
+	var ps proposals
+	if b, err := os.ReadFile(proposalsFile(f, m.Thread)); err == nil && json.Unmarshal(b, &ps) == nil && ps.Draft == m.ID && ps.Qs != nil {
+		return ps.Qs
+	}
+	return map[int]proposal{}
+}
+
+// keepProposals makes qs the proposals kept for m, my draft answer.
+func keepProposals(f *flow.Flow, m message.Message, qs map[int]proposal) error {
+	name := proposalsFile(f, m.Thread)
+	b, _ := json.Marshal(proposals{Draft: m.ID, Qs: qs})
+	err := os.MkdirAll(filepath.Dir(name), 0o700)
+	if err == nil {
+		err = os.WriteFile(name+".new", b, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(name+".new", name)
+	}
+	if err != nil {
+		return fmt.Errorf("keep your agent's proposal: %w", err)
+	}
+	return nil
+}
+
+// onlyHuman is whether n is left to the person in m, my draft answer, as
+// one only they could answer: [needs_human], not one the agent found not
+// in the code.
+func onlyHuman(f *flow.Flow, m message.Message, n int) bool {
+	return slices.Contains(unsettled(f, m), n) && slices.Contains(flow.Needs(m), n)
+}
+
+// saveProposal keeps a, the research subagent's proposal for one question
+// only the person could answer in my draft answer in thread, checked as
+// draftAnswer checks a whole run and labeled flow.ProposalLabel, or, with
+// status not_found, that it found nothing to propose. It writes nothing
+// in the draft and refuses a proposal the person couldn't read whole, or
+// one that holds the agent's note to them.
+func saveProposal(ctx context.Context, env Env, thread string, a flow.AgentAnswer) error {
+	if a.Status != "answered" && a.Status != "not_found" {
+		return fmt.Errorf("a proposal's status is answered, or not_found if the repository gives you nothing to propose from, not %.20q", a.Status)
+	}
+	in, f, n, checked, done, err := checkOne(ctx, env, thread, a)
+	if err != nil {
+		return err
+	}
+	defer done()
+	unlock, err := f.Lock(thread)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := myDraft(f, thread)
+	if err == nil && m.InReplyTo != in.Msg.ID {
+		err = fmt.Errorf("thread %s changed: the draft answers a message that is no longer the one to answer", thread)
+	}
+	if err == nil && !onlyHuman(f, m, n) {
+		err = fmt.Errorf("Q%d is not a question only your human could answer, left to them, in the draft answer to %s", n, thread)
+	}
+	if err != nil {
+		return err
+	}
+	if checked.Status == "answered" {
+		checked = flow.Proposal(checked)
+		block := flow.Block(checked, in.Commit)
+		if lines := strings.Count(block, "\n"); lines > proposalLines || len(block) > proposalBytes {
+			return fmt.Errorf("the proposal is %d lines and %d bytes as rapt renders it, more than %d lines or %d bytes: your human reads all of it before it goes; make it shorter", lines, len(block), proposalLines, proposalBytes)
+		}
+		if err := f.NoteIn(message.Message{Kind: message.KindAnswer, Thread: thread, InReplyTo: m.InReplyTo, Body: block}); err != nil {
+			return fmt.Errorf("the proposal holds your note to your human, which never goes out: write the proposal itself")
+		}
+	}
+	qs := proposalsOf(f, m)
+	qs[n] = proposal{Commit: in.Commit, Status: checked.Status, Answer: checked.Answer, Sources: checked.Sources, Detail: checked.Detail}
+	return keepProposals(f, m, qs)
+}
+
+// useProposal writes the agent's proposal kept for question n of my draft
+// answer in thread as that answer, as it was kept and shown (flow.Recheck,
+// flow.Block), under the thread's approve lock: the person chose to send
+// it. It returns the draft and what is still left in it.
+func useProposal(ctx context.Context, env Env, thread string, n int) (message.Message, []int, error) {
+	f, err := openFlow(ctx, env)
+	if err != nil {
+		return message.Message{}, nil, err
+	}
+	unlock, err := f.Lock(thread)
+	if err != nil {
+		return message.Message{}, nil, err
+	}
+	defer unlock()
+	m, err := myDraft(f, thread)
+	if err != nil {
+		return m, nil, err
+	}
+	qs := proposalsOf(f, m)
+	p, ok := qs[n]
+	if !ok || p.Status != "answered" || !onlyHuman(f, m, n) {
+		return m, nil, fmt.Errorf("no proposal of your agent's for Q%d waits in the draft answer to %s", n, thread)
+	}
+	_, asked := f.About(m)
+	if asked.ID != m.InReplyTo {
+		return m, nil, fmt.Errorf("thread %s changed: the draft answers a message that is no longer the one to answer", thread)
+	}
+	a := p.answer(n)
+	if err := f.NoteIn(message.Message{Kind: message.KindAnswer, Thread: thread, InReplyTo: m.InReplyTo, Body: flow.Block(a, p.Commit)}); err != nil {
+		return m, nil, err
+	}
+	if m, err = f.Recheck(m, asked, p.Commit, a); err != nil {
+		return m, nil, err
+	}
+	delete(qs, n)
+	if err := keepProposals(f, m, qs); err != nil {
+		return m, nil, err
+	}
+	return m, unsettled(f, m), nil
 }
 
 // draftWaiting reports whether a draft answer of mine waits in thread, in

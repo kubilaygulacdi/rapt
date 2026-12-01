@@ -241,3 +241,27 @@ func TestAnswerBodyDetail(t *testing.T) {
 		t.Errorf("numbered: %v, %v", m.Answers, err)
 	}
 }
+
+// TestProposal: an agent's proposal is labeled once, whatever the agent
+// wrote, and renders as an [answered] block any reader of the format reads.
+func TestProposal(t *testing.T) {
+	for _, c := range []struct{ answer, want string }{
+		{"We could add it in advance().", "Proposal (not a commitment): We could add it in advance()."},
+		{"  Proposal (not a commitment):   We could add it.\n", "Proposal (not a commitment): We could add it."},
+		{"Proposal (not a commitment): Proposal (not a commitment): x", "Proposal (not a commitment): Proposal (not a commitment): x"},
+		{"proposal: we could.", "Proposal (not a commitment): proposal: we could."},
+	} {
+		a := Proposal(AgentAnswer{ID: "Q2", Status: "answered", Answer: c.answer, Sources: []string{"src/a.go:3"}})
+		if a.Answer != c.want {
+			t.Errorf("Proposal(%q) = %q, want %q", c.answer, a.Answer, c.want)
+		}
+	}
+	a := Proposal(AgentAnswer{ID: "Q2", Status: "answered", Answer: "We could.\nIn a day.", Sources: []string{"src/a.go:3"}, Detail: "Where: src/a.go:3"})
+	want := "**A2.** [answered] Proposal (not a commitment): We could.\n    In a day.\n  Sources: src/a.go:3@4d5e6f7\n  Detail:\n    Where: src/a.go:3\n"
+	if got := Block(a, commit); got != want {
+		t.Errorf("Block = %q, want %q", got, want)
+	}
+	if body := AnswerBody(asked, commit, []AgentAnswer{a}, ""); !strings.Contains(body, want+"\n") {
+		t.Errorf("AnswerBody renders it otherwise:\n%s", body)
+	}
+}
