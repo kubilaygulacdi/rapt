@@ -54,8 +54,8 @@ subagent call: rapt_request reads an incoming request to the repo's
 project and rapt_draft_answer saves a draft answer to it; rapt_draft_status
 tells, in rapt's words, whether one waits and what it leaves to you, which
 the session asks you about: you type your answer in rapt's own dialog
-(rapt_answer_left), or it sends the question back to the subagent
-(rapt_recheck).`,
+(rapt_answer_left), or it sends the question back to the subagent with
+a hint you typed (rapt_recheck).`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
 		},
