@@ -370,8 +370,8 @@ type proposeArgs struct {
 }
 
 // propose says how to ask the research subagent to propose how this side
-// could do what a question left to the person as one only they know asks.
-// It writes nothing.
+// could do what a question left to the person as one only they know asks,
+// refusing while a proposal for it waits. It writes nothing.
 func (d Deps) propose(ctx context.Context, _ *sdk.CallToolRequest, a proposeArgs) (*sdk.CallToolResult, any, error) {
 	if !message.ValidThreadID(a.Thread) {
 		return nil, nil, fmt.Errorf("%.20q is not a thread id like T-7f3k9q", a.Thread)
@@ -388,6 +388,8 @@ func (d Deps) propose(ctx context.Context, _ *sdk.CallToolRequest, a proposeArgs
 		err = fmt.Errorf("Q%d is not left to your human in the draft answer to %s", n, a.Thread)
 	case left[i].NotFound:
 		err = fmt.Errorf("Q%d is not one only your human knows: your agent found it not in the code. Ask them as rapt_draft_status said", n)
+	case left[i].Proposal != "":
+		err = fmt.Errorf("a proposal of your agent's for Q%d already waits: your human sends it, types their own answer or says they don't know first. Ask them as rapt_draft_status said", n)
 	case left[i].NoProposal:
 		err = fmt.Errorf("your agent found nothing to propose for Q%d. Ask your human as rapt_draft_status said", n)
 	}

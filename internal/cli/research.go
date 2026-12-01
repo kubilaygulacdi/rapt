@@ -249,6 +249,15 @@ func answerLeft(ctx context.Context, env Env, thread string, n int, text string,
 		if err := f.NoteIn(e); err != nil {
 			return m, nil, err
 		}
+		// Answered otherwise, its proposal goes: before the draft changes,
+		// so a failure here leaves the draft as it was, and nothing written
+		// is the truth.
+		if qs := proposalsOf(f, m); len(qs) > 0 {
+			delete(qs, n)
+			if err := keepProposals(f, m, qs); err != nil {
+				return m, nil, err
+			}
+		}
 		b, err := message.Render(e)
 		if err == nil {
 			m, err = f.Edit(m, b)
@@ -259,12 +268,6 @@ func answerLeft(ctx context.Context, env Env, thread string, n int, text string,
 	}
 	if dontKnow { // not found by the agent, nor by them: asked no more
 		if err := settle(f, m, n); err != nil {
-			return m, nil, err
-		}
-	}
-	if qs := proposalsOf(f, m); len(qs) > 0 { // answered otherwise: its proposal goes
-		delete(qs, n)
-		if err := keepProposals(f, m, qs); err != nil {
 			return m, nil, err
 		}
 	}

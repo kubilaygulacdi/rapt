@@ -421,6 +421,7 @@ func TestClaudeGatePropose(t *testing.T) {
 			if n := strings.Count(status, "Proposal (not a commitment)"); n != 1 || strings.Contains(status, "Let my agent propose") {
 				t.Errorf("the label %d times, or the option to propose again: %q", n, status)
 			}
+			callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q2"}, true, "a proposal of your agent's for Q2 already waits")
 			callTool(t, bora, "rapt_answer_left", map[string]any{"thread": thread, "q": "Q1", "dont_know": true}, false, "Still left to your human: Q2.")
 			p.next = dialogs(t, c.typed, "", "send", func(e *sdk.ElicitParams) {
 				if strings.HasPrefix(e.Message, "Send") && c.q2["proposal"] == true {
