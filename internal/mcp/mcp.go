@@ -67,6 +67,14 @@ type Deps struct {
 	// Recheck puts a, the research subagent's new run on one question
 	// the person sent back to it, in my draft answer in thread.
 	Recheck func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error)
+	// Propose keeps a, the research subagent's proposal for one question
+	// only the person could answer in my draft answer in thread, for the
+	// person to read; it writes nothing in the draft.
+	Propose func(ctx context.Context, thread string, a flow.AgentAnswer) error
+	// UseProposal writes the proposal kept for question n of my draft
+	// answer in thread as that answer, the person having chosen to send it,
+	// and returns the draft and what is still left in it.
+	UseProposal func(ctx context.Context, thread string, n int) (message.Message, []int, error)
 	// Pane: the agent is the claude of a rapt ui pane, whose person
 	// approves and delivers in rapt's inbox beside it: the tools point
 	// there, never to a command, and ask the agent to say so briefly.
