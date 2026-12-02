@@ -344,7 +344,7 @@ func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string
 	qs, _ := flow.Asks(asked, m)
 	msg := strings.Join([]string{"Type your answer, then Enter to finish it and Enter on Accept.",
 		line(fmt.Sprintf("Q%d, %s asked: %s", n, f.Name(asked.From), qs[n])),
-		"It goes straight to rapt, as you type it; nothing is sent before you choose Send."}, "\n")
+		"It goes straight to rapt, as you type it; nothing is sent until you Accept sending it."}, "\n")
 	schema := map[string]any{"type": "object", "required": []string{"answer"}, "properties": map[string]any{"answer": map[string]any{
 		"type": "string", "minLength": 1, "title": fmt.Sprintf("Your answer to Q%d", n), "description": "rapt writes it in your draft answer as yours."}}}
 	return g.show(sdk.InputRequestMap{"answer": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: schema}}, shown{thread: thread, n: n, box: "Inbox", draft: m.ID, answers: m.InReplyTo})

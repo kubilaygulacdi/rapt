@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -344,8 +345,9 @@ func TestClaudeGateTypeStale(t *testing.T) {
 // would write it, for him to read. Only his "Send this proposal" writes it
 // in the draft, as [answered] with the label, and only his Accept sends
 // it; he can type his own answer instead. With nothing to propose, he is
-// not asked: rapt's dialog opens for him to type it. rapt refuses a
-// proposal for a question not left to him, one too long to read whole, one
+// not asked: rapt's dialog opens for him to type it. His agent is asked to
+// propose once per question: with no proposal sent, he is not asked again
+// either. rapt refuses a proposal for a question not left to him, one too long to read whole, one
 // holding the agent's note, and sending one that doesn't wait.
 func TestClaudeGatePropose(t *testing.T) {
 	const note = "Only the owner knows when refund events ship."
@@ -378,7 +380,8 @@ func TestClaudeGatePropose(t *testing.T) {
 			t.Errorf("%d dialogs", len(p.shown))
 		}
 		wantAll(t, "the draft", draftOf(t, tm, "bora", thread), "**A2.** [needs_human]")
-		if s := callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "Q2 (only your human knows)"); strings.Contains(s, "Proposal") {
+		// Asked once, and each proposal refused: none came.
+		if s := callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "Q2 (no proposal sent)"); strings.Contains(s, "Proposal") {
 			t.Errorf("a proposal shown: %q", s)
 		}
 	})
@@ -403,6 +406,53 @@ func TestClaudeGatePropose(t *testing.T) {
 		p.next = dialogs(t, "Not before March.", "", "send", nil)
 		callTool(t, bora, "rapt_answer_left", map[string]any{"thread": thread, "q": "Q2"}, false, "rapt: your human sent it (threads/")
 		wantAll(t, "the answer sent", gitIn(t, tm.remote, "show", "main:"+strings.TrimSpace(grepLine(hubFiles(t, tm), "/002-", ".md"))), "**A2.** [by_human] Not before March.\n")
+	})
+
+	// Asked once: a proposal asked for and never sent is not asked again.
+	// While none came, Q2 is not asked about: the main session waits for a
+	// subagent of its own still running, else says no proposal came and
+	// opens rapt's dialog to type in. A proposal that comes late is kept.
+	noneSent := func(thread string) string {
+		return `A question marked (no proposal sent): your agent was asked to propose for it, and rapt has no proposal from it. If the rapt-research subagent you started for it is still running, your agent is still proposing: wait until it has finished, then call rapt_draft_status with thread ` + thread + ` again. Once it has finished: don't ask about it with AskUserQuestion, and don't ask your agent again; tell your human, in one line, that their agent sent no proposal for it, and call rapt_answer_left with thread ` + thread + ` and the question: rapt opens its own dialog for them to type their answer in (only what they type there counts; never pass on their words).`
+	}
+	t.Run("none sent", func(t *testing.T) {
+		tm, thread, bora, p := answerSetup(t, answers)
+		callTool(t, bora, "rapt_answer_left", map[string]any{"thread": thread, "q": "Q1", "dont_know": true}, false, "Still left to your human: Q2.")
+		callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q2"}, false, "propose for Q2")
+		// The subagent ends without calling rapt_draft_answer.
+		status := callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "leaves Q2 to your human; nothing was sent. "+noneSent(thread))
+		wantAll(t, "the status", status, "Q2 (no proposal sent): Which refund fields are safe to send?")
+		for _, w := range []string{"Ask your human about them", "I'll type it", "Let my agent propose", "rapt_propose", "found nothing to propose"} {
+			if strings.Contains(status, w) {
+				t.Errorf("the status has %q: %q", w, status)
+			}
+		}
+		callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q2"}, true,
+			"your agent was already asked to propose for Q2, and is asked once. Call rapt_draft_status with thread "+thread+" and do as it says")
+		if len(p.shown) != 0 {
+			t.Errorf("%d dialogs", len(p.shown))
+		}
+		p.next = dialogs(t, "Not before March.", "", "send", nil)
+		callTool(t, bora, "rapt_answer_left", map[string]any{"thread": thread, "q": "Q2"}, false, "rapt: your human sent it (threads/")
+		wantAll(t, "the answer sent", gitIn(t, tm.remote, "show", "main:"+strings.TrimSpace(grepLine(hubFiles(t, tm), "/002-", ".md"))), "**A2.** [by_human] Not before March.\n")
+	})
+
+	t.Run("comes late", func(t *testing.T) {
+		tm, thread, bora, _ := answerSetup(t, answers)
+		callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q2"}, false, "propose for Q2")
+		// Asked while the subagent still runs: nothing is cut short.
+		callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "If the rapt-research subagent you started for it is still running, your agent is still proposing: wait until it has finished")
+		propose(t, bora, thread, prop("answered", text, ""), false, "rapt: your proposal for Q2 is kept for your human to read")
+		status := callTool(t, bora, "rapt_draft_status", map[string]any{"thread": thread}, false, "Q2 (proposal waits): ")
+		if !strings.Contains(status, "\n"+block) || strings.Contains(status, "no proposal sent") {
+			t.Errorf("the status: %q", status)
+		}
+		callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q2"}, true, "a proposal of your agent's for Q2 already waits")
+		// Kept beside the ask, which stays recorded.
+		b, err := os.ReadFile(filepath.Join(tm.homes["bora"], "data", "proposals", thread+".json"))
+		if err != nil || !strings.Contains(string(b), `"asked":[2]`) || !strings.Contains(string(b), `"2":{`) {
+			t.Fatalf("the proposals kept: %s, %v", b, err)
+		}
 	})
 
 	t.Run("not in the code", func(t *testing.T) {

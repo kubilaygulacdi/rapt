@@ -71,6 +71,10 @@ type Deps struct {
 	// left to the person in my draft answer in thread, for the person to
 	// read; it writes nothing in the draft.
 	Propose func(ctx context.Context, thread string, a flow.AgentAnswer) error
+	// AskProposal records that the person let their agent propose for
+	// question n left to them in my draft answer in thread, refusing a
+	// second time.
+	AskProposal func(ctx context.Context, thread string, n int) error
 	// UseProposal writes the proposal kept for question n of my draft
 	// answer in thread as that answer, the person having chosen to send it,
 	// and returns the draft and what is still left in it.
