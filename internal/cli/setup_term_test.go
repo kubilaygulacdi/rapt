@@ -279,22 +279,38 @@ func TestSetupTerm(t *testing.T) {
 }
 
 // TestSetupTermConnect: with Claude Code on PATH, connecting is the first
-// step; not now skips it for this run, and the done screen says so.
+// step; not now skips it for this run. Run from the home folder, as after
+// install.sh, with rapt in ~/.local/bin, Connect works, and its rules keep
+// the agent off that binary.
 func TestSetupTermConnect(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake claude is a shell script")
 	}
 	bin := realTempDir(t)
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
+	for name, script := range map[string]string{
+		"claude": `case "$2" in
+add) printf '{"mcpServers":{"rapt":{"type":"stdio","command":"%s","args":["mcp"]}}}' "$7" > "$HOME/.claude.json" ;;
+esac`,
+		"bwrap": "exit 0", "socat": "",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	home := realTempDir(t)
-	writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = Ada\n"})
+	writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = Ada\n", ".local/bin/rapt": ""})
+	exe := filepath.Join(home, ".local", "bin", "rapt")
+	oldExe, oldTemp := executable, tempDirs
+	executable, tempDirs = func() (string, error) { return exe, nil }, func() []string { return nil }
+	t.Cleanup(func() { executable, tempDirs = oldExe, oldTemp })
 	vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
-	s := &setupSteps{env: Env{Getenv: func(k string) string { return vars[k] }, Getwd: func() (string, error) { return home, nil },
-		Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home} }}, term: true, since: time.Now()}
-	u := &setup.Setup{Next: s.Next, Lock: s.lock}
+	steps := func() (*setupSteps, *setup.Setup) {
+		s := &setupSteps{env: Env{Getenv: func(k string) string { return vars[k] }, Getwd: func() (string, error) { return home, nil },
+			Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home} }}, term: true, since: time.Now()}
+		return s, &setup.Setup{Next: s.Next, Lock: s.lock}
+	}
+	s, u := steps()
 	st, _, err := s.Next(context.Background(), true)
 	if err != nil || st == nil || st.Name != "connect" {
 		t.Fatalf("first step %v, %v", st, err)
@@ -307,5 +323,18 @@ func TestSetupTermConnect(t *testing.T) {
 	}
 	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
 		t.Fatalf("after not now: %v", st)
+	}
+
+	// Another run: Connect, from home.
+	s, u = steps()
+	if _, err := u.Run(context.Background(), true, "connect", map[string]any{"choice": "yes"}); err != nil {
+		t.Fatalf("connect from home with rapt in ~/.local/bin: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if !strings.Contains(string(b), "Edit(/"+exe+")") || !strings.Contains(string(b), `"denyWrite"`) {
+		t.Errorf("no rule keeps the agent off %s:\n%s", exe, b)
+	}
+	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
+		t.Fatalf("after connecting: %v", st)
 	}
 }

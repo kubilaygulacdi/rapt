@@ -465,10 +465,27 @@ func (c Claude) paths() error {
 		}
 		return fmt.Errorf("rapt is at %s, %s: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. %s", c.Exe, why, fix)
 	}
-	if top := c.repoOf(c.Exe); c.Bare && top != "" {
+	if top := c.repoOf(c.Exe); c.anywhere() && top != "" {
 		return fmt.Errorf("rapt is inside the repo %s, where a Claude session's agent could replace it, and Claude Code runs MCP servers outside the sandbox: put it in ~/.local/bin (outside any repo) first", top)
 	}
 	return nil
+}
+
+// anywhere reports whether the install runs where Claude Code need not:
+// Bare, or at user scope from the home folder itself, where 'rapt setup'
+// runs after install.sh (a dotfiles repo there is no project: repoOf).
+func (c Claude) anywhere() bool {
+	return c.Bare || c.user() && c.Cwd != "" && c.HomeDir != "" && sameDir(c.Cwd, c.HomeDir)
+}
+
+// sameDir reports whether a and b are one directory, by name or as files.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	sa, ea := os.Stat(a)
+	sb, eb := os.Stat(b)
+	return ea == nil && eb == nil && os.SameFile(sa, sb)
 }
 
 // repoOf is the top of the git work tree that the directory path really
@@ -597,12 +614,12 @@ func (c Claude) writable(path string) string {
 // being installed, its work tree or the working directory, which Claude
 // Code runs in and its sandbox lets it write, or under a temp directory. A
 // binary elsewhere is fine, ~/.local/bin even in a home directory that is a
-// git repo, unless that home is the project. Bare ('rapt setup') skips the
-// project and the working directory: it runs wherever the person's
-// terminal is, often their home, not where Claude Code will run, and its
-// rules, the binary's among them, come later, with the repo of the session
-// that adds them; paths refuses, instead, a binary inside any repo
-// (repoOf).
+// git repo, unless that home is the project. Bare ('rapt setup' with no
+// terminal), and a user-scope install run from the home folder itself (as
+// 'rapt setup' after install.sh), skip the project and the working
+// directory: they run wherever the person's terminal is, not where Claude
+// Code will run, and the binary's deny rules hold wherever it does run;
+// paths refuses, instead, a binary inside any repo (repoOf).
 func (c Claude) where(path string) (why string, temp bool) {
 	real := evalOr(path)
 	type root struct {
@@ -610,7 +627,7 @@ func (c Claude) where(path string) (why string, temp bool) {
 		temp     bool
 	}
 	var roots []root
-	if !c.Bare {
+	if !c.anywhere() {
 		for _, d := range []string{c.Root, c.Cwd} {
 			roots = append(roots, root{d, "under " + d + ", where Claude Code may run", false})
 		}
