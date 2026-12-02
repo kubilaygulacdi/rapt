@@ -52,9 +52,9 @@ var (
 
 // Model is the wizard.
 type Model struct {
-	ctx   context.Context
-	deps  Deps
-	width int
+	ctx           context.Context
+	deps          Deps
+	width, height int // height 0: the terminal did not say
 
 	step *setup.Step
 	done *setup.Done
@@ -63,6 +63,7 @@ type Model struct {
 	quit bool   // ctrl+c, or done
 	fail string // why the wizard stopped, if rapt failed
 	ran  bool   // a first-time step (identity, hub) ran in this session
+	skip bool   // the person said not now to Claude Code
 
 	phase string   // the screen within the step
 	on    int      // the list item, or the field, with the focus
@@ -127,7 +128,7 @@ func (m *Model) Done() bool { return m.done != nil }
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = max(msg.Width, 20)
+		m.width, m.height = max(msg.Width, 20), max(msg.Height, 0)
 	case nextMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -305,6 +306,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			if i == 0 {
 				return m.run("Connecting rapt to Claude Code…", map[string]any{"choice": "yes"})
 			}
+			m.skip = true
 			return m.run("", map[string]any{"choice": "no"})
 		})
 	case "identity":
@@ -505,7 +507,7 @@ func (m *Model) View() tea.View {
 func (m *Model) Final() string {
 	switch {
 	case m.done != nil:
-		return m.doneScreen(false)
+		return m.doneScreen()
 	case m.manage && m.fail == "" && m.status.Nick != "":
 		return strings.Join(m.summary(), "\n") + "\n"
 	case m.manage && m.fail == "":
@@ -519,41 +521,44 @@ func (m *Model) Final() string {
 // Screen is the screen shown now, keys at the bottom.
 func (m *Model) Screen() string {
 	if m.done != nil {
-		return m.doneScreen(true)
+		return m.doneFrames()
 	}
 	if m.manage && m.status.Nick != "" {
-		return m.frame("Your rapt", m.manageScreen(), m.manageKeys())
+		return m.manageFrames()
 	}
 	if m.step == nil {
 		return faint.Styled(m.busy) + "\n"
 	}
 	var b []string
-	title, keys := m.body(&b)
-	return m.frame(title, b, keys)
+	key, keys := m.body(&b)
+	n, label := stepOf(key)
+	w := m.frameW()
+	if w < wideW || n == 0 {
+		if n > 0 {
+			label = fmt.Sprintf("%d/%d · %s", n, len(stepList), label)
+		}
+		return m.layout(box(label, b, w, 0), keys)
+	}
+	main := box(label, b, w-railW, len(stepList))
+	return m.layout(beside(box("rapt setup", m.rail(n), railW, len(main)-2), main), keys)
 }
 
-// frame is a screen: its title, body, a note or what runs, and its keys.
-func (m *Model) frame(title string, b []string, keys string) string {
-	out := []string{bold.Styled("rapt setup") + faint.Styled(" · "+title), ""}
-	for _, l := range b {
-		out = append(out, m.wrap(l)...)
+// rail is the step list: done ✓, skipped –, the one shown ●, next ○.
+func (m *Model) rail(now int) []string {
+	var out []string
+	for i, s := range stepList {
+		switch n := i + 1; {
+		case n < now && s.key == "connect" && m.skip:
+			out = append(out, dim.Render("– "+s.label))
+		case n < now:
+			out = append(out, tick.Render("✓")+" "+s.label)
+		case n == now:
+			out = append(out, accent.Render("● "+s.label))
+		default:
+			out = append(out, dim.Render("○")+" "+s.label)
+		}
 	}
-	out = append(out, "")
-	switch {
-	case m.busy != "":
-		out = append(out, faint.Styled(m.busy))
-	case m.note != "" && m.good:
-		out = append(out, m.wrap(green.Styled(m.note))...)
-	case m.note != "":
-		out = append(out, m.wrap(noteStyle(m.note))...)
-	default:
-		out = append(out, "")
-	}
-	if !strings.Contains(keys, "quit") {
-		keys += " · ctrl+c quit"
-	}
-	out = append(out, m.wrap(faint.Styled(keys))...)
-	return strings.Join(out, "\n") + "\n"
+	return out
 }
 
 // noteStyle is a note red, unless it says what a key did.
@@ -564,39 +569,26 @@ func noteStyle(s string) string {
 	return red.Styled(s)
 }
 
-// wrap is l wrapped at the screen's width, at spaces; a line that starts
-// with \x00 is cut at the width only, no character lost, as a join line:
-// the screen can't show a line wider than itself, c copies it whole, and
-// Final prints it whole.
-func (m *Model) wrap(l string) []string {
-	if s, ok := strings.CutPrefix(l, "\x00"); ok {
-		return strings.Split(ansi.Hardwrap(s, m.width, false), "\n")
-	}
-	return strings.Split(ansi.Wrap(l, m.width, ""), "\n")
-}
-
-// whole marks l to be cut at the width only.
+// whole marks l to be cut at the frame's width only, no character lost.
 func whole(l string) string { return "\x00" + l }
 
-// steps are the wizard's steps, by number, as the title names them.
-var steps = map[string]string{"connect": "1/4 Claude Code", "identity": "2/4 You", "hub": "3/4 Hub", "share": "3/4 Hub", "fingerprint": "3/4 Hub", "project": "4/4 This repo"}
-
-// item is a list item, › and bold if it has the focus.
+// item is a list item, ❯ and highlighted if it has the focus.
 func (m *Model) item(i int, s string) string {
 	if i == m.on {
-		return bold.Styled("› " + s)
+		return focus(accent.Render("❯ " + s))
 	}
 	return "  " + s
 }
 
-// fieldLine is a text field, with the cursor if it has the focus.
+// fieldLine is a text field, highlighted with the cursor if it has the
+// focus.
 func (m *Model) fieldLine(i int, f *input, width int) string {
 	label := ""
 	if f.label != "" {
 		label = fmt.Sprintf("%-*s ", width, f.label)
 	}
 	if i == m.on && m.busy == "" {
-		return bold.Styled("› "+label) + f.value + "█"
+		return focus(accent.Render("❯ "+label) + f.value + accent.Render("█"))
 	}
 	v := f.value
 	if v == "" && f.hint != "" {
@@ -605,10 +597,14 @@ func (m *Model) fieldLine(i int, f *input, width int) string {
 	return "  " + label + v
 }
 
-// body is the step's screen, its title and keys.
-func (m *Model) body(b *[]string) (title, keys string) {
+// body is the step's screen, the step it belongs to (stepList) and its
+// keys.
+func (m *Model) body(b *[]string) (key, keys string) {
 	st, add := m.step, func(l ...string) { *b = append(*b, l...) }
-	title = steps[st.Name]
+	key = st.Name
+	if key == "share" || key == "fingerprint" {
+		key = "hub"
+	}
 	switch st.Name {
 	case "connect":
 		what := "Every Claude Code session on this machine gets rapt's tools and /rapt, and rules that keep agents out of rapt's files."
@@ -616,7 +612,7 @@ func (m *Model) body(b *[]string) (title, keys string) {
 			what += " It also turns on Claude Code's command sandbox."
 		}
 		add(bold.Styled("Connect rapt to Claude Code?"), what, "", m.item(0, "Connect"), m.item(1, "Not now"))
-		return title, "↑↓ choose · enter select"
+		return key, "↑↓ choose · enter select"
 	case "identity":
 		name, nick := m.field[0], m.field[1]
 		shown, typed := m.nickOf(), strings.Join(strings.Fields(name.value), " ")
@@ -628,10 +624,10 @@ func (m *Model) body(b *[]string) (title, keys string) {
 			} else {
 				add("Teammates see you as " + cmpOr(typed, "…") + " · nick " + bold.Styled(shown))
 			}
-			return title, "type your name · tab change the nick · enter continue"
+			return key, "type your name · tab change the nick · enter continue"
 		}
 		add(m.fieldLine(0, name, 9), m.fieldLine(1, nick, 9), "", faint.Styled("A nick is "+nickHint+"."))
-		return title, "type the nick · tab back to your name · enter continue"
+		return key, "type the nick · tab back to your name · enter continue"
 	case "hub":
 		return m.hubBody(add)
 	case "share":
@@ -639,24 +635,24 @@ func (m *Model) body(b *[]string) (title, keys string) {
 			whole(st.Facts["join"]), "",
 			"Your fingerprint: "+bold.Styled(st.Facts["fingerprint"]),
 			"Teammates check it with you in person or on a call before they join.")
-		return title, "c copy the join line · enter continue"
+		return key, "c copy the join line · enter continue"
 	case "fingerprint":
 		team := hubName(st.Facts["team"])
 		if who := st.Facts["who"]; who == "you" {
 			add(bold.Styled("You joined "+team+"."), "An admin approves you next. Tell them your fingerprint, in person or on a call:")
 		} else {
-			title = steps["project"]
+			key = "project"
 			add(bold.Styled("An admin of "+team+" approves "+who+" next."), "Tell them your fingerprint, in person or on a call:")
 		}
 		add("", whole(bold.Styled(st.Facts["fingerprint"])))
-		return title, "c copy · enter continue"
+		return key, "c copy · enter continue"
 	case "project":
 		repo := cmpOr(st.Facts["slug"], "this repo")
 		if m.phase == "" {
 			add(bold.Styled("Let teammates' agents ask this repo, "+repo+"?"),
 				"Questions come to you; nothing leaves this machine until you approve an answer.", "",
 				m.item(0, "Register it"), m.item(1, "Not now"))
-			return title, "↑↓ choose · enter select"
+			return key, "↑↓ choose · enter select"
 		}
 		next := "An admin approves it next."
 		if st.Facts["admin"] == "yes" {
@@ -666,35 +662,35 @@ func (m *Model) body(b *[]string) (title, keys string) {
 		for i, f := range m.field {
 			add(m.fieldLine(i, f, 12))
 		}
-		return title, "tab next field · enter register · esc back"
+		return key, "tab next field · enter register · esc back"
 	}
 	add(st.Message)
 	return st.Name, "enter continue"
 }
 
-func (m *Model) hubBody(add func(...string)) (title, keys string) {
-	title = steps["hub"]
+func (m *Model) hubBody(add func(...string)) (key, keys string) {
+	key = "hub"
 	switch m.phase {
 	case "":
 		add(bold.Styled("Your team's hub"), "The hub is a git repo your team shares, on any host.", "",
 			m.item(0, "Start a new hub (I'm the admin)"), m.item(1, "Join my team's hub (I have a join line)"))
-		return title, "↑↓ choose · enter select"
+		return key, "↑↓ choose · enter select"
 	case "where":
 		if m.how == "start" {
 			add(bold.Styled("Start a new hub"), "An empty git repo: its https:// or ssh:// URL, or, to try rapt alone, a folder such as ~/rapt-hub.", "", m.fieldLine(0, m.field[0], 0))
-			return title, "enter start · esc back"
+			return key, "enter start · esc back"
 		}
 		add(bold.Styled("Join my team's hub"), "Paste the join line your admin sent you.", "", m.fieldLine(0, m.field[0], 0))
-		return title, "enter next · esc back"
+		return key, "enter next · esc back"
 	case "check":
 		add(bold.Styled("Join my team's hub"), "Your admin's fingerprint, from the join line:", "", whole("  "+bold.Styled(m.admin)), "",
 			"Check it with your admin in person or on a call: it must be exactly theirs.")
-		return title, "enter it matches: join · esc back"
+		return key, "enter it matches: join · esc back"
 	case "taken":
 		add(bold.Styled("Join my team's hub"), "Someone on this hub is "+m.step.Facts["nick"]+" already. Pick another nick:", "", m.fieldLine(0, m.field[0], 0))
-		return title, "enter join · esc back"
+		return key, "enter join · esc back"
 	}
-	return title, ""
+	return key, ""
 }
 
 // sentence is s with its first letter upper case.
@@ -721,19 +717,28 @@ func hubName(team string) string {
 	return fmt.Sprintf("the hub %.40q", team)
 }
 
-// doneScreen is what is set up, and the one next step; keys only while
-// the wizard runs.
-func (m *Model) doneScreen(keys bool) string {
+// done is what the done screen says, for Final in plain lines and on
+// screen in frames.
+type done struct {
+	head  string
+	rows  [][2]string // what is set up: its name, how it is
+	notes [][]string  // what can come later, each its own lines
+	join  string      // the line teammates join with
+	cmds  []string    // commands waiting for the person
+	next  []string    // the next step
+}
+
+// doneOf is what is set up, and the one next step.
+func (m *Model) doneOf() done {
 	f := m.done.Facts
 	if f == nil {
 		f = map[string]string{}
 	}
-	head := "rapt is set up."
+	d := done{head: "rapt is set up.", join: f["join"], cmds: m.done.Commands}
 	if f["member"] == "waiting" {
-		head = "rapt is set up, but for one step: an admin approves you."
+		d.head = "rapt is set up, but for one step: an admin approves you."
 	}
-	out := []string{bold.Styled(head), ""}
-	row := func(k, v string) { out = append(out, fmt.Sprintf("  %-12s %s", k, v)) }
+	row := func(k, v string) { d.rows = append(d.rows, [2]string{k, v}) }
 	if f["nick"] != "" {
 		row("You", f["name"]+" · nick "+f["nick"])
 		row("Fingerprint", f["fingerprint"])
@@ -772,51 +777,75 @@ func (m *Model) doneScreen(keys bool) string {
 		"not installed": "not installed",
 	}[f["claude"]])
 	if f["claude"] == "not now" || f["claude"] == "not installed" {
-		out = append(out, "", "Later, 'rapt ui' or 'rapt integration install claude' keeps agents out of rapt's files in Claude Code.")
+		d.notes = append(d.notes, []string{"Later, 'rapt ui' or 'rapt integration install claude' keeps agents out of rapt's files in Claude Code."})
 	}
 	if fix := strings.TrimSpace(f["sandbox_fix"]); fix != "" {
-		out = append(out, "", "Optional: Claude Code's command sandbox can't run here yet; rapt works without it.")
-		out = append(out, strings.Split(fix, "\n")...)
+		d.notes = append(d.notes, append([]string{"Optional: Claude Code's command sandbox can't run here yet; rapt works without it."}, strings.Split(fix, "\n")...))
 	}
-	if j := f["join"]; j != "" {
-		if keys {
-			j = whole(j)
-		}
-		out = append(out, "", "Teammates join with this line; send it to them:", j)
+	switch {
+	case f["member"] == "waiting":
+		d.next = []string{"Next: once an admin approved you, run 'rapt setup' again in your repo to register it."}
+	case repo != "" && f["claude"] == "connected":
+		d.next = []string{"Next: " + bold.Styled("cd "+shellQuote(repo)+" && claude"), "Or run 'rapt' for the workspace."}
+	case f["repo"] == "":
+		d.next = []string{"Next: run 'rapt' for the workspace. To register a repo, run 'rapt setup' inside it."}
+	default:
+		d.next = []string{"Next: run 'rapt' for the workspace."}
 	}
-	if c := m.done.Commands; len(c) > 0 {
+	return d
+}
+
+// doneScreen is what is set up, and the one next step, in plain lines:
+// what stays in the terminal, every line whole.
+func (m *Model) doneScreen() string {
+	d := m.doneOf()
+	out := []string{bold.Styled(d.head), ""}
+	for _, r := range d.rows {
+		out = append(out, fmt.Sprintf("  %-12s %s", r[0], r[1]))
+	}
+	for _, n := range d.notes {
+		out = append(append(out, ""), n...)
+	}
+	if d.join != "" {
+		out = append(out, "", "Teammates join with this line; send it to them:", d.join)
+	}
+	if len(d.cmds) > 0 {
 		out = append(out, "", "Waiting for you, in your terminal:")
-		for _, l := range c {
+		for _, l := range d.cmds {
 			out = append(out, "  "+l)
 		}
 	}
-	out = append(out, "")
-	switch {
-	case f["member"] == "waiting":
-		out = append(out, "Next: once an admin approved you, run 'rapt setup' again in your repo to register it.")
-	case repo != "" && f["claude"] == "connected":
-		out = append(out, "Next: "+bold.Styled("cd "+shellQuote(repo)+" && claude"), "Or run 'rapt' for the workspace.")
-	case f["repo"] == "":
-		out = append(out, "Next: run 'rapt' for the workspace. To register a repo, run 'rapt setup' inside it.")
-	default:
-		out = append(out, "Next: run 'rapt' for the workspace.")
-	}
-	if keys {
-		k := "enter quit"
-		if f["join"] != "" {
-			k = "c copy the join line · enter quit"
-		}
-		if m.note != "" {
-			out = append(out, "", noteStyle(m.note))
-		}
-		out = append(out, "", faint.Styled(k))
-		var w []string
-		for _, l := range out {
-			w = append(w, m.wrap(l)...)
-		}
-		out = w
-	}
+	out = append(append(out, ""), d.next...)
 	return strings.Join(out, "\n") + "\n"
+}
+
+// doneFrames is the done screen while the wizard runs: what is set up,
+// the join line, commands waiting and the next step, each in its frame.
+func (m *Model) doneFrames() string {
+	d, w := m.doneOf(), m.frameW()
+	b := []string{bold.Styled(d.head), ""}
+	for _, r := range d.rows {
+		b = append(b, fmt.Sprintf("%-12s %s", r[0], r[1]))
+	}
+	for _, n := range d.notes {
+		b = append(append(b, ""), n...)
+	}
+	rows := box("rapt setup", b, w, 0)
+	keys := "enter quit"
+	if d.join != "" {
+		rows = append(rows, box("Join line", []string{"Teammates join with this line; send it to them:", whole(d.join)}, w, 0)...)
+		keys = "c copy the join line · enter quit"
+	}
+	if len(d.cmds) > 0 {
+		c := []string{"Waiting for you, in your terminal:"}
+		for _, l := range d.cmds {
+			c = append(c, "  "+l)
+		}
+		rows = append(rows, box("Waiting for you", c, w, 0)...)
+	}
+	next := []string{sentence(strings.TrimPrefix(d.next[0], "Next: "))}
+	rows = append(rows, box("Next", append(next, d.next[1:]...), w, 0)...)
+	return m.layout(rows, keys)
 }
 
 // shellQuote is p as a POSIX shell word: as it is if it needs no quotes.

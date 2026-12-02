@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Status is what 'rapt setup' shows once setup is done (the management
@@ -244,34 +245,79 @@ func (m *Model) approve() tea.Cmd {
 	return m.act(what, a)
 }
 
-// manageScreen is the management screen shown now.
-func (m *Model) manageScreen() []string {
-	st := m.status
-	var b []string
-	add := func(l ...string) { b = append(b, l...) }
+// manageFrames is the management screen shown now: what is set up, in
+// frames, and its actions; or the action picked, in its own frame.
+func (m *Model) manageFrames() string {
+	st, w := m.status, m.frameW()
+	head := []string{bold.Styled("rapt setup") + faint.Styled(" · Your rapt")}
 	switch m.phase {
-	case "":
-		add(m.summary()...)
-		add("")
-		for i, it := range m.items() {
-			add(m.item(i, it.label))
-		}
-		add("", faint.Styled("Your nick and your hub can't change here yet; another hub needs its own rapt home (RAPT_HOME=…)."))
 	case "repo":
-		add(bold.Styled("Add a repo"), "rapt publishes a project card to your hub: its name, your description and the repo's origin URL, without credentials.", "")
+		b := []string{bold.Styled("Add a repo"), "rapt publishes a project card to your hub: its name, your description and the repo's origin URL, without credentials.", ""}
 		for i, f := range m.field {
-			add(m.fieldLine(i, f, 12))
+			b = append(b, m.fieldLine(i, f, 12))
 		}
+		return m.layout(append(head, box("Add a repo", b, w, 0)...), m.manageKeys())
 	case "name":
 		next := "An admin approves your new name before teammates see it."
 		if st.Admin {
 			next = "As the hub's admin, you approve it here too."
 		}
-		add(bold.Styled("Change your name"), next, "", m.fieldLine(0, m.field[0], 9))
+		b := []string{bold.Styled("Change your name"), next, "", m.fieldLine(0, m.field[0], 9)}
+		return m.layout(append(head, box("Change your name", b, w, 0)...), m.manageKeys())
 	case "approve":
-		add(m.approveBody()...)
+		return m.layout(append(head, box("Approve", m.approveBody(), w, 0)...), m.manageKeys())
 	}
-	return b
+	name := st.Name + " · nick " + st.Nick
+	if st.NameWaiting != "" {
+		name += " (" + st.NameWaiting + " waits for an admin)"
+	}
+	rows := append(head, box("You", []string{
+		fmt.Sprintf("%-12s %s", "Name", name),
+		fmt.Sprintf("%-12s %s", "Fingerprint", st.Fingerprint),
+		fmt.Sprintf("%-12s %s", "Claude Code", st.Claude),
+	}, w, 0)...)
+	h := hubName(st.Team)
+	switch {
+	case st.Admin:
+		h += ", you are its admin"
+	case st.Waiting:
+		h += ", an admin approves you next"
+	}
+	hub := []string{h}
+	if st.Join != "" {
+		hub = append(hub, "", "Teammates join with this line; send it to them:", whole(st.Join))
+	}
+	rows = append(rows, box("Hub", hub, w, 0)...)
+	rows = append(rows, box("Your repos", m.repoTable(), w, 0)...)
+	var acts []string
+	for i, it := range m.items() {
+		acts = append(acts, m.item(i, it.label))
+	}
+	acts = append(acts, "", faint.Styled("Your nick and your hub can't change here yet; another hub needs its own rapt home (RAPT_HOME=…)."))
+	rows = append(rows, box("What to do", acts, w, 0)...)
+	return m.layout(rows, m.manageKeys())
+}
+
+// repoTable is my repos, a column each for the project, its state and its
+// folder.
+func (m *Model) repoTable() []string {
+	rs := m.status.Repos
+	if len(rs) == 0 {
+		return []string{"none yet"}
+	}
+	ws, wt := len("Project"), len("State")
+	for _, r := range rs {
+		ws, wt = max(ws, ansi.StringWidth(r.Slug)), max(wt, ansi.StringWidth(r.State))
+	}
+	out := []string{dim.Render(fmt.Sprintf("%-*s  %-*s  %s", ws, "Project", wt, "State", "Folder"))}
+	for _, r := range rs {
+		st := r.State
+		if st == "approved" {
+			st = tick.Render(st)
+		}
+		out = append(out, fmt.Sprintf("%-*s  %s%s  %s", ws, r.Slug, st, strings.Repeat(" ", wt-ansi.StringWidth(r.State)), r.Path))
+	}
+	return out
 }
 
 func (m *Model) approveBody() []string {

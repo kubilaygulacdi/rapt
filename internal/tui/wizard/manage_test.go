@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 )
@@ -62,27 +63,27 @@ func TestManage(t *testing.T) {
 	}{{
 		name: "the screen",
 		st:   admin,
-		shows: []string{"rapt setup · Your rapt", "You          Ada Yılmaz · nick ada", "Fingerprint  SHA256:mine", `Hub          the hub "team", you are its admin`,
-			"Teammates join with this line; send it to them:\nrapt hub join", "Your repos\n  checkout-web  approved", "~/src/checkout-web",
-			"› Add a repo", "  Change your name", "  Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
+		shows: []string{"rapt setup · Your rapt", "You ─", "Name Ada Yılmaz · nick ada", "Fingerprint SHA256:mine", `Hub ─ the hub "team", you are its admin`,
+			"Teammates join with this line; send it to them:\nrapt hub join", "Your repos ─ Project State Folder checkout-web approved ~/src/checkout-web", "What to do ─",
+			"❯ Add a repo", "  Change your name", "  Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
 			"  Approve the project core-api, by bora", "  Approve your project shop", "  Quit",
 			"Your nick and your hub can't change here yet", "c copy the join line · q quit"},
 	}, {
 		name:  "a re-run in a repo that is no project yet opens it, not the repo step",
 		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Claude: "connected", Here: "/src/core-api"},
 		first: step("project", map[string]string{"slug": "core-api"}),
-		shows: []string{"Your repos\n  none yet", "› Add a repo"},
+		shows: []string{"Your repos ─ none yet", "❯ Add a repo"},
 		not:   []string{"Approve", "Teammates join"},
 	}, {
 		name:  "waiting for the admin: no repo to add",
 		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, NameWaiting: "Bora Ç."},
-		shows: []string{`the hub "team", an admin approves you next`, "Bora · nick bora (Bora Ç. waits for an admin)", "› Change your name"},
+		shows: []string{`the hub "team", an admin approves you next`, "Bora · nick bora (Bora Ç. waits for an admin)", "❯ Change your name"},
 		not:   []string{"Add a repo"},
 	}, {
 		name:  "add a repo: this one by default",
 		st:    admin,
 		keys:  []string{"enter"},
-		shows: []string{"Add a repo", "› Folder       /src/core-api█", "  Project name the folder's name", "  Who may ask  team", "tab next field · enter register · esc back"},
+		shows: []string{"Add a repo", "❯ Folder       /src/core-api█", "  Project name the folder's name", "  Who may ask  team", "tab next field · enter register · esc back"},
 	}, {
 		name:  "add a repo",
 		st:    admin,
@@ -93,7 +94,7 @@ func TestManage(t *testing.T) {
 		name:  "add a repo: esc back",
 		st:    admin,
 		keys:  []string{"enter", "esc"},
-		shows: []string{"› Add a repo"},
+		shows: []string{"❯ Add a repo"},
 	}, {
 		name: "change my name",
 		st:   admin,
@@ -103,12 +104,12 @@ func TestManage(t *testing.T) {
 		name:  "change my name: a member's waits for an admin",
 		st:    Status{Name: "Bora", Nick: "bora", Team: "team"},
 		keys:  []string{"down", "enter"},
-		shows: []string{"An admin approves your new name before teammates see it.", "› Your name Bora█"},
+		shows: []string{"An admin approves your new name before teammates see it.", "❯ Your name Bora█"},
 	}, {
 		name:  "approve a teammate: the check",
 		st:    admin,
 		keys:  []string{"down", "down", "enter"},
-		shows: []string{"Approve bora (Bora Çelik)?", "SHA256:bora0123456789", "Check it with bora in person or on a call: type the fingerprint they tell you, at least its last 8 characters.", "› Fingerprint", "enter approve · esc back"},
+		shows: []string{"Approve bora (Bora Çelik)?", "SHA256:bora0123456789", "Check it with bora in person or on a call: type the fingerprint they tell you, at least its last 8 characters.", "❯ Fingerprint", "enter approve · esc back"},
 	}, {
 		name:  "approve a teammate: no fingerprint, no approval",
 		st:    admin,
@@ -139,7 +140,7 @@ func TestManage(t *testing.T) {
 		st:    admin,
 		keys:  []string{"down", "down", "down", "down", "enter"},
 		shows: []string{"Approve your new name, Ada Byron?", "It is your own card: nothing to check."},
-		not:   []string{"› Fingerprint"},
+		not:   []string{"❯ Fingerprint"},
 	}, {
 		name: "a teammate's project",
 		st:   admin,
@@ -156,7 +157,7 @@ func TestManage(t *testing.T) {
 			press(m, c.keys...)
 			s := screen(m)
 			for _, w := range c.shows {
-				if !strings.Contains(s, w) {
+				if !hasWords(s, w) {
 					t.Errorf("no %q in:\n%s", w, s)
 				}
 			}
@@ -193,7 +194,7 @@ func TestFirstRunNoManage(t *testing.T) {
 	m := New(context.Background(), d)
 	drive(m, m.Init()())
 	press(m, "enter", "~/rapt-hub", "enter")
-	if !strings.Contains(screen(m), "4/4 This repo") {
+	if !strings.Contains(screen(m), "● This repo") {
 		t.Errorf("after the hub:\n%s", screen(m))
 	}
 }
@@ -213,8 +214,39 @@ func TestManageNotices(t *testing.T) {
 	press(m, "down", "down", "down", "down", "down", "enter", "SHA256:bora0123456789", "enter")
 	s := screen(m)
 	for _, w := range []string{"Approved the project core-api.\nApproving v1 also puts v2 in use", "  v2  ! allow: adds team"} {
-		if !strings.Contains(s, w) {
+		if !hasWords(s, w) {
 			t.Errorf("no %q in:\n%s", w, s)
+		}
+	}
+}
+
+// TestManageFrames: the management screen fits the screen, wide or
+// narrow, its repos a table and the join line whole across its lines.
+func TestManageFrames(t *testing.T) {
+	st := admin
+	st.Repos = append(st.Repos, Repo{Slug: "api", Path: "~/src/core-api", State: "waiting for an admin"})
+	for _, w := range []int{200, 40} {
+		m, _ := managed(t, st, nil)
+		drive(m, tea.WindowSizeMsg{Width: w, Height: 80})
+		s := screen(m)
+		for _, l := range strings.Split(s, "\n") {
+			if ansi.StringWidth(l) > min(w, maxW) {
+				t.Errorf("width %d: a line too wide: %q", w, l)
+			}
+		}
+		if !strings.Contains(strings.Join(inner(m.Screen()), ""), st.Join) {
+			t.Errorf("width %d: the join line is not whole:\n%s", w, s)
+		}
+		if w == 200 {
+			for _, r := range []string{
+				"│ Project       State                 Folder",
+				"│ api           waiting for an admin  ~/src/core-api",
+				"│ checkout-web  approved              ~/src/checkout-web",
+			} {
+				if !strings.Contains(s, r) {
+					t.Errorf("no %q in:\n%s", r, s)
+				}
+			}
 		}
 	}
 }

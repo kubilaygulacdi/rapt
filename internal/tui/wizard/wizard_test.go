@@ -118,6 +118,37 @@ func start(f *fake) *Model {
 
 func screen(m *Model) string { return ansi.Strip(m.Screen()) }
 
+// words is s's words: no frame edges, each run of spaces and line ends
+// one space, so a check holds wherever a frame wraps a line.
+func words(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune("│╭╮╰╯─", r) {
+			return ' '
+		}
+		return r
+	}, ansi.Strip(s))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// hasWords reports whether the screen has w's words, in order.
+// A step's own frame is checked alone too: beside the step list, its
+// lines interleave with the list's.
+func hasWords(s, w string) bool {
+	return strings.Contains(words(s), words(w)) || strings.Contains(words(strings.Join(inner(s), "\n")), words(w))
+}
+
+// inner is each line's text in its last frame, between the edges.
+func inner(s string) []string {
+	var out []string
+	for _, l := range strings.Split(ansi.Strip(s), "\n") {
+		if p := strings.Split(l, "│"); len(p) >= 3 {
+			t := p[len(p)-2]
+			out = append(out, t[1:len(t)-1])
+		}
+	}
+	return out
+}
+
 func step(name string, facts map[string]string) *setup.Step {
 	return &setup.Step{Name: name, Facts: facts}
 }
@@ -138,7 +169,7 @@ func TestWizard(t *testing.T) {
 		name:  "connect",
 		steps: []*setup.Step{step("connect", map[string]string{"sandbox": "yes"})},
 		keys:  nil,
-		shows: []string{"1/4 Claude Code", "Connect rapt to Claude Code?", "rules that keep agents out of rapt's files", "command sandbox", "› Connect", "  Not now", "↑↓ choose · enter select · ctrl+c quit"},
+		shows: []string{"● Claude Code", "Claude Code ─", "Connect rapt to Claude Code?", "rules that keep agents out of rapt's files", "command sandbox", "❯ Connect", "  Not now", "↑↓ choose · enter select · ctrl+c quit"},
 	}, {
 		name:  "connect: yes",
 		steps: []*setup.Step{step("connect", nil)},
@@ -152,7 +183,7 @@ func TestWizard(t *testing.T) {
 	}, {
 		name:  "you: prefilled",
 		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
-		shows: []string{"2/4 You", "› Ada Yılmaz█", "Teammates see you as Ada Yılmaz · nick ada", "tab change the nick"},
+		shows: []string{"● You", "❯ Ada Yılmaz█", "Teammates see you as Ada Yılmaz · nick ada", "tab change the nick"},
 	}, {
 		name:  "you: prefilled, as it is",
 		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
@@ -172,7 +203,7 @@ func TestWizard(t *testing.T) {
 		name:  "you: the nick field",
 		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
 		keys:  []string{"tab"},
-		shows: []string{"  Your name Ada Yılmaz", "› Nick      ada█", "A nick is 2-32 characters", "tab back to your name"},
+		shows: []string{"  Your name Ada Yılmaz", "❯ Nick      ada█", "A nick is 2-32 characters", "tab back to your name"},
 	}, {
 		name:  "you: no name, no nick from it",
 		steps: []*setup.Step{step("identity", map[string]string{"name": "", "nick": "ada"})},
@@ -182,11 +213,11 @@ func TestWizard(t *testing.T) {
 		name:  "you: a name rapt makes no nick of",
 		steps: []*setup.Step{step("identity", nil)},
 		keys:  []string{"李雷", "enter"},
-		shows: []string{"Pick a nick: rapt can't make one from your name.", "› Nick"},
+		shows: []string{"Pick a nick: rapt can't make one from your name.", "❯ Nick"},
 	}, {
 		name:  "hub: a visible choice",
 		steps: []*setup.Step{step("hub", nil)},
-		shows: []string{"3/4 Hub", "› Start a new hub (I'm the admin)", "  Join my team's hub (I have a join line)"},
+		shows: []string{"● Hub", "❯ Start a new hub (I'm the admin)", "  Join my team's hub (I have a join line)"},
 	}, {
 		name:  "hub: start",
 		steps: []*setup.Step{step("hub", nil)},
@@ -196,7 +227,7 @@ func TestWizard(t *testing.T) {
 		name:  "hub: start, esc back",
 		steps: []*setup.Step{step("hub", nil)},
 		keys:  []string{"down", "enter", "esc"},
-		shows: []string{"  Start a new hub", "› Join my team's hub"},
+		shows: []string{"  Start a new hub", "❯ Join my team's hub"},
 	}, {
 		name:  "hub: start, empty",
 		steps: []*setup.Step{step("hub", nil)},
@@ -228,7 +259,7 @@ func TestWizard(t *testing.T) {
 		steps: []*setup.Step{step("hub", map[string]string{"nick": "ada"})},
 		errs:  map[string][]error{"hub": {setup.ErrNickTaken}},
 		keys:  []string{"down", "enter", join, "enter", "enter"},
-		shows: []string{"Someone on this hub is ada already. Pick another nick:", "› Nick ada█"},
+		shows: []string{"Someone on this hub is ada already. Pick another nick:", "❯ Nick ada█"},
 	}, {
 		name:  "hub: the nick is taken, another one",
 		steps: []*setup.Step{step("hub", map[string]string{"nick": "ada"})},
@@ -238,7 +269,7 @@ func TestWizard(t *testing.T) {
 	}, {
 		name:  "share: the join line and fingerprint",
 		steps: []*setup.Step{step("share", map[string]string{"fingerprint": "SHA256:mine", "join": join})},
-		shows: []string{"Your hub is ready.", "\n" + join + "\n", "Your fingerprint: SHA256:mine", "in person or on a call", "c copy the join line · enter continue"},
+		shows: []string{"Your hub is ready.", "Your fingerprint: SHA256:mine", "in person or on a call", "c copy the join line · enter continue"},
 	}, {
 		name:  "share: on",
 		steps: []*setup.Step{step("share", map[string]string{"fingerprint": "SHA256:mine", "join": join})},
@@ -247,20 +278,20 @@ func TestWizard(t *testing.T) {
 	}, {
 		name:  "fingerprint: for the admin who approves me",
 		steps: []*setup.Step{step("fingerprint", map[string]string{"fingerprint": "SHA256:mine", "team": "team", "who": "you"})},
-		shows: []string{"3/4 Hub", `You joined the hub "team".`, "An admin approves you next", "SHA256:mine"},
+		shows: []string{"● Hub", `You joined the hub "team".`, "An admin approves you next", "SHA256:mine"},
 	}, {
 		name:  "fingerprint: for my project",
 		steps: []*setup.Step{step("fingerprint", map[string]string{"fingerprint": "SHA256:mine", "team": "team", "who": "your project core-api"})},
-		shows: []string{"4/4 This repo", `An admin of the hub "team" approves your project core-api next.`},
+		shows: []string{"● This repo", `An admin of the hub "team" approves your project core-api next.`},
 	}, {
 		name:  "project: asks",
 		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web", "repo": "/src/checkout-web"})},
-		shows: []string{"4/4 This repo", "Let teammates' agents ask this repo, checkout-web?", "› Register it", "  Not now"},
+		shows: []string{"● This repo", "Let teammates' agents ask this repo, checkout-web?", "❯ Register it", "  Not now"},
 	}, {
 		name:  "project: the fields, prefilled",
 		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web"})},
 		keys:  []string{"enter"},
-		shows: []string{"Register checkout-web", "An admin approves it next.", "  Project name checkout-web", "› Description  █", "  Who may ask  team"},
+		shows: []string{"Register checkout-web", "An admin approves it next.", "  Project name checkout-web", "❯ Description  █", "  Who may ask  team"},
 	}, {
 		name:  "project: an admin approves their own",
 		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web", "admin": "yes"})},
@@ -306,7 +337,7 @@ func checkScreen(t *testing.T, m *Model, shows []string) {
 	t.Helper()
 	s := screen(m)
 	for _, w := range shows {
-		if !strings.Contains(s, w) {
+		if !hasWords(s, w) {
 			t.Errorf("the screen has no %q:\n%s", w, s)
 		}
 	}
@@ -334,18 +365,96 @@ func TestCopy(t *testing.T) {
 	}
 }
 
-// TestJoinLineWhole: the join line, wider than the screen, is cut at its
-// width, no character lost.
+// TestJoinLineWhole: the join line, wider than its frame, is cut at the
+// frame's width, no character lost, on a wide and a narrow screen alike,
+// and printed whole once the wizard ends.
 func TestJoinLineWhole(t *testing.T) {
 	join := "rapt hub join --admin-fingerprint SHA256:AXnQlqug6L4c0DHkVbAu89EQprlK/T48c+dfdFnOSk0 https://example.com/team/hub.git"
-	m := start(&fake{steps: []*setup.Step{step("share", map[string]string{"fingerprint": "SHA256:mine", "join": join})}})
-	drive(m, tea.WindowSizeMsg{Width: 40, Height: 30})
-	if s := strings.ReplaceAll(screen(m), "\n", ""); !strings.Contains(s, join) {
-		t.Errorf("the join line is not whole:\n%s", screen(m))
+	for _, w := range []int{120, 72, 40, 20} {
+		m := start(&fake{steps: []*setup.Step{step("share", map[string]string{"fingerprint": "SHA256:mine", "join": join})}})
+		drive(m, tea.WindowSizeMsg{Width: w, Height: 30})
+		if s := strings.Join(inner(m.Screen()), ""); !strings.Contains(s, join) {
+			t.Errorf("width %d: the join line is not whole:\n%s", w, screen(m))
+		}
+		for _, l := range strings.Split(screen(m), "\n") {
+			if ansi.StringWidth(l) > w {
+				t.Errorf("width %d: a line wider than the screen: %q", w, l)
+			}
+		}
 	}
+	d := setup.Done{Facts: map[string]string{"nick": "ada", "member": "yes", "admin": "yes", "join": join, "claude": "connected"}}
+	m := start(&fake{done: d})
+	drive(m, tea.WindowSizeMsg{Width: 40, Height: 30})
+	if s := strings.Join(inner(m.Screen()), ""); !strings.Contains(s, join) {
+		t.Errorf("done: the join line is not whole:\n%s", screen(m))
+	}
+	press(m, "enter")
+	if !strings.Contains(m.Final(), "\n"+join+"\n") {
+		t.Errorf("final: the join line is not whole on its line:\n%s", m.Final())
+	}
+}
+
+// TestFrames: a step on a wide screen is the step list beside the step,
+// each in its frame; on a narrow one, the step alone, its number in its
+// title; on a low one, cut around the focus.
+func TestFrames(t *testing.T) {
+	steps := func() []*setup.Step {
+		return []*setup.Step{step("connect", nil), step("identity", map[string]string{"name": "Ada", "nick": "ada"}), step("hub", nil)}
+	}
+	wide := `╭─ rapt setup ───╮╭─ Hub ─────────────────────────────────────────────────╮
+│ – Claude Code  ││ Your team's hub                                       │
+│ ✓ You          ││ The hub is a git repo your team shares, on any host.  │
+│ ● Hub          ││                                                       │
+│ ○ This repo    ││ ❯ Start a new hub (I'm the admin)                     │
+│                ││   Join my team's hub (I have a join line)             │
+╰────────────────╯╰───────────────────────────────────────────────────────╯
+
+  ↑↓ choose · enter select · ctrl+c quit`
+	narrow := `╭─ 3/4 · Hub ────────────────────────────────────────╮
+│ Your team's hub                                    │
+│ The hub is a git repo your team shares, on any     │
+│ host.                                              │
+│                                                    │
+│ ❯ Start a new hub (I'm the admin)                  │
+│   Join my team's hub (I have a join line)          │
+╰────────────────────────────────────────────────────╯
+
+  ↑↓ choose · enter select · ctrl+c quit`
+	for _, c := range []struct {
+		w    int
+		want string
+	}{{75, wide}, {54, narrow}} {
+		m := start(&fake{steps: steps()})
+		drive(m, tea.WindowSizeMsg{Width: c.w, Height: 30})
+		press(m, "down", "enter", "enter") // Claude Code: not now; my name as it is
+		if s := screen(m); s != c.want {
+			t.Errorf("width %d:\n%s\nwant:\n%s", c.w, s, c.want)
+		}
+	}
+
+	// Wider screens keep the frames at maxW.
+	m := start(&fake{steps: steps()})
+	drive(m, tea.WindowSizeMsg{Width: 300, Height: 30})
 	for _, l := range strings.Split(screen(m), "\n") {
-		if ansi.StringWidth(l) > 40 {
-			t.Errorf("a line wider than the screen: %q", l)
+		if ansi.StringWidth(l) > maxW {
+			t.Errorf("a line wider than %d: %q", maxW, l)
+		}
+	}
+
+	// A low screen: the focus stays in view, the keys at the bottom.
+	for h := 0; h <= 12; h++ {
+		m := start(&fake{steps: []*setup.Step{step("hub", nil)}})
+		drive(m, tea.WindowSizeMsg{Width: 75, Height: h})
+		press(m, "down")
+		s := strings.Split(strings.TrimSuffix(screen(m), "\n"), "\n")
+		if h > 0 && len(s) > h {
+			t.Errorf("height %d: %d lines:\n%s", h, len(s), screen(m))
+		}
+		if h >= 5 && !strings.Contains(screen(m), "❯ Join my team's hub") {
+			t.Errorf("height %d: the focus is cut:\n%s", h, screen(m))
+		}
+		if h >= 1 && !strings.Contains(s[len(s)-1], "quit") {
+			t.Errorf("height %d: no keys at the bottom:\n%s", h, screen(m))
 		}
 	}
 }
@@ -373,11 +482,11 @@ func TestDone(t *testing.T) {
 		done: setup.Done{Facts: with("admin", "yes", "join", "rapt hub join --admin-fingerprint SHA256:mine /hub", "repo", "/src/checkout web", "project", "checkout-web", "project_state", "approved")},
 		shows: []string{"rapt is set up.", "You          Ada Yılmaz · nick ada", "Fingerprint  SHA256:mine", `Hub          the hub "team", you are its admin`,
 			"This repo    checkout-web, approved", "Claude Code  connected", "Teammates join with this line; send it to them:\nrapt hub join --admin-fingerprint SHA256:mine /hub",
-			"Next: cd '/src/checkout web' && claude", "Or run 'rapt' for the workspace.", "c copy the join line · enter quit"},
+			"Next ─", "cd '/src/checkout web' && claude", "Or run 'rapt' for the workspace.", "c copy the join line · enter quit"},
 	}, {
 		name:  "waiting for the admin",
 		done:  setup.Done{Facts: with("member", "waiting", "repo", "/src/core-api")},
-		shows: []string{"rapt is set up, but for one step: an admin approves you.", `the hub "team", an admin approves you next`, "Next: once an admin approved you, run 'rapt setup' again in your repo to register it."},
+		shows: []string{"rapt is set up, but for one step: an admin approves you.", `the hub "team", an admin approves you next`, "Once an admin approved you, run 'rapt setup' again in your repo to register it."},
 		not:   []string{"This repo", "join"},
 	}, {
 		name:  "outside a repo",
@@ -386,7 +495,7 @@ func TestDone(t *testing.T) {
 	}, {
 		name:  "a project waiting for an admin; no Claude Code",
 		done:  setup.Done{Facts: with("repo", "/src/core-api", "project", "core-api", "project_state", "waiting", "claude", "not installed")},
-		shows: []string{"core-api, an admin approves it next", "Claude Code  not installed", "Next: run 'rapt' for the workspace."},
+		shows: []string{"core-api, an admin approves it next", "Claude Code  not installed", "Run 'rapt' for the workspace."},
 		not:   []string{"&& claude"},
 	}, {
 		name: "Claude Code not now; commands waiting",
@@ -408,7 +517,7 @@ func TestDone(t *testing.T) {
 			m := start(f)
 			s := screen(m)
 			for _, w := range c.shows {
-				if !strings.Contains(s, w) {
+				if !hasWords(s, w) {
 					t.Errorf("no %q in:\n%s", w, s)
 				}
 			}
