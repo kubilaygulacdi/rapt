@@ -183,12 +183,22 @@ func TestWizard(t *testing.T) {
 	}, {
 		name:  "you: both fields, the name empty",
 		steps: []*setup.Step{step("identity", nil)},
-		shows: []string{"● You", "❯ Your name █", "  Nick      made from your name, or type one", "A nick is 2-32 characters", "type your name · ↑↓ field · enter next"},
+		shows: []string{"● You", "❯ Your name █", "  Nick      made from your name when you get here, or type one", "A nick is 2-32 characters", "type your name · ↑↓ field · enter next"},
 	}, {
-		name:  "you: the nick follows the name typed",
+		name:  "you: the nick doesn't follow the name as it is typed",
 		steps: []*setup.Step{step("identity", nil)},
 		keys:  []string{"Çağrı  Öztürk "},
-		shows: []string{"❯ Your name Çağrı  Öztürk █", "  Nick      cagri"},
+		shows: []string{"❯ Your name Çağrı  Öztürk █", "  Nick      made from your name when you get here"},
+	}, {
+		name:  "you: the nick is filled on reaching it",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Çağrı  Öztürk ", "enter"},
+		shows: []string{"  Your name Çağrı  Öztürk", "❯ Nick      cagri█"},
+	}, {
+		name:  "you: back to the name, a filled nick waits for the new name",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Ada", "enter", "up", "ctrl+u", "Bora", "enter", "enter"},
+		ran:   []string{"identity"}, in: map[string]any{"name": "Bora", "nick": "bora"},
 	}, {
 		name:  "you: enter on the name goes to the nick",
 		steps: []*setup.Step{step("identity", nil)},
