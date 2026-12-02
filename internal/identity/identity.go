@@ -5,8 +5,8 @@
 // docs/design.md §4.1. The rules this package keeps:
 //   - the private key never appears in output, logs or errors;
 //   - an existing file, above all the key, is never overwritten (but
-//     identity.json by Rename, which keeps the key), and nothing rapt
-//     didn't create is ever chmod-ed;
+//     identity.json by Rename and SetName, which keep the key), and nothing
+//     rapt didn't create is ever chmod-ed;
 //   - like ssh, it refuses a key file that isn't the user's own or that
 //     group or others can access, and an identity directory they can write;
 //   - parsers accept exactly one encoding of each value and fail closed.
@@ -119,17 +119,35 @@ func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
 // It is for an identity no hub knows yet, whose handle is taken on the
 // hub it joins; the caller checks that no hub knows it.
 func Rename(dir, handle string) (Identity, error) {
+	if err := ValidHandle(handle); err != nil {
+		return Identity{}, err
+	}
+	return update(dir, func(id *Identity) { id.Handle = handle })
+}
+
+// SetName gives the identity in dir the new display name, keeping its
+// handle and key, as Rename does. The hub learns it from a new version of
+// the person's card, which an admin approves.
+func SetName(dir, name string) (Identity, error) {
+	if err := ValidName(name); err != nil {
+		return Identity{}, err
+	}
+	return update(dir, func(id *Identity) { id.Name = name })
+}
+
+// update rewrites identity.json in dir with change made to the identity,
+// atomically (a temp file renamed over it), never touching key.pem.
+func update(dir string, change func(*Identity)) (Identity, error) {
 	id, err := Load(dir)
 	if err != nil {
 		return Identity{}, err
 	}
-	if err := ValidHandle(handle); err != nil {
-		return Identity{}, err
-	}
-	if handle == id.Handle {
+	old := id
+	change(&id)
+	if id.Handle == old.Handle && id.Name == old.Name {
 		return id, nil
 	}
-	data, err := json.MarshalIndent(info{handle, id.Name, id.PublicKey().String()}, "", "  ")
+	data, err := json.MarshalIndent(info{id.Handle, id.Name, id.PublicKey().String()}, "", "  ")
 	if err != nil {
 		return Identity{}, fmt.Errorf("encode %s: %w", infoFile, err)
 	}
@@ -155,7 +173,6 @@ func Rename(dir, handle string) (Identity, error) {
 		return Identity{}, fmt.Errorf("write %s: %w", infoFile, err)
 	}
 	safefs.SyncDir(dir)
-	id.Handle = handle
 	return id, nil
 }
 

@@ -654,32 +654,9 @@ func (s *setupSteps) projectStep(top, fp, nick string, admin bool) *setup.Step {
 				s.mu.Unlock()
 				return "rapt: this repo was not registered. If your human wants it later, call rapt_setup with register_repo true.", nil
 			}
-			slug := cmp.Or(setup.Text(in, "slug"), filepath.Base(top))
-			args := []string{"register", "project", "--allow", cmp.Or(setup.Text(in, "allow"), "team"), "--slug", slug}
-			if v := setup.Text(in, "description"); v != "" {
-				args = append(args, "--description", v)
-			}
-			// Approving at once is only for a slug that is the admin's
-			// alone: no card in use, and no pending version by anyone else,
-			// before and after this one.
-			_, alone, unclaimed := s.ownOnly(ctx, slug)
-			if s.term && unclaimed {
-				// Others' claims, none of mine, no card in use: mine names
-				// me its owner, as a new card does.
-				args = append(args, "--owners", nick)
-			}
-			if err := s.run(ctx, args...); err != nil {
-				return "", err
-			}
-			if s.term && admin {
-				n, still, _ := s.ownOnly(ctx, slug)
-				if !alone || !still || n == 0 {
-					return "rapt: registered " + slug + "; approve it with 'rapt project approve " + slug + "'.", nil
-				}
-				if err := s.run(ctx, "project", "approve", "--fingerprint", fp, "--version", strconv.Itoa(n), slug); err != nil {
-					return "", fmt.Errorf("registered %s, but approving it failed: %w; run 'rapt project approve %s'", slug, err, slug)
-				}
-				return "rapt: registered and approved " + slug + ", your own project.", nil
+			out, err := s.register(ctx, top, nick, fp, admin, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"))
+			if err != nil || s.term {
+				return out, err
 			}
 			return "rapt: your human chose \"Yes, register it\" in rapt's form, so rapt proposed this repo to the hub, as they asked; an admin approves it next.", nil
 		},
@@ -694,6 +671,38 @@ func sameDir(a, b string) bool {
 	sa, ea := os.Stat(a)
 	sb, eb := os.Stat(b)
 	return ea == nil && eb == nil && os.SameFile(sa, sb)
+}
+
+// register registers the repo at top as a project, as 'rapt register
+// project' run in it does: slug "" is its folder's name, allow "" the
+// team. In a terminal, a slug with others' claims and none of mine names
+// nick its owner, as a new card does; and admin, the hub's admin with fp's
+// key, approves it at once if the slug is theirs alone: no card in use and
+// no pending version by anyone else, before and after this one.
+func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin bool, slug, desc, allow string) (string, error) {
+	slug = cmp.Or(slug, filepath.Base(top))
+	args := []string{"register", "project", "--allow", cmp.Or(allow, "team"), "--slug", slug}
+	if desc != "" {
+		args = append(args, "--description", desc)
+	}
+	_, alone, unclaimed := s.ownOnly(ctx, slug)
+	if s.term && unclaimed {
+		args = append(args, "--owners", nick)
+	}
+	if err := s.runAt(ctx, top, args...); err != nil {
+		return "", err
+	}
+	if !s.term || !admin {
+		return "rapt: registered " + slug + "; an admin approves it next.", nil
+	}
+	n, still, _ := s.ownOnly(ctx, slug)
+	if !alone || !still || n == 0 {
+		return "rapt: registered " + slug + "; approve it with 'rapt project approve " + slug + "'.", nil
+	}
+	if err := s.run(ctx, "project", "approve", "--fingerprint", fp, "--version", strconv.Itoa(n), slug); err != nil {
+		return "", fmt.Errorf("registered %s, but approving it failed: %w; run 'rapt project approve %s'", slug, err, slug)
+	}
+	return "rapt: registered and approved " + slug + ", your own project.", nil
 }
 
 // ownOnly reports whether the project slug, as the hub has it now, has no
@@ -787,12 +796,27 @@ func (s *setupSteps) rename(nick string) error {
 // holds paths and commands, so the agent learns only why it failed: its
 // last line, without the command's name (setup also takes out any path).
 func (s *setupSteps) run(ctx context.Context, args ...string) error {
+	return s.runAt(ctx, "", args...)
+}
+
+// runAt is run in the directory dir, "" for env's.
+func (s *setupSteps) runAt(ctx context.Context, dir string, args ...string) error {
+	_, err := s.output(ctx, dir, args...)
+	return err
+}
+
+// output is runAt that also returns what the command printed, when it
+// worked: the terminal's own screens show it, never an agent.
+func (s *setupSteps) output(ctx context.Context, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
 	q := s.env
+	if dir != "" {
+		q.Getwd = func() (string, error) { return dir, nil }
+	}
 	q.Stdin, q.Stdout, q.Stderr = strings.NewReader(""), &out, &out
 	q.IsTerminal, q.OutIsTerminal, q.TTY = nil, nil, nil
 	if Run(ctx, args, q) == exitOK {
-		return nil
+		return out.String(), nil
 	}
 	msg := strings.TrimSpace(out.String())
 	if i := strings.LastIndex(msg, "\nRun 'rapt help"); i >= 0 {
@@ -804,5 +828,5 @@ func (s *setupSteps) run(ctx context.Context, args ...string) error {
 	if c := "rapt " + strings.Join(args[:min(2, len(args))], " ") + ": "; strings.HasPrefix(msg, c) {
 		msg = msg[len(c):]
 	}
-	return errors.New(strings.TrimSuffix(msg, "."))
+	return "", errors.New(strings.TrimSuffix(msg, "."))
 }

@@ -36,6 +36,11 @@ type Deps struct {
 	Rename func(nick string) error
 	// Copy puts text on the clipboard; the wizard also writes OSC 52.
 	Copy func(text string)
+	// Status is what is set up, for the management screen, which 'rapt
+	// setup' opens when no step is left as it starts; nil: none.
+	Status func(ctx context.Context) (Status, error)
+	// Act does what the person asked for there, and says what it did.
+	Act func(ctx context.Context, a Action) (string, error)
 }
 
 var (
@@ -57,7 +62,7 @@ type Model struct {
 	note string // why the last try failed, or what a key did
 	quit bool   // ctrl+c, or done
 	fail string // why the wizard stopped, if rapt failed
-	ran  bool   // a step ran in this session
+	ran  bool   // a first-time step (identity, hub) ran in this session
 
 	phase string   // the screen within the step
 	on    int      // the list item, or the field, with the focus
@@ -65,6 +70,11 @@ type Model struct {
 	how   string   // the hub: start or join
 	admin string   // the admin's fingerprint in the join line
 	nick  bool     // the person typed a nick of their own
+
+	manage bool   // the management screen: setup was done as this started
+	status Status // what it shows
+	pick   item   // the action picked there
+	good   bool   // the note says what an action did
 }
 
 // input is a one-line text field.
@@ -125,12 +135,37 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quit = true
 			return m, tea.Quit
 		}
+		// Run again with setup done, only what is optional left: the
+		// management screen, where adding this repo is one action.
+		if !m.ran && m.deps.Status != nil && (msg.step == nil || msg.step.Name == "project" || msg.step.Name == "fingerprint" && msg.step.Facts["who"] != "you") {
+			m.manage = true
+			return m, m.loadStatus()
+		}
 		m.show(msg.step, msg.done)
+	case statusMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.fail = "rapt could not read what is set up: " + msg.err.Error()
+			m.quit = true
+			return m, tea.Quit
+		}
+		note, good := m.note, m.good
+		m.status = msg.st
+		m.back()
+		m.note, m.good = note, good
+	case actedMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.note, m.good = msg.err.Error(), false
+			return m, nil
+		}
+		m.note, m.good = sentence(strings.TrimPrefix(msg.out, "rapt: ")), true
+		return m, m.loadStatus()
 	case ranMsg:
 		m.busy = ""
 		switch {
 		case msg.err == nil || errors.Is(msg.err, setup.ErrDone):
-			m.ran = true
+			m.ran = m.ran || msg.step == "identity" || msg.step == "hub"
 			m.busy = "Checking what is set up…"
 			return m, m.next()
 		case errors.Is(msg.err, setup.ErrNickTaken):
@@ -185,6 +220,9 @@ const nickHint = "2-32 characters: a-z, 0-9 and -, starting with a letter"
 
 // focused is the text field with the focus, nil if none has it.
 func (m *Model) focused() *input {
+	if m.manage && m.busy == "" && m.phase != "" && m.on < len(m.field) {
+		return m.field[m.on]
+	}
 	if m.step == nil || m.busy != "" {
 		return nil
 	}
@@ -220,6 +258,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.busy != "" {
 		return nil
 	}
+	m.good = false // a key clears what an action said
 	if m.done != nil {
 		if key == "enter" || key == "q" || key == "esc" {
 			m.quit = true
@@ -250,6 +289,15 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			m.note = ""
 			return nil
 		}
+	}
+	if m.manage {
+		if key != "c" {
+			m.note = ""
+		}
+		return m.manageKey(key)
+	}
+	if m.step == nil {
+		return nil
 	}
 	switch m.step.Name {
 	case "connect":
@@ -458,6 +506,10 @@ func (m *Model) Final() string {
 	switch {
 	case m.done != nil:
 		return m.doneScreen(false)
+	case m.manage && m.fail == "" && m.status.Nick != "":
+		return strings.Join(m.summary(), "\n") + "\n"
+	case m.manage && m.fail == "":
+		return ""
 	case m.fail != "":
 		return red.Styled(m.fail) + "\n"
 	}
@@ -469,11 +521,19 @@ func (m *Model) Screen() string {
 	if m.done != nil {
 		return m.doneScreen(true)
 	}
+	if m.manage && m.status.Nick != "" {
+		return m.frame("Your rapt", m.manageScreen(), m.manageKeys())
+	}
 	if m.step == nil {
 		return faint.Styled(m.busy) + "\n"
 	}
 	var b []string
 	title, keys := m.body(&b)
+	return m.frame(title, b, keys)
+}
+
+// frame is a screen: its title, body, a note or what runs, and its keys.
+func (m *Model) frame(title string, b []string, keys string) string {
 	out := []string{bold.Styled("rapt setup") + faint.Styled(" · "+title), ""}
 	for _, l := range b {
 		out = append(out, m.wrap(l)...)
@@ -482,12 +542,17 @@ func (m *Model) Screen() string {
 	switch {
 	case m.busy != "":
 		out = append(out, faint.Styled(m.busy))
+	case m.note != "" && m.good:
+		out = append(out, m.wrap(green.Styled(m.note))...)
 	case m.note != "":
 		out = append(out, m.wrap(noteStyle(m.note))...)
 	default:
 		out = append(out, "")
 	}
-	out = append(out, m.wrap(faint.Styled(keys+" · ctrl+c quit"))...)
+	if !strings.Contains(keys, "quit") {
+		keys += " · ctrl+c quit"
+	}
+	out = append(out, m.wrap(faint.Styled(keys))...)
 	return strings.Join(out, "\n") + "\n"
 }
 
@@ -630,6 +695,15 @@ func (m *Model) hubBody(add func(...string)) (title, keys string) {
 		return title, "enter join · esc back"
 	}
 	return title, ""
+}
+
+// sentence is s with its first letter upper case.
+func sentence(s string) string {
+	r := []rune(s)
+	if len(r) > 0 {
+		r[0] = unicode.ToUpper(r[0])
+	}
+	return string(r)
 }
 
 func cmpOr(s, or string) string {

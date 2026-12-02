@@ -68,7 +68,7 @@ func drive(m *Model, msg tea.Msg) {
 	for cmd != nil {
 		next := cmd()
 		switch next.(type) {
-		case nextMsg, ranMsg, renamedMsg:
+		case nextMsg, ranMsg, renamedMsg, statusMsg, actedMsg:
 			_, cmd = m.Update(next)
 		default:
 			return
