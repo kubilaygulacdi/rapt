@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -474,5 +475,35 @@ func TestTUISmoke(t *testing.T) {
 	wait("EXIT=0")
 	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
 		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
+	}
+}
+
+// TestTUITeam: below the Outbox, the TEAM section as the hub holds it
+// after the sync: its name, the approved people, me first, each with the
+// projects they own, then Carol, who waits for an admin: Ada, the admin,
+// reads that as waiting for her. Its rows are never selected.
+func TestTUITeam(t *testing.T) {
+	tm, _, _, _ := reviewThread(t)
+	tm.register("carol", "carol")
+	tm.run("carol", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	name := tm.run("ada", "", exitOK, "", "", "hub", "status")
+	name = strings.TrimSpace(regexp.MustCompile(`(?m)^name\s+(.*)$`).FindStringSubmatch(name)[1])
+	for who, want := range map[string][]string{
+		"ada":  {"TEAM · " + name + " (2)", " ├ Ada · you · admin", " ├ Bora · core-api", " └ Carol · waiting for you"},
+		"bora": {"TEAM · " + name + " (2)", " ├ Bora · you", " ├ Ada · admin", " └ Carol · waiting"},
+	} {
+		u := newTUI(t, tm, who)
+		u.m.SetSize(40, 40)
+		var rows []string
+		for l := range strings.Lines(u.view()) {
+			rows = append(rows, strings.TrimRight(l, " \n"))
+		}
+		if i := slices.Index(rows, want[0]); i < 0 || !slices.Equal(rows[i:i+len(want)], want) {
+			t.Errorf("%s: want the rows %q:\n%s", who, want, u.view())
+		}
+		u.keys(strings.Split(strings.Repeat("down ", 20), " ")[:20]...)
+		if th, _ := u.m.Selected(); th == "" {
+			t.Errorf("%s: the selection left the threads:\n%s", who, u.view())
+		}
 	}
 }

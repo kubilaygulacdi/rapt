@@ -129,7 +129,7 @@ func (m *Model) click(c tea.Mouse) string {
 	}
 	rows, body := m.rows(), m.h-len(m.foot())
 	switch n := m.top(body) + c.Y; {
-	case !m.synced || c.X >= m.side() || c.Y >= body || n >= len(rows) || rows[n].kind == 'h':
+	case !m.synced || c.X >= m.side() || c.Y >= body || n >= len(rows) || !rows[n].pick():
 	case n == m.cur:
 		return "row"
 	default:
