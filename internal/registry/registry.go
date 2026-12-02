@@ -414,7 +414,9 @@ func (r *Registry) Propose(ctx context.Context, id identity.Identity, created ti
 	defer func() { r.mu.Lock(); delete(r.people, id.Handle); r.mu.Unlock() }()
 	return propose(r, ctx, "people/"+id.Handle, func() (versions[Card], bool, error) {
 		p, err := r.load(id.Handle)
-		mine := func(v *Version) bool { return v.Key == id.PublicKey() }
+		// A card of mine that says what id says: my key and my name. A
+		// new name is a new version, which an admin approves as any.
+		mine := func(v *Version) bool { return v.Key == id.PublicKey() && v.Card.Name == id.Name }
 		return p.versions, p.Current != nil && mine(p.Current) || slices.ContainsFunc(p.Pending(), mine), err
 	}, func(n int, prev []byte) (map[string][]byte, error) {
 		return newCard(id, r.hub, n, prev, created, false)

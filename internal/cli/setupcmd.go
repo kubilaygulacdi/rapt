@@ -31,6 +31,11 @@ team's hub (start one, or paste the join line your admin sent you), and the
 repo you run it in. A step already done is skipped; Ctrl+C stops, and
 'rapt setup' goes on from there. The installer runs it at its end.
 
+Run again once set up, it shows who you are, your hub (with the line
+teammates join with, for its admin) and your repos, and lets you add a
+repo or change your name; the hub's admin approves teammates and their
+projects there, after checking each fingerprint in person or on a call.
+
 With no terminal (as through an agent), it registers rapt's MCP server and
 the skill behind /rapt for every Claude Code session on this machine (claude
 mcp add --scope user, ~/.claude/skills/rapt) and changes nothing else; /rapt,
@@ -94,6 +99,8 @@ func runWizard(ctx context.Context, env Env, term io.ReadWriter) error {
 		},
 		Rename: steps.rename,
 		Copy:   clipboard(env),
+		Status: steps.status,
+		Act:    steps.act,
 	})
 	_, err := tea.NewProgram(m, append(teaIO(term), tea.WithContext(ctx))...).Run()
 	out := io.Writer(term)

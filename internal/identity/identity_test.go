@@ -144,6 +144,22 @@ func TestRename(t *testing.T) {
 	}
 }
 
+// TestSetName: a new name, the same handle and key.
+func TestSetName(t *testing.T) {
+	dir := newDir(t)
+	id := mustCreate(t, dir)
+	if _, err := SetName(dir, " Ada"); err == nil {
+		t.Error("a bad name passed")
+	}
+	if _, err := SetName(dir, "Ada Byron"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir)
+	if err != nil || got.Handle != "ada" || got.Name != "Ada Byron" || got.PublicKey() != id.PublicKey() {
+		t.Errorf("after SetName: %v %q %v", got, got.Name, err)
+	}
+}
+
 func TestCreateKeepsExistingKey(t *testing.T) {
 	dir := newDir(t)
 	first := mustCreate(t, dir)

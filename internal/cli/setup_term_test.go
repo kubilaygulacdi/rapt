@@ -13,6 +13,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
+	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
 )
 
 // TestSetupTerm walks the steps as 'rapt setup' runs them in a terminal
@@ -336,5 +337,135 @@ esac`,
 	}
 	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
 		t.Fatalf("after connecting: %v", st)
+	}
+}
+
+// termPerson is someone with a git name, running rapt setup in a terminal
+// in a new repo named repo, "" for their home folder.
+func termPerson(t *testing.T, gitName, repo string) (*setupSteps, map[string]string, string) {
+	t.Helper()
+	home := realTempDir(t)
+	writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = " + gitName + "\n"})
+	wd := home
+	if repo != "" {
+		wd = filepath.Join(realTempDir(t), repo)
+		gitDo(t, filepath.Dir(wd), "init", "-q", "-b", "main", wd)
+		gitDo(t, wd, "commit", "-q", "--allow-empty", "-m", "start")
+	}
+	vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
+	return &setupSteps{env: Env{
+		Getenv:  func(k string) string { return vars[k] },
+		Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1"} },
+		Getwd:   func() (string, error) { return wd, nil },
+	}, term: true, since: time.Now()}, vars, wd
+}
+
+// TestSetupManage: the management screen's status and actions against a
+// real hub: Ada, its admin, adds a repo, which is approved at once, sees
+// Bora join and approves him, and his project and new name; Bora's own
+// repo and name wait for her.
+func TestSetupManage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX paths")
+	}
+	oldTemp := tempDirs
+	tempDirs = func() []string { return nil }
+	t.Cleanup(func() { tempDirs = oldTemp })
+	t.Setenv("PATH", "/usr/bin:/bin")
+	ctx := context.Background()
+	hubDir := filepath.Join(realTempDir(t), "team.git")
+	status := func(s *setupSteps) wizard.Status {
+		t.Helper()
+		st, err := s.status(ctx)
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		return st
+	}
+	act := func(s *setupSteps, a wizard.Action, want string) {
+		t.Helper()
+		out, err := s.act(ctx, a)
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("act %+v: %q, %v; want %q", a, out, err, want)
+		}
+	}
+
+	ada, adaVars, adaRepo := termPerson(t, "Ada Yılmaz", "checkout-web")
+	for _, c := range []struct {
+		step string
+		in   map[string]any
+	}{{"identity", map[string]any{"name": "Ada Yılmaz"}}, {"hub", map[string]any{"how": "start", "where": hubDir}}, {"share", nil}} {
+		if _, err := (&setup.Setup{Next: ada.Next, Lock: ada.lock}).Run(ctx, true, c.step, c.in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := status(ada)
+	if !st.Admin || st.Join == "" || st.Here != adaRepo || len(st.Repos) != 0 || st.Claude != "not installed" || st.Nick != "ada" {
+		t.Errorf("Ada's status %+v", st)
+	}
+	for _, dir := range []string{"checkout-web", realTempDir(t)} {
+		if _, err := ada.act(ctx, wizard.Action{Kind: "repo", Dir: dir}); err == nil {
+			t.Errorf("added %q", dir)
+		}
+	}
+	act(ada, wizard.Action{Kind: "repo", Dir: adaRepo, Description: "The shop's checkout"}, "registered and approved checkout-web")
+	if st = status(ada); st.Here != "" || len(st.Repos) != 1 || st.Repos[0] != (wizard.Repo{Slug: "checkout-web", Path: adaRepo, State: "approved"}) {
+		t.Errorf("Ada's repos %+v, here %q", st.Repos, st.Here)
+	}
+
+	// Bora joins; Ada sees him waiting and approves him with his
+	// fingerprint.
+	bora, boraVars, boraRepo := termPerson(t, "Bora Çelik", "core-api")
+	if code, o, e := runIn(t, boraVars["RAPT_HOME"], "", nil, "register", "user", "--handle", "bora", "--name", "Bora Çelik"); code != exitOK {
+		t.Fatal(o, e)
+	}
+	if code, o, e := runIn(t, boraVars["RAPT_HOME"], "", nil, "hub", "join", "--admin-fingerprint", st.Fingerprint, hubDir); code != exitOK {
+		t.Fatal(o, e)
+	}
+	if bst := status(bora); !bst.Waiting || bst.Admin || bst.Join != "" {
+		t.Errorf("Bora's status %+v", bst)
+	}
+	st = status(ada)
+	if len(st.People) != 1 || st.People[0].Handle != "bora" || st.People[0].Own || st.People[0].Replaces || st.People[0].Version != 1 {
+		t.Fatalf("waiting people %+v", st.People)
+	}
+	if _, err := ada.act(ctx, wizard.Action{Kind: "person", Handle: "bora", Fingerprint: st.Fingerprint, Version: 1}); err == nil {
+		t.Error("approved bora with Ada's fingerprint")
+	}
+	act(ada, wizard.Action{Kind: "person", Handle: "bora", Fingerprint: st.People[0].Fingerprint, Version: 1}, "approved bora")
+
+	// Bora's repo waits for Ada, who approves it.
+	act(bora, wizard.Action{Kind: "repo", Dir: boraRepo, Allow: "ada"}, "registered core-api; an admin approves it next")
+	if bst := status(bora); bst.Waiting || len(bst.Repos) != 1 || bst.Repos[0].State != "waiting for an admin" {
+		t.Errorf("Bora's status %+v", bst)
+	}
+	st = status(ada)
+	if len(st.Projects) != 1 || st.Projects[0].Slug != "core-api" || st.Projects[0].Author != "bora" || st.Projects[0].Allow != "ada" || st.Projects[0].Own {
+		t.Fatalf("waiting projects %+v", st.Projects)
+	}
+	act(ada, wizard.Action{Kind: "project", Slug: "core-api", Fingerprint: st.Projects[0].Fingerprint, Version: st.Projects[0].Version}, "approved the project core-api")
+	if bst := status(bora); bst.Repos[0].State != "approved" {
+		t.Errorf("Bora's repos %+v", bst.Repos)
+	}
+
+	// Names: Bora's waits for Ada; hers is approved at once.
+	act(bora, wizard.Action{Kind: "name", Name: "Bora Ç."}, "an admin approves it before teammates see it")
+	if bst := status(bora); bst.Name != "Bora Çelik" || bst.NameWaiting != "Bora Ç." {
+		t.Errorf("Bora's name %q, waiting %q", bst.Name, bst.NameWaiting)
+	}
+	st = status(ada)
+	if len(st.People) != 1 || st.People[0].Name != "Bora Ç." || st.People[0].Version != 2 {
+		t.Fatalf("waiting people %+v", st.People)
+	}
+	act(ada, wizard.Action{Kind: "person", Handle: "bora", Fingerprint: st.People[0].Fingerprint, Version: 2}, "approved bora")
+	if bst := status(bora); bst.Name != "Bora Ç." || bst.NameWaiting != "" {
+		t.Errorf("Bora's name after approval %q, waiting %q", bst.Name, bst.NameWaiting)
+	}
+	act(ada, wizard.Action{Kind: "name", Name: "Ada Byron"}, "your name is Ada Byron now.")
+	if code, out, _ := runIn(t, adaVars["RAPT_HOME"], "", nil, "team", "list"); code != exitOK || !strings.Contains(out, `"Ada Byron"  approved v2`) || !strings.Contains(out, `"Bora Ç."`) {
+		t.Errorf("team list:\n%s", out)
+	}
+	if st = status(ada); len(st.People) != 0 || len(st.Projects) != 0 || st.Name != "Ada Byron" {
+		t.Errorf("Ada's status after %+v", st)
 	}
 }

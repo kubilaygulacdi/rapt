@@ -1,0 +1,199 @@
+package wizard
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/kubilaygulacdi/rapt/internal/setup"
+)
+
+// managed is the management screen over st; acts records what it did.
+func managed(t *testing.T, st Status, first *setup.Step) (*Model, *[]Action) {
+	t.Helper()
+	var acts []Action
+	f := &fake{}
+	if first != nil {
+		f.steps = []*setup.Step{first}
+	}
+	d := f.deps()
+	d.Status = func(context.Context) (Status, error) { return st, nil }
+	d.Act = func(_ context.Context, a Action) (string, error) {
+		acts = append(acts, a)
+		return "rapt: did it.", nil
+	}
+	m := New(context.Background(), d)
+	drive(m, tea.WindowSizeMsg{Width: 200, Height: 40})
+	drive(m, m.Init()())
+	return m, &acts
+}
+
+var admin = Status{
+	Name: "Ada Yılmaz", Nick: "ada", Fingerprint: "SHA256:mine", Team: "team", Admin: true, Claude: "connected",
+	Join:  "rapt hub join --admin-fingerprint SHA256:mine https://example.com/hub.git",
+	Here:  "/src/core-api",
+	Repos: []Repo{{Slug: "checkout-web", Path: "~/src/checkout-web", State: "approved"}},
+	People: []Person{
+		{Handle: "bora", Name: "Bora Çelik", Fingerprint: "SHA256:bora0123456789", Version: 1},
+		{Handle: "cem", Name: "Cem", Fingerprint: "SHA256:cemnewkey99999999", Version: 3, Replaces: true},
+		{Handle: "ada", Name: "Ada Byron", Fingerprint: "SHA256:mine", Version: 2, Own: true},
+	},
+	Projects: []Claim{
+		{Slug: "core-api", Author: "bora", Fingerprint: "SHA256:bora0123456789", Owners: "bora", Allow: "team", Version: 1},
+		{Slug: "shop", Author: "ada", Fingerprint: "SHA256:mine", Owners: "ada", Allow: "team", Version: 1, Own: true},
+	},
+}
+
+// TestManage: setup run again shows what is set up and its actions; each
+// action runs with what the person typed, and an approval only once the
+// admin typed the fingerprint the teammate told them.
+func TestManage(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		st    Status
+		first *setup.Step
+		keys  []string
+		shows []string
+		not   []string
+		acts  []Action
+	}{{
+		name: "the screen",
+		st:   admin,
+		shows: []string{"rapt setup · Your rapt", "You          Ada Yılmaz · nick ada", "Fingerprint  SHA256:mine", `Hub          the hub "team", you are its admin`,
+			"Teammates join with this line; send it to them:\nrapt hub join", "Your repos\n  checkout-web  approved", "~/src/checkout-web",
+			"› Add a repo", "  Change your name", "  Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
+			"  Approve the project core-api, by bora", "  Approve your project shop", "  Quit",
+			"Your nick and your hub can't change here yet", "c copy the join line · q quit"},
+	}, {
+		name:  "a re-run in a repo that is no project yet opens it, not the repo step",
+		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Claude: "connected", Here: "/src/core-api"},
+		first: step("project", map[string]string{"slug": "core-api"}),
+		shows: []string{"Your repos\n  none yet", "› Add a repo"},
+		not:   []string{"Approve", "Teammates join"},
+	}, {
+		name:  "waiting for the admin: no repo to add",
+		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, NameWaiting: "Bora Ç."},
+		shows: []string{`the hub "team", an admin approves you next`, "Bora · nick bora (Bora Ç. waits for an admin)", "› Change your name"},
+		not:   []string{"Add a repo"},
+	}, {
+		name:  "add a repo: this one by default",
+		st:    admin,
+		keys:  []string{"enter"},
+		shows: []string{"Add a repo", "› Folder       /src/core-api█", "  Project name the folder's name", "  Who may ask  team", "tab next field · enter register · esc back"},
+	}, {
+		name:  "add a repo",
+		st:    admin,
+		keys:  []string{"enter", "tab", "api", "tab", "The core API", "enter"},
+		acts:  []Action{{Kind: "repo", Dir: "/src/core-api", Slug: "api", Description: "The core API", Allow: "team"}},
+		shows: []string{"Did it."},
+	}, {
+		name:  "add a repo: esc back",
+		st:    admin,
+		keys:  []string{"enter", "esc"},
+		shows: []string{"› Add a repo"},
+	}, {
+		name: "change my name",
+		st:   admin,
+		keys: []string{"down", "enter", "ctrl+u", "Ada  Byron", "enter"},
+		acts: []Action{{Kind: "name", Name: "Ada Byron"}},
+	}, {
+		name:  "change my name: a member's waits for an admin",
+		st:    Status{Name: "Bora", Nick: "bora", Team: "team"},
+		keys:  []string{"down", "enter"},
+		shows: []string{"An admin approves your new name before teammates see it.", "› Your name Bora█"},
+	}, {
+		name:  "approve a teammate: the check",
+		st:    admin,
+		keys:  []string{"down", "down", "enter"},
+		shows: []string{"Approve bora (Bora Çelik)?", "SHA256:bora0123456789", "Check it with bora in person or on a call: type the fingerprint they tell you, at least its last 8 characters.", "› Fingerprint", "enter approve · esc back"},
+	}, {
+		name:  "approve a teammate: no fingerprint, no approval",
+		st:    admin,
+		keys:  []string{"down", "down", "enter", "enter"},
+		shows: []string{"That is not bora's fingerprint: check it with them in person or on a call."},
+	}, {
+		name:  "approve a teammate: a wrong one",
+		st:    admin,
+		keys:  []string{"down", "down", "enter", "99999999", "enter"},
+		shows: []string{"That is not bora's fingerprint"},
+	}, {
+		name: "approve a teammate: the last 8 characters",
+		st:   admin,
+		keys: []string{"down", "down", "enter", "23456789", "enter"},
+		acts: []Action{{Kind: "person", Handle: "bora", Fingerprint: "SHA256:bora0123456789", Version: 1}},
+	}, {
+		name:  "a new key: the whole fingerprint",
+		st:    admin,
+		keys:  []string{"down", "down", "down", "enter", "99999999", "enter"},
+		shows: []string{"This replaces the key cem has now.", "Type cem's whole fingerprint, as they tell you."},
+	}, {
+		name: "a new key, the whole fingerprint typed",
+		st:   admin,
+		keys: []string{"down", "down", "down", "enter", "SHA256:cemnewkey99999999", "enter"},
+		acts: []Action{{Kind: "person", Handle: "cem", Fingerprint: "SHA256:cemnewkey99999999", Version: 3}},
+	}, {
+		name:  "my own new name: nothing to check",
+		st:    admin,
+		keys:  []string{"down", "down", "down", "down", "enter"},
+		shows: []string{"Approve your new name, Ada Byron?", "It is your own card: nothing to check."},
+		not:   []string{"› Fingerprint"},
+	}, {
+		name: "a teammate's project",
+		st:   admin,
+		keys: []string{"down", "down", "down", "down", "down", "enter", "SHA256:bora0123456789", "enter"},
+		acts: []Action{{Kind: "project", Slug: "core-api", Fingerprint: "SHA256:bora0123456789", Version: 1}},
+	}, {
+		name: "my own project",
+		st:   admin,
+		keys: []string{"up", "up", "enter", "enter"},
+		acts: []Action{{Kind: "project", Slug: "shop", Fingerprint: "SHA256:mine", Version: 1}},
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			m, acts := managed(t, c.st, c.first)
+			press(m, c.keys...)
+			s := screen(m)
+			for _, w := range c.shows {
+				if !strings.Contains(s, w) {
+					t.Errorf("no %q in:\n%s", w, s)
+				}
+			}
+			for _, w := range c.not {
+				if strings.Contains(s, w) {
+					t.Errorf("%q in:\n%s", w, s)
+				}
+			}
+			if !reflect.DeepEqual(*acts, c.acts) {
+				t.Errorf("acts %+v, want %+v", *acts, c.acts)
+			}
+		})
+	}
+}
+
+// TestManageQuit: q quits, and what is set up stays in the terminal.
+func TestManageQuit(t *testing.T) {
+	m, _ := managed(t, admin, nil)
+	press(m, "q")
+	if !m.quit || !strings.Contains(m.Final(), "Ada Yılmaz · nick ada") || !strings.Contains(m.Final(), admin.Join) || strings.Contains(m.Final(), "Add a repo") {
+		t.Errorf("final %q", m.Final())
+	}
+}
+
+// TestFirstRunNoManage: a first run goes on to the repo step after the
+// hub, never to the management screen.
+func TestFirstRunNoManage(t *testing.T) {
+	f := &fake{steps: []*setup.Step{step("hub", nil), step("project", map[string]string{"slug": "checkout-web"})}}
+	d := f.deps()
+	d.Status = func(context.Context) (Status, error) {
+		t.Error("the management screen on a first run")
+		return Status{}, nil
+	}
+	m := New(context.Background(), d)
+	drive(m, m.Init()())
+	press(m, "enter", "~/rapt-hub", "enter")
+	if !strings.Contains(screen(m), "4/4 This repo") {
+		t.Errorf("after the hub:\n%s", screen(m))
+	}
+}
