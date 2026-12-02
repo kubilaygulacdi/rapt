@@ -553,7 +553,7 @@ func (s *setupSteps) projectStep(top, fp, nick string, admin, term bool) *setup.
 	slug := cmp.Or(toSlug(filepath.Base(top)), filepath.Base(top))
 	return &setup.Step{
 		Name: "project",
-		Message: fmt.Sprintf("Add %.60q to rapt?\n", tilde(s.env, top)) +
+		Message: fmt.Sprintf("Add %q to rapt?\n", tilde(s.env, top)) + // whole: what Accept adds
 			"Teammates' agents can ask it; nothing leaves this machine until you approve an answer.",
 		Manual: "rapt setup",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{

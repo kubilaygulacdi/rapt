@@ -298,3 +298,103 @@ func TestToHandle(t *testing.T) {
 		}
 	}
 }
+
+// TestAddRepoPinned (review of #109): Accept registers the repo the form
+// showed, resolved when it showed it, never one the agent's folder names
+// by then. Re-pointing the agent's link registers the repo shown; the
+// shown folder itself turned into a link, swapped for another directory
+// or no longer a repo's top is refused, with nothing registered; a git
+// init in the subfolder the agent named changes nothing either.
+func TestAddRepoPinned(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX paths and links")
+	}
+	oldTemp := tempDirs
+	tempDirs = func() []string { return nil }
+	t.Cleanup(func() { tempDirs = oldTemp })
+	home := realTempDir(t)
+	vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
+	repo := func(rel string) string {
+		d := filepath.Join(home, rel)
+		gitDo(t, home, "init", "-q", "-b", "main", d)
+		gitDo(t, d, "commit", "-q", "--allow-empty", "-m", "start")
+		return d
+	}
+	session, core, private := repo("code/checkout-web"), repo("code/core-api"), repo("work/private-repo")
+	for _, args := range [][]string{{"register", "user", "--handle", "ada", "--name", "Ada"}, {"hub", "init", filepath.Join(realTempDir(t), "team.git")}} {
+		if code, out, errOut := runIn(t, vars["RAPT_HOME"], "", nil, args...); code != exitOK {
+			t.Fatalf("%v: %s %s", args, out, errOut)
+		}
+	}
+	mapped := func() string {
+		b, _ := os.ReadFile(filepath.Join(vars["RAPT_HOME"], "config", "projects.json"))
+		return string(b)
+	}
+	h := &person{t: t}
+	cs := setupSession(t, vars, session, false, h.opts())
+	// add calls rapt_add_repo with path, does meanwhile while the form
+	// shows, and accepts.
+	add := func(path string, meanwhile func(), want string) string {
+		t.Helper()
+		h.shown, h.next = nil, func(*sdk.ElicitParams) *sdk.ElicitResult {
+			meanwhile()
+			return &sdk.ElicitResult{Action: "accept", Content: map[string]any{}}
+		}
+		callTool(t, cs, "rapt_add_repo", map[string]any{"path": path}, false, want)
+		if len(h.shown) != 1 {
+			t.Fatalf("%d forms showed", len(h.shown))
+		}
+		return h.shown[0].Message
+	}
+
+	// The agent's link, re-pointed while the form shows: the repo shown.
+	link := filepath.Join(session, "x")
+	if err := os.Symlink(core, link); err != nil {
+		t.Fatal(err)
+	}
+	msg := add(link, func() {
+		os.Remove(link)
+		if err := os.Symlink(private, link); err != nil {
+			t.Fatal(err)
+		}
+	}, "rapt: registered core-api;")
+	if !strings.HasPrefix(msg, `Add "~/code/core-api" to rapt?`) || strings.Contains(mapped(), "private-repo") || !strings.Contains(mapped(), core) {
+		t.Errorf("form %q; mapped:\n%s", msg, mapped())
+	}
+
+	// The folder shown, turned into a link to another repo: refused.
+	shop := repo("code/shop")
+	add("~/code/shop", func() {
+		if err := os.Rename(shop, shop+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(private, shop); err != nil {
+			t.Fatal(err)
+		}
+	}, "rapt: nothing was changed: the repo's folder changed since rapt's form showed it")
+	// Swapped for another directory at the same path: refused.
+	os.Remove(shop)
+	os.Rename(shop+".old", shop)
+	add("~/code/shop", func() {
+		os.Rename(shop, shop+".old")
+		repo("code/shop")
+	}, "the repo's folder changed since rapt's form showed it")
+	// No longer a repo's top: refused.
+	os.RemoveAll(shop)
+	os.Rename(shop+".old", shop)
+	add("~/code/shop", func() { os.RemoveAll(filepath.Join(shop, ".git")) }, "the repo's folder changed since rapt's form showed it")
+	if strings.Contains(mapped(), shop) || strings.Contains(mapped(), "private-repo") {
+		t.Errorf("a refused repo was mapped:\n%s", mapped())
+	}
+
+	// A git init in the subfolder the agent named: the repo shown.
+	web := repo("code/web")
+	sub := filepath.Join(web, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	msg = add("~/code/web/sub", func() { gitDo(t, web, "init", "-q", sub) }, "rapt: registered web;")
+	if !strings.HasPrefix(msg, `Add "~/code/web" to rapt?`) || strings.Contains(mapped(), sub) {
+		t.Errorf("form %q; mapped:\n%s", msg, mapped())
+	}
+}

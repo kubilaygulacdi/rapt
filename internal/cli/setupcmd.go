@@ -31,8 +31,9 @@ teammates join with, for its admin) and your repos, and lets you add a
 repo or change your name; the hub's admin approves teammates and their
 projects there, after checking each fingerprint in person or on a call.
 
-It runs only on a terminal of yours, never through an agent: in Claude Code,
-/rapt says what is set up, and your agent can add a repo, on your Accept.
+It needs a terminal: setting rapt up is meant for you, not your agent. In
+Claude Code, /rapt says what is set up, and your agent can add a repo, on
+your Accept in rapt's form.
 'rapt integration uninstall claude --scope user' takes rapt out of Claude
 Code again. By hand: 'rapt help register' and 'rapt help hub'.`,
 		run: func(ctx context.Context, env Env, args []string) error {

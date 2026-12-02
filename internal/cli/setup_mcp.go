@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -81,7 +82,13 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		if slug := slugAt(top); slug != "" {
 			return nil, setup.Done{Text: "rapt: that repo is your project " + slug + " in rapt already; nothing was changed."}, nil
 		}
-		return s.projectStep(top, st.Fingerprint, id.Handle, st.Admin, false), setup.Done{}, nil
+		was, err := os.Stat(top)
+		if err != nil {
+			return nil, setup.Done{}, fmt.Errorf("the repo's folder: %w", err)
+		}
+		step := s.projectStep(top, st.Fingerprint, id.Handle, st.Admin, false)
+		step.Same = func(ctx context.Context) error { return s.sameRepo(ctx, top, was) }
+		return step, setup.Done{}, nil
 	}
 
 	b := []string{fmt.Sprintf("rapt is set up: you are %s on %s.", id.Handle, team)}
@@ -130,7 +137,7 @@ func (s *setupSteps) addTarget(ctx context.Context, path, session string) (strin
 		if session == "" {
 			return "", errors.New("the folder this session works in is no git repo of yours: your human names the repo's folder, such as ~/code/core-api")
 		}
-		return session, nil
+		return evalPath(session), nil
 	}
 	if !plain(path, true) {
 		return "", errors.New("the folder holds a character that is not plain ASCII")
@@ -158,7 +165,46 @@ func (s *setupSteps) addTarget(ctx context.Context, path, session string) (strin
 	if !inHome(top) {
 		return "", errors.New("that repo is not inside your human's home folder")
 	}
-	return top, nil
+	return evalPath(top), nil
+}
+
+// sameRepo says why top, the repo a form showed, whose folder was then
+// was, is no longer the repo to register; nil if it still is. The agent
+// passed the folder, and could re-point a link in it while the form is
+// open: Accept registers top, which addTarget resolved, only while top is
+// still that folder, with no link in its path or at its end (Lstat), the
+// same file (dev and inode, os.SameFile), and its own repo's top, and
+// still no project of mine.
+func (s *setupSteps) sameRepo(ctx context.Context, top string, was os.FileInfo) error {
+	changed := errors.New("the repo's folder changed since rapt's form showed it: ask again")
+	l, err := os.Lstat(top)
+	if err != nil || l.Mode()&os.ModeSymlink != 0 {
+		return changed
+	}
+	if real, err := filepath.EvalSymlinks(top); err != nil || real != top {
+		return changed
+	}
+	now, err := os.Stat(top)
+	if err != nil || !os.SameFile(now, was) || !os.SameFile(l, was) {
+		return changed
+	}
+	if got, err := repoTop(ctx, s.env, top); err != nil || got != top {
+		return changed
+	}
+	p, err := config.Resolve(s.env.Getenv)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+	projects, err := responder.LoadProjects(p)
+	if err != nil {
+		return err
+	}
+	for slug, lp := range projects {
+		if lp.Path == top {
+			return errors.New("that repo is your project " + slug + " in rapt already")
+		}
+	}
+	return nil
 }
 
 // evalPath is p with its symlinks resolved, p if they can't be.

@@ -42,6 +42,11 @@ type Step struct {
 	Schema                map[string]any
 	Do                    func(ctx context.Context, in map[string]any) (string, error)
 	Facts                 map[string]string
+	// Same, if set, says why what the form named is no longer what it
+	// showed (nil if it is): a form's step is pinned to it when shown, and
+	// its answers run the step shown, never one made again from what the
+	// agent passed, which may now name something else.
+	Same func(ctx context.Context) error
 }
 
 // Done is what is set up, when no step is left: Text, in rapt's words,
@@ -86,9 +91,9 @@ type Args struct {
 	Path string
 }
 
-// asked is a form shown: its step, the agent's args, and when.
+// asked is a form shown: its step, as shown, the agent's args, and when.
 type asked struct {
-	step string
+	step *Step
 	args Args
 	at   time.Time
 }
@@ -176,7 +181,7 @@ func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, args Args) *
 	if s.asked == nil {
 		s.asked = map[string]asked{}
 	}
-	s.asked[state] = asked{st.Name, args, time.Now()}
+	s.asked[state] = asked{st, args, time.Now()}
 	s.mu.Unlock()
 	return &sdk.CallToolResult{RequestState: state, InputRequests: sdk.InputRequestMap{
 		st.Name: &sdk.ElicitParams{Mode: "form", Message: st.Message, RequestedSchema: st.Schema}}}
@@ -203,19 +208,30 @@ func (s *Setup) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallT
 		}
 		defer unlock()
 	}
-	st, _, err := s.Next(ctx, a.args)
+	cur, _, err := s.Next(ctx, a.args)
 	switch {
 	case err != nil:
 		return text(nothing, why(err))
-	case st == nil || st.Name != a.step:
+	case cur == nil || cur.Name != a.step.Name:
+		if a.step.Same != nil { // why, if what the form named changed
+			if err := a.step.Same(ctx); err != nil {
+				return text(nothing, why(err))
+			}
+		}
 		return text("rapt: that step is done already; nothing was changed." + relay)
 	}
-	r, _ := req.Params.InputResponses[a.step].(*sdk.ElicitResult)
+	st := a.step // what the form showed, not cur
+	r, _ := req.Params.InputResponses[st.Name].(*sdk.ElicitResult)
 	if r != nil && r.Action == "decline" {
 		return text(declined)
 	}
 	if r == nil || r.Action != "accept" {
 		return text(closed, st.Manual)
+	}
+	if st.Same != nil {
+		if err := st.Same(ctx); err != nil {
+			return text(nothing, why(err))
+		}
 	}
 	out, err := st.Do(ctx, r.Content)
 	if err != nil {

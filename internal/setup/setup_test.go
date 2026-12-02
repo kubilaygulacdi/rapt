@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -24,11 +25,11 @@ func TestCall(t *testing.T) {
 		want   string
 		ran    bool
 	}{
-		{name: "accept", answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": " 1 "}}, want: "did 1" + relay, ran: true},
+		{name: "accept", answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": " 1 "}}, want: "did 1 (step 1)" + relay, ran: true},
 		{name: "decline", answer: &sdk.ElicitResult{Action: "decline"}, want: "rapt: your human declined in rapt's form; nothing was changed." + relay},
 		{name: "cancel", answer: &sdk.ElicitResult{Action: "cancel"}, want: "your human closed the form; nothing was changed. If no form showed, this session can't show one. Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal:\n  rapt step"},
 		{name: "done meanwhile", during: func(f *fake) { f.done = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: that step is done already; nothing was changed."},
-		{name: "settings changed, no hook", during: func(f *fake) { f.seen = "other" }, answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": "2"}}, want: "did 2", ran: true},
+		{name: "settings changed, no hook", during: func(f *fake) { f.seen = "other" }, answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": "2"}}, want: "did 2 (step 1)", ran: true},
 		{name: "hook added", during: func(f *fake) { f.hook = "/x/settings.json" }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: a hook file in Claude Code's settings could answer rapt's form instead of them." + relay},
 		{name: "fails", during: func(f *fake) { f.err = errors.New("no hub.") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: the step step did not finish: no hub." + relay + " Call the same tool to try again.", ran: true},
 		{name: "fails with a path", during: func(f *fake) {
@@ -36,6 +37,11 @@ func TestCall(t *testing.T) {
 		}, answer: &sdk.ElicitResult{Action: "accept"},
 			want: `did not finish: open a path: denied, "a path" at a fingerprint https://example.com/h.git, at:a path and a path.`, ran: true},
 		{name: "locked", during: func(f *fake) { f.locked = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: another step runs"},
+		// The answers run the step the form showed, made at the call, not
+		// the one made again to check it is still the next one; and only if
+		// what it named is still what it showed.
+		{name: "the step shown", answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": "3"}}, want: "did 3 (step 1)", ran: true},
+		{name: "changed meanwhile", during: func(f *fake) { f.changed = errors.New("the folder changed") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: the folder changed."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fake{seen: "s"}
@@ -65,7 +71,7 @@ func TestCall(t *testing.T) {
 	}
 	// The real state is taken once: here by a call with no client to
 	// have shown its form.
-	s.asked = map[string]asked{"real": {step: "step"}}
+	s.asked = map[string]asked{"real": {step: &Step{Name: "step"}}}
 	for _, c := range [][2]string{{"forged", unknown}, {"real", "nothing was changed: this client shows no form"}, {"real", unknown}} {
 		r := s.Call(context.Background(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{RequestState: c[0], InputResponses: sdk.InputResponseMap{}}}, Args{})
 		if got := r.Content[0].(*sdk.TextContent).Text; !strings.Contains(got, c[1]) {
@@ -85,11 +91,11 @@ func TestCall(t *testing.T) {
 	// While a form is open, rapt shows no other; one left open too long
 	// no longer counts.
 	f.done = false
-	s.asked = map[string]asked{"open": {step: "step", at: time.Now()}}
+	s.asked = map[string]asked{"open": {step: &Step{Name: "step"}, at: time.Now()}}
 	if got := call(t, serve(t, s, func(*sdk.ElicitParams) *sdk.ElicitResult { t.Error("a second form showed"); return nil })); got != busy {
 		t.Errorf("a second form: %q", got)
 	}
-	s.asked["open"] = asked{step: "step", at: time.Now().Add(-openFor - time.Minute)}
+	s.asked["open"] = asked{step: &Step{Name: "step"}, at: time.Now().Add(-openFor - time.Minute)}
 	if got := call(t, serve(t, s, func(*sdk.ElicitParams) *sdk.ElicitResult { return &sdk.ElicitResult{Action: "decline"} })); !strings.Contains(got, "your human declined") {
 		t.Errorf("after the open form's time: %q", got)
 	}
@@ -98,7 +104,8 @@ func TestCall(t *testing.T) {
 type fake struct {
 	done, ran, locked bool
 	seen, hook        string
-	err               error
+	err, changed      error
+	made              int // steps next made
 }
 
 func (f *fake) lock() (func(), error) {
@@ -112,10 +119,13 @@ func (f *fake) next(context.Context, Args) (*Step, Done, error) {
 	if f.done {
 		return nil, Done{Text: "all set"}, nil
 	}
+	f.made++
+	n := f.made
 	return &Step{Name: "step", Message: "Do the step?", Manual: "rapt step", Schema: map[string]any{"type": "object"},
+		Same: func(context.Context) error { return f.changed },
 		Do: func(_ context.Context, in map[string]any) (string, error) {
 			f.ran = true
-			return "did " + Text(in, "x"), f.err
+			return fmt.Sprintf("did %s (step %d)", Text(in, "x"), n), f.err
 		}}, Done{}, nil
 }
 
