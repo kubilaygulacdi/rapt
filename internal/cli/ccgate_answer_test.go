@@ -455,6 +455,40 @@ func TestClaudeGatePropose(t *testing.T) {
 		}
 	})
 
+	// A run while the person's agent was asked to propose, with no
+	// proposal kept yet, reads in rapt_request which call keeps it, and
+	// that done comes only after it; not to answer every question.
+	t.Run("the propose run reads it", func(t *testing.T) {
+		const whole = "- Research the repository read-only, then call rapt_draft_answer once, with one entry for each question above. Reply done only once rapt_draft_answer has accepted them.\n"
+		const one = "- Research the repository read-only for the one question you were given, then call rapt_draft_answer as the end of this text says: not with an entry for each question above.\n"
+		_, thread, bora, _ := answerSetup(t, answers)
+		request := func(want ...string) string {
+			t.Helper()
+			out := callTool(t, bora, "rapt_request", map[string]any{"thread": thread}, false, "A request to your project core-api in thread "+thread)
+			wantAll(t, "rapt_request", out, want...)
+			return out
+		}
+		if out := request(whole); strings.Contains(out, "propose") || strings.Contains(out, one) {
+			t.Errorf("rapt_request before any ask to propose: %q", out)
+		}
+		callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q2"}, false, "propose for Q2")
+		out := request(one, "RAPT-DATA-", "\nYou were asked to propose for Q2: call rapt_draft_answer with propose Q2 and one answer for it, then reply done. "+
+			"That answer: status answered, how this side could do, find out or provide what Q2 asks, with path:line sources; status not_found only if the repository gives you nothing to propose from. "+
+			"Reply done only once rapt_draft_answer has kept it: never hand the proposal back as text instead. "+
+			"If you were given a question to check again instead, call rapt_draft_answer with only set to it and one answer for it, then reply done.\n")
+		if strings.Contains(out, whole) || !strings.HasSuffix(out, "then reply done.\n") || strings.Index(out, "You were asked to propose") < strings.LastIndex(out, "RAPT-DATA-") {
+			t.Errorf("rapt_request in a propose run, rapt's line not last: %q", out)
+		}
+		callTool(t, bora, "rapt_propose", map[string]any{"thread": thread, "q": "Q1"}, false, "propose for Q1")
+		request(one, "You were asked to propose for one of Q1, Q2, the one you were given: call rapt_draft_answer with propose set to it and one answer for it, then reply done.", "provide what it asks,")
+		propose(t, bora, thread, prop("answered", text, ""), false, "rapt: your proposal for Q2 is kept")
+		request(one, "You were asked to propose for Q1: call rapt_draft_answer with propose Q1")
+		callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "propose": "Q1", "answers": []map[string]any{{"id": "Q1", "status": "not_found", "answer": "Nothing to measure here.", "sources": []string{}}}}, false, "nothing to propose for Q1 is kept")
+		if out := request(whole); strings.Contains(out, "You were asked to propose") {
+			t.Errorf("rapt_request with every proposal kept: %q", out)
+		}
+	})
+
 	t.Run("not in the code", func(t *testing.T) {
 		tm, thread, bora, p := answerSetup(t, answers)
 		const how = "Refund events could be added in advance(), where each state change is written; about a day of work."

@@ -280,7 +280,8 @@ func TestWakeSettings(t *testing.T) {
 	r := a["rapt-research"]
 	if !slices.Equal(r.Tools, []string{"Read", "Grep", "Glob", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}) || r.Model != "sonnet" ||
 		!strings.Contains(r.Prompt, "rapt_request") || !strings.Contains(r.Prompt, "rapt_draft_answer") || !strings.Contains(r.Description, "only the thread id") ||
-		!strings.HasSuffix(r.Prompt, "Your final reply to the main agent is exactly one word: done. rapt tells it the outcome itself.") {
+		!strings.HasSuffix(r.Prompt, "Always in this order: first the rapt_draft_answer call, then, only once rapt_draft_answer has accepted it, your final reply to the main agent (your hand-back), never before that call or instead of it. Your final reply to the main agent is exactly one word: done. rapt tells it the outcome itself.") ||
+		!strings.Contains(r.Prompt, "Grep across files with output_mode files_with_matches or count, and with output_mode content only in one file") {
 		t.Errorf("rapt-research: %+v", r)
 	}
 	pre := r.Hooks["PreToolUse"]
