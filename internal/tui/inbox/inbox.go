@@ -122,7 +122,10 @@ func (a Alert) Alert() string { return string(a) }
 // row is one item of the sidebar. Its kind: 'h' a section heading, 'D' my
 // draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
 // a request or follow-up to answer, 't' a thread with nothing for me to
-// do, 'i' the Invalid heading, 'x' an invalid message, never actionable.
+// do, 'i' the Invalid heading, 'x' an invalid message, never actionable;
+// the TEAM section's (team.go), never selected: '-' the blank line above
+// it, 'T' its heading, with the hub's name as label and the approved
+// people as seq, 'p' a person, with their tree glyph as label.
 // A thread has one item, the first of those it has. An item shows its
 // project, its thread's title and the other person, and its state: a
 // glyph's (needs, busy or done) and its status, what happens next for me,
@@ -144,6 +147,7 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	todo                string
+	mate
 }
 
 // The glyphs, in the order the rows of a section go: ! what needs me, a
@@ -170,6 +174,7 @@ type snapshot struct {
 	// earlier is, by thread I asked, the line on how many other threads of
 	// mine to its project have an answer delivered to me ('rapt known').
 	earlier map[string]string
+	team    team
 	news    []news
 	err     error
 }
@@ -433,6 +438,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	for _, t := range threads {
 		item('t', t.ID, 0, t.Messages[0], 0, "", "")
 	}
+	s.team = readTeam(f)
 	seen := map[string]bool{}
 	for _, x := range append(invalid, invalid2...) {
 		if l := one(x.Path + ": " + x.Err.Error()); !seen[l] {
@@ -573,7 +579,8 @@ func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", "
 
 // rows is the sidebar's rows: the Inbox, then the Outbox, each its heading,
 // with how many of its rows need me ("INBOX (2)"), and its items, those
-// that need me first, then those busy, then those done.
+// that need me first, then those busy, then those done; then the Invalid
+// group, and last the TEAM section.
 func (m *Model) rows() []row {
 	var out []row
 	for _, i := range []int{1, 0} {
@@ -588,11 +595,15 @@ func (m *Model) rows() []row {
 			out = append(out, m.snap.secs[2]...)
 		}
 	}
-	return out
+	return append(out, m.snap.team.rows()...)
 }
 
 // item reports whether r is an item: a thread's row.
-func (r row) item() bool { return r.kind != 'h' && r.kind != 'i' && r.kind != 'x' }
+func (r row) item() bool { return strings.IndexByte("hix-Tp", r.kind) < 0 }
+
+// pick reports whether r can be selected: not a heading nor the TEAM
+// section's.
+func (r row) pick() bool { return strings.IndexByte("h-Tp", r.kind) < 0 }
 
 // state is r with the glyph and status of the agent working on it, if it
 // is a request one works on, else of my own session if Route gave it one,
@@ -675,7 +686,9 @@ func item(r row, w int) string {
 // seen. The section says whether I asked or am asked. sel: r is the
 // selected row, shown reversed.
 func (m *Model) line(r row, w, status int, sel bool) string {
-	if !r.item() {
+	if strings.IndexByte("-Tp", r.kind) >= 0 {
+		return teamLine(r, w)
+	} else if !r.item() {
 		l := fit(r.label, w)
 		switch head, n, ok := strings.Cut(l, " "); {
 		case sel:
@@ -726,7 +739,7 @@ func (m *Model) Selected() (thread string, seq int) {
 func (m *Model) move(d int) {
 	rows := m.rows()
 	for i := m.cur + d; i >= 0 && i < len(rows); i += d {
-		if rows[i].kind != 'h' {
+		if rows[i].pick() {
 			m.cur, m.scroll = i, 0
 			return
 		}
@@ -776,7 +789,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
 			m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
 		}
-		if m.rows()[m.cur].kind == 'h' {
+		if !m.rows()[m.cur].pick() {
 			m.move(1)
 		}
 		return m, cmd
@@ -924,6 +937,7 @@ func (m *Model) View() tea.View {
 	}
 	top := m.top(body)
 	status := m.cols(rows, side-1)
+	rows = fitTeam(rows, top+body)
 	var b strings.Builder
 	for i := range body {
 		l := ""
