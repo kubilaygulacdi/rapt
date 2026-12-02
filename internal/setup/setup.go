@@ -213,10 +213,11 @@ func (s *Setup) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallT
 	case err != nil:
 		return text(nothing, why(err))
 	case cur == nil || cur.Name != a.step.Name:
-		if a.step.Same != nil { // why, if what the form named changed
+		if a.step.Same != nil { // pinned: what the agent passed names something else now
 			if err := a.step.Same(ctx); err != nil {
 				return text(nothing, why(err))
 			}
+			return text(nothing, "what rapt's form showed changed after it showed it, so nothing was registered")
 		}
 		return text("rapt: that step is done already; nothing was changed." + relay)
 	}

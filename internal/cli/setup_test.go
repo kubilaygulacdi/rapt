@@ -371,30 +371,94 @@ func TestAddRepoPinned(t *testing.T) {
 		if err := os.Symlink(private, shop); err != nil {
 			t.Fatal(err)
 		}
-	}, "rapt: nothing was changed: the repo's folder changed since rapt's form showed it")
+	}, "rapt: nothing was changed: the repo changed after rapt's form showed it, so nothing was registered")
 	// Swapped for another directory at the same path: refused.
 	os.Remove(shop)
 	os.Rename(shop+".old", shop)
 	add("~/code/shop", func() {
 		os.Rename(shop, shop+".old")
 		repo("code/shop")
-	}, "the repo's folder changed since rapt's form showed it")
+	}, "the repo changed after rapt's form showed it, so nothing was registered")
 	// No longer a repo's top: refused.
 	os.RemoveAll(shop)
 	os.Rename(shop+".old", shop)
-	add("~/code/shop", func() { os.RemoveAll(filepath.Join(shop, ".git")) }, "the repo's folder changed since rapt's form showed it")
+	add("~/code/shop", func() { os.RemoveAll(filepath.Join(shop, ".git")) }, "the repo changed after rapt's form showed it, so nothing was registered")
 	if strings.Contains(mapped(), shop) || strings.Contains(mapped(), "private-repo") {
 		t.Errorf("a refused repo was mapped:\n%s", mapped())
 	}
 
-	// A git init in the subfolder the agent named: the repo shown.
+	// rapt publishes from the repo's git directory: a .git that is a link
+	// or a gitdir file, which could name any repo's, is not added from
+	// Claude Code, nor a repo inside another, which an agent can make in
+	// its own.
+	h.next = nil
+	lib := filepath.Join(core, "vendor", "lib")
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(private, ".git"), filepath.Join(lib, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	writeRepo(t, core, map[string]string{"vendor/lib2/.git": "gitdir: " + filepath.Join(private, ".git") + "\n"})
+	repo("code/core-api/vendor/nested")
+	for path, want := range map[string]string{
+		"~/code/core-api/vendor/lib":    "that repo is a linked work tree or a submodule, or its .git is a link: your human adds it with 'rapt setup' in their own terminal",
+		"~/code/core-api/vendor/lib2":   "that repo is a linked work tree or a submodule, or its .git is a link",
+		"~/code/core-api/vendor/nested": "that repo is inside another repo: your human adds it with 'rapt setup' in their own terminal",
+	} {
+		h.shown = nil
+		callTool(t, cs, "rapt_add_repo", map[string]any{"path": path}, false, "rapt: nothing was changed: "+want)
+		if len(h.shown) != 0 {
+			t.Errorf("%s: a form showed", path)
+		}
+	}
+	// A real repo shown, its .git swapped before Accept: a link, or a
+	// gitdir file. Refused.
+	api := repo("code/api")
+	for name, swap := range map[string]func(){
+		"a link": func() {
+			os.Rename(filepath.Join(api, ".git"), filepath.Join(api, "git.old"))
+			if err := os.Symlink(filepath.Join(private, ".git"), filepath.Join(api, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a gitdir file": func() {
+			os.Rename(filepath.Join(api, ".git"), filepath.Join(api, "git.old"))
+			writeRepo(t, api, map[string]string{".git": "gitdir: " + filepath.Join(private, ".git") + "\n"})
+		},
+		"another directory": func() {
+			os.Rename(filepath.Join(api, ".git"), filepath.Join(api, "git.old"))
+			gitDo(t, home, "init", "-q", api)
+		},
+	} {
+		add("~/code/api", swap, "rapt: nothing was changed: the repo changed after rapt's form showed it, so nothing was registered")
+		os.RemoveAll(filepath.Join(api, ".git"))
+		if err := os.Rename(filepath.Join(api, "git.old"), filepath.Join(api, ".git")); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if m := mapped(); strings.Contains(m, "vendor") || strings.Contains(m, api) || strings.Contains(m, "private-repo") {
+		t.Errorf("a refused repo was mapped:\n%s", m)
+	}
+	// A session in a linked work tree: the terminal.
+	wt := filepath.Join(home, "code", "core-wt")
+	gitDo(t, core, "worktree", "add", "-q", "-b", "wt", wt)
+	hw := &person{t: t}
+	cw := setupSession(t, vars, wt, false, hw.opts())
+	callTool(t, cw, "rapt_add_repo", nil, false, "rapt: nothing was changed: that repo is a linked work tree or a submodule, or its .git is a link: your human adds it with 'rapt setup'")
+	if len(hw.shown) != 0 {
+		t.Error("a form showed for a linked work tree")
+	}
+
+	// A git init in the subfolder the agent named: what it names changed,
+	// so nothing is registered, neither the repo shown nor the new one.
 	web := repo("code/web")
 	sub := filepath.Join(web, "sub")
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	msg = add("~/code/web/sub", func() { gitDo(t, web, "init", "-q", sub) }, "rapt: registered web;")
-	if !strings.HasPrefix(msg, `Add "~/code/web" to rapt?`) || strings.Contains(mapped(), sub) {
+	msg = add("~/code/web/sub", func() { gitDo(t, web, "init", "-q", sub) }, "rapt: nothing was changed: what rapt's form showed changed after it showed it, so nothing was registered")
+	if !strings.HasPrefix(msg, `Add "~/code/web" to rapt?`) || strings.Contains(mapped(), web) {
 		t.Errorf("form %q; mapped:\n%s", msg, mapped())
 	}
 }

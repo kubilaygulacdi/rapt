@@ -86,8 +86,12 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		if err != nil {
 			return nil, setup.Done{}, fmt.Errorf("the repo's folder: %w", err)
 		}
+		gitWas, err := os.Lstat(filepath.Join(top, ".git")) // a real directory: addTarget
+		if err != nil {
+			return nil, setup.Done{}, fmt.Errorf("the repo's .git: %w", err)
+		}
 		step := s.projectStep(top, st.Fingerprint, id.Handle, st.Admin, false)
-		step.Same = func(ctx context.Context) error { return s.sameRepo(ctx, top, was) }
+		step.Same = func(ctx context.Context) error { return s.sameRepo(ctx, top, was, gitWas) }
 		return step, setup.Done{}, nil
 	}
 
@@ -128,8 +132,12 @@ func hubWords(team string) string {
 
 // addTarget is the top of the repo rapt_add_repo registers: the one at
 // path, as the agent passed it (~/ for the home folder), which must be
-// inside the home folder and not the home folder itself, or, with no
-// path, session, the repo the session works in. Its error is in rapt's
+// inside the home folder and not the home folder itself, nor inside
+// another repo, or, with no path, session, the repo the session works in.
+// rapt publishes from the repo's git directory, which a .git file
+// (gitdir: …) or link could take from anywhere while the form shows a
+// harmless folder: its .git must be a real directory, and a linked work
+// tree or a submodule is added in the terminal. Its error is in rapt's
 // words, with no path.
 func (s *setupSteps) addTarget(ctx context.Context, path, session string) (string, error) {
 	home := s.env.Getenv(config.HomeVar())
@@ -137,7 +145,8 @@ func (s *setupSteps) addTarget(ctx context.Context, path, session string) (strin
 		if session == "" {
 			return "", errors.New("the folder this session works in is no git repo of yours: your human names the repo's folder, such as ~/code/core-api")
 		}
-		return evalPath(session), nil
+		top := evalPath(session)
+		return top, realGit(top)
 	}
 	if !plain(path, true) {
 		return "", errors.New("the folder holds a character that is not plain ASCII")
@@ -165,20 +174,50 @@ func (s *setupSteps) addTarget(ctx context.Context, path, session string) (strin
 	if !inHome(top) {
 		return "", errors.New("that repo is not inside your human's home folder")
 	}
-	return evalPath(top), nil
+	top = evalPath(top)
+	if err := realGit(top); err != nil {
+		return "", err
+	}
+	// A repo inside another repo (other than a dotfiles home folder) is
+	// one an agent can make in the repo it works in.
+	rh := evalPath(home)
+	for d := filepath.Dir(top); d != rh && d != filepath.Dir(d) && inHome(d); d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			return "", errors.New("that repo is inside another repo: your human adds it with 'rapt setup' in their own terminal")
+		}
+	}
+	return top, nil
+}
+
+// realGit says why the repo at top can't be added from Claude Code: its
+// .git is not a real directory (a gitdir file of a linked work tree or a
+// submodule, or a link); nil if it is.
+func realGit(top string) error {
+	g, err := os.Lstat(filepath.Join(top, ".git"))
+	switch {
+	case err != nil:
+		return errors.New("that repo has no .git folder of its own: your human adds it with 'rapt setup' in their own terminal")
+	case !g.IsDir():
+		return errors.New("that repo is a linked work tree or a submodule, or its .git is a link: your human adds it with 'rapt setup' in their own terminal")
+	}
+	return nil
 }
 
 // sameRepo says why top, the repo a form showed, whose folder was then
-// was, is no longer the repo to register; nil if it still is. The agent
-// passed the folder, and could re-point a link in it while the form is
-// open: Accept registers top, which addTarget resolved, only while top is
-// still that folder, with no link in its path or at its end (Lstat), the
-// same file (dev and inode, os.SameFile), and its own repo's top, and
-// still no project of mine.
-func (s *setupSteps) sameRepo(ctx context.Context, top string, was os.FileInfo) error {
-	changed := errors.New("the repo's folder changed since rapt's form showed it: ask again")
+// was and its .git folder gitWas, is no longer the repo to register; nil
+// if it still is. The agent passed the folder, and could re-point a link
+// in it, or swap the repo's .git, while the form is open: Accept registers
+// top, which addTarget resolved, only while top is still that folder,
+// with no link in its path or at its end (Lstat), the same file (dev and
+// inode, os.SameFile), its .git still the same real directory, and its
+// own repo's top, and still no project of mine.
+func (s *setupSteps) sameRepo(ctx context.Context, top string, was, gitWas os.FileInfo) error {
+	changed := errors.New("the repo changed after rapt's form showed it, so nothing was registered: ask again")
 	l, err := os.Lstat(top)
 	if err != nil || l.Mode()&os.ModeSymlink != 0 {
+		return changed
+	}
+	if g, err := os.Lstat(filepath.Join(top, ".git")); err != nil || !g.IsDir() || !os.SameFile(g, gitWas) {
 		return changed
 	}
 	if real, err := filepath.EvalSymlinks(top); err != nil || real != top {

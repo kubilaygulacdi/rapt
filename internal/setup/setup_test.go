@@ -19,16 +19,19 @@ import (
 // already took, do nothing.
 func TestCall(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		during func(*fake) // while the form shows
-		answer *sdk.ElicitResult
-		want   string
-		ran    bool
+		name     string
+		unpinned bool        // a step with no Same
+		during   func(*fake) // while the form shows
+		answer   *sdk.ElicitResult
+		want     string
+		ran      bool
 	}{
 		{name: "accept", answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": " 1 "}}, want: "did 1 (step 1)" + relay, ran: true},
 		{name: "decline", answer: &sdk.ElicitResult{Action: "decline"}, want: "rapt: your human declined in rapt's form; nothing was changed." + relay},
 		{name: "cancel", answer: &sdk.ElicitResult{Action: "cancel"}, want: "your human closed the form; nothing was changed. If no form showed, this session can't show one. Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal:\n  rapt step"},
-		{name: "done meanwhile", during: func(f *fake) { f.done = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: that step is done already; nothing was changed."},
+		{name: "done meanwhile", unpinned: true, during: func(f *fake) { f.done = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: that step is done already; nothing was changed."},
+		{name: "a pinned step, no longer the next one", during: func(f *fake) { f.done = true }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: nothing was changed: what rapt's form showed changed after it showed it, so nothing was registered."},
+		{name: "a pinned step, changed and no longer the next one", during: func(f *fake) { f.done, f.changed = true, errors.New("the repo changed") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: nothing was changed: the repo changed."},
 		{name: "settings changed, no hook", during: func(f *fake) { f.seen = "other" }, answer: &sdk.ElicitResult{Action: "accept", Content: map[string]any{"x": "2"}}, want: "did 2 (step 1)", ran: true},
 		{name: "hook added", during: func(f *fake) { f.hook = "/x/settings.json" }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: a hook file in Claude Code's settings could answer rapt's form instead of them." + relay},
 		{name: "fails", during: func(f *fake) { f.err = errors.New("no hub.") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "rapt: the step step did not finish: no hub." + relay + " Call the same tool to try again.", ran: true},
@@ -44,7 +47,7 @@ func TestCall(t *testing.T) {
 		{name: "changed meanwhile", during: func(f *fake) { f.changed = errors.New("the folder changed") }, answer: &sdk.ElicitResult{Action: "accept"}, want: "nothing was changed: the folder changed."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := &fake{seen: "s"}
+			f := &fake{seen: "s", unpinned: c.unpinned}
 			s := &Setup{Next: f.next, Hooks: func() (string, string) { return f.seen, f.hook }, Lock: f.lock}
 			cs := serve(t, s, func(p *sdk.ElicitParams) *sdk.ElicitResult {
 				if p.Message != "Do the step?" {
@@ -103,6 +106,7 @@ func TestCall(t *testing.T) {
 
 type fake struct {
 	done, ran, locked bool
+	unpinned          bool // the step is made with no Same
 	seen, hook        string
 	err, changed      error
 	made              int // steps next made
@@ -121,8 +125,12 @@ func (f *fake) next(context.Context, Args) (*Step, Done, error) {
 	}
 	f.made++
 	n := f.made
+	same := func(context.Context) error { return f.changed }
+	if f.unpinned {
+		same = nil
+	}
 	return &Step{Name: "step", Message: "Do the step?", Manual: "rapt step", Schema: map[string]any{"type": "object"},
-		Same: func(context.Context) error { return f.changed },
+		Same: same,
 		Do: func(_ context.Context, in map[string]any) (string, error) {
 			f.ran = true
 			return fmt.Sprintf("did %s (step %d)", Text(in, "x"), n), f.err
