@@ -39,6 +39,13 @@ func TestLeftLineOptions(t *testing.T) {
 		{name: "nothing to propose, not in the code", left: Left{N: 1, Question: "Which metric?", NotFound: true, NoProposal: true}, kind: "nothing to propose",
 			want: []string{"found nothing to propose for it"},
 			not:  []string{"Ask your human about them", "Not in code", "Let my agent propose"}},
+		{name: "no proposal sent", left: Left{N: 1, Question: "When?", ProposalAsked: true}, kind: "no proposal sent",
+			want: []string{"If the rapt-research subagent you started for it is still running, your agent is still proposing: wait until it has finished, then call rapt_draft_status with thread " + thread + " again.",
+				"don't ask about it with AskUserQuestion, and don't ask your agent again; tell your human, in one line, that their agent sent no proposal for it, and call rapt_answer_left with thread " + thread + " and the question"},
+			not: []string{"Ask your human about them", "I'll type it", "Let my agent propose", "rapt_propose", "picking an option", "found nothing to propose"}},
+		{name: "no proposal sent, not in the code", left: Left{N: 1, Question: "Which metric?", NotFound: true, ProposalAsked: true}, kind: "no proposal sent",
+			want: []string{"sent no proposal for it"},
+			not:  []string{"Ask your human about them", "Not in code", "Let my agent propose"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if k := c.left.kind(); k != c.kind {

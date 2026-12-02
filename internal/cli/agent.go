@@ -55,8 +55,8 @@ project and rapt_draft_answer saves a draft answer to it; rapt_draft_status
 tells, in rapt's words, whether one waits and what it leaves to you, which
 the session asks you about: you type your answer in rapt's own dialog
 (rapt_answer_left), or it sends the question back to the subagent with
-a hint you typed (rapt_recheck), or, for one only you could answer, asks
-the subagent to propose how your side could do it (rapt_propose), which
+a hint you typed (rapt_recheck), or asks the subagent, once per question,
+to propose how your side could do or provide it (rapt_propose), which
 goes into the draft only if you choose to send it.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
@@ -104,6 +104,7 @@ goes into the draft only if you choose to send it.`,
 				d.Propose = func(ctx context.Context, thread string, a flow.AgentAnswer) error {
 					return saveProposal(ctx, env, thread, a)
 				}
+				d.AskProposal = func(ctx context.Context, thread string, n int) error { return askProposal(ctx, env, thread, n) }
 				d.UseProposal = func(ctx context.Context, thread string, n int) (message.Message, []int, error) {
 					m, still, err := useProposal(ctx, env, thread, n)
 					if err == nil {

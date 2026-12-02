@@ -150,16 +150,18 @@ func draftLeft(ctx context.Context, env Env, thread string) ([]raptmcp.Left, err
 	_, asked := f.About(m)
 	qs, _ := flow.Asks(asked, m)
 	must := flow.Needs(m)
-	ps := proposalsOf(f, m)
+	ps := loadProposals(f, m)
 	var left []raptmcp.Left
 	for _, n := range unsettled(f, m) {
 		l := raptmcp.Left{N: n, Question: qs[n], NotFound: !slices.Contains(must, n)}
-		if p, ok := ps[n]; ok {
+		if p, ok := ps.Qs[n]; ok {
 			if p.Status == "answered" {
 				l.Proposal = flow.Printable(flow.Block(p.answer(n), p.Commit))
 			} else {
 				l.NoProposal = true
 			}
+		} else if slices.Contains(ps.Asked, n) {
+			l.ProposalAsked = true
 		}
 		left = append(left, l)
 	}
@@ -369,21 +371,41 @@ func (p proposal) answer(n int) flow.AgentAnswer {
 type proposals struct {
 	Draft string           `json:"draft"` // the draft's message id
 	Qs    map[int]proposal `json:"qs"`
+	// Asked are the questions the person let their agent propose for
+	// (askProposal): each is asked once, whether a proposal came or not.
+	Asked []int `json:"asked,omitempty"`
+}
+
+// loadProposals is what is kept for m, my draft answer: nothing, for
+// Draft m.ID, if the file holds another draft's or can't be read.
+func loadProposals(f *flow.Flow, m message.Message) proposals {
+	var ps proposals
+	if b, err := os.ReadFile(proposalsFile(f, m.Thread)); err != nil || json.Unmarshal(b, &ps) != nil || ps.Draft != m.ID {
+		ps = proposals{}
+	}
+	ps.Draft = m.ID
+	if ps.Qs == nil {
+		ps.Qs = map[int]proposal{}
+	}
+	return ps
 }
 
 // proposalsOf are the proposals kept for m, my draft answer, by question.
 func proposalsOf(f *flow.Flow, m message.Message) map[int]proposal {
-	var ps proposals
-	if b, err := os.ReadFile(proposalsFile(f, m.Thread)); err == nil && json.Unmarshal(b, &ps) == nil && ps.Draft == m.ID && ps.Qs != nil {
-		return ps.Qs
-	}
-	return map[int]proposal{}
+	return loadProposals(f, m).Qs
 }
 
-// keepProposals makes qs the proposals kept for m, my draft answer.
+// keepProposals makes qs the proposals kept for m, my draft answer,
+// keeping what was asked.
 func keepProposals(f *flow.Flow, m message.Message, qs map[int]proposal) error {
+	ps := loadProposals(f, m)
+	ps.Qs = qs
+	return writeProposals(f, m, ps)
+}
+
+func writeProposals(f *flow.Flow, m message.Message, ps proposals) error {
 	name := proposalsFile(f, m.Thread)
-	b, _ := json.Marshal(proposals{Draft: m.ID, Qs: qs})
+	b, _ := json.Marshal(ps)
 	err := os.MkdirAll(filepath.Dir(name), 0o700)
 	if err == nil {
 		err = os.WriteFile(name+".new", b, 0o600)
@@ -393,6 +415,39 @@ func keepProposals(f *flow.Flow, m message.Message, qs map[int]proposal) error {
 	}
 	if err != nil {
 		return fmt.Errorf("keep your agent's proposal: %w", err)
+	}
+	return nil
+}
+
+// askProposal records, under the thread's approve lock, that the person
+// let their agent propose for question n left to them in my draft answer
+// in thread, refusing a second time: asked once, a question whose
+// proposal never came is the person's to type, never a loop back to the
+// agent. It writes nothing in the draft.
+func askProposal(ctx context.Context, env Env, thread string, n int) error {
+	f, err := openFlow(ctx, env)
+	if err != nil {
+		return err
+	}
+	unlock, err := f.Lock(thread)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := myDraft(f, thread)
+	if err != nil {
+		return err
+	}
+	if !leftTo(f, m, n) {
+		return fmt.Errorf("Q%d is not left to your human in the draft answer to %s", n, thread)
+	}
+	ps := loadProposals(f, m)
+	if _, ok := ps.Qs[n]; ok || slices.Contains(ps.Asked, n) {
+		return fmt.Errorf("your agent was already asked to propose for Q%d: it is asked once", n)
+	}
+	ps.Asked = append(ps.Asked, n)
+	if err := writeProposals(f, m, ps); err != nil {
+		return fmt.Errorf("record that your agent was asked to propose for Q%d: %w", n, err)
 	}
 	return nil
 }
