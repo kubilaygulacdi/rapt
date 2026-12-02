@@ -154,7 +154,7 @@ func draftLeft(ctx context.Context, env Env, thread string) ([]raptmcp.Left, err
 	var left []raptmcp.Left
 	for _, n := range unsettled(f, m) {
 		l := raptmcp.Left{N: n, Question: qs[n], NotFound: !slices.Contains(must, n)}
-		if p, ok := ps[n]; ok && !l.NotFound {
+		if p, ok := ps[n]; ok {
 			if p.Status == "answered" {
 				l.Proposal = flow.Printable(flow.Block(p.answer(n), p.Commit))
 			} else {
@@ -342,8 +342,9 @@ const (
 )
 
 // proposalsFile keeps, on this machine only, what the research subagent
-// proposed for questions only the person could answer ([needs_human]) in
-// my draft answer in thread: nothing goes into the draft until the person
+// proposed for questions left to the person ([needs_human], or
+// [not_found]: how this side could provide it) in my draft answer in
+// thread: nothing goes into the draft until the person
 // chooses to send a proposal as their answer (useProposal). It holds for
 // that draft alone, as settledFile does.
 func proposalsFile(f *flow.Flow, thread string) string {
@@ -396,15 +397,15 @@ func keepProposals(f *flow.Flow, m message.Message, qs map[int]proposal) error {
 	return nil
 }
 
-// onlyHuman is whether n is left to the person in m, my draft answer, as
-// one only they could answer: [needs_human], not one the agent found not
-// in the code.
-func onlyHuman(f *flow.Flow, m message.Message, n int) bool {
-	return slices.Contains(unsettled(f, m), n) && slices.Contains(flow.Needs(m), n)
+// leftTo is whether n is left to the person in m, my draft answer: one
+// only they could answer, or one the agent found not in the code, not
+// settled.
+func leftTo(f *flow.Flow, m message.Message, n int) bool {
+	return slices.Contains(unsettled(f, m), n)
 }
 
 // saveProposal keeps a, the research subagent's proposal for one question
-// only the person could answer in my draft answer in thread, checked as
+// left to the person in my draft answer in thread, checked as
 // draftAnswer checks a whole run and labeled flow.ProposalLabel, or, with
 // status not_found, that it found nothing to propose. It writes nothing
 // in the draft and refuses a proposal the person couldn't read whole, or
@@ -427,8 +428,8 @@ func saveProposal(ctx context.Context, env Env, thread string, a flow.AgentAnswe
 	if err == nil && m.InReplyTo != in.Msg.ID {
 		err = fmt.Errorf("thread %s changed: the draft answers a message that is no longer the one to answer", thread)
 	}
-	if err == nil && !onlyHuman(f, m, n) {
-		err = fmt.Errorf("Q%d is not a question only your human could answer, left to them, in the draft answer to %s", n, thread)
+	if err == nil && !leftTo(f, m, n) {
+		err = fmt.Errorf("Q%d is not left to your human in the draft answer to %s", n, thread)
 	}
 	if err != nil {
 		return err
@@ -468,7 +469,7 @@ func useProposal(ctx context.Context, env Env, thread string, n int) (message.Me
 	}
 	qs := proposalsOf(f, m)
 	p, ok := qs[n]
-	if !ok || p.Status != "answered" || !onlyHuman(f, m, n) {
+	if !ok || p.Status != "answered" || !leftTo(f, m, n) {
 		return m, nil, fmt.Errorf("no proposal of your agent's for Q%d waits in the draft answer to %s", n, thread)
 	}
 	_, asked := f.About(m)
