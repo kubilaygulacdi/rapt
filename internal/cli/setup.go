@@ -801,6 +801,13 @@ func (s *setupSteps) run(ctx context.Context, args ...string) error {
 
 // runAt is run in the directory dir, "" for env's.
 func (s *setupSteps) runAt(ctx context.Context, dir string, args ...string) error {
+	_, err := s.output(ctx, dir, args...)
+	return err
+}
+
+// output is runAt that also returns what the command printed, when it
+// worked: the terminal's own screens show it, never an agent.
+func (s *setupSteps) output(ctx context.Context, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
 	q := s.env
 	if dir != "" {
@@ -809,7 +816,7 @@ func (s *setupSteps) runAt(ctx context.Context, dir string, args ...string) erro
 	q.Stdin, q.Stdout, q.Stderr = strings.NewReader(""), &out, &out
 	q.IsTerminal, q.OutIsTerminal, q.TTY = nil, nil, nil
 	if Run(ctx, args, q) == exitOK {
-		return nil
+		return out.String(), nil
 	}
 	msg := strings.TrimSpace(out.String())
 	if i := strings.LastIndex(msg, "\nRun 'rapt help"); i >= 0 {
@@ -821,5 +828,5 @@ func (s *setupSteps) runAt(ctx context.Context, dir string, args ...string) erro
 	if c := "rapt " + strings.Join(args[:min(2, len(args))], " ") + ": "; strings.HasPrefix(msg, c) {
 		msg = msg[len(c):]
 	}
-	return errors.New(strings.TrimSuffix(msg, "."))
+	return "", errors.New(strings.TrimSuffix(msg, "."))
 }

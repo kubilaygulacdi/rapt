@@ -154,38 +154,70 @@ func (s *setupSteps) act(ctx context.Context, a wizard.Action) (string, error) {
 	case "name":
 		return s.setName(ctx, a.Name, admin)
 	case "person":
-		if err := s.run(ctx, "team", "approve", "--fingerprint", a.Fingerprint, "--version", strconv.Itoa(a.Version), a.Handle); err != nil {
+		out, err := s.output(ctx, "", "team", "approve", "--fingerprint", a.Fingerprint, "--version", strconv.Itoa(a.Version), a.Handle)
+		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("rapt: approved %s.", a.Handle), nil
+		return withNotices(fmt.Sprintf("rapt: approved %s.", a.Handle), out), nil
 	case "project":
-		if err := s.run(ctx, "project", "approve", "--fingerprint", a.Fingerprint, "--version", strconv.Itoa(a.Version), a.Slug); err != nil {
+		out, err := s.output(ctx, "", "project", "approve", "--fingerprint", a.Fingerprint, "--version", strconv.Itoa(a.Version), a.Slug)
+		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("rapt: approved the project %s.", a.Slug), nil
+		return withNotices(fmt.Sprintf("rapt: approved the project %s.", a.Slug), out), nil
 	}
 	return "", fmt.Errorf("no such action: %q", a.Kind)
 }
 
-// setName gives me the name, in my identity and in a new version of my
-// people card, which an admin approves; admin, the hub's admin, approves
-// their own at once: their own key, nothing to check.
+// withNotices is done, then what an approve command printed beyond what
+// the screen showed before: what approving also did (another version put
+// in use, or none) and the list of changes, without the list of pending
+// versions, the fingerprint match and the command's own last line.
+func withNotices(done, out string) string {
+	var keep []string
+	table := false
+	for _, l := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		switch {
+		case strings.HasPrefix(l, "Pending card versions of ") || strings.HasPrefix(l, "People card versions of "):
+			table = true
+			continue
+		case table && strings.HasPrefix(l, "  v"):
+			continue
+		}
+		table = false
+		if l == "" || strings.HasPrefix(l, "--fingerprint matches ") || strings.HasPrefix(l, "Approved ") ||
+			strings.HasSuffix(l, "(your own key): no fingerprint to check.") {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	return strings.Join(append([]string{done}, keep...), "\n")
+}
+
+// setName gives me the name: first in a new version of my people card on
+// the hub, which an admin approves, then in my identity, so the screen
+// never shows a name waiting that the hub doesn't have. admin, the hub's
+// admin, approves their own at once: their own key, nothing to check.
 func (s *setupSteps) setName(ctx context.Context, name string, admin bool) (string, error) {
+	if err := identity.ValidName(name); err != nil {
+		return "", err
+	}
 	p, err := config.Resolve(s.env.Getenv)
 	if err != nil {
 		return "", fmt.Errorf("resolve paths: %w", err)
-	}
-	id, err := identity.SetName(identity.Dir(p), name)
-	if err != nil {
-		return "", err
 	}
 	f, err := openFlow(ctx, s.env)
 	if err != nil {
 		return "", err
 	}
+	id := f.Me
+	id.Name = name
 	path, err := f.Reg.Propose(ctx, id, time.Now().UTC().Truncate(time.Second))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("your name did not change: publishing your card failed: %w", err)
+	}
+	if _, err := identity.SetName(identity.Dir(p), name); err != nil {
+		return "", fmt.Errorf("your card with the name %s is on the hub, but writing it here failed: %w", name, err)
 	}
 	switch {
 	case path == "":

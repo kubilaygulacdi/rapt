@@ -382,12 +382,19 @@ func TestSetupManage(t *testing.T) {
 		}
 		return st
 	}
-	act := func(s *setupSteps, a wizard.Action, want string) {
+	act := func(s *setupSteps, a wizard.Action, want string) string {
 		t.Helper()
 		out, err := s.act(ctx, a)
 		if err != nil || !strings.Contains(out, want) {
 			t.Fatalf("act %+v: %q, %v; want %q", a, out, err, want)
 		}
+		// The approve commands' notices, without what the screen showed.
+		for _, no := range []string{"card versions of", "--fingerprint matches", "\nApproved ", "SHA256:"} {
+			if strings.Contains(out, no) {
+				t.Errorf("act %+v says %q:\n%s", a, no, out)
+			}
+		}
+		return out
 	}
 
 	ada, adaVars, adaRepo := termPerson(t, "Ada Yılmaz", "checkout-web")
@@ -443,12 +450,28 @@ func TestSetupManage(t *testing.T) {
 	if len(st.Projects) != 1 || st.Projects[0].Slug != "core-api" || st.Projects[0].Author != "bora" || st.Projects[0].Allow != "ada" || st.Projects[0].Own {
 		t.Fatalf("waiting projects %+v", st.Projects)
 	}
-	act(ada, wizard.Action{Kind: "project", Slug: "core-api", Fingerprint: st.Projects[0].Fingerprint, Version: st.Projects[0].Version}, "approved the project core-api")
+	if out := act(ada, wizard.Action{Kind: "project", Slug: "core-api", Fingerprint: st.Projects[0].Fingerprint, Version: st.Projects[0].Version}, "approved the project core-api"); out != "rapt: approved the project core-api.\nNo card was in use before: each is a first claim." {
+		t.Errorf("approving core-api says %q", out)
+	}
 	if bst := status(bora); bst.Repos[0].State != "approved" {
 		t.Errorf("Bora's repos %+v", bst.Repos)
 	}
 
-	// Names: Bora's waits for Ada; hers is approved at once.
+	// Names: with the hub out of reach, nothing changes, here either.
+	away := hubDir + ".away"
+	if err := os.Rename(hubDir, away); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bora.act(ctx, wizard.Action{Kind: "name", Name: "Bora X"}); err == nil {
+		t.Error("a name changed with no hub")
+	}
+	if id, err := identity.Load(filepath.Join(boraVars["RAPT_HOME"], "config", "identity")); err != nil || id.Name != "Bora Çelik" {
+		t.Errorf("with no hub, Bora's identity says %q (%v)", id.Name, err)
+	}
+	if err := os.Rename(away, hubDir); err != nil {
+		t.Fatal(err)
+	}
+	// Bora's waits for Ada; hers is approved at once.
 	act(bora, wizard.Action{Kind: "name", Name: "Bora Ç."}, "an admin approves it before teammates see it")
 	if bst := status(bora); bst.Name != "Bora Çelik" || bst.NameWaiting != "Bora Ç." {
 		t.Errorf("Bora's name %q, waiting %q", bst.Name, bst.NameWaiting)

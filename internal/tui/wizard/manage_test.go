@@ -197,3 +197,24 @@ func TestFirstRunNoManage(t *testing.T) {
 		t.Errorf("after the hub:\n%s", screen(m))
 	}
 }
+
+// TestManageNotices: what an approval also did shows on the screen, line
+// by line.
+func TestManageNotices(t *testing.T) {
+	f := &fake{}
+	d := f.deps()
+	d.Status = func(context.Context) (Status, error) { return admin, nil }
+	d.Act = func(context.Context, Action) (string, error) {
+		return "rapt: approved the project core-api.\nApproving v1 also puts v2 in use, written by bora above it: owners bora, allow team.\n  v2  ! allow: adds team", nil
+	}
+	m := New(context.Background(), d)
+	drive(m, tea.WindowSizeMsg{Width: 200, Height: 40})
+	drive(m, m.Init()())
+	press(m, "down", "down", "down", "down", "down", "enter", "SHA256:bora0123456789", "enter")
+	s := screen(m)
+	for _, w := range []string{"Approved the project core-api.\nApproving v1 also puts v2 in use", "  v2  ! allow: adds team"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("no %q in:\n%s", w, s)
+		}
+	}
+}
