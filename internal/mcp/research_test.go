@@ -45,7 +45,8 @@ func TestLeftLineOptions(t *testing.T) {
 				t.Fatalf("kind %q, want %q", k, c.kind)
 			}
 			line := leftLine(thread, []Left{c.left})
-			for _, w := range append(c.want, "Q1 ("+c.kind+"): ", "never pass on their words", "Never answer one yourself") {
+			for _, w := range append(c.want, "Q1 ("+c.kind+"): ", "never pass on their words", "Never answer one yourself",
+				"If your human declines or cancels rapt's dialog to type in, don't open it again on your own: tell them, in one line, that they can type it later in rapt's inbox, or say \"send it as it is\". If they want to send it as it is, call rapt_answer_left with dont_know for each one left.") {
 				if !strings.Contains(line, w) {
 					t.Errorf("missing %q in:\n%s", w, line)
 				}

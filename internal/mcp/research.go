@@ -268,7 +268,7 @@ func leftLine(thread string, left []Left) string {
 		}
 		fmt.Fprintf(&b, " If your human types their own text instead of picking an option, it is not their answer: plainly a hint for you (\"check X\"), call rapt_recheck with thread %s, the question and that hint; else call rapt_answer_left for that question and tell them, in one line, to type it once more in rapt's dialog, so it goes straight to rapt.", thread)
 	}
-	fmt.Fprint(&b, " Never answer one yourself, never send one back to your agent without a hint your human typed, and never choose a proposal for them. If your human wants to send what there is, call rapt_answer_left with dont_know for each one left.\n\n")
+	fmt.Fprint(&b, " Never answer one yourself, never send one back to your agent without a hint your human typed, and never choose a proposal for them. If your human declines or cancels rapt's dialog to type in, don't open it again on your own: tell them, in one line, that they can type it later in rapt's inbox, or say \"send it as it is\". If they want to send it as it is, call rapt_answer_left with dont_know for each one left.\n\n")
 	var data []string
 	for _, l := range left {
 		data = append(data, fmt.Sprintf("Q%d (%s): %s", l.N, l.kind(), brief(l.Question, 200)))
