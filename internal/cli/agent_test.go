@@ -90,7 +90,7 @@ func TestMCP(t *testing.T) {
 		names = append(names, tool.Name)
 		t.Logf("tool %s: %s", tool.Name, tool.Description)
 	}
-	want := []string{"rapt_directory", "rapt_draft_followup", "rapt_draft_request", "rapt_known", "rapt_read", "rapt_setup", "rapt_status"}
+	want := []string{"rapt_add_repo", "rapt_directory", "rapt_draft_followup", "rapt_draft_request", "rapt_known", "rapt_read", "rapt_setup", "rapt_status"}
 	if slices.Sort(names); err != nil || !slices.Equal(names, want) {
 		t.Fatalf("tools %v (%v), want exactly %v", names, err, want)
 	}

@@ -150,7 +150,7 @@ func (s *setupSteps) act(ctx context.Context, a wizard.Action) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s is not in a git repo", dir)
 		}
-		return s.register(ctx, top, me.Handle, me.PublicKey().Fingerprint(), admin, a.Slug, a.Description, a.Allow)
+		return s.register(ctx, top, me.Handle, me.PublicKey().Fingerprint(), admin, true, a.Slug, a.Description, a.Allow)
 	case "name":
 		return s.setName(ctx, a.Name, admin)
 	case "person":

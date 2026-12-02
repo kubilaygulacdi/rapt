@@ -1,18 +1,19 @@
-// Package setup is rapt_setup, the one-time setup that the person's own
-// Claude Code walks through /rapt: connecting rapt to Claude Code, the
-// identity and its signing key, the hub, and the project of the repo the
-// session works in. Each step asks the person in a Claude Code form, as
-// the MCP input requests of the tool's result; Claude Code shows it and
-// calls the tool again with their answers, which this process alone reads
-// and acts on. What the person must read exactly, as a fingerprint or the
-// line teammates join with, is in a form too, never in what the agent
-// passes on. The agent passes nothing a step uses, and learns only the
-// outcome, in rapt's words. Where a form can't stand for the person (a
-// client with no form dialog, a hook that could answer it), nothing changes
-// and the agent gets the command the person runs in their own terminal
-// instead. A step runs only if it is still the next one when the answers
-// come back, under a lock, so a second session, or setup done by hand
-// meanwhile, never makes it run twice.
+// Package setup is rapt's setup steps and how they ask the person. The
+// first-time steps (connecting rapt to Claude Code, the identity and its
+// signing key, the hub, this repo) run in 'rapt setup', in the person's own
+// terminal (internal/tui/wizard), never through an agent. In the person's
+// Claude Code, rapt_setup only says what is set up, and rapt_add_repo
+// registers a repo, on the person's Accept in a Claude Code form, as the
+// MCP input requests of the tool's result; Claude Code shows it and calls
+// the tool again with their answers, which this process alone reads and
+// acts on. The agent passes nothing a step uses but the folder to
+// register, which the form shows, and learns only the outcome, in rapt's
+// words. Where a form can't stand for the person (a client with no form
+// dialog, a hook that could answer it), nothing changes and the agent gets
+// the command the person runs in their own terminal instead. A step runs
+// only if it is still the next one when the answers come back, under a
+// lock, so a second session, or the same step done by hand meanwhile,
+// never makes it run twice.
 package setup
 
 import (
@@ -61,15 +62,15 @@ var ErrNickTaken = errors.New("that nick is taken on this hub")
 // done meanwhile, by hand or by another session.
 var ErrDone = errors.New("that step is done already")
 
-// Setup serves rapt_setup. Next returns the first step left, or nil and
-// what is set up; register says the agent asked to register the repo it
-// works in, which the person still confirms in the step's form. Hooks names
+// Setup serves rapt_setup and rapt_add_repo, and 'rapt setup”s steps
+// (Run). Next returns the first step left for args, or nil and what is set
+// up. Hooks names
 // the first file Claude Code reads hooks from that could answer a form for
 // the person, "" if none could (ccgate.Settings.Check). Lock, if set, is
 // held from the check that a step is still the next one to the end of its
 // Do, so two sessions never run one step twice.
 type Setup struct {
-	Next  func(ctx context.Context, register bool) (*Step, Done, error)
+	Next  func(ctx context.Context, a Args) (*Step, Done, error)
 	Hooks func() (seen, hook string)
 	Lock  func() (unlock func(), err error)
 
@@ -77,11 +78,19 @@ type Setup struct {
 	asked map[string]asked // by the request state of a form shown, once
 }
 
-// asked is a form shown: its step, register, and when.
+// Args are what the agent passed: Add asks to register a repo (rapt_add_repo),
+// the one at Path, "" for the session's, which the person still confirms
+// in the step's form.
+type Args struct {
+	Add  bool
+	Path string
+}
+
+// asked is a form shown: its step, the agent's args, and when.
 type asked struct {
-	step     string
-	register bool
-	at       time.Time
+	step string
+	args Args
+	at   time.Time
 }
 
 // openFor is how long a form shown waits for its answers. While one does,
@@ -94,12 +103,12 @@ const openFor = 10 * time.Minute
 // command is the only way left.
 const (
 	relay    = " Tell your human " + message.Relay + "."
-	again    = " Then call rapt_setup again for the next step."
-	nothing  = "rapt: nothing was changed: %s." + relay + " Call rapt_setup to try again."
-	notDone  = "rapt: the %s step did not finish: %s." + relay + " Call rapt_setup to try again."
-	unknown  = "rapt: nothing was changed: this answers no form rapt has open. Call rapt_setup to try again."
-	busy     = "rapt: nothing was changed: a form of rapt's is open already. Your human answers or closes it first; then call rapt_setup again."
-	terminal = " Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal; call rapt_setup again once they did:\n  %s"
+	nothing  = "rapt: nothing was changed: %s." + relay + " Call the same tool to try again."
+	notDone  = "rapt: the %s step did not finish: %s." + relay + " Call the same tool to try again."
+	unknown  = "rapt: nothing was changed: this answers no form rapt has open. Call the same tool to try again."
+	busy     = "rapt: nothing was changed: a form of rapt's is open already. Your human answers or closes it first; then call the same tool again."
+	terminal = " Tell your human, in at most two short plain lines with no headings and no file paths, to run this one command in their own terminal:\n  %s"
+	declined = "rapt: your human declined in rapt's form; nothing was changed." + relay
 	closed   = "rapt: your human closed the form; nothing was changed. If no form showed, this session can't show one." + terminal
 	commands = " Tell your human in at most two short plain lines, with no headings, no sources and no file paths, and give them these commands as they are:"
 	byHand   = "rapt: nothing was changed: %s, so your human sets this step up in their own terminal." + terminal
@@ -139,11 +148,11 @@ func (d Done) say() string {
 
 // Call is rapt_setup: the form of the next step, the outcome of the
 // person's answers to one, or what is set up.
-func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, register bool) *sdk.CallToolResult {
+func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, args Args) *sdk.CallToolResult {
 	if req.Params != nil && req.Params.InputResponses != nil {
 		return s.resume(ctx, req)
 	}
-	st, done, err := s.Next(ctx, register)
+	st, done, err := s.Next(ctx, args)
 	switch {
 	case err != nil:
 		return text(nothing, why(err))
@@ -167,7 +176,7 @@ func (s *Setup) Call(ctx context.Context, req *sdk.CallToolRequest, register boo
 	if s.asked == nil {
 		s.asked = map[string]asked{}
 	}
-	s.asked[state] = asked{st.Name, register, time.Now()}
+	s.asked[state] = asked{st.Name, args, time.Now()}
 	s.mu.Unlock()
 	return &sdk.CallToolResult{RequestState: state, InputRequests: sdk.InputRequestMap{
 		st.Name: &sdk.ElicitParams{Mode: "form", Message: st.Message, RequestedSchema: st.Schema}}}
@@ -194,14 +203,17 @@ func (s *Setup) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallT
 		}
 		defer unlock()
 	}
-	st, _, err := s.Next(ctx, a.register)
+	st, _, err := s.Next(ctx, a.args)
 	switch {
 	case err != nil:
 		return text(nothing, why(err))
 	case st == nil || st.Name != a.step:
-		return text("rapt: that step is done already." + again)
+		return text("rapt: that step is done already; nothing was changed." + relay)
 	}
 	r, _ := req.Params.InputResponses[a.step].(*sdk.ElicitResult)
+	if r != nil && r.Action == "decline" {
+		return text(declined)
+	}
 	if r == nil || r.Action != "accept" {
 		return text(closed, st.Manual)
 	}
@@ -209,13 +221,13 @@ func (s *Setup) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallT
 	if err != nil {
 		return text(notDone, st.Name, why(err))
 	}
-	return text("%s", strings.TrimSpace(out)+relay+again)
+	return text("%s", strings.TrimSpace(out)+relay)
 }
 
 // Run runs the step named name with the answers in, as resume does for a
 // form's: only if it is still the next one (ErrDone if not), under Lock.
 // 'rapt setup' runs its screens' steps with it.
-func (s *Setup) Run(ctx context.Context, register bool, name string, in map[string]any) (string, error) {
+func (s *Setup) Run(ctx context.Context, args Args, name string, in map[string]any) (string, error) {
 	if s.Lock != nil {
 		unlock, err := s.Lock()
 		if err != nil {
@@ -223,7 +235,7 @@ func (s *Setup) Run(ctx context.Context, register bool, name string, in map[stri
 		}
 		defer unlock()
 	}
-	st, _, err := s.Next(ctx, register)
+	st, _, err := s.Next(ctx, args)
 	switch {
 	case err != nil:
 		return "", err

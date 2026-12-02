@@ -1,0 +1,170 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"strings"
+
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/setup"
+)
+
+// notSetUp is what rapt_setup and rapt_add_repo say before 'rapt setup'
+// set rapt up: setting up happens in the person's terminal, never through
+// an agent.
+const notSetUp = "rapt is not set up on this machine yet: your human runs 'rapt setup' in their own terminal, which walks them through it."
+
+// mcpNext serves rapt_setup and rapt_add_repo in the person's Claude Code.
+// rapt_setup (a.Add false) only says what is set up: who I am, my hub, my
+// repos in rapt and where each stands, whether the session's repo is one,
+// and what waits for me in rapt; never a path. rapt_add_repo returns the
+// form that registers the repo at a.Path, inside my home folder, or the
+// session's, once I am a member: the person's Accept registers it, and
+// approving it stays in their terminal.
+func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, setup.Done, error) {
+	env := s.env
+	p, err := config.Resolve(env.Getenv)
+	if err != nil {
+		return nil, setup.Done{}, fmt.Errorf("resolve paths: %w", err)
+	}
+	id, err := identity.Load(identity.Dir(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, setup.Done{Text: notSetUp}, nil
+	} else if err != nil {
+		return nil, setup.Done{}, fmt.Errorf("load identity: %w", err)
+	}
+	if _, err := openHub(env); errors.Is(err, hub.ErrNotJoined) {
+		return nil, setup.Done{Text: notSetUp}, nil
+	} else if err != nil {
+		return nil, setup.Done{}, err
+	}
+	st, err := s.status(ctx)
+	if err != nil {
+		return nil, setup.Done{}, err
+	}
+	team := hubWords(st.Team)
+	if st.Waiting {
+		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next: your human tells them the fingerprint 'rapt setup' shows, in person or on a call. Until then no repo can be added.", id.Handle, team)}, nil
+	}
+	projects, err := responder.LoadProjects(p)
+	if err != nil {
+		return nil, setup.Done{}, err
+	}
+	session := ""
+	if env.Getwd != nil {
+		if wd, err := env.Getwd(); err == nil {
+			if top, err := repoTop(ctx, env, wd); err == nil && !sameDir(top, env.Getenv(config.HomeVar())) {
+				session = top
+			}
+		}
+	}
+	slugAt := func(top string) string {
+		for slug, lp := range projects {
+			if sameDir(lp.Path, top) {
+				return slug
+			}
+		}
+		return ""
+	}
+
+	if a.Add {
+		top, err := s.addTarget(ctx, a.Path, session)
+		if err != nil {
+			return nil, setup.Done{Text: "rapt: nothing was changed: " + err.Error() + "."}, nil
+		}
+		if slug := slugAt(top); slug != "" {
+			return nil, setup.Done{Text: "rapt: that repo is your project " + slug + " in rapt already; nothing was changed."}, nil
+		}
+		return s.projectStep(top, st.Fingerprint, id.Handle, st.Admin, false), setup.Done{}, nil
+	}
+
+	b := []string{fmt.Sprintf("rapt is set up: you are %s on %s.", id.Handle, team)}
+	if st.Admin {
+		b = append(b, "As its admin, your human finds the line teammates join with, and approves them and their projects, in 'rapt setup' in their own terminal.")
+	}
+	if len(st.Repos) == 0 {
+		b = append(b, "No repo of yours is in rapt yet.")
+	} else {
+		var l []string
+		for _, r := range st.Repos {
+			l = append(l, r.Slug+" ("+r.State+")")
+		}
+		b = append(b, "Your repos in rapt: "+strings.Join(l, ", ")+".")
+	}
+	switch slug := slugAt(session); {
+	case session == "":
+	case slug != "":
+		b = append(b, "The repo you work in is "+slug+".")
+	default:
+		b = append(b, "The repo you work in is not in rapt: if your human wants teammates' agents to ask it, call rapt_add_repo.")
+	}
+	f, err := openFlow(ctx, env)
+	if err != nil {
+		return nil, setup.Done{}, err
+	}
+	return nil, s.waiting(f, strings.Join(b, " ")), nil
+}
+
+// hubWords is how rapt names the hub team to an agent.
+func hubWords(team string) string {
+	if team == "" {
+		return "your hub" // its URL may be a path
+	}
+	return fmt.Sprintf("the hub %.40q", team) // the hub's own words
+}
+
+// addTarget is the top of the repo rapt_add_repo registers: the one at
+// path, as the agent passed it (~/ for the home folder), which must be
+// inside the home folder and not the home folder itself, or, with no
+// path, session, the repo the session works in. Its error is in rapt's
+// words, with no path.
+func (s *setupSteps) addTarget(ctx context.Context, path, session string) (string, error) {
+	home := s.env.Getenv(config.HomeVar())
+	if path == "" {
+		if session == "" {
+			return "", errors.New("the folder this session works in is no git repo of yours: your human names the repo's folder, such as ~/code/core-api")
+		}
+		return session, nil
+	}
+	if !plain(path, true) {
+		return "", errors.New("the folder holds a character that is not plain ASCII")
+	}
+	if path == "~" {
+		path = home
+	} else if rest, ok := strings.CutPrefix(path, "~/"); ok && filepath.IsAbs(home) {
+		path = filepath.Join(home, rest)
+	}
+	if !filepath.IsAbs(path) || !filepath.IsAbs(home) {
+		return "", errors.New("give the repo's folder as a full path, such as ~/code/core-api")
+	}
+	inHome := func(p string) bool {
+		real, rh := evalPath(p), evalPath(home)
+		rel, err := filepath.Rel(rh, real)
+		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	if !inHome(path) {
+		return "", errors.New("rapt adds only a repo inside your human's home folder")
+	}
+	top, err := repoTop(ctx, s.env, path)
+	if err != nil {
+		return "", errors.New("that folder is not in a git repo")
+	}
+	if !inHome(top) {
+		return "", errors.New("that repo is not inside your human's home folder")
+	}
+	return top, nil
+}
+
+// evalPath is p with its symlinks resolved, p if they can't be.
+func evalPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
+}

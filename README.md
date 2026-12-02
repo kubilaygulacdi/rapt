@@ -44,6 +44,8 @@ Both install the latest release (v0.1.0), check the download against the release
 
 The installer then runs `rapt setup` in your terminal (or run it yourself). It walks you through setup, one screen per step: connect rapt to Claude Code (if it is installed), your name and the nick rapt makes of it, your team's hub (start one, or paste the join line your admin sent you), and the repo you are in. Each screen shows its choices as a list and says its keys at the bottom; Ctrl+C stops, and `rapt setup` goes on from there. Then `cd` into your repo and run `claude`, or run `rapt` for the workspace. Run `rapt setup` again any time to see what is set up and your repos, add a repo, change your name, and, as the hub's admin, approve teammates and their projects.
 
+In Claude Code, `/rapt` says what is set up, and you can ask your agent to add a repo ("add this repo to rapt", "add ~/code/core-api to rapt"): rapt asks you in a form of its own, and only your Accept adds it. Setting rapt up and approving stay in your terminal.
+
 ### Build from source
 
 You need Go (the version in `go.mod`) and git:
