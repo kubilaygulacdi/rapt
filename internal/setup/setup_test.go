@@ -156,3 +156,28 @@ func call(t *testing.T, cs *sdk.ClientSession) string {
 	}
 	return b.String()
 }
+
+// TestNick: a name's first word in plain ASCII, else its words joined.
+func TestNick(t *testing.T) {
+	for name, want := range map[string]string{
+		"Ada Yılmaz":                  "ada",
+		"Ada":                         "ada",
+		"İlker Şahin":                 "ilker",
+		"Çağrı Öztürk":                "cagri",
+		"Ørjan Ødegård":               "orjan",
+		"José Müller":                 "jose",
+		"José Müller":               "jose",
+		"J. Doe":                      "j-doe",
+		"Ştefan-Ion":                  "stefan",
+		"Æsa":                         "aesa",
+		"李雷":                          "",
+		"":                            "",
+		"9 Lives":                     "",
+		"x":                           "",
+		strings.Repeat("abcdefgh", 5): strings.Repeat("abcdefgh", 4),
+	} {
+		if got := Nick(name); got != want {
+			t.Errorf("Nick(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

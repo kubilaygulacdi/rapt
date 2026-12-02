@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -104,6 +105,42 @@ func TestCreateRefusesExisting(t *testing.T) {
 	}
 	if !bytes.Equal(readFile(t, filepath.Join(dir, keyFile)), key) || !bytes.Equal(readFile(t, filepath.Join(dir, infoFile)), info) {
 		t.Error("second Create() changed the stored identity")
+	}
+}
+
+// TestRename: a new handle, the same name and key; a bad handle changes
+// nothing.
+func TestRename(t *testing.T) {
+	dir := newDir(t)
+	id := mustCreate(t, dir)
+	key, info := readFile(t, filepath.Join(dir, keyFile)), readFile(t, filepath.Join(dir, infoFile))
+	if _, err := Rename(dir, "Ada!"); err == nil {
+		t.Fatal("Rename to a bad handle passed")
+	}
+	if !bytes.Equal(readFile(t, filepath.Join(dir, infoFile)), info) {
+		t.Fatal("a refused Rename changed identity.json")
+	}
+	got, err := Rename(dir, "ada2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []Identity{got, loaded} {
+		if g.Handle != "ada2" || g.Name != id.Name || g.PublicKey() != id.PublicKey() {
+			t.Errorf("after Rename: %v %q", g, g.Name)
+		}
+	}
+	if !bytes.Equal(readFile(t, filepath.Join(dir, keyFile)), key) {
+		t.Error("Rename changed the key")
+	}
+	if got := mode(t, filepath.Join(dir, infoFile)); runtime.GOOS != "windows" && got != 0o600 {
+		t.Errorf("identity.json mode %v", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Errorf("identity dir has %d entries, want 2", len(entries))
 	}
 }
 

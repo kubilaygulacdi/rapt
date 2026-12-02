@@ -86,12 +86,14 @@ main() {
 		;;
 	esac
 
-	# With Claude Code, rapt setup adds rapt's MCP server and /rapt; /rapt asks for the rest.
+	# rapt setup walks the rest on rapt's own screens. It reads keys from the
+	# terminal, /dev/tty, so it runs under 'curl ... | sh' too, where stdin is
+	# this script; with no terminal (CI, a pipe into a file) it is left out.
 	echo
-	if [ -t 1 ] && command -v claude >/dev/null 2>&1; then
-		"$dir/rapt" setup || echo "rapt setup did not finish; run 'rapt setup' to try again."
+	if (: </dev/tty) 2>/dev/null; then
+		"$dir/rapt" setup </dev/tty || true # it says itself where it stopped
 	else
-		echo "Using Claude Code? Run 'rapt setup', then type /rapt in a new Claude session."
+		echo "Next: run 'rapt setup' in a terminal."
 	fi
 }
 

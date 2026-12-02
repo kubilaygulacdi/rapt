@@ -67,20 +67,18 @@
     }
     $key.Close()
 
-    # With Claude Code, rapt setup adds rapt's MCP server and /rapt; /rapt asks for the rest.
+    # rapt setup walks the rest on rapt's own screens, in this console.
     Write-Host ''
-    if (-not [Console]::IsOutputRedirected -and [Environment]::UserInteractive -and (Get-Command claude -ErrorAction SilentlyContinue)) {
-        # Reset the exit code globally: a bare $LASTEXITCODE here would be a
-        # local of this script block, hiding rapt setup's.
-        $global:LASTEXITCODE = 0
-        $failed = "rapt setup did not finish; run 'rapt setup' to try again."
+    if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and [Environment]::UserInteractive) {
+        # It says itself where it stopped; reset the exit code globally, so a
+        # setup left for later doesn't fail the install.
         try {
             & $exe setup
-            if ($global:LASTEXITCODE) { Write-Host $failed }
         } catch {
-            Write-Host "$failed ($_)"
+            Write-Host "rapt setup did not start ($_); run 'rapt setup' to try again."
         }
+        $global:LASTEXITCODE = 0
     } else {
-        Write-Host "Using Claude Code? Run 'rapt setup', then type /rapt in a new Claude session."
+        Write-Host "Next: run 'rapt setup' in a terminal."
     }
 }

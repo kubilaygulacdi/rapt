@@ -186,6 +186,12 @@ func (r *Registry) Member(handle string) (identity.PublicKey, bool, error) {
 	return p.Current.Key, true, nil
 }
 
+// AdminKey is handle's pinned admin key, if handle is a pinned admin.
+func (r *Registry) AdminKey(handle string) (identity.PublicKey, bool) {
+	k, ok := r.admins[handle]
+	return k, ok
+}
+
 // IsAdmin reports whether handle is one of the pinned admins.
 func (r *Registry) IsAdmin(handle string) bool { _, ok := r.admins[handle]; return ok }
 

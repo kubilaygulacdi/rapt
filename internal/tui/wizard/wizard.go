@@ -1,0 +1,748 @@
+// Package wizard is 'rapt setup' in a terminal: rapt's first-time setup
+// on screens of its own, one step at a time, before any Claude session.
+// It drives the steps rapt_setup has (setup.Step, in internal/cli): it
+// asks Deps.Next for the step setup still needs, shows its screen, and
+// runs it with the person's answers through Deps.Run, which runs it only
+// if it is still the next one, so a step done meanwhile, by hand or in
+// another session, is skipped. Choices are lists on screen, never hidden;
+// each screen says its keys at the bottom; esc goes back within a step;
+// ctrl+c quits, and what is done stays done.
+package wizard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/setup"
+)
+
+// Deps is what the wizard uses of rapt.
+type Deps struct {
+	// Next is the step setup still needs, or nil and what is set up.
+	Next func(ctx context.Context) (*setup.Step, setup.Done, error)
+	// Run runs the step named step with in, if it is still the next one
+	// (setup.ErrDone if not).
+	Run func(ctx context.Context, step string, in map[string]any) (string, error)
+	// JoinLine is the admin's fingerprint in a join line, or why it is
+	// not one.
+	JoinLine func(line string) (fingerprint string, err error)
+	// Rename gives my identity a new nick, while no hub knows it.
+	Rename func(nick string) error
+	// Copy puts text on the clipboard; the wizard also writes OSC 52.
+	Copy func(text string)
+}
+
+var (
+	bold  = ansi.Style{}.Bold()
+	faint = ansi.Style{}.Faint()
+	red   = ansi.Style{}.ForegroundColor(ansi.Red)
+	green = ansi.Style{}.ForegroundColor(ansi.Green)
+)
+
+// Model is the wizard.
+type Model struct {
+	ctx   context.Context
+	deps  Deps
+	width int
+
+	step *setup.Step
+	done *setup.Done
+	busy string // what runs now, "" if nothing
+	note string // why the last try failed, or what a key did
+	quit bool   // ctrl+c, or done
+	fail string // why the wizard stopped, if rapt failed
+	ran  bool   // a step ran in this session
+
+	phase string   // the screen within the step
+	on    int      // the list item, or the field, with the focus
+	field []*input // the step's text fields, if it has any
+	how   string   // the hub: start or join
+	admin string   // the admin's fingerprint in the join line
+	nick  bool     // the person typed a nick of their own
+}
+
+// input is a one-line text field.
+type input struct {
+	label, value, hint string
+}
+
+// New is the wizard; Init asks for the first step.
+func New(ctx context.Context, d Deps) *Model {
+	return &Model{ctx: ctx, deps: d, width: 80, busy: "Checking what is set up…"}
+}
+
+type nextMsg struct {
+	step *setup.Step
+	done setup.Done
+	err  error
+}
+
+type ranMsg struct {
+	step string
+	err  error
+}
+
+type renamedMsg struct{ err error }
+
+func (m *Model) next() tea.Cmd {
+	return func() tea.Msg {
+		st, d, err := m.deps.Next(m.ctx)
+		return nextMsg{st, d, err}
+	}
+}
+
+// run runs the step shown with in.
+func (m *Model) run(what string, in map[string]any) tea.Cmd {
+	m.busy, m.note = what, ""
+	name := m.step.Name
+	return func() tea.Msg {
+		_, err := m.deps.Run(m.ctx, name, in)
+		return ranMsg{name, err}
+	}
+}
+
+// Init asks for the first step.
+func (m *Model) Init() tea.Cmd { return m.next() }
+
+// Done reports whether the wizard got to the end: setup has no step left.
+func (m *Model) Done() bool { return m.done != nil }
+
+// Update handles a message.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = max(msg.Width, 20)
+	case nextMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.fail = "rapt could not check what is set up: " + msg.err.Error()
+			m.quit = true
+			return m, tea.Quit
+		}
+		m.show(msg.step, msg.done)
+	case ranMsg:
+		m.busy = ""
+		switch {
+		case msg.err == nil || errors.Is(msg.err, setup.ErrDone):
+			m.ran = true
+			m.busy = "Checking what is set up…"
+			return m, m.next()
+		case errors.Is(msg.err, setup.ErrNickTaken):
+			m.phase, m.note = "taken", ""
+			m.field = []*input{{label: "Nick", value: m.step.Facts["nick"], hint: nickHint}}
+			m.on = 0
+		default:
+			m.note = msg.err.Error()
+		}
+	case renamedMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.note = msg.err.Error()
+			return m, nil
+		}
+		m.step.Facts["nick"] = m.field[0].value
+		return m, m.joinNow()
+	case tea.PasteMsg:
+		if f := m.focused(); f != nil && m.busy == "" {
+			f.value += oneLine(msg.Content)
+			m.note = ""
+		}
+	case tea.KeyPressMsg:
+		return m, m.key(msg)
+	}
+	return m, nil
+}
+
+// show shows st, or, with st nil, what is set up.
+func (m *Model) show(st *setup.Step, d setup.Done) {
+	m.step, m.phase, m.on, m.field, m.note = st, "", 0, nil, ""
+	if st == nil {
+		m.done = &d
+		return
+	}
+	if st.Facts == nil {
+		st.Facts = map[string]string{}
+	}
+	switch st.Name {
+	case "identity":
+		m.field, m.nick = []*input{{label: "Your name", value: st.Facts["name"]}, {label: "Nick", hint: nickHint}}, false
+	case "project":
+		m.field = []*input{
+			{label: "Project name", value: st.Facts["slug"]},
+			{label: "Description", hint: "one line on what it is"},
+			{label: "Who may ask", value: "team", hint: "team, or nicks as ada,bora"},
+		}
+	}
+}
+
+const nickHint = "2-32 characters: a-z, 0-9 and -, starting with a letter"
+
+// focused is the text field with the focus, nil if none has it.
+func (m *Model) focused() *input {
+	if m.step == nil || m.busy != "" {
+		return nil
+	}
+	switch {
+	case m.step.Name == "identity" && m.on < len(m.field),
+		m.step.Name == "project" && m.phase == "fields" && m.on < len(m.field),
+		m.phase == "taken", m.phase == "where":
+		return m.field[m.on]
+	}
+	return nil
+}
+
+// oneLine is s, pasted, as one line: its line ends as spaces, trimmed.
+func oneLine(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// key handles a key pressed.
+func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
+	key := k.String()
+	if key == "ctrl+c" {
+		m.quit = true
+		return tea.Quit
+	}
+	if m.busy != "" {
+		return nil
+	}
+	if m.done != nil {
+		if key == "enter" || key == "q" || key == "esc" {
+			m.quit = true
+			return tea.Quit
+		}
+		if key == "c" && m.done.Facts["join"] != "" {
+			return m.copy(m.done.Facts["join"], "the join line")
+		}
+		return nil
+	}
+	if f := m.focused(); f != nil {
+		switch key {
+		case "backspace":
+			if r := []rune(f.value); len(r) > 0 {
+				f.value = string(r[:len(r)-1])
+			}
+			m.note = ""
+			return nil
+		case "ctrl+u":
+			f.value, m.note = "", ""
+			return nil
+		}
+		if t := k.Text; t != "" && key != "enter" && key != "tab" && !strings.HasPrefix(key, "shift+tab") {
+			f.value += oneLine(t)
+			if t == " " {
+				f.value += " "
+			}
+			m.note = ""
+			return nil
+		}
+	}
+	switch m.step.Name {
+	case "connect":
+		return m.list(key, 2, func(i int) tea.Cmd {
+			if i == 0 {
+				return m.run("Connecting rapt to Claude Code…", map[string]any{"choice": "yes"})
+			}
+			return m.run("", map[string]any{"choice": "no"})
+		})
+	case "identity":
+		return m.identityKey(key)
+	case "hub":
+		return m.hubKey(key)
+	case "share", "fingerprint":
+		switch key {
+		case "c":
+			return m.copy(m.copyText())
+		case "enter":
+			return m.run("", nil)
+		}
+	case "project":
+		return m.projectKey(key)
+	}
+	return nil
+}
+
+// copyText is what c copies on the share or fingerprint screen.
+func (m *Model) copyText() (string, string) {
+	if m.step.Name == "share" && m.step.Facts["join"] != "" {
+		return m.step.Facts["join"], "the join line"
+	}
+	return m.step.Facts["fingerprint"], "your fingerprint"
+}
+
+func (m *Model) copy(text, what string) tea.Cmd {
+	if m.deps.Copy != nil {
+		m.deps.Copy(text)
+	}
+	m.note = "Copied " + what + "."
+	return tea.SetClipboard(text)
+}
+
+// list moves the focus among n items, or picks one with enter.
+func (m *Model) list(key string, n int, pick func(int) tea.Cmd) tea.Cmd {
+	switch key {
+	case "up", "k", "shift+tab":
+		m.on = (m.on + n - 1) % n
+	case "down", "j", "tab":
+		m.on = (m.on + 1) % n
+	case "enter":
+		return pick(m.on)
+	}
+	return nil
+}
+
+// nickOf is the nick shown for the name typed: the one the person typed,
+// else the one rapt makes of the name (setup.Nick), else, for the name
+// rapt prefilled, the one it found (from the git email).
+func (m *Model) nickOf() string {
+	name, nick := strings.Join(strings.Fields(m.field[0].value), " "), m.field[1]
+	if m.nick {
+		return strings.TrimSpace(nick.value)
+	}
+	if n := setup.Nick(name); n != "" || name != m.step.Facts["name"] {
+		return n
+	}
+	return m.step.Facts["nick"]
+}
+
+func (m *Model) identityKey(key string) tea.Cmd {
+	name, nick := m.field[0], m.field[1]
+	switch key {
+	case "tab", "shift+tab", "down", "up":
+		if m.on == 0 && !m.nick {
+			nick.value, m.nick = m.nickOf(), true
+		}
+		m.on = 1 - m.on
+	case "esc":
+		m.on = 0
+	case "enter":
+		v := strings.Join(strings.Fields(name.value), " ")
+		n := m.nickOf()
+		switch {
+		case v == "":
+			m.on, m.note = 0, "Type your name first."
+			return nil
+		case n == "":
+			m.on, m.note = 1, "Pick a nick: rapt can't make one from your name."
+			return nil
+		}
+		return m.run("Creating your identity and signing key…", map[string]any{"name": v, "nick": n})
+	}
+	return nil
+}
+
+func (m *Model) hubKey(key string) tea.Cmd {
+	switch m.phase {
+	case "":
+		return m.list(key, 2, func(i int) tea.Cmd {
+			m.how, m.phase = []string{"start", "join"}[i], "where"
+			m.field, m.on = []*input{{}}, 0
+			return nil
+		})
+	case "where":
+		switch key {
+		case "esc":
+			m.phase, m.note, m.on = "", "", map[string]int{"start": 0, "join": 1}[m.how]
+		case "enter":
+			v := strings.TrimSpace(m.field[0].value)
+			switch {
+			case v == "":
+				m.note = map[string]string{"start": "Give the new hub's URL or folder first.", "join": "Paste the join line first."}[m.how]
+			case m.how == "start":
+				return m.run("Starting the hub…", map[string]any{"how": "start", "where": v})
+			default:
+				fp, err := m.deps.JoinLine(v)
+				if err != nil {
+					m.note = err.Error()
+					return nil
+				}
+				m.admin, m.phase, m.note = fp, "check", ""
+			}
+		}
+	case "check":
+		switch key {
+		case "esc":
+			m.phase, m.note = "where", ""
+		case "enter":
+			return m.joinNow()
+		}
+	case "taken":
+		switch key {
+		case "esc":
+			m.phase, m.note = "check", ""
+			m.field = []*input{{value: m.joinText()}}
+		case "enter":
+			n := strings.TrimSpace(m.field[0].value)
+			m.busy, m.note = "Changing your nick…", ""
+			return func() tea.Msg { return renamedMsg{m.deps.Rename(n)} }
+		}
+	}
+	return nil
+}
+
+// joinText is the join line typed, kept while the nick is changed.
+func (m *Model) joinText() string {
+	return m.step.Facts["line"]
+}
+
+// joinNow joins the hub with the join line typed.
+func (m *Model) joinNow() tea.Cmd {
+	line := m.step.Facts["line"]
+	if m.phase != "taken" {
+		line = strings.TrimSpace(m.field[0].value)
+		m.step.Facts["line"] = line
+	}
+	return m.run("Joining the hub…", map[string]any{"how": "join", "where": line})
+}
+
+func (m *Model) projectKey(key string) tea.Cmd {
+	switch m.phase {
+	case "":
+		return m.list(key, 2, func(i int) tea.Cmd {
+			if i == 1 {
+				return m.run("", map[string]any{"choice": "no"})
+			}
+			m.phase, m.on = "fields", 1
+			return nil
+		})
+	case "fields":
+		switch key {
+		case "tab", "down":
+			m.on = (m.on + 1) % len(m.field)
+		case "shift+tab", "up":
+			m.on = (m.on + len(m.field) - 1) % len(m.field)
+		case "esc":
+			m.phase, m.on, m.note = "", 0, ""
+		case "enter":
+			what := "Registering this repo…"
+			if m.step.Facts["admin"] == "yes" {
+				what = "Registering and approving this repo…"
+			}
+			return m.run(what, map[string]any{"choice": "yes",
+				"slug": strings.TrimSpace(m.field[0].value), "description": strings.TrimSpace(m.field[1].value), "allow": strings.TrimSpace(m.field[2].value)})
+		}
+	}
+	return nil
+}
+
+// View draws the wizard. Once it quits it draws nothing: Final is printed
+// in its place, uncut, so the join line and fingerprint stay whole in the
+// terminal.
+func (m *Model) View() tea.View {
+	if m.quit {
+		return tea.NewView("")
+	}
+	return tea.NewView(m.Screen())
+}
+
+// Final is what stays in the terminal once the wizard quits: what is set
+// up, or where the person stopped.
+func (m *Model) Final() string {
+	switch {
+	case m.done != nil:
+		return m.doneScreen(false)
+	case m.fail != "":
+		return red.Styled(m.fail) + "\n"
+	}
+	return "Stopped. What is set up stays set up: run 'rapt setup' again to go on.\n"
+}
+
+// Screen is the screen shown now, keys at the bottom.
+func (m *Model) Screen() string {
+	if m.done != nil {
+		return m.doneScreen(true)
+	}
+	if m.step == nil {
+		return faint.Styled(m.busy) + "\n"
+	}
+	var b []string
+	title, keys := m.body(&b)
+	out := []string{bold.Styled("rapt setup") + faint.Styled(" · "+title), ""}
+	for _, l := range b {
+		out = append(out, m.wrap(l)...)
+	}
+	out = append(out, "")
+	switch {
+	case m.busy != "":
+		out = append(out, faint.Styled(m.busy))
+	case m.note != "":
+		out = append(out, m.wrap(noteStyle(m.note))...)
+	default:
+		out = append(out, "")
+	}
+	out = append(out, m.wrap(faint.Styled(keys+" · ctrl+c quit"))...)
+	return strings.Join(out, "\n") + "\n"
+}
+
+// noteStyle is a note red, unless it says what a key did.
+func noteStyle(s string) string {
+	if strings.HasPrefix(s, "Copied ") {
+		return green.Styled(s)
+	}
+	return red.Styled(s)
+}
+
+// wrap is l wrapped at the screen's width, at spaces; a line that starts
+// with \x00 is cut at the width only, no character lost, as a join line:
+// the screen can't show a line wider than itself, c copies it whole, and
+// Final prints it whole.
+func (m *Model) wrap(l string) []string {
+	if s, ok := strings.CutPrefix(l, "\x00"); ok {
+		return strings.Split(ansi.Hardwrap(s, m.width, false), "\n")
+	}
+	return strings.Split(ansi.Wrap(l, m.width, ""), "\n")
+}
+
+// whole marks l to be cut at the width only.
+func whole(l string) string { return "\x00" + l }
+
+// steps are the wizard's steps, by number, as the title names them.
+var steps = map[string]string{"connect": "1/4 Claude Code", "identity": "2/4 You", "hub": "3/4 Hub", "share": "3/4 Hub", "fingerprint": "3/4 Hub", "project": "4/4 This repo"}
+
+// item is a list item, › and bold if it has the focus.
+func (m *Model) item(i int, s string) string {
+	if i == m.on {
+		return bold.Styled("› " + s)
+	}
+	return "  " + s
+}
+
+// fieldLine is a text field, with the cursor if it has the focus.
+func (m *Model) fieldLine(i int, f *input, width int) string {
+	label := ""
+	if f.label != "" {
+		label = fmt.Sprintf("%-*s ", width, f.label)
+	}
+	if i == m.on && m.busy == "" {
+		return bold.Styled("› "+label) + f.value + "█"
+	}
+	v := f.value
+	if v == "" && f.hint != "" {
+		v = faint.Styled(f.hint)
+	}
+	return "  " + label + v
+}
+
+// body is the step's screen, its title and keys.
+func (m *Model) body(b *[]string) (title, keys string) {
+	st, add := m.step, func(l ...string) { *b = append(*b, l...) }
+	title = steps[st.Name]
+	switch st.Name {
+	case "connect":
+		what := "Every Claude Code session on this machine gets rapt's tools and /rapt, and rules that keep agents out of rapt's files."
+		if st.Facts["sandbox"] == "yes" {
+			what += " It also turns on Claude Code's command sandbox."
+		}
+		add(bold.Styled("Connect rapt to Claude Code?"), what, "", m.item(0, "Connect"), m.item(1, "Not now"))
+		return title, "↑↓ choose · enter select"
+	case "identity":
+		name, nick := m.field[0], m.field[1]
+		shown, typed := m.nickOf(), strings.Join(strings.Fields(name.value), " ")
+		add(bold.Styled("Who are you?"), "Your name, as teammates see it in rapt.", "")
+		if m.on == 0 {
+			add(m.fieldLine(0, &input{value: name.value}, 0), "")
+			if shown == "" {
+				add("Teammates see you as " + cmpOr(typed, "…") + " · press tab to pick a nick")
+			} else {
+				add("Teammates see you as " + cmpOr(typed, "…") + " · nick " + bold.Styled(shown))
+			}
+			return title, "type your name · tab change the nick · enter continue"
+		}
+		add(m.fieldLine(0, name, 9), m.fieldLine(1, nick, 9), "", faint.Styled("A nick is "+nickHint+"."))
+		return title, "type the nick · tab back to your name · enter continue"
+	case "hub":
+		return m.hubBody(add)
+	case "share":
+		add(bold.Styled("Your hub is ready."), "Send teammates this line; they paste it into 'rapt setup' to join:", "",
+			whole(st.Facts["join"]), "",
+			"Your fingerprint: "+bold.Styled(st.Facts["fingerprint"]),
+			"Teammates check it with you in person or on a call before they join.")
+		return title, "c copy the join line · enter continue"
+	case "fingerprint":
+		team := hubName(st.Facts["team"])
+		if who := st.Facts["who"]; who == "you" {
+			add(bold.Styled("You joined "+team+"."), "An admin approves you next. Tell them your fingerprint, in person or on a call:")
+		} else {
+			title = steps["project"]
+			add(bold.Styled("An admin of "+team+" approves "+who+" next."), "Tell them your fingerprint, in person or on a call:")
+		}
+		add("", whole(bold.Styled(st.Facts["fingerprint"])))
+		return title, "c copy · enter continue"
+	case "project":
+		repo := cmpOr(st.Facts["slug"], "this repo")
+		if m.phase == "" {
+			add(bold.Styled("Let teammates' agents ask this repo, "+repo+"?"),
+				"Questions come to you; nothing leaves this machine until you approve an answer.", "",
+				m.item(0, "Register it"), m.item(1, "Not now"))
+			return title, "↑↓ choose · enter select"
+		}
+		next := "An admin approves it next."
+		if st.Facts["admin"] == "yes" {
+			next = "As the hub's admin, you approve it here too: it is your own."
+		}
+		add(bold.Styled("Register "+repo), "rapt publishes a project card to your hub: its name, your description and the repo's origin URL, without credentials. "+next, "")
+		for i, f := range m.field {
+			add(m.fieldLine(i, f, 12))
+		}
+		return title, "tab next field · enter register · esc back"
+	}
+	add(st.Message)
+	return st.Name, "enter continue"
+}
+
+func (m *Model) hubBody(add func(...string)) (title, keys string) {
+	title = steps["hub"]
+	switch m.phase {
+	case "":
+		add(bold.Styled("Your team's hub"), "The hub is a git repo your team shares, on any host.", "",
+			m.item(0, "Start a new hub (I'm the admin)"), m.item(1, "Join my team's hub (I have a join line)"))
+		return title, "↑↓ choose · enter select"
+	case "where":
+		if m.how == "start" {
+			add(bold.Styled("Start a new hub"), "An empty git repo: its https:// or ssh:// URL, or, to try rapt alone, a folder such as ~/rapt-hub.", "", m.fieldLine(0, m.field[0], 0))
+			return title, "enter start · esc back"
+		}
+		add(bold.Styled("Join my team's hub"), "Paste the join line your admin sent you.", "", m.fieldLine(0, m.field[0], 0))
+		return title, "enter next · esc back"
+	case "check":
+		add(bold.Styled("Join my team's hub"), "Your admin's fingerprint, from the join line:", "", whole("  "+bold.Styled(m.admin)), "",
+			"Check it with your admin in person or on a call: it must be exactly theirs.")
+		return title, "enter it matches: join · esc back"
+	case "taken":
+		add(bold.Styled("Join my team's hub"), "Someone on this hub is "+m.step.Facts["nick"]+" already. Pick another nick:", "", m.fieldLine(0, m.field[0], 0))
+		return title, "enter join · esc back"
+	}
+	return title, ""
+}
+
+func cmpOr(s, or string) string {
+	if s == "" {
+		return or
+	}
+	return s
+}
+
+// hubName is how the screens name the hub.
+func hubName(team string) string {
+	if team == "" {
+		return "your hub"
+	}
+	return fmt.Sprintf("the hub %.40q", team)
+}
+
+// doneScreen is what is set up, and the one next step; keys only while
+// the wizard runs.
+func (m *Model) doneScreen(keys bool) string {
+	f := m.done.Facts
+	if f == nil {
+		f = map[string]string{}
+	}
+	head := "rapt is set up."
+	if f["member"] == "waiting" {
+		head = "rapt is set up, but for one step: an admin approves you."
+	}
+	out := []string{bold.Styled(head), ""}
+	row := func(k, v string) { out = append(out, fmt.Sprintf("  %-12s %s", k, v)) }
+	if f["nick"] != "" {
+		row("You", f["name"]+" · nick "+f["nick"])
+		row("Fingerprint", f["fingerprint"])
+	}
+	hubLine := hubName(f["team"])
+	switch {
+	case f["admin"] == "yes":
+		hubLine += ", you are its admin"
+	case f["member"] == "waiting":
+		hubLine += ", an admin approves you next"
+	}
+	if f["member"] != "" {
+		row("Hub", hubLine)
+	}
+	repo := ""
+	switch {
+	case f["member"] == "waiting":
+	case f["repo"] == "":
+		row("This repo", "none: rapt setup ran outside a git repo")
+	case f["project"] != "":
+		state := map[string]string{
+			"approved":        "approved",
+			"waiting":         "an admin approves it next",
+			"waiting for you": "waiting for your approval: rapt project approve " + f["project"],
+		}[f["project_state"]]
+		row("This repo", f["project"]+", "+state)
+		repo = f["repo"]
+	default:
+		row("This repo", "not registered")
+	}
+	row("Claude Code", map[string]string{
+		"connected":     "connected",
+		"not now":       "not connected: rapt setup connects it later",
+		"not installed": "not installed",
+	}[f["claude"]])
+	if fix := strings.TrimSpace(f["sandbox_fix"]); fix != "" {
+		out = append(out, "", "Optional: Claude Code's command sandbox can't run here yet; rapt works without it.")
+		out = append(out, strings.Split(fix, "\n")...)
+	}
+	if j := f["join"]; j != "" {
+		if keys {
+			j = whole(j)
+		}
+		out = append(out, "", "Teammates join with this line; send it to them:", j)
+	}
+	if c := m.done.Commands; len(c) > 0 {
+		out = append(out, "", "Waiting for you, in your terminal:")
+		for _, l := range c {
+			out = append(out, "  "+l)
+		}
+	}
+	out = append(out, "")
+	switch {
+	case f["member"] == "waiting":
+		out = append(out, "Next: once an admin approved you, run 'rapt setup' again in your repo to register it.")
+	case repo != "" && f["claude"] == "connected":
+		out = append(out, "Next: "+bold.Styled("cd "+shellQuote(repo)+" && claude"), "Or run 'rapt' for the workspace.")
+	case f["repo"] == "":
+		out = append(out, "Next: run 'rapt' for the workspace. To register a repo, run 'rapt setup' inside it.")
+	default:
+		out = append(out, "Next: run 'rapt' for the workspace.")
+	}
+	if keys {
+		k := "enter quit"
+		if f["join"] != "" {
+			k = "c copy the join line · enter quit"
+		}
+		if m.note != "" {
+			out = append(out, "", noteStyle(m.note))
+		}
+		out = append(out, "", faint.Styled(k))
+		var w []string
+		for _, l := range out {
+			w = append(w, m.wrap(l)...)
+		}
+		out = w
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+// shellQuote is p as a POSIX shell word: as it is if it needs no quotes.
+func shellQuote(p string) string {
+	if p != "" && strings.IndexFunc(p, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-~:\\", r))
+	}) < 0 {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
