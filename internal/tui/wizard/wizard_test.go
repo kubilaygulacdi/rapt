@@ -181,38 +181,43 @@ func TestWizard(t *testing.T) {
 		keys:  []string{"down", "enter"},
 		ran:   []string{"connect"}, in: map[string]any{"choice": "no"},
 	}, {
-		name:  "you: prefilled",
-		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
-		shows: []string{"● You", "❯ Ada Yılmaz█", "Teammates see you as Ada Yılmaz · nick ada", "tab change the nick"},
-	}, {
-		name:  "you: prefilled, as it is",
-		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
-		keys:  []string{"enter"},
-		ran:   []string{"identity"}, in: map[string]any{"name": "Ada Yılmaz", "nick": "ada"},
+		name:  "you: both fields, the name empty",
+		steps: []*setup.Step{step("identity", nil)},
+		shows: []string{"● You", "❯ Your name █", "  Nick      made from your name, or type one", "A nick is 2-32 characters", "type your name · ↑↓ field · enter next"},
 	}, {
 		name:  "you: the nick follows the name typed",
-		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada", "nick": "ada"})},
-		keys:  []string{"ctrl+u", "Çağrı  Öztürk "},
-		shows: []string{"Teammates see you as Çağrı Öztürk · nick cagri"},
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Çağrı  Öztürk "},
+		shows: []string{"❯ Your name Çağrı  Öztürk █", "  Nick      cagri"},
 	}, {
-		name:  "you: a nick of their own",
-		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
-		keys:  []string{"tab", "backspace", "backspace", "backspace", "ay", "enter"},
-		ran:   []string{"identity"}, in: map[string]any{"name": "Ada Yılmaz", "nick": "ay"},
+		name:  "you: enter on the name goes to the nick",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Ada Yılmaz", "enter"},
+		shows: []string{"  Your name Ada Yılmaz", "❯ Nick      ada█", "type the nick · ↑↓ field · enter continue"},
 	}, {
-		name:  "you: the nick field",
-		steps: []*setup.Step{step("identity", map[string]string{"name": "Ada Yılmaz", "nick": "ada"})},
-		keys:  []string{"tab"},
-		shows: []string{"  Your name Ada Yılmaz", "❯ Nick      ada█", "A nick is 2-32 characters", "tab back to your name"},
+		name:  "you: enter on the nick continues",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Ada Yılmaz", "enter", "enter"},
+		ran:   []string{"identity"}, in: map[string]any{"name": "Ada Yılmaz", "nick": "ada"},
 	}, {
-		name:  "you: no name, no nick from it",
-		steps: []*setup.Step{step("identity", map[string]string{"name": "", "nick": "ada"})},
-		keys:  []string{"enter"},
-		shows: []string{"Type your name first."},
+		name:  "you: a nick of their own, kept when the name changes",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Ada Yılmaz", "enter", "backspace", "backspace", "backspace", "ay", "up", "ctrl+u", "Ada Y.", "enter", "enter"},
+		ran:   []string{"identity"}, in: map[string]any{"name": "Ada Y.", "nick": "ay"},
+	}, {
+		name:  "you: tab and shift+tab still move",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"Ada", "tab", "shift+tab"},
+		shows: []string{"❯ Your name Ada█", "  Nick      ada"},
+	}, {
+		name:  "you: no name",
+		steps: []*setup.Step{step("identity", nil)},
+		keys:  []string{"enter", "enter"},
+		shows: []string{"Type your name first.", "❯ Your name"},
 	}, {
 		name:  "you: a name rapt makes no nick of",
 		steps: []*setup.Step{step("identity", nil)},
-		keys:  []string{"李雷", "enter"},
+		keys:  []string{"李雷", "enter", "enter"},
 		shows: []string{"Pick a nick: rapt can't make one from your name.", "❯ Nick"},
 	}, {
 		name:  "hub: a visible choice",
@@ -291,7 +296,12 @@ func TestWizard(t *testing.T) {
 		name:  "project: the fields, prefilled",
 		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web"})},
 		keys:  []string{"enter"},
-		shows: []string{"Register checkout-web", "An admin approves it next.", "  Project name checkout-web", "❯ Description  █", "  Who may ask  team"},
+		shows: []string{"Register checkout-web", "An admin approves it next.", "  Project name checkout-web", "❯ Description  █", "  Who may ask  team", "↑↓ field · enter next · esc back"},
+	}, {
+		name:  "project: enter walks the fields",
+		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web"})},
+		keys:  []string{"enter", "The shop's checkout", "enter"},
+		shows: []string{"  Description  The shop's checkout", "❯ Who may ask  team█", "↑↓ field · enter register · esc back"},
 	}, {
 		name:  "project: an admin approves their own",
 		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web", "admin": "yes"})},
@@ -300,7 +310,7 @@ func TestWizard(t *testing.T) {
 	}, {
 		name:  "project: register",
 		steps: []*setup.Step{step("project", map[string]string{"slug": "checkout-web"})},
-		keys:  []string{"enter", "The shop's checkout", "tab", "ctrl+u", "ada,bora", "enter"},
+		keys:  []string{"enter", "The shop's checkout", "enter", "ctrl+u", "ada,bora", "enter"},
 		ran:   []string{"project"}, in: map[string]any{"choice": "yes", "slug": "checkout-web", "description": "The shop's checkout", "allow": "ada,bora"},
 	}, {
 		name:  "project: not now",
@@ -426,7 +436,7 @@ func TestFrames(t *testing.T) {
 	}{{75, wide}, {54, narrow}} {
 		m := start(&fake{steps: steps()})
 		drive(m, tea.WindowSizeMsg{Width: c.w, Height: 30})
-		press(m, "down", "enter", "enter") // Claude Code: not now; my name as it is
+		press(m, "down", "enter", "Ada", "enter", "enter") // Claude Code: not now; my name, then the nick made of it
 		if s := screen(m); s != c.want {
 			t.Errorf("width %d:\n%s\nwant:\n%s", c.w, s, c.want)
 		}

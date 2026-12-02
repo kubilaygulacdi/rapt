@@ -186,6 +186,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.joinNow()
 	case tea.PasteMsg:
 		if f := m.focused(); f != nil && m.busy == "" {
+			f = m.typing(f)
 			f.value += oneLine(msg.Content)
 			m.note = ""
 		}
@@ -207,7 +208,7 @@ func (m *Model) show(st *setup.Step, d setup.Done) {
 	}
 	switch st.Name {
 	case "identity":
-		m.field, m.nick = []*input{{label: "Your name", value: st.Facts["name"]}, {label: "Nick", hint: nickHint}}, false
+		m.field, m.nick = []*input{{label: "Your name"}, {label: "Nick", hint: "made from your name, or type one"}}, false
 	case "project":
 		m.field = []*input{
 			{label: "Project name", value: st.Facts["slug"]},
@@ -273,16 +274,19 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if f := m.focused(); f != nil {
 		switch key {
 		case "backspace":
+			f = m.typing(f)
 			if r := []rune(f.value); len(r) > 0 {
 				f.value = string(r[:len(r)-1])
 			}
 			m.note = ""
 			return nil
 		case "ctrl+u":
+			f = m.typing(f)
 			f.value, m.note = "", ""
 			return nil
 		}
 		if t := k.Text; t != "" && key != "enter" && key != "tab" && !strings.HasPrefix(key, "shift+tab") {
+			f = m.typing(f)
 			f.value += oneLine(t)
 			if t == " " {
 				f.value += " "
@@ -359,31 +363,59 @@ func (m *Model) list(key string, n int, pick func(int) tea.Cmd) tea.Cmd {
 }
 
 // nickOf is the nick shown for the name typed: the one the person typed,
-// else the one rapt makes of the name (setup.Nick), else, for the name
-// rapt prefilled, the one it found (from the git email).
+// else the one rapt makes of the name (setup.Nick).
 func (m *Model) nickOf() string {
-	name, nick := strings.Join(strings.Fields(m.field[0].value), " "), m.field[1]
 	if m.nick {
-		return strings.TrimSpace(nick.value)
+		return strings.TrimSpace(m.field[1].value)
 	}
-	if n := setup.Nick(name); n != "" || name != m.step.Facts["name"] {
-		return n
+	return setup.Nick(strings.Join(strings.Fields(m.field[0].value), " "))
+}
+
+// typing is f, about to be edited: on the You step, the nick field, until
+// then following the name, becomes the person's own, from the nick shown.
+func (m *Model) typing(f *input) *input {
+	if !m.manage && m.step != nil && m.step.Name == "identity" && m.on == 1 && !m.nick {
+		f.value, m.nick = m.nickOf(), true
 	}
-	return m.step.Facts["nick"]
+	return f
+}
+
+// fields moves the focus among the screen's text fields: tab, ↓ and enter
+// to the next one, shift+tab and ↑ back; enter on the last does the
+// screen's action, last.
+func (m *Model) fields(key string, last func() tea.Cmd) tea.Cmd {
+	n := len(m.field)
+	switch key {
+	case "tab", "down":
+		m.on = (m.on + 1) % n
+	case "shift+tab", "up":
+		m.on = (m.on + n - 1) % n
+	case "enter":
+		if m.on < n-1 {
+			m.on++
+			return nil
+		}
+		return last()
+	}
+	return nil
+}
+
+// enterKey is what enter does on the field with the focus: next, or the
+// screen's action, what, on the last field.
+func (m *Model) enterKey(what string) string {
+	if m.on < len(m.field)-1 {
+		return "enter next"
+	}
+	return "enter " + what
 }
 
 func (m *Model) identityKey(key string) tea.Cmd {
-	name, nick := m.field[0], m.field[1]
-	switch key {
-	case "tab", "shift+tab", "down", "up":
-		if m.on == 0 && !m.nick {
-			nick.value, m.nick = m.nickOf(), true
-		}
-		m.on = 1 - m.on
-	case "esc":
+	if key == "esc" {
 		m.on = 0
-	case "enter":
-		v := strings.Join(strings.Fields(name.value), " ")
+		return nil
+	}
+	return m.fields(key, func() tea.Cmd {
+		v := strings.Join(strings.Fields(m.field[0].value), " ")
 		n := m.nickOf()
 		switch {
 		case v == "":
@@ -394,8 +426,7 @@ func (m *Model) identityKey(key string) tea.Cmd {
 			return nil
 		}
 		return m.run("Creating your identity and signing key…", map[string]any{"name": v, "nick": n})
-	}
-	return nil
+	})
 }
 
 func (m *Model) hubKey(key string) tea.Cmd {
@@ -473,21 +504,18 @@ func (m *Model) projectKey(key string) tea.Cmd {
 			return nil
 		})
 	case "fields":
-		switch key {
-		case "tab", "down":
-			m.on = (m.on + 1) % len(m.field)
-		case "shift+tab", "up":
-			m.on = (m.on + len(m.field) - 1) % len(m.field)
-		case "esc":
+		if key == "esc" {
 			m.phase, m.on, m.note = "", 0, ""
-		case "enter":
+			return nil
+		}
+		return m.fields(key, func() tea.Cmd {
 			what := "Registering this repo…"
 			if m.step.Facts["admin"] == "yes" {
 				what = "Registering and approving this repo…"
 			}
 			return m.run(what, map[string]any{"choice": "yes",
 				"slug": strings.TrimSpace(m.field[0].value), "description": strings.TrimSpace(m.field[1].value), "allow": strings.TrimSpace(m.field[2].value)})
-		}
+		})
 	}
 	return nil
 }
@@ -614,20 +642,16 @@ func (m *Model) body(b *[]string) (key, keys string) {
 		add(bold.Styled("Connect rapt to Claude Code?"), what, "", m.item(0, "Connect"), m.item(1, "Not now"))
 		return key, "↑↓ choose · enter select"
 	case "identity":
-		name, nick := m.field[0], m.field[1]
-		shown, typed := m.nickOf(), strings.Join(strings.Fields(name.value), " ")
-		add(bold.Styled("Who are you?"), "Your name, as teammates see it in rapt.", "")
-		if m.on == 0 {
-			add(m.fieldLine(0, &input{value: name.value}, 0), "")
-			if shown == "" {
-				add("Teammates see you as " + cmpOr(typed, "…") + " · press tab to pick a nick")
-			} else {
-				add("Teammates see you as " + cmpOr(typed, "…") + " · nick " + bold.Styled(shown))
-			}
-			return key, "type your name · tab change the nick · enter continue"
+		nick := *m.field[1]
+		if !m.nick {
+			nick.value = m.nickOf() // it follows the name until the person edits it
 		}
-		add(m.fieldLine(0, name, 9), m.fieldLine(1, nick, 9), "", faint.Styled("A nick is "+nickHint+"."))
-		return key, "type the nick · tab back to your name · enter continue"
+		add(bold.Styled("Who are you?"), "Your name, as teammates see it in rapt, and your nick.", "",
+			m.fieldLine(0, m.field[0], 9), m.fieldLine(1, &nick, 9), "", faint.Styled("A nick is "+nickHint+"."))
+		if m.on == 0 {
+			return key, "type your name · ↑↓ field · enter next"
+		}
+		return key, "type the nick · ↑↓ field · enter continue"
 	case "hub":
 		return m.hubBody(add)
 	case "share":
@@ -662,7 +686,7 @@ func (m *Model) body(b *[]string) (key, keys string) {
 		for i, f := range m.field {
 			add(m.fieldLine(i, f, 12))
 		}
-		return key, "tab next field · enter register · esc back"
+		return key, "↑↓ field · " + m.enterKey("register") + " · esc back"
 	}
 	add(st.Message)
 	return st.Name, "enter continue"

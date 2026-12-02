@@ -35,8 +35,7 @@ import (
 // its form; Manual is the command the person runs in their own terminal
 // when no form may stand for them; Do acts on the form's answers and says,
 // in rapt's words, what it did. Facts are what 'rapt setup' shows on the
-// step's own screen in the terminal (a prefilled name, a fingerprint, the
-// join line), by key; they never go to an agent.
+// step's own screen in the terminal (a fingerprint, the join line), by key; they never go to an agent.
 type Step struct {
 	Name, Message, Manual string
 	Schema                map[string]any
