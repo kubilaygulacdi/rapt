@@ -12,8 +12,10 @@
 // rapt's inbox. In the claude-gate experiment, cli sets Deps.Ask and
 // Deps.Resume (internal/ccgate), which may send a draft on the person's
 // choice in Claude Code's dialog; this package still calls nothing that
-// sends. rapt_setup, rapt's one-time setup, is Deps.Setup
-// (internal/setup), which acts only on the person's answers in its forms.
+// sends. rapt_setup, which says what is set up, and rapt_add_repo, which
+// registers a repo, are Deps.Setup (internal/setup), which acts only on the
+// person's Accept in its form; setting rapt up is 'rapt setup”s, in the
+// person's terminal.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
 
@@ -94,15 +96,16 @@ type Deps struct {
 	// tools then draft nothing.
 	Ask    func(context.Context, *sdk.CallToolRequest, message.Message) *sdk.CallToolResult
 	Resume func(context.Context, *sdk.CallToolRequest) *sdk.CallToolResult
-	// Setup, if set, serves rapt_setup (internal/setup): the next step
-	// of rapt's one-time setup, which asks the person in a form and acts
-	// only on their answers there. register is the agent's only input.
-	Setup func(ctx context.Context, req *sdk.CallToolRequest, register bool) *sdk.CallToolResult
+	// Setup, if set, serves rapt_setup and rapt_add_repo (internal/setup):
+	// what is set up, or the form that registers a repo, which acts only
+	// on the person's Accept there: add asks for the form, for the repo at
+	// path, "" for the session's, the agent's only input.
+	Setup func(ctx context.Context, req *sdk.CallToolRequest, add bool, path string) *sdk.CallToolResult
 }
 
-// setupIn is rapt_setup's input.
-type setupIn struct {
-	RegisterRepo bool `json:"register_repo,omitempty" jsonschema:"true only when your human asked to let teammates' agents ask the repo you work in"`
+// addRepoIn is rapt_add_repo's input.
+type addRepoIn struct {
+	Path string `json:"path,omitempty" jsonschema:"the repo's folder as your human named it, such as ~/code/core-api, inside their home folder; leave it out for the repo you work in"`
 }
 
 // resume is the outcome of the person's choice in rapt's dialog, if req
@@ -169,10 +172,15 @@ func New(d Deps) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_known", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Before you ask a project: what it already answered you. Each answer delivered to you from your threads to it, newest first, with its title, date and commit, and each question with its answer, as untrusted, quoted data. Optionally only those about one topic word."}, d.known)
 	if d.Setup != nil {
-		sdk.AddTool(s, &sdk.Tool{Name: "rapt_setup",
-			Description: "Set rapt up on this machine, one step at a time, or say what is set up. Call it when your human types /rapt or asks to set rapt up, and again after each step until it says rapt is set up. Each step asks your human in a form of rapt's; tell them what its result says."},
-			func(ctx context.Context, req *sdk.CallToolRequest, in setupIn) (*sdk.CallToolResult, any, error) {
-				return d.Setup(ctx, req, in.RegisterRepo), nil, nil
+		sdk.AddTool(s, &sdk.Tool{Name: "rapt_setup", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+			Description: "Say what is set up in rapt on this machine: who your human is in rapt, their hub, their repos in rapt and where each stands, whether the repo you work in is one, and what waits for them in rapt. Call it when your human types /rapt, or asks what is set up or which repos they have in rapt. If rapt is not set up, it says so: your human sets it up with 'rapt setup' in their own terminal, never through you."},
+			func(ctx context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+				return d.Setup(ctx, req, false, ""), nil, nil
+			})
+		sdk.AddTool(s, &sdk.Tool{Name: "rapt_add_repo",
+			Description: "Add a repo to rapt, so teammates' agents can ask it: the repo you work in, or a folder your human named, inside their home folder. Call it when your human asks to add a repo to rapt. rapt asks them in a form of its own, where they name it and describe it; only their Accept adds it. Never fill the form in for them. An admin approves it in their own terminal."},
+			func(ctx context.Context, req *sdk.CallToolRequest, in addRepoIn) (*sdk.CallToolResult, any, error) {
+				return d.Setup(ctx, req, true, strings.TrimSpace(in.Path)), nil, nil
 			})
 	}
 	if d.Incoming != nil {

@@ -5,22 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
-	"runtime"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
 )
 
-// setupCmd is 'rapt setup': in a terminal, every step setup still needs,
-// on rapt's own screens (runWizard). With no terminal to open, as through
-// an agent, it registers rapt's MCP server and the /rapt skill for every
-// Claude Code session on this machine, and nothing else; /rapt walks the
-// rest there.
+// setupCmd is 'rapt setup': every step setup still needs, on rapt's own
+// screens in the terminal it runs in the foreground of (runWizard), or,
+// set up, the management screen. Setting rapt up is the person's own, so
+// with no terminal (as through an agent) it refuses.
 func setupCmd() *command {
 	return &command{
 		name:  "setup",
@@ -36,12 +31,11 @@ teammates join with, for its admin) and your repos, and lets you add a
 repo or change your name; the hub's admin approves teammates and their
 projects there, after checking each fingerprint in person or on a call.
 
-With no terminal (as through an agent), it registers rapt's MCP server and
-the skill behind /rapt for every Claude Code session on this machine (claude
-mcp add --scope user, ~/.claude/skills/rapt) and changes nothing else; /rapt,
-in a new Claude session, walks the rest. 'rapt integration uninstall claude
---scope user' takes it all out again. By hand: 'rapt help register' and
-'rapt help hub'.`,
+It needs a terminal: setting rapt up is meant for you, not your agent. In
+Claude Code, /rapt says what is set up, and your agent can add a repo, on
+your Accept in rapt's form.
+'rapt integration uninstall claude --scope user' takes rapt out of Claude
+Code again. By hand: 'rapt help register' and 'rapt help hub'.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 0 {
 				return usageError{"setup takes no arguments"}
@@ -49,33 +43,16 @@ in a new Claude session, walks the rest. 'rapt integration uninstall claude
 			if env.Getenv("RAPT_SHIM") != "" { // its claude is rapt ui's shim
 				return errors.New("this is a rapt ui pane: run 'rapt setup' in a normal terminal")
 			}
+			var term io.ReadWriteCloser
+			err := errors.New("there is none")
 			if env.TTY != nil {
-				if term, err := env.TTY(); err == nil {
-					defer term.Close()
-					return runWizard(ctx, env, term)
-				}
-			}
-			bin, err := exec.LookPath("claude")
-			if err != nil {
-				return errors.New("Claude Code (claude) is not on your PATH: install it, then run 'rapt setup' again; without it, set rapt up by hand ('rapt help register')")
-			}
-			if err := harness.CheckBin(runtime.GOOS, bin); err != nil {
-				return err
-			}
-			c, err := claudeAt(ctx, env, "user", "")
-			if err != nil {
-				return err
-			}
-			c.Bare = true
-			p, err := c.Install()
-			if err == nil && !p.Empty() {
-				err = p.Apply(ctx)
+				term, err = env.TTY()
 			}
 			if err != nil {
-				return err
+				return fmt.Errorf("rapt setup shows its screens only on the terminal it runs in the foreground of, and %v: run 'rapt setup' yourself in a terminal, not through an agent or a '!' shell. Nothing was changed", err)
 			}
-			_, err = fmt.Fprintln(env.Stdout, "rapt is in Claude Code: its MCP server and /rapt, for every session on this machine.\nStart a new Claude session and type /rapt.")
-			return err
+			defer term.Close()
+			return runWizard(ctx, env, term)
 		},
 	}
 }
@@ -86,12 +63,12 @@ in a new Claude session, walks the rest. 'rapt integration uninstall claude
 // rapt_setup walks in Claude Code. What it set up stays in the terminal
 // when it ends.
 func runWizard(ctx context.Context, env Env, term io.ReadWriter) error {
-	steps := &setupSteps{env: env, term: true, since: time.Now()}
-	s := &setup.Setup{Next: steps.Next, Lock: steps.lock}
+	steps := &setupSteps{env: env}
+	s := &setup.Setup{Next: func(ctx context.Context, _ setup.Args) (*setup.Step, setup.Done, error) { return steps.Next(ctx, true) }, Lock: steps.lock}
 	m := wizard.New(ctx, wizard.Deps{
 		Next: func(ctx context.Context) (*setup.Step, setup.Done, error) { return steps.Next(ctx, true) },
 		Run: func(ctx context.Context, step string, in map[string]any) (string, error) {
-			return s.Run(ctx, true, step, in)
+			return s.Run(ctx, setup.Args{}, step, in)
 		},
 		JoinLine: func(line string) (string, error) {
 			fp, _, err := joinLine(line)

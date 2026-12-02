@@ -20,13 +20,17 @@ terminal.
 
 ## /rapt
 
-When your human types `/rapt` with nothing after it, or asks you to set
-rapt up, call `rapt_setup()`. Each call shows them one step in a form of
-rapt's, or says what is set up and what waits for them in rapt. Do what
-its result says: tell them, and call it again for the next step until it
-says rapt is set up. Pass `register_repo: true` only when they asked to
-let teammates' agents ask the repo you work in. Never fill in a step
-yourself: only your human answers rapt's forms.
+When your human types `/rapt` with nothing after it, or asks what is set
+up in rapt or which repos they have in rapt, call `rapt_setup()` and tell
+them what it says. If rapt is not set up, it says so: your human sets it
+up with `rapt setup` in their own terminal, never through you.
+
+When they ask to add a repo to rapt, so teammates' agents can ask it, call
+`rapt_add_repo()` for the repo you work in, or `rapt_add_repo(path)` with
+the folder they named, such as `~/code/core-api`. rapt asks them in a form
+of its own; only their Accept adds it. Never fill in rapt's forms
+yourself. Approving people and projects stays in their own terminal
+(`rapt setup`).
 
 ## Request, answer, follow-up
 

@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
@@ -51,8 +50,8 @@ func TestSetupTerm(t *testing.T) {
 			},
 			Getwd: func() (string, error) { return wd, nil },
 		}
-		s := &setupSteps{env: env, term: true, since: time.Now()}
-		return s, &setup.Setup{Next: s.Next, Lock: s.lock}, vars, wd
+		s := &setupSteps{env: env}
+		return s, termSetup(s), vars, wd
 	}
 	person := func(gitName, repo string) (*setupSteps, *setup.Setup, map[string]string, string) {
 		home := realTempDir(t)
@@ -77,7 +76,7 @@ func TestSetupTerm(t *testing.T) {
 	}
 	run := func(u *setup.Setup, step string, in map[string]any) error {
 		t.Helper()
-		_, err := u.Run(ctx, true, step, in)
+		_, err := u.Run(ctx, setup.Args{}, step, in)
 		return err
 	}
 
@@ -308,15 +307,15 @@ esac`,
 	vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
 	steps := func() (*setupSteps, *setup.Setup) {
 		s := &setupSteps{env: Env{Getenv: func(k string) string { return vars[k] }, Getwd: func() (string, error) { return home, nil },
-			Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home} }}, term: true, since: time.Now()}
-		return s, &setup.Setup{Next: s.Next, Lock: s.lock}
+			Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home} }}}
+		return s, termSetup(s)
 	}
 	s, u := steps()
 	st, _, err := s.Next(context.Background(), true)
 	if err != nil || st == nil || st.Name != "connect" {
 		t.Fatalf("first step %v, %v", st, err)
 	}
-	if _, err := u.Run(context.Background(), true, "connect", map[string]any{"choice": "no"}); err != nil {
+	if _, err := u.Run(context.Background(), setup.Args{}, "connect", map[string]any{"choice": "no"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); err == nil {
@@ -328,7 +327,7 @@ esac`,
 
 	// Another run: Connect, from home.
 	s, u = steps()
-	if _, err := u.Run(context.Background(), true, "connect", map[string]any{"choice": "yes"}); err != nil {
+	if _, err := u.Run(context.Background(), setup.Args{}, "connect", map[string]any{"choice": "yes"}); err != nil {
 		t.Fatalf("connect from home with rapt in ~/.local/bin: %v", err)
 	}
 	b, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
@@ -357,7 +356,7 @@ func termPerson(t *testing.T, gitName, repo string) (*setupSteps, map[string]str
 		Getenv:  func(k string) string { return vars[k] },
 		Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1"} },
 		Getwd:   func() (string, error) { return wd, nil },
-	}, term: true, since: time.Now()}, vars, wd
+	}}, vars, wd
 }
 
 // TestSetupManage: the management screen's status and actions against a
@@ -402,7 +401,7 @@ func TestSetupManage(t *testing.T) {
 		step string
 		in   map[string]any
 	}{{"identity", map[string]any{"name": "Ada Yılmaz"}}, {"hub", map[string]any{"how": "start", "where": hubDir}}, {"share", nil}} {
-		if _, err := (&setup.Setup{Next: ada.Next, Lock: ada.lock}).Run(ctx, true, c.step, c.in); err != nil {
+		if _, err := (termSetup(ada)).Run(ctx, setup.Args{}, c.step, c.in); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -491,4 +490,9 @@ func TestSetupManage(t *testing.T) {
 	if st = status(ada); len(st.People) != 0 || len(st.Projects) != 0 || st.Name != "Ada Byron" {
 		t.Errorf("Ada's status after %+v", st)
 	}
+}
+
+// termSetup is 'rapt setup”s steps of s, as runWizard runs them.
+func termSetup(s *setupSteps) *setup.Setup {
+	return &setup.Setup{Next: func(ctx context.Context, _ setup.Args) (*setup.Step, setup.Done, error) { return s.Next(ctx, true) }, Lock: s.lock}
 }

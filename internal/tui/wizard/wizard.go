@@ -1,6 +1,6 @@
 // Package wizard is 'rapt setup' in a terminal: rapt's first-time setup
 // on screens of its own, one step at a time, before any Claude session.
-// It drives the steps rapt_setup has (setup.Step, in internal/cli): it
+// It drives rapt's setup steps (setup.Step, in internal/cli): it
 // asks Deps.Next for the step setup still needs, shows its screen, and
 // runs it with the person's answers through Deps.Run, which runs it only
 // if it is still the next one, so a step done meanwhile, by hand or in

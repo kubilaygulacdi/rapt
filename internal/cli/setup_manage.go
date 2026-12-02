@@ -112,11 +112,17 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 	return st, nil
 }
 
-// tilde is path with the home folder as ~.
+// tilde is path with the home folder as ~, as named or with its links
+// resolved.
 func tilde(env Env, path string) string {
 	home := env.Getenv(config.HomeVar())
-	if rel, err := filepath.Rel(home, path); err == nil && filepath.IsAbs(home) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return filepath.Join("~", rel)
+	if !filepath.IsAbs(home) {
+		return path
+	}
+	for _, h := range []string{home, evalPath(home)} {
+		if rel, err := filepath.Rel(h, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.Join("~", rel)
+		}
 	}
 	return path
 }
@@ -150,7 +156,7 @@ func (s *setupSteps) act(ctx context.Context, a wizard.Action) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s is not in a git repo", dir)
 		}
-		return s.register(ctx, top, me.Handle, me.PublicKey().Fingerprint(), admin, a.Slug, a.Description, a.Allow)
+		return s.register(ctx, top, me.Handle, me.PublicKey().Fingerprint(), admin, true, a.Slug, a.Description, a.Allow)
 	case "name":
 		return s.setName(ctx, a.Name, admin)
 	case "person":

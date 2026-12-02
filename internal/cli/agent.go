@@ -128,8 +128,11 @@ goes into the draft only if you choose to send it.`,
 					d.Ask, d.Resume = g.Ask, g.Resume
 				}
 			}
-			steps := &setupSteps{env: env, pane: research, since: time.Now()}
-			d.Setup = (&setup.Setup{Next: steps.Next, Hooks: claudeHooks(ctx, env).Check, Lock: steps.lock}).Call
+			steps := &setupSteps{env: env, pane: research}
+			u := &setup.Setup{Next: steps.mcpNext, Hooks: claudeHooks(ctx, env).Check, Lock: steps.lock}
+			d.Setup = func(ctx context.Context, req *sdk.CallToolRequest, add bool, path string) *sdk.CallToolResult {
+				return u.Call(ctx, req, setup.Args{Add: add, Path: path})
+			}
 			s := raptmcp.New(d)
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},
