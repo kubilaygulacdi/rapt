@@ -5,6 +5,7 @@
 #
 # RAPT_VERSION=v0.1.0 installs that release instead of the latest.
 # RAPT_DOWNLOAD_BASE replaces https://github.com/kubilaygulacdi/rapt/releases (for tests).
+# RAPT_NO_SETUP=1 leaves out 'rapt setup', which otherwise runs at the end on a terminal.
 set -eu
 
 die() {
@@ -88,9 +89,10 @@ main() {
 
 	# rapt setup walks the rest on rapt's own screens. It reads keys from the
 	# terminal, /dev/tty, so it runs under 'curl ... | sh' too, where stdin is
-	# this script; with no terminal (CI, a pipe into a file) it is left out.
+	# this script; with no terminal (CI, output into a file) or RAPT_NO_SETUP=1
+	# it is left out.
 	echo
-	if (: </dev/tty) 2>/dev/null; then
+	if [ "${RAPT_NO_SETUP:-}" != 1 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
 		"$dir/rapt" setup </dev/tty || true # it says itself where it stopped
 	else
 		echo "Next: run 'rapt setup' in a terminal."

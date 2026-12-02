@@ -321,7 +321,15 @@ func TestCopy(t *testing.T) {
 	f := &fake{steps: []*setup.Step{step("share", map[string]string{"fingerprint": "SHA256:mine", "join": "rapt hub join x"})}}
 	m := start(f)
 	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	if cmd == nil || !reflect.DeepEqual(f.copied, []string{"rapt hub join x"}) || !strings.Contains(screen(m), "Copied the join line.") {
+	if len(f.copied) != 0 {
+		t.Error("the clipboard tool ran in the key handler")
+	}
+	if b, ok := cmd().(tea.BatchMsg); ok { // as Bubble Tea runs it, off the handler
+		for _, c := range b {
+			c()
+		}
+	}
+	if !reflect.DeepEqual(f.copied, []string{"rapt hub join x"}) || !strings.Contains(screen(m), "Copied the join line.") {
 		t.Errorf("copied %v, screen:\n%s", f.copied, screen(m))
 	}
 }
@@ -381,9 +389,15 @@ func TestDone(t *testing.T) {
 		shows: []string{"core-api, an admin approves it next", "Claude Code  not installed", "Next: run 'rapt' for the workspace."},
 		not:   []string{"&& claude"},
 	}, {
-		name:  "Claude Code not now; commands waiting",
-		done:  setup.Done{Facts: with("repo", "/src/x", "project_state", "not registered", "claude", "not now"), Commands: []string{"rapt team approve bora"}},
-		shows: []string{"This repo    not registered", "not connected: rapt setup connects it later", "Waiting for you, in your terminal:\n  rapt team approve bora"},
+		name: "Claude Code not now; commands waiting",
+		done: setup.Done{Facts: with("repo", "/src/x", "project_state", "not registered", "claude", "not now"), Commands: []string{"rapt team approve bora"}},
+		shows: []string{"This repo    not registered", "not connected: rapt setup connects it later", "Waiting for you, in your terminal:\n  rapt team approve bora",
+			"Later, 'rapt ui' or 'rapt integration install claude' keeps agents out of rapt's files in Claude Code."},
+	}, {
+		name:  "a home folder that is a repo",
+		done:  setup.Done{Facts: with("repo", "", "repo_home", "yes")},
+		shows: []string{"This repo    none: your home folder is not offered as a repo"},
+		not:   []string{"keeps agents out"},
 	}, {
 		name:  "the sandbox can't run: its fix, optional",
 		done:  setup.Done{Facts: with("repo", "", "sandbox_fix", "sudo apt-get install bubblewrap socat\nThen check again: rapt integration status\n")},

@@ -32,13 +32,12 @@ func TestSetupTerm(t *testing.T) {
 	hubDir := filepath.Join(realTempDir(t), "team.git")
 	ctx := context.Background()
 
-	person := func(gitName, repo string) (*setupSteps, *setup.Setup, map[string]string, string) {
-		home := realTempDir(t)
-		if gitName != "" {
-			writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = " + gitName + "\n"})
-		}
+	in := func(home, repo string) (*setupSteps, *setup.Setup, map[string]string, string) {
 		wd := home
-		if repo != "" {
+		switch {
+		case repo == "~": // the home folder is a git repo
+			gitDo(t, home, "init", "-q", "-b", "main", home)
+		case repo != "":
 			wd = filepath.Join(realTempDir(t), repo)
 			gitDo(t, filepath.Dir(wd), "init", "-q", "-b", "main", wd)
 			gitDo(t, wd, "commit", "-q", "--allow-empty", "-m", "start")
@@ -54,6 +53,14 @@ func TestSetupTerm(t *testing.T) {
 		s := &setupSteps{env: env, term: true, since: time.Now()}
 		return s, &setup.Setup{Next: s.Next, Lock: s.lock}, vars, wd
 	}
+	person := func(gitName, repo string) (*setupSteps, *setup.Setup, map[string]string, string) {
+		home := realTempDir(t)
+		if gitName != "" {
+			writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = " + gitName + "\n"})
+		}
+		return in(home, repo)
+	}
+
 	next := func(s *setupSteps, want string) (*setup.Step, setup.Done) {
 		t.Helper()
 		st, d, err := s.Next(ctx, true)
@@ -71,6 +78,19 @@ func TestSetupTerm(t *testing.T) {
 		t.Helper()
 		_, err := u.Run(ctx, true, step, in)
 		return err
+	}
+
+	var adminFP string
+	// joiner joins the hub with nick, as rapt setup does, and returns why
+	// not.
+	joiner := func(nick string) error {
+		t.Helper()
+		s, u, _, _ := person("", "")
+		next(s, "identity")
+		if err := run(u, "identity", map[string]any{"name": "Someone", "nick": nick}); err != nil {
+			t.Fatal(err)
+		}
+		return run(u, "hub", map[string]any{"how": "join", "where": joinCmd(adminFP, hubDir)})
 	}
 
 	// Ada: her git name, the nick from it.
@@ -94,7 +114,7 @@ func TestSetupTerm(t *testing.T) {
 		t.Fatal(err)
 	}
 	fp := id.PublicKey().Fingerprint()
-	line := joinCmd(fp, hubDir)
+	line, adminFP := joinCmd(fp, hubDir), fp
 	if st.Facts["fingerprint"] != fp || st.Facts["join"] != line {
 		t.Errorf("share facts %v", st.Facts)
 	}
@@ -129,6 +149,9 @@ func TestSetupTerm(t *testing.T) {
 	}
 	if st, _ = next(bora, "hub"); st.Facts["nick"] != "ada" {
 		t.Errorf("hub facts %v", st.Facts)
+	}
+	if err := bora.rename("bora"); err == nil {
+		t.Error("renamed with no join refused for a taken nick")
 	}
 	if err := run(boraRun, "hub", map[string]any{"how": "join", "where": line}); !errors.Is(err, setup.ErrNickTaken) {
 		t.Fatalf("joined with a taken nick: %v", err)
@@ -166,6 +189,79 @@ func TestSetupTerm(t *testing.T) {
 	if _, d = next(ada, ""); len(d.Commands) != 1 || d.Commands[0] != "rapt team approve bora" {
 		t.Errorf("Ada's commands %v", d.Commands)
 	}
+
+	// A nick is taken only by someone who holds it: not by junk on the
+	// hub, nor by a pending card of someone else's (design §4.2).
+	g, err := openHub(ada.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Add(ctx, map[string][]byte{"people/dan/v1.json": []byte("junk")}, "junk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := joiner("dan"); err != nil {
+		t.Errorf("junk blocked the nick dan: %v", err)
+	}
+	cem := realTempDir(t)
+	if code, o, e := runIn(t, cem, "", nil, "register", "user", "--handle", "cem", "--name", "Cem"); code != exitOK {
+		t.Fatalf("register: %s %s", o, e)
+	}
+	if code, o, e := runIn(t, cem, "", nil, "hub", "join", "--admin-fingerprint", fp, hubDir); code != exitOK {
+		t.Fatalf("join: %s %s", o, e)
+	}
+	if err := joiner("cem"); err != nil {
+		t.Errorf("a pending card blocked the nick cem: %v", err)
+	}
+	// Bora, approved, holds bora.
+	boraID, err := identity.Load(filepath.Join(boraVars["RAPT_HOME"], "config", "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, o, e := runIn(t, adaVars["RAPT_HOME"], "", nil, "team", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "bora"); code != exitOK {
+		t.Fatalf("approve: %s %s", o, e)
+	}
+	if err := joiner("bora"); !errors.Is(err, setup.ErrNickTaken) {
+		t.Errorf("joined as bora, a member's nick: %v", err)
+	}
+
+	// Bora claims the slug shared first; Ada registering a repo named
+	// shared gets it proposed, not approved over his claim.
+	_, _, _, boraShared := in(boraVars["HOME"], "shared")
+	if code, o, e := runIn(t, boraVars["RAPT_HOME"], boraShared, nil, "register", "project", "--description", "Bora's"); code != exitOK {
+		t.Fatalf("register: %s %s", o, e)
+	}
+	adaShared, adaSharedRun, _, _ := in(adaVars["HOME"], "shared")
+	if st, _ = next(adaShared, "project"); st.Facts["admin"] != "yes" {
+		t.Fatalf("facts %v", st.Facts)
+	}
+	if err := run(adaSharedRun, "project", map[string]any{"choice": "yes", "slug": "shared", "description": "Ada's", "allow": "team"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, d = next(adaShared, ""); d.Facts["project_state"] != "waiting for you" {
+		t.Errorf("Ada's claim over Bora's: %v", d.Facts)
+	}
+	if f, err := openFlow(ctx, ada.env); err != nil {
+		t.Fatal(err)
+	} else if p, _ := f.Reg.Project("shared"); p.Current != nil {
+		t.Errorf("shared was approved: v%d by %s", p.Current.N, p.Current.Author)
+	}
+
+	// A home folder that is a git repo is no repo to offer.
+	hal, halRun, _, _ := person("Hal Example", "~")
+	next(hal, "identity")
+	if err := run(halRun, "identity", map[string]any{"name": "Hal Example"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(halRun, "hub", map[string]any{"how": "start", "where": filepath.Join(realTempDir(t), "h.git")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(halRun, "share", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, d = next(hal, ""); d.Facts["repo"] != "" || d.Facts["repo_home"] != "yes" {
+		t.Errorf("a home repo: %v", d.Facts)
+	}
+
 	carol, carolRun, _, _ := person("Carol Example", "")
 	next(carol, "identity")
 	if err := run(carolRun, "identity", map[string]any{"name": "Carol Example"}); err != nil {

@@ -284,12 +284,15 @@ func (m *Model) copyText() (string, string) {
 	return m.step.Facts["fingerprint"], "your fingerprint"
 }
 
+// copy copies text: OSC 52, and the clipboard tool off the key handler,
+// so a tool that hangs can't freeze the screen.
 func (m *Model) copy(text, what string) tea.Cmd {
-	if m.deps.Copy != nil {
-		m.deps.Copy(text)
-	}
 	m.note = "Copied " + what + "."
-	return tea.SetClipboard(text)
+	cmds := []tea.Cmd{tea.SetClipboard(text)}
+	if c := m.deps.Copy; c != nil {
+		cmds = append(cmds, func() tea.Msg { c(text); return nil })
+	}
+	return tea.Batch(cmds...)
 }
 
 // list moves the focus among n items, or picks one with enter.
@@ -674,6 +677,8 @@ func (m *Model) doneScreen(keys bool) string {
 	repo := ""
 	switch {
 	case f["member"] == "waiting":
+	case f["repo_home"] == "yes":
+		row("This repo", "none: your home folder is not offered as a repo")
 	case f["repo"] == "":
 		row("This repo", "none: rapt setup ran outside a git repo")
 	case f["project"] != "":
@@ -692,6 +697,9 @@ func (m *Model) doneScreen(keys bool) string {
 		"not now":       "not connected: rapt setup connects it later",
 		"not installed": "not installed",
 	}[f["claude"]])
+	if f["claude"] == "not now" || f["claude"] == "not installed" {
+		out = append(out, "", "Later, 'rapt ui' or 'rapt integration install claude' keeps agents out of rapt's files in Claude Code.")
+	}
 	if fix := strings.TrimSpace(f["sandbox_fix"]); fix != "" {
 		out = append(out, "", "Optional: Claude Code's command sandbox can't run here yet; rapt works without it.")
 		out = append(out, strings.Split(fix, "\n")...)

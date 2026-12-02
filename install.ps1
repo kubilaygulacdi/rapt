@@ -4,6 +4,7 @@
 #
 # $env:RAPT_VERSION = 'v0.1.0' installs that release instead of the latest.
 # $env:RAPT_DOWNLOAD_BASE replaces https://github.com/kubilaygulacdi/rapt/releases (for tests).
+# $env:RAPT_NO_SETUP = '1' leaves out 'rapt setup', which otherwise runs at the end in the console.
 
 # A script block, so nothing here changes the session that runs it.
 & {
@@ -69,7 +70,7 @@
 
     # rapt setup walks the rest on rapt's own screens, in this console.
     Write-Host ''
-    if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and [Environment]::UserInteractive) {
+    if ($env:RAPT_NO_SETUP -ne '1' -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and [Environment]::UserInteractive) {
         # It says itself where it stopped; reset the exit code globally, so a
         # setup left for later doesn't fail the install.
         try {

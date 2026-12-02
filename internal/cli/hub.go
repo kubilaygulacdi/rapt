@@ -136,9 +136,13 @@ func joinHub(ctx context.Context, env Env, url, fp string, fresh bool) (*hub.Git
 	return g, id, err
 }
 
-// taken is setup.ErrNickTaken if id's handle on r is an admin's with
-// another key, or has a card version with another key; nil if it is free
-// or mine.
+// taken is setup.ErrNickTaken if id's handle on r is someone else's: a
+// pinned admin's with another key, a card in use with another key, or a
+// flooded card directory. A pending or invalid version by another key
+// takes nothing (design §4.2: junk never blocks a handle); the admin
+// tells them apart, as for 'rapt hub join'. If the hub has a version of
+// mine under the handle too, from an earlier join cut short, picking
+// another nick would leave it there: then it is a plain error.
 func taken(r *registry.Registry, id identity.Identity) error {
 	mine := id.PublicKey()
 	p, err := r.Person(id.Handle)
@@ -146,13 +150,13 @@ func taken(r *registry.Registry, id identity.Identity) error {
 		return err
 	}
 	k, admin := r.AdminKey(id.Handle)
-	other := admin && k != mine || p.Flooded || slices.ContainsFunc(p.Versions, func(v *registry.Version) bool {
-		return v.Key != (identity.PublicKey{}) && v.Key != mine
-	})
-	if other {
-		return fmt.Errorf("%w: someone on it is %s already; nothing was stored", setup.ErrNickTaken, id.Handle)
+	if !(admin && k != mine || p.Flooded || p.Current != nil && p.Current.Key != mine) {
+		return nil
 	}
-	return nil
+	if slices.ContainsFunc(p.Versions, func(v *registry.Version) bool { return v.Key == mine }) {
+		return fmt.Errorf("someone on this hub is %s already, and it also holds a card of yours as %s, from an earlier join; nothing was stored: ask your admin about it", id.Handle, id.Handle)
+	}
+	return fmt.Errorf("%w: someone on it is %s already; nothing was stored", setup.ErrNickTaken, id.Handle)
 }
 
 // confirm passes if given, the value of --name, is want, a key

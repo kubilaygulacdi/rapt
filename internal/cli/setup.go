@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -63,6 +64,7 @@ type setupSteps struct {
 	mu       sync.Mutex
 	declined bool // the person said not now to registering this repo
 	noClaude bool // in a terminal, the person said not now to connecting Claude Code
+	renameOK bool // the last join was refused for a taken nick, with no card of mine under it
 	share    bool // this process started the hub, and the person hasn't seen its share form yet
 	sawFP    bool // the person saw their fingerprint in rapt's form
 }
@@ -160,6 +162,11 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 			top, _ = repoTop(ctx, env, wd)
 		}
 	}
+	// A home folder that is a git repo (dotfiles) is no repo to offer:
+	// 'rapt setup' often runs there, as the installer's.
+	if home := env.Getenv(config.HomeVar()); s.term && top != "" && home != "" && sameDir(top, home) {
+		top, facts["repo_home"] = "", "yes"
+	}
 	facts["repo"] = top
 	finish := func(text string) setup.Done {
 		d := s.waiting(f, text)
@@ -195,7 +202,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		facts["project_state"] = "not registered"
 		return nil, finish(done + " This repo is not a rapt project. If your human wants teammates' agents to ask it, call rapt_setup with register_repo true."), nil
 	}
-	return s.projectStep(top, fp, r.IsAdmin(id.Handle)), setup.Done{}, nil
+	return s.projectStep(top, fp, id.Handle, r.IsAdmin(id.Handle)), setup.Done{}, nil
 }
 
 // waiting is done, then what waits for me in rapt: the inbox's rows that
@@ -617,10 +624,11 @@ func joinLine(s string) (fp, url string, err error) {
 	return fp, url, nil
 }
 
-// projectStep registers the repo at top as a project; in a terminal, for
-// admin, the hub's admin, who signs it with fp's key, it approves it too:
-// their own card, with no fingerprint to check.
-func (s *setupSteps) projectStep(top, fp string, admin bool) *setup.Step {
+// projectStep registers the repo at top as a project, nick its owner; in
+// a terminal, for admin, the hub's admin, who signs it with fp's key, it
+// approves it too if the slug is theirs alone: their own card, with no
+// fingerprint to check.
+func (s *setupSteps) projectStep(top, fp, nick string, admin bool) *setup.Step {
 	slug := cmp.Or(toSlug(filepath.Base(top)), filepath.Base(top))
 	return &setup.Step{
 		Name: "project",
@@ -651,11 +659,24 @@ func (s *setupSteps) projectStep(top, fp string, admin bool) *setup.Step {
 			if v := setup.Text(in, "description"); v != "" {
 				args = append(args, "--description", v)
 			}
+			// Approving at once is only for a slug that is the admin's
+			// alone: no card in use, and no pending version by anyone else,
+			// before and after this one.
+			_, alone, unclaimed := s.ownOnly(ctx, slug)
+			if s.term && unclaimed {
+				// Others' claims, none of mine, no card in use: mine names
+				// me its owner, as a new card does.
+				args = append(args, "--owners", nick)
+			}
 			if err := s.run(ctx, args...); err != nil {
 				return "", err
 			}
 			if s.term && admin {
-				if err := s.run(ctx, "project", "approve", "--fingerprint", fp, slug); err != nil {
+				n, still, _ := s.ownOnly(ctx, slug)
+				if !alone || !still || n == 0 {
+					return "rapt: registered " + slug + "; approve it with 'rapt project approve " + slug + "'.", nil
+				}
+				if err := s.run(ctx, "project", "approve", "--fingerprint", fp, "--version", strconv.Itoa(n), slug); err != nil {
 					return "", fmt.Errorf("registered %s, but approving it failed: %w; run 'rapt project approve %s'", slug, err, slug)
 				}
 				return "rapt: registered and approved " + slug + ", your own project.", nil
@@ -663,6 +684,41 @@ func (s *setupSteps) projectStep(top, fp string, admin bool) *setup.Step {
 			return "rapt: your human chose \"Yes, register it\" in rapt's form, so rapt proposed this repo to the hub, as they asked; an admin approves it next.", nil
 		},
 	}
+}
+
+// sameDir reports whether a and b are one directory.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	sa, ea := os.Stat(a)
+	sb, eb := os.Stat(b)
+	return ea == nil && eb == nil && os.SameFile(sa, sb)
+}
+
+// ownOnly reports whether the project slug, as the hub has it now, has no
+// card in use and no pending version by a key other than mine (alone),
+// the highest pending version, 0 if none, and whether it has versions but
+// no card in use, nor a pending one of mine, to start mine from
+// (unclaimed).
+func (s *setupSteps) ownOnly(ctx context.Context, slug string) (n int, alone, unclaimed bool) {
+	f, err := openFlow(ctx, s.env)
+	if err != nil {
+		return 0, false, false
+	}
+	p, err := f.Reg.Project(slug)
+	if err != nil || p.Current != nil || p.Flooded {
+		return 0, false, false
+	}
+	alone, mine, base := true, f.Me.PublicKey(), p.Baseline() != nil
+	for _, v := range p.Pending() {
+		if v.Key != mine {
+			alone = false
+		} else {
+			n, base = max(n, v.N), true
+		}
+	}
+	return n, alone, len(p.Versions) > 0 && !base
 }
 
 // withFact is facts with k set to v, in a copy.
@@ -690,6 +746,9 @@ func (s *setupSteps) join(ctx context.Context, url, fp string) error {
 	q.Stdin, q.Stdout, q.Stderr = strings.NewReader(""), &out, &out
 	q.IsTerminal, q.OutIsTerminal, q.TTY = nil, nil, nil
 	_, _, err := joinHub(ctx, q, url, fp, true)
+	s.mu.Lock()
+	s.renameOK = errors.Is(err, setup.ErrNickTaken)
+	s.mu.Unlock()
 	return err
 }
 
@@ -701,6 +760,12 @@ func (s *setupSteps) rename(nick string) error {
 		return err
 	}
 	defer unlock()
+	s.mu.Lock()
+	ok := s.renameOK
+	s.mu.Unlock()
+	if !ok { // only after a join refused it, with no card of mine there (taken)
+		return errors.New("your nick changes only when the hub you join has it taken")
+	}
 	if _, err := openHub(s.env); !errors.Is(err, hub.ErrNotJoined) {
 		return errors.New("you are in a hub already: your nick can't change now")
 	}
@@ -711,6 +776,9 @@ func (s *setupSteps) rename(nick string) error {
 	if _, err := identity.Rename(identity.Dir(p), nick); err != nil {
 		return errors.New(strings.Replace(err.Error(), "invalid handle", "invalid nick", 1))
 	}
+	s.mu.Lock()
+	s.renameOK = false
+	s.mu.Unlock()
 	return nil
 }
 

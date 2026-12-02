@@ -22,6 +22,8 @@ If the folder isn't on your PATH, `install.sh` prints the line that adds it for 
 
 For a given release, set `RAPT_VERSION`: `curl … | RAPT_VERSION=v0.1.0 sh`, or `$env:RAPT_VERSION = 'v0.1.0'` in PowerShell.
 
+At the end, on a terminal, both run `rapt setup`, which walks you through setup one screen per step (`install.sh` reads your keys from `/dev/tty`, so this works under `curl … | sh` too). To leave it out, set `RAPT_NO_SETUP=1` (`curl … | RAPT_NO_SETUP=1 sh`, or `$env:RAPT_NO_SETUP = '1'`), and run `rapt setup` yourself later.
+
 ## Build from source
 
 You need Go (the version in `go.mod`) and git. On Linux and macOS:
