@@ -70,7 +70,7 @@ type Model struct {
 	field []*input // the step's text fields, if it has any
 	how   string   // the hub: start or join
 	admin string   // the admin's fingerprint in the join line
-	nick  bool     // the person typed a nick of their own
+	nick  bool     // the person typed a nick of their own (else rapt fills it on reaching its field)
 
 	manage bool   // the management screen: setup was done as this started
 	status Status // what it shows
@@ -208,7 +208,7 @@ func (m *Model) show(st *setup.Step, d setup.Done) {
 	}
 	switch st.Name {
 	case "identity":
-		m.field, m.nick = []*input{{label: "Your name"}, {label: "Nick", hint: "made from your name, or type one"}}, false
+		m.field, m.nick = []*input{{label: "Your name"}, {label: "Nick", hint: "made from your name when you get here, or type one"}}, false
 	case "project":
 		m.field = []*input{
 			{label: "Project name", value: st.Facts["slug"]},
@@ -362,22 +362,41 @@ func (m *Model) list(key string, n int, pick func(int) tea.Cmd) tea.Cmd {
 	return nil
 }
 
-// nickOf is the nick shown for the name typed: the one the person typed,
-// else the one rapt makes of the name (setup.Nick).
+// nickOf is the nick for the name typed: the one in the nick field,
+// else, unless the person cleared one of their own, the one rapt makes of
+// the name (setup.Nick).
 func (m *Model) nickOf() string {
-	if m.nick {
-		return strings.TrimSpace(m.field[1].value)
+	if v := strings.TrimSpace(m.field[1].value); v != "" || m.nick {
+		return v
 	}
 	return setup.Nick(strings.Join(strings.Fields(m.field[0].value), " "))
 }
 
-// typing is f, about to be edited: on the You step, the nick field, until
-// then following the name, becomes the person's own, from the nick shown.
+// identity reports whether the screen is the You step.
+func (m *Model) identity() bool {
+	return !m.manage && m.step != nil && m.step.Name == "identity" && len(m.field) == 2
+}
+
+// typing is f, about to be edited. On the You step the nick doesn't follow
+// the name as it is typed: editing the name empties a nick rapt filled in,
+// and editing the nick makes it the person's own.
 func (m *Model) typing(f *input) *input {
-	if !m.manage && m.step != nil && m.step.Name == "identity" && m.on == 1 && !m.nick {
-		f.value, m.nick = m.nickOf(), true
+	switch {
+	case !m.identity():
+	case m.on == 0 && !m.nick:
+		m.field[1].value = ""
+	case m.on == 1:
+		m.nick = true
 	}
 	return f
+}
+
+// arrive fills the You step's nick from the name, once the focus reaches
+// it, unless the person typed a nick of their own.
+func (m *Model) arrive() {
+	if m.identity() && m.on == 1 && !m.nick {
+		m.field[1].value = setup.Nick(strings.Join(strings.Fields(m.field[0].value), " "))
+	}
 }
 
 // fields moves the focus among the screen's text fields: tab, ↓ and enter
@@ -393,10 +412,12 @@ func (m *Model) fields(key string, last func() tea.Cmd) tea.Cmd {
 	case "enter":
 		if m.on < n-1 {
 			m.on++
+			m.arrive()
 			return nil
 		}
 		return last()
 	}
+	m.arrive()
 	return nil
 }
 
@@ -642,12 +663,8 @@ func (m *Model) body(b *[]string) (key, keys string) {
 		add(bold.Styled("Connect rapt to Claude Code?"), what, "", m.item(0, "Connect"), m.item(1, "Not now"))
 		return key, "↑↓ choose · enter select"
 	case "identity":
-		nick := *m.field[1]
-		if !m.nick {
-			nick.value = m.nickOf() // it follows the name until the person edits it
-		}
 		add(bold.Styled("Who are you?"), "Your name, as teammates see it in rapt, and your nick.", "",
-			m.fieldLine(0, m.field[0], 9), m.fieldLine(1, &nick, 9), "", faint.Styled("A nick is "+nickHint+"."))
+			m.fieldLine(0, m.field[0], 9), m.fieldLine(1, m.field[1], 9), "", faint.Styled("A nick is "+nickHint+"."))
 		if m.on == 0 {
 			return key, "type your name · ↑↓ field · enter next"
 		}

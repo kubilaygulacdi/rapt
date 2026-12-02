@@ -43,6 +43,11 @@ Code again. By hand: 'rapt help register' and 'rapt help hub'.`,
 			if env.Getenv("RAPT_SHIM") != "" { // its claude is rapt ui's shim
 				return errors.New("this is a rapt ui pane: run 'rapt setup' in a normal terminal")
 			}
+			if env.Getwd != nil {
+				if _, err := env.Getwd(); err != nil {
+					return fmt.Errorf("the folder this terminal is in can't be read (%v), as when it was deleted: cd to a folder that exists, then run 'rapt setup' again. Nothing was changed", err)
+				}
+			}
 			var term io.ReadWriteCloser
 			err := errors.New("there is none")
 			if env.TTY != nil {
