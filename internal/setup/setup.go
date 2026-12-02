@@ -18,6 +18,7 @@ package setup
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -32,20 +33,33 @@ import (
 // A Step is what setup still needs. Name is its id; Message and Schema are
 // its form; Manual is the command the person runs in their own terminal
 // when no form may stand for them; Do acts on the form's answers and says,
-// in rapt's words, what it did.
+// in rapt's words, what it did. Facts are what 'rapt setup' shows on the
+// step's own screen in the terminal (a prefilled name, a fingerprint, the
+// join line), by key; they never go to an agent.
 type Step struct {
 	Name, Message, Manual string
 	Schema                map[string]any
 	Do                    func(ctx context.Context, in map[string]any) (string, error)
+	Facts                 map[string]string
 }
 
 // Done is what is set up, when no step is left: Text, in rapt's words,
 // and Commands, which the agent gives its person as they are: what only
-// their terminal does, as approving a teammate.
+// their terminal does, as approving a teammate. Facts are what 'rapt
+// setup' shows on its done screen, by key; they never go to an agent.
 type Done struct {
 	Text     string
 	Commands []string
+	Facts    map[string]string
 }
+
+// ErrNickTaken is a hub step's error when the person's nick is someone
+// else's on the hub they join: they pick another before joining.
+var ErrNickTaken = errors.New("that nick is taken on this hub")
+
+// ErrDone is Run's error when the step is no longer the next one: it was
+// done meanwhile, by hand or by another session.
+var ErrDone = errors.New("that step is done already")
 
 // Setup serves rapt_setup. Next returns the first step left, or nil and
 // what is set up; register says the agent asked to register the repo it
@@ -196,6 +210,27 @@ func (s *Setup) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallT
 		return text(notDone, st.Name, why(err))
 	}
 	return text("%s", strings.TrimSpace(out)+relay+again)
+}
+
+// Run runs the step named name with the answers in, as resume does for a
+// form's: only if it is still the next one (ErrDone if not), under Lock.
+// 'rapt setup' runs its screens' steps with it.
+func (s *Setup) Run(ctx context.Context, register bool, name string, in map[string]any) (string, error) {
+	if s.Lock != nil {
+		unlock, err := s.Lock()
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+	}
+	st, _, err := s.Next(ctx, register)
+	switch {
+	case err != nil:
+		return "", err
+	case st == nil || st.Name != name:
+		return "", ErrDone
+	}
+	return st.Do(ctx, in)
 }
 
 // check is why no form may stand for the person now, "" if one may.

@@ -4,8 +4,9 @@
 // File formats, the signed payload and the .sig layout are specified in
 // docs/design.md §4.1. The rules this package keeps:
 //   - the private key never appears in output, logs or errors;
-//   - an existing file, above all the key, is never overwritten, and nothing
-//     rapt didn't create is ever chmod-ed;
+//   - an existing file, above all the key, is never overwritten (but
+//     identity.json by Rename, which keeps the key), and nothing rapt
+//     didn't create is ever chmod-ed;
 //   - like ssh, it refuses a key file that isn't the user's own or that
 //     group or others can access, and an identity directory they can write;
 //   - parsers accept exactly one encoding of each value and fail closed.
@@ -111,6 +112,51 @@ func Create(dir, handle, name string) (id Identity, newKey bool, err error) {
 		return Identity{}, false, fmt.Errorf("write %s: %w", infoFile, err)
 	}
 	return id, newKey, nil
+}
+
+// Rename gives the identity in dir the new handle, keeping its name and
+// key: it replaces identity.json atomically, and never touches key.pem.
+// It is for an identity no hub knows yet, whose handle is taken on the
+// hub it joins; the caller checks that no hub knows it.
+func Rename(dir, handle string) (Identity, error) {
+	id, err := Load(dir)
+	if err != nil {
+		return Identity{}, err
+	}
+	if err := ValidHandle(handle); err != nil {
+		return Identity{}, err
+	}
+	if handle == id.Handle {
+		return id, nil
+	}
+	data, err := json.MarshalIndent(info{handle, id.Name, id.PublicKey().String()}, "", "  ")
+	if err != nil {
+		return Identity{}, fmt.Errorf("encode %s: %w", infoFile, err)
+	}
+	f, err := os.CreateTemp(dir, tempPrefix) // O_EXCL: never a symlink
+	if err != nil {
+		return Identity{}, err
+	}
+	defer os.Remove(f.Name())
+	err = f.Chmod(0o600)
+	if err == nil {
+		_, err = f.Write(append(data, '\n'))
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(dir, infoFile))
+	}
+	if err != nil {
+		return Identity{}, fmt.Errorf("write %s: %w", infoFile, err)
+	}
+	safefs.SyncDir(dir)
+	id.Handle = handle
+	return id, nil
 }
 
 // Load reads and checks the identity in dir: the directory must be safe,

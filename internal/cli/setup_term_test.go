@@ -1,0 +1,340 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kubilaygulacdi/rapt/internal/hub"
+	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/setup"
+)
+
+// TestSetupTerm walks the steps as 'rapt setup' runs them in a terminal
+// (term): no Claude Code on PATH skips connecting; the name comes from
+// git, else from the OS; Ada starts the hub, sees the join line, and
+// registers her repo, which, hers as the admin, is approved at once; Bora
+// joins with a nick that is Ada's, is refused with nothing stored, takes
+// another and joins; outside a repo there is no repo step.
+func TestSetupTerm(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX paths")
+	}
+	oldTemp, oldName := tempDirs, osName
+	tempDirs, osName = func() []string { return nil }, func() string { return "Bora Çelik" }
+	t.Cleanup(func() { tempDirs, osName = oldTemp, oldName })
+	t.Setenv("PATH", "/usr/bin:/bin") // no claude
+	hubDir := filepath.Join(realTempDir(t), "team.git")
+	ctx := context.Background()
+
+	in := func(home, repo string) (*setupSteps, *setup.Setup, map[string]string, string) {
+		wd := home
+		switch {
+		case repo == "~": // the home folder is a git repo
+			gitDo(t, home, "init", "-q", "-b", "main", home)
+		case repo != "":
+			wd = filepath.Join(realTempDir(t), repo)
+			gitDo(t, filepath.Dir(wd), "init", "-q", "-b", "main", wd)
+			gitDo(t, wd, "commit", "-q", "--allow-empty", "-m", "start")
+		}
+		vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
+		env := Env{
+			Getenv: func(k string) string { return vars[k] },
+			Environ: func() []string {
+				return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1"}
+			},
+			Getwd: func() (string, error) { return wd, nil },
+		}
+		s := &setupSteps{env: env, term: true, since: time.Now()}
+		return s, &setup.Setup{Next: s.Next, Lock: s.lock}, vars, wd
+	}
+	person := func(gitName, repo string) (*setupSteps, *setup.Setup, map[string]string, string) {
+		home := realTempDir(t)
+		if gitName != "" {
+			writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = " + gitName + "\n"})
+		}
+		return in(home, repo)
+	}
+
+	next := func(s *setupSteps, want string) (*setup.Step, setup.Done) {
+		t.Helper()
+		st, d, err := s.Next(ctx, true)
+		switch {
+		case err != nil:
+			t.Fatalf("Next: %v", err)
+		case want == "" && st != nil:
+			t.Fatalf("step %s, want none", st.Name)
+		case want != "" && (st == nil || st.Name != want):
+			t.Fatalf("step %v, want %s; done %q", st, want, d.Text)
+		}
+		return st, d
+	}
+	run := func(u *setup.Setup, step string, in map[string]any) error {
+		t.Helper()
+		_, err := u.Run(ctx, true, step, in)
+		return err
+	}
+
+	var adminFP string
+	// joiner joins the hub with nick, as rapt setup does, and returns why
+	// not.
+	joiner := func(nick string) error {
+		t.Helper()
+		s, u, _, _ := person("", "")
+		next(s, "identity")
+		if err := run(u, "identity", map[string]any{"name": "Someone", "nick": nick}); err != nil {
+			t.Fatal(err)
+		}
+		return run(u, "hub", map[string]any{"how": "join", "where": joinCmd(adminFP, hubDir)})
+	}
+
+	// Ada: her git name, the nick from it.
+	ada, adaRun, adaVars, adaRepo := person("Ada Yılmaz", "checkout-web")
+	st, _ := next(ada, "identity")
+	if st.Facts["name"] != "Ada Yılmaz" || st.Facts["nick"] != "ada" {
+		t.Errorf("identity facts %v", st.Facts)
+	}
+	if err := run(adaRun, "hub", nil); !errors.Is(err, setup.ErrDone) {
+		t.Errorf("a step that is not the next one ran: %v", err)
+	}
+	if err := run(adaRun, "identity", map[string]any{"name": "Ada Yılmaz"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(adaRun, "hub", map[string]any{"how": "start", "where": hubDir}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = next(ada, "share")
+	id, err := identity.Load(filepath.Join(adaVars["RAPT_HOME"], "config", "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := id.PublicKey().Fingerprint()
+	line, adminFP := joinCmd(fp, hubDir), fp
+	if st.Facts["fingerprint"] != fp || st.Facts["join"] != line {
+		t.Errorf("share facts %v", st.Facts)
+	}
+	if err := run(adaRun, "share", nil); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = next(ada, "project")
+	if st.Facts["slug"] != "checkout-web" || st.Facts["admin"] != "yes" || st.Facts["repo"] != adaRepo {
+		t.Errorf("project facts %v", st.Facts)
+	}
+	if err := run(adaRun, "project", map[string]any{"choice": "yes", "slug": "checkout-web", "description": "The shop's checkout", "allow": "team"}); err != nil {
+		t.Fatal(err)
+	}
+	_, d := next(ada, "")
+	for k, v := range map[string]string{"nick": "ada", "admin": "yes", "join": line, "member": "yes", "project": "checkout-web", "project_state": "approved", "claude": "not installed", "repo": adaRepo} {
+		if d.Facts[k] != v {
+			t.Errorf("done fact %s = %q, want %q", k, d.Facts[k], v)
+		}
+	}
+	if code, out, _ := runIn(t, adaVars["RAPT_HOME"], "", nil, "project", "list"); code != exitOK || !strings.Contains(out, "checkout-web") || strings.Contains(out, "pending") {
+		t.Errorf("project list:\n%s", out)
+	}
+
+	// Bora: no git name, so the OS's; the nick ada, taken.
+	bora, boraRun, boraVars, _ := person("", "core-api")
+	st, _ = next(bora, "identity")
+	if st.Facts["name"] != "Bora Çelik" || st.Facts["nick"] != "bora" {
+		t.Errorf("identity facts %v", st.Facts)
+	}
+	if err := run(boraRun, "identity", map[string]any{"name": "Bora Çelik", "nick": "ada"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = next(bora, "hub"); st.Facts["nick"] != "ada" {
+		t.Errorf("hub facts %v", st.Facts)
+	}
+	if err := bora.rename("bora"); err == nil {
+		t.Error("renamed with no join refused for a taken nick")
+	}
+	if err := run(boraRun, "hub", map[string]any{"how": "join", "where": line}); !errors.Is(err, setup.ErrNickTaken) {
+		t.Fatalf("joined with a taken nick: %v", err)
+	}
+	if _, err := openHub(bora.env); !errors.Is(err, hub.ErrNotJoined) {
+		t.Fatalf("a refused join stored the hub: %v", err)
+	}
+	if err := bora.rename("Bora!"); err == nil || !strings.Contains(err.Error(), "invalid nick") {
+		t.Errorf("rename to a bad nick: %v", err)
+	}
+	if err := bora.rename("bora"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(boraRun, "hub", map[string]any{"how": "join", "where": line}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bora.rename("bora2"); err == nil {
+		t.Error("renamed in a hub")
+	}
+	if st, _ = next(bora, "fingerprint"); st.Facts["who"] != "you" || st.Facts["team"] != "team" {
+		t.Errorf("fingerprint facts %v", st.Facts)
+	}
+	if err := run(boraRun, "fingerprint", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, d = next(bora, ""); d.Facts["member"] != "waiting" || d.Facts["nick"] != "bora" {
+		t.Errorf("done facts %v", d.Facts)
+	}
+	if code, out, _ := runIn(t, boraVars["RAPT_HOME"], "", nil, "hub", "status"); code != exitOK || !strings.Contains(out, "You are bora,") {
+		t.Errorf("hub status:\n%s", out)
+	}
+
+	// Ada's done screen lists Bora's approval as a command; outside a repo
+	// there is no repo step.
+	if _, d = next(ada, ""); len(d.Commands) != 1 || d.Commands[0] != "rapt team approve bora" {
+		t.Errorf("Ada's commands %v", d.Commands)
+	}
+
+	// A nick is taken only by someone who holds it: not by junk on the
+	// hub, nor by a pending card of someone else's (design §4.2).
+	g, err := openHub(ada.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Add(ctx, map[string][]byte{"people/dan/v1.json": []byte("junk")}, "junk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := joiner("dan"); err != nil {
+		t.Errorf("junk blocked the nick dan: %v", err)
+	}
+	cem := realTempDir(t)
+	if code, o, e := runIn(t, cem, "", nil, "register", "user", "--handle", "cem", "--name", "Cem"); code != exitOK {
+		t.Fatalf("register: %s %s", o, e)
+	}
+	if code, o, e := runIn(t, cem, "", nil, "hub", "join", "--admin-fingerprint", fp, hubDir); code != exitOK {
+		t.Fatalf("join: %s %s", o, e)
+	}
+	if err := joiner("cem"); err != nil {
+		t.Errorf("a pending card blocked the nick cem: %v", err)
+	}
+	// Bora, approved, holds bora.
+	boraID, err := identity.Load(filepath.Join(boraVars["RAPT_HOME"], "config", "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, o, e := runIn(t, adaVars["RAPT_HOME"], "", nil, "team", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "bora"); code != exitOK {
+		t.Fatalf("approve: %s %s", o, e)
+	}
+	if err := joiner("bora"); !errors.Is(err, setup.ErrNickTaken) {
+		t.Errorf("joined as bora, a member's nick: %v", err)
+	}
+
+	// Bora claims the slug shared first; Ada registering a repo named
+	// shared gets it proposed, not approved over his claim.
+	_, _, _, boraShared := in(boraVars["HOME"], "shared")
+	if code, o, e := runIn(t, boraVars["RAPT_HOME"], boraShared, nil, "register", "project", "--description", "Bora's"); code != exitOK {
+		t.Fatalf("register: %s %s", o, e)
+	}
+	adaShared, adaSharedRun, _, _ := in(adaVars["HOME"], "shared")
+	if st, _ = next(adaShared, "project"); st.Facts["admin"] != "yes" {
+		t.Fatalf("facts %v", st.Facts)
+	}
+	if err := run(adaSharedRun, "project", map[string]any{"choice": "yes", "slug": "shared", "description": "Ada's", "allow": "team"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, d = next(adaShared, ""); d.Facts["project_state"] != "waiting for you" {
+		t.Errorf("Ada's claim over Bora's: %v", d.Facts)
+	}
+	if f, err := openFlow(ctx, ada.env); err != nil {
+		t.Fatal(err)
+	} else if p, _ := f.Reg.Project("shared"); p.Current != nil {
+		t.Errorf("shared was approved: v%d by %s", p.Current.N, p.Current.Author)
+	}
+
+	// A home folder that is a git repo is no repo to offer.
+	hal, halRun, _, _ := person("Hal Example", "~")
+	next(hal, "identity")
+	if err := run(halRun, "identity", map[string]any{"name": "Hal Example"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(halRun, "hub", map[string]any{"how": "start", "where": filepath.Join(realTempDir(t), "h.git")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(halRun, "share", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, d = next(hal, ""); d.Facts["repo"] != "" || d.Facts["repo_home"] != "yes" {
+		t.Errorf("a home repo: %v", d.Facts)
+	}
+
+	carol, carolRun, _, _ := person("Carol Example", "")
+	next(carol, "identity")
+	if err := run(carolRun, "identity", map[string]any{"name": "Carol Example"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(carolRun, "hub", map[string]any{"how": "start", "where": filepath.Join(realTempDir(t), "c.git")}); err != nil { // a hub of her own
+		t.Fatal(err)
+	}
+	if err := run(carolRun, "share", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, d = next(carol, ""); d.Facts["repo"] != "" || d.Facts["project"] != "" {
+		t.Errorf("outside a repo: %v", d.Facts)
+	}
+}
+
+// TestSetupTermConnect: with Claude Code on PATH, connecting is the first
+// step; not now skips it for this run. Run from the home folder, as after
+// install.sh, with rapt in ~/.local/bin, Connect works, and its rules keep
+// the agent off that binary.
+func TestSetupTermConnect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake claude is a shell script")
+	}
+	bin := realTempDir(t)
+	for name, script := range map[string]string{
+		"claude": `case "$2" in
+add) printf '{"mcpServers":{"rapt":{"type":"stdio","command":"%s","args":["mcp"]}}}' "$7" > "$HOME/.claude.json" ;;
+esac`,
+		"bwrap": "exit 0", "socat": "",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	home := realTempDir(t)
+	writeRepo(t, home, map[string]string{".gitconfig": "[user]\n\tname = Ada\n", ".local/bin/rapt": ""})
+	exe := filepath.Join(home, ".local", "bin", "rapt")
+	oldExe, oldTemp := executable, tempDirs
+	executable, tempDirs = func() (string, error) { return exe, nil }, func() []string { return nil }
+	t.Cleanup(func() { executable, tempDirs = oldExe, oldTemp })
+	vars := map[string]string{"HOME": home, "RAPT_HOME": filepath.Join(home, "rapt")}
+	steps := func() (*setupSteps, *setup.Setup) {
+		s := &setupSteps{env: Env{Getenv: func(k string) string { return vars[k] }, Getwd: func() (string, error) { return home, nil },
+			Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home} }}, term: true, since: time.Now()}
+		return s, &setup.Setup{Next: s.Next, Lock: s.lock}
+	}
+	s, u := steps()
+	st, _, err := s.Next(context.Background(), true)
+	if err != nil || st == nil || st.Name != "connect" {
+		t.Fatalf("first step %v, %v", st, err)
+	}
+	if _, err := u.Run(context.Background(), true, "connect", map[string]any{"choice": "no"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); err == nil {
+		t.Error("not now connected rapt")
+	}
+	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
+		t.Fatalf("after not now: %v", st)
+	}
+
+	// Another run: Connect, from home.
+	s, u = steps()
+	if _, err := u.Run(context.Background(), true, "connect", map[string]any{"choice": "yes"}); err != nil {
+		t.Fatalf("connect from home with rapt in ~/.local/bin: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if !strings.Contains(string(b), "Edit(/"+exe+")") || !strings.Contains(string(b), `"denyWrite"`) {
+		t.Errorf("no rule keeps the agent off %s:\n%s", exe, b)
+	}
+	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
+		t.Fatalf("after connecting: %v", st)
+	}
+}

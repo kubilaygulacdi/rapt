@@ -590,11 +590,6 @@ func TestReviewExeAgentWritable(t *testing.T) {
 			c.Cwd = filepath.Join(c.HomeDir, "work")
 			return filepath.Join(c.Cwd, "rapt")
 		}, "", "work, where Claude Code may run"},
-		"the project is $HOME": {func(c *Claude) string {
-			c.Root, c.Cwd = c.HomeDir, c.HomeDir
-			return filepath.Join(c.HomeDir, ".local", "bin", "rapt")
-		}, "", "under " + "", // the home, set above
-		},
 		"a link into the repo": {func(c *Claude) string {
 			l := filepath.Join(c.HomeDir, "bin2", "rapt")
 			writeFile(t, filepath.Join(c.Root, "rapt"), "")
@@ -633,6 +628,14 @@ func TestReviewExeAgentWritable(t *testing.T) {
 			t.Errorf("%s: install of ~/.local/bin/rapt: %v", name, err)
 		}
 	}
+	// A project install whose project is $HOME, a dotfiles repo, is run
+	// where Claude Code runs: ~/.local/bin is under it.
+	pc, pran := fakeClaude(t, "project")
+	writeFile(t, filepath.Join(pc.HomeDir, ".git", "HEAD"), "ref: refs/heads/main\n")
+	pc.Root, pc.Cwd = pc.HomeDir, pc.HomeDir
+	pc.Exe = filepath.Join(pc.HomeDir, ".local", "bin", "rapt")
+	writeFile(t, pc.Exe, "")
+	refused(t, pc, pran, "under "+pc.HomeDir+", where Claude Code may run")
 	c := sandboxedUser(t)
 	o, _ := parse([]byte(readFile(t, c.Settings())))
 	if l, _ := strs(lookup(o, "permissions.deny")); !slices.Contains(l, "Edit(/"+c.Exe+")") {
@@ -1125,10 +1128,13 @@ func TestInstallBare(t *testing.T) {
 }
 
 // TestInstallBareWherever: 'rapt setup' runs wherever the person's
-// terminal is, often their home or /, not where Claude Code will run, so
-// it installs a binary in ~/.local/bin from there; the full install, which
-// adds the rules for that directory's sessions, still refuses it, saying
-// why. A binary in a temp directory is refused either way.
+// terminal is, often their home (after install.sh) or /, not where Claude
+// Code will run, so with ~/.local/bin/rapt the bare install passes there,
+// and so does the full user-scope one, its connect step's, from home, the
+// binary kept out of the agent's reach by its deny rules; from / or inside
+// a project repo the full install still refuses a binary under it, and
+// from home one in any repo. A binary in a temp directory is refused
+// either way.
 func TestInstallBareWherever(t *testing.T) {
 	for _, wd := range []string{"home", "/"} {
 		c, _ := fakeClaude(t, "user")
@@ -1144,11 +1150,43 @@ func TestInstallBareWherever(t *testing.T) {
 			t.Errorf("rapt setup from %s: %v", wd, err)
 		}
 		c.Bare = false
-		if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), ", where Claude Code may run: the agent could replace it, and Claude Code runs MCP servers outside the sandbox. Run this in the repo you start Claude Code in") {
+		p, err := c.Install()
+		if wd == "/" { // not home: where Claude Code may run
+			if err == nil || !strings.Contains(err.Error(), ", where Claude Code may run: the agent could replace it") {
+				t.Errorf("the full install from /: %v", err)
+			}
+			continue
+		}
+		if err != nil {
 			t.Errorf("the full install from %s: %v", wd, err)
+			continue
+		}
+		if !strings.Contains(p.Text, c.Exe) {
+			t.Errorf("the full install from %s has no rule for %s:\n%s", wd, c.Exe, p.Text)
 		}
 	}
+	// Without dotfiles too, as on a fresh machine.
 	c, _ := fakeClaude(t, "user")
+	c.Exe = filepath.Join(c.HomeDir, ".local", "bin", "rapt")
+	writeFile(t, c.Exe, "")
+	c.Root, c.Cwd = c.HomeDir, c.HomeDir
+	if _, err := c.Install(); err != nil {
+		t.Errorf("the full install from a plain home: %v", err)
+	}
+	// From home, a binary inside a repo is refused; from inside the repo,
+	// as ever.
+	repo := filepath.Join(c.HomeDir, "src", "tool")
+	writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+	c.Exe = filepath.Join(repo, "bin", "rapt")
+	writeFile(t, c.Exe, "")
+	if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), "rapt is inside the repo "+evalOr(repo)+", ") {
+		t.Errorf("the full install from home of a binary in a repo: %v", err)
+	}
+	c.Root, c.Cwd = repo, repo
+	if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), ", where Claude Code may run: the agent could replace it") {
+		t.Errorf("the full install from the repo of a binary in it: %v", err)
+	}
+	c, _ = fakeClaude(t, "user")
 	c.Temp, c.Bare = []string{filepath.Dir(filepath.Dir(c.Exe))}, true
 	if _, err := c.Install(); err == nil || !strings.Contains(err.Error(), "in the temp directory") || !strings.Contains(err.Error(), "Install rapt outside any temp directory first") {
 		t.Errorf("rapt setup of a binary in a temp directory: %v", err)

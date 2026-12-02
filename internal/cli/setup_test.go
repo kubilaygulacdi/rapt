@@ -209,10 +209,10 @@ esac`,
 
 	// The identity, in a new session: git's name and email are the defaults.
 	cs = setupSession(t, ada, adaRepo, false, h.opts())
-	call(cs, h, answer(map[string]any{"handle": "Ada!", "name": "Ada"}), nil, "the identity step did not finish: ", "handle")
-	call(cs, h, answer(map[string]any{"handle": "ada", "name": "Ada Lovelace"}), nil, "rapt: you are ada now, with a signing key that stays on this machine.")
+	call(cs, h, answer(map[string]any{"nick": "Ada!", "name": "Ada"}), nil, "the identity step did not finish: ", "invalid nick")
+	call(cs, h, answer(map[string]any{"nick": "ada", "name": "Ada Lovelace"}), nil, "rapt: you are ada now, with a signing key that stays on this machine.")
 	props := h.shown[0].RequestedSchema.(map[string]any)["properties"].(map[string]any)
-	if props["handle"].(map[string]any)["default"] != "ada" || props["name"].(map[string]any)["default"] != "Ada Example" {
+	if props["nick"].(map[string]any)["default"] != "ada" || props["name"].(map[string]any)["default"] != "Ada Example" {
 		t.Errorf("identity defaults: %v", props)
 	}
 
@@ -252,7 +252,7 @@ esac`,
 	bora, boraRepo := newPerson("bora")
 	hb := &person{t: t}
 	cb := setupSession(t, bora, boraRepo, true, hb.opts())
-	call(cb, hb, answer(map[string]any{"handle": "bora", "name": "Bora"}), nil, "rapt: you are bora now")
+	call(cb, hb, answer(map[string]any{"name": "Bora"}), nil, "rapt: you are bora now")
 	if !strings.HasPrefix(hb.shown[0].Message, "Create your rapt identity?") {
 		t.Errorf("Bora's first form: %q", hb.shown[0].Message)
 	}

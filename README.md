@@ -42,7 +42,7 @@ powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/in
 
 Both install the latest release (v0.1.0), check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
 
-**With Claude Code**, the installer then runs `rapt setup` (or run it yourself): it adds rapt's MCP server and `/rapt` to Claude Code, nothing else. Start a new Claude session and type `/rapt`: it walks you through the rest, one step at a time, each in a form Claude Code shows you.
+The installer then runs `rapt setup` in your terminal (or run it yourself). It walks you through setup, one screen per step: connect rapt to Claude Code (if it is installed), your name and the nick rapt makes of it, your team's hub (start one, or paste the join line your admin sent you), and the repo you are in. Each screen shows its choices as a list and says its keys at the bottom; Ctrl+C stops, and `rapt setup` goes on from there. Then `cd` into your repo and run `claude`, or run `rapt` for the workspace.
 
 ### Build from source
 
@@ -56,7 +56,7 @@ install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agen
 
 ## Quick start
 
-With Claude Code, `rapt setup` and then `/rapt` do this for you. By hand:
+`rapt setup` does this for you, step by step. By hand (`--handle` is your nick):
 
 ```sh
 rapt register user --handle ada --name Ada   # your identity and signing key

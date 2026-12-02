@@ -17,6 +17,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
+	"github.com/kubilaygulacdi/rapt/internal/setup"
 )
 
 func hubCmd() *command {
@@ -87,32 +88,7 @@ rapt home is in one hub at a time.`,
 			if len(args) != 1 {
 				return usageError{"want one argument, the hub's <git-url|path>"}
 			}
-			o, id, err := hubOpts(env)
-			if err != nil {
-				return err
-			}
-			g, err := hub.Join(ctx, o, args[0], func(g *hub.Git, in hub.Info, signer hub.Admin) (map[string][]byte, error) {
-				tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-				fmt.Fprintf(tw, "The hub at %s:\n  id\t%s\n  name\t%q\n", hub.Redact(g.Config().URL), in.ID, in.Name)
-				var want string
-				for _, a := range in.Admins {
-					k, _ := identity.ParsePublicKey(a.PublicKey) // checked by hub.Join
-					note := ""
-					if a == signer {
-						want, note = k.Fingerprint(), "  (signed hub.json)"
-					}
-					fmt.Fprintf(tw, "  admin\t%s\t%s%s\n", a.Handle, k.Fingerprint(), note)
-				}
-				tw.Flush()
-				if err := confirm(env, "admin-fingerprint", fp, want, signer.Handle+" (who signed hub.json)", false); err != nil {
-					return nil, err
-				}
-				r, err := registry.Load(g, g.Config().Pin)
-				if err == nil {
-					_, err = r.Propose(ctx, id, time.Now().UTC().Truncate(time.Second))
-				}
-				return nil, err
-			})
+			g, id, err := joinHub(ctx, env, args[0], fp, false)
 			if err != nil {
 				return err
 			}
@@ -120,6 +96,67 @@ rapt home is in one hub at a time.`,
 			return printHub(ctx, env.Stdout, g)
 		},
 	}
+}
+
+// joinHub joins the hub at url, as 'rapt hub join' does, fp the admin's
+// fingerprint, "" to type it. With fresh, as rapt setup joins, it refuses
+// (setup.ErrNickTaken) a hub where my handle is someone else's, or has a
+// version with another key: there, joining would propose a new key for
+// that handle.
+func joinHub(ctx context.Context, env Env, url, fp string, fresh bool) (*hub.Git, identity.Identity, error) {
+	o, id, err := hubOpts(env)
+	if err != nil {
+		return nil, id, err
+	}
+	g, err := hub.Join(ctx, o, url, func(g *hub.Git, in hub.Info, signer hub.Admin) (map[string][]byte, error) {
+		tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintf(tw, "The hub at %s:\n  id\t%s\n  name\t%q\n", hub.Redact(g.Config().URL), in.ID, in.Name)
+		var want string
+		for _, a := range in.Admins {
+			k, _ := identity.ParsePublicKey(a.PublicKey) // checked by hub.Join
+			note := ""
+			if a == signer {
+				want, note = k.Fingerprint(), "  (signed hub.json)"
+			}
+			fmt.Fprintf(tw, "  admin\t%s\t%s%s\n", a.Handle, k.Fingerprint(), note)
+		}
+		tw.Flush()
+		if err := confirm(env, "admin-fingerprint", fp, want, signer.Handle+" (who signed hub.json)", false); err != nil {
+			return nil, err
+		}
+		r, err := registry.Load(g, g.Config().Pin)
+		if err == nil && fresh {
+			err = taken(r, id)
+		}
+		if err == nil {
+			_, err = r.Propose(ctx, id, time.Now().UTC().Truncate(time.Second))
+		}
+		return nil, err
+	})
+	return g, id, err
+}
+
+// taken is setup.ErrNickTaken if id's handle on r is someone else's: a
+// pinned admin's with another key, a card in use with another key, or a
+// flooded card directory. A pending or invalid version by another key
+// takes nothing (design §4.2: junk never blocks a handle); the admin
+// tells them apart, as for 'rapt hub join'. If the hub has a version of
+// mine under the handle too, from an earlier join cut short, picking
+// another nick would leave it there: then it is a plain error.
+func taken(r *registry.Registry, id identity.Identity) error {
+	mine := id.PublicKey()
+	p, err := r.Person(id.Handle)
+	if err != nil {
+		return err
+	}
+	k, admin := r.AdminKey(id.Handle)
+	if !(admin && k != mine || p.Flooded || p.Current != nil && p.Current.Key != mine) {
+		return nil
+	}
+	if slices.ContainsFunc(p.Versions, func(v *registry.Version) bool { return v.Key == mine }) {
+		return fmt.Errorf("someone on this hub is %s already, and it also holds a card of yours as %s, from an earlier join; nothing was stored: ask your admin about it", id.Handle, id.Handle)
+	}
+	return fmt.Errorf("%w: someone on it is %s already; nothing was stored", setup.ErrNickTaken, id.Handle)
 }
 
 // confirm passes if given, the value of --name, is want, a key
