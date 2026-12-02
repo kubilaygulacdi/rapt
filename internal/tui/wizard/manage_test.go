@@ -83,13 +83,28 @@ func TestManage(t *testing.T) {
 		name:  "add a repo: this one by default",
 		st:    admin,
 		keys:  []string{"enter"},
-		shows: []string{"Add a repo", "❯ Folder       /src/core-api█", "  Project name the folder's name", "  Who may ask  team", "tab next field · enter register · esc back"},
+		shows: []string{"Add a repo", "❯ Folder       /src/core-api█", "  Project name the folder's name", "  Who may ask  team", "↑↓ field · enter next · esc back"},
 	}, {
 		name:  "add a repo",
 		st:    admin,
-		keys:  []string{"enter", "tab", "api", "tab", "The core API", "enter"},
+		keys:  []string{"enter", "tab", "api", "tab", "The core API", "tab", "enter"},
 		acts:  []Action{{Kind: "repo", Dir: "/src/core-api", Slug: "api", Description: "The core API", Allow: "team"}},
 		shows: []string{"Did it."},
+	}, {
+		name:  "add a repo: enter walks the fields, registers on the last",
+		st:    admin,
+		keys:  []string{"enter", "enter", "api", "enter", "The core API", "enter"},
+		shows: []string{"❯ Who may ask  team█", "↑↓ field · enter register · esc back"},
+	}, {
+		name: "add a repo: enter on the last field registers",
+		st:   admin,
+		keys: []string{"enter", "enter", "api", "enter", "The core API", "enter", "enter"},
+		acts: []Action{{Kind: "repo", Dir: "/src/core-api", Slug: "api", Description: "The core API", Allow: "team"}},
+	}, {
+		name:  "add a repo: no folder, back to it",
+		st:    admin,
+		keys:  []string{"enter", "ctrl+u", "enter", "enter", "enter", "enter"},
+		shows: []string{"Give the repo's folder first.", "❯ Folder"},
 	}, {
 		name:  "add a repo: esc back",
 		st:    admin,

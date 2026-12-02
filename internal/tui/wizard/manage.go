@@ -157,21 +157,18 @@ func (m *Model) manageKey(key string) tea.Cmd {
 			return nil
 		})
 	case "repo":
-		switch key {
-		case "tab", "down":
-			m.on = (m.on + 1) % len(m.field)
-		case "shift+tab", "up":
-			m.on = (m.on + len(m.field) - 1) % len(m.field)
-		case "esc":
+		if key == "esc" {
 			m.back()
-		case "enter":
+			return nil
+		}
+		return m.fields(key, func() tea.Cmd {
 			v := func(i int) string { return strings.TrimSpace(m.field[i].value) }
 			if v(0) == "" {
 				m.on, m.note = 0, "Give the repo's folder first."
 				return nil
 			}
 			return m.act("Registering the repo…", Action{Kind: "repo", Dir: v(0), Slug: v(1), Description: v(2), Allow: v(3)})
-		}
+		})
 	case "name":
 		switch key {
 		case "esc":
@@ -400,7 +397,7 @@ func (m *Model) summary() []string {
 func (m *Model) manageKeys() string {
 	switch m.phase {
 	case "repo":
-		return "tab next field · enter register · esc back"
+		return "↑↓ field · " + m.enterKey("register") + " · esc back"
 	case "name":
 		return "enter change · esc back"
 	case "approve":

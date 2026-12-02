@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -91,7 +90,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 	}
 	id, err := identity.Load(identity.Dir(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return s.identityStep(ctx), setup.Done{}, nil
+		return s.identityStep(), setup.Done{}, nil
 	} else if err != nil {
 		return nil, setup.Done{}, fmt.Errorf("load identity: %w", err)
 	}
@@ -319,35 +318,13 @@ func (s *setupSteps) connectStep(c integration.Claude) *setup.Step {
 	}
 }
 
-// osName is the OS user's full name, "" if it has none: tests replace it.
-var osName = func() string {
-	if u, err := user.Current(); err == nil && u.Name != u.Username {
-		return strings.TrimSpace(u.Name)
-	}
-	return ""
-}
-
-func (s *setupSteps) identityStep(ctx context.Context) *setup.Step {
-	name, email := "", ""
-	if s.env.Getwd != nil {
-		if wd, err := s.env.Getwd(); err == nil {
-			// Only the person's own git config: the repo's is the agent's
-			// to write.
-			name, _ = repoGit(ctx, s.env, wd, "config", "--global", "user.name")
-			email, _ = repoGit(ctx, s.env, wd, "config", "--global", "user.email")
-		}
-	}
-	if identity.ValidName(name) != nil {
-		name = osName()
-	}
-	if identity.ValidName(name) != nil {
-		name = ""
-	}
-	local, _, _ := strings.Cut(email, "@")
-	nick := cmp.Or(setup.Nick(name), toHandle(local))
+// identityStep asks the person's name: the field starts empty, nothing
+// taken from git or the OS; the nick is made of the name (setup.Nick)
+// unless they type their own.
+func (s *setupSteps) identityStep() *setup.Step {
 	return &setup.Step{
 		Name:  "identity",
-		Facts: map[string]string{"name": name, "nick": nick},
+		Facts: map[string]string{},
 		Do: func(ctx context.Context, in map[string]any) (string, error) {
 			name := setup.Text(in, "name")
 			h := cmp.Or(setup.Text(in, "nick"), setup.Nick(name))

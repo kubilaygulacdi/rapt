@@ -16,8 +16,8 @@ import (
 )
 
 // TestSetupTerm walks the steps as 'rapt setup' runs them in a terminal
-// (term): no Claude Code on PATH skips connecting; the name comes from
-// git, else from the OS; Ada starts the hub, sees the join line, and
+// (term): no Claude Code on PATH skips connecting; the name starts empty,
+// even with a git name and an OS one; Ada starts the hub, sees the join line, and
 // registers her repo, which, hers as the admin, is approved at once; Bora
 // joins with a nick that is Ada's, is refused with nothing stored, takes
 // another and joins; outside a repo there is no repo step.
@@ -25,9 +25,9 @@ func TestSetupTerm(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX paths")
 	}
-	oldTemp, oldName := tempDirs, osName
-	tempDirs, osName = func() []string { return nil }, func() string { return "Bora Çelik" }
-	t.Cleanup(func() { tempDirs, osName = oldTemp, oldName })
+	oldTemp := tempDirs
+	tempDirs = func() []string { return nil }
+	t.Cleanup(func() { tempDirs = oldTemp })
 	t.Setenv("PATH", "/usr/bin:/bin") // no claude
 	hubDir := filepath.Join(realTempDir(t), "team.git")
 	ctx := context.Background()
@@ -93,10 +93,10 @@ func TestSetupTerm(t *testing.T) {
 		return run(u, "hub", map[string]any{"how": "join", "where": joinCmd(adminFP, hubDir)})
 	}
 
-	// Ada: her git name, the nick from it.
+	// Ada: a git name, not prefilled; the nick from the name she types.
 	ada, adaRun, adaVars, adaRepo := person("Ada Yılmaz", "checkout-web")
 	st, _ := next(ada, "identity")
-	if st.Facts["name"] != "Ada Yılmaz" || st.Facts["nick"] != "ada" {
+	if st.Facts["name"] != "" || st.Facts["nick"] != "" {
 		t.Errorf("identity facts %v", st.Facts)
 	}
 	if err := run(adaRun, "hub", nil); !errors.Is(err, setup.ErrDone) {
@@ -138,12 +138,9 @@ func TestSetupTerm(t *testing.T) {
 		t.Errorf("project list:\n%s", out)
 	}
 
-	// Bora: no git name, so the OS's; the nick ada, taken.
+	// Bora: the nick ada, taken.
 	bora, boraRun, boraVars, _ := person("", "core-api")
-	st, _ = next(bora, "identity")
-	if st.Facts["name"] != "Bora Çelik" || st.Facts["nick"] != "bora" {
-		t.Errorf("identity facts %v", st.Facts)
-	}
+	next(bora, "identity")
 	if err := run(boraRun, "identity", map[string]any{"name": "Bora Çelik", "nick": "ada"}); err != nil {
 		t.Fatal(err)
 	}
