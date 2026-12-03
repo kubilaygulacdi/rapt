@@ -305,8 +305,11 @@ func (m *Model) manageFrames() string {
 			acts = append(acts, m.item(i, it.label))
 		}
 	}
-	if len(waits) > 0 {
-		rows = append(rows, box("Waiting for you", waits, w, 0)...)
+	if st.Admin || len(waits) > 0 {
+		if len(waits) == 0 {
+			waits = []string{faint.Styled("Nothing waits for your approval.")}
+		}
+		rows = append(rows, box("Approvals", waits, w, 0)...)
 	}
 	acts = append(acts, "", faint.Styled("Your nick and your hub can't change here yet; another hub needs its own rapt home (RAPT_HOME=…)."))
 	rows = append(rows, box("What to do", acts, w, 0)...)

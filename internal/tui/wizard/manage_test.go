@@ -65,16 +65,20 @@ func TestManage(t *testing.T) {
 		st:   admin,
 		shows: []string{"rapt setup · Your rapt", "You ─", "Name Ada Yılmaz · nick ada", "Fingerprint SHA256:mine", `Hub ─ the hub "team", you are its admin`,
 			"Teammates join with this line; send it to them:\nrapt hub join", "Your repos ─ Project State Folder checkout-web approved ~/src/checkout-web",
-			"Waiting for you ─ ❯ Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
+			"Approvals ─ ❯ Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
 			"  Approve the project core-api, by bora", "  Approve your project shop",
 			"What to do ─   Add a repo", "  Change your name", "  Quit",
 			"Your nick and your hub can't change here yet", "c copy the join line · q quit"},
+	}, {
+		name:  "an admin with nothing waiting still has the approvals frame",
+		st:    Status{Name: "Ada", Nick: "ada", Team: "team", Admin: true, Claude: "connected"},
+		shows: []string{"Approvals ─ Nothing waits for your approval.", "What to do ─ ❯ Add a repo"},
 	}, {
 		name:  "a re-run in a repo that is no project yet opens it, not the repo step",
 		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Claude: "connected", Here: "/src/core-api"},
 		first: step("project", map[string]string{"slug": "core-api"}),
 		shows: []string{"Your repos ─ none yet", "❯ Add a repo"},
-		not:   []string{"Approve", "Teammates join"},
+		not:   []string{"Approve", "Teammates join", "Approvals"},
 	}, {
 		name:  "waiting for the admin: no repo to add",
 		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, NameWaiting: "Bora Ç."},
