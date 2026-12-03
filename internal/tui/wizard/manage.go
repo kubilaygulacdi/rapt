@@ -87,14 +87,11 @@ func (m *Model) act(what string, a Action) tea.Cmd {
 	}
 }
 
-// items are the management screen's actions.
+// items are the management screen's choices, in the order shown: the
+// approvals waiting for me (their own frame), then the actions.
 func (m *Model) items() []item {
 	st := m.status
 	var out []item
-	if !st.Waiting {
-		out = append(out, item{label: "Add a repo", action: "repo"})
-	}
-	out = append(out, item{label: "Change your name", action: "name"})
 	for i, p := range st.People {
 		l := fmt.Sprintf("Approve %s (%s) joining", p.Handle, p.Name)
 		switch {
@@ -114,8 +111,16 @@ func (m *Model) items() []item {
 		}
 		out = append(out, item{label: l, action: "project", i: i})
 	}
+	if !st.Waiting {
+		out = append(out, item{label: "Add a repo", action: "repo"})
+	}
+	out = append(out, item{label: "Change your name", action: "name"})
 	return append(out, item{label: "Quit", action: "quit"})
 }
+
+// approval reports whether it is an approval, shown in the frame of what
+// waits for me rather than with the actions.
+func (it item) approval() bool { return it.action == "person" || it.action == "project" }
 
 // manageKey handles a key on the management screens.
 func (m *Model) manageKey(key string) tea.Cmd {
@@ -192,9 +197,15 @@ func (m *Model) manageKey(key string) tea.Cmd {
 	return nil
 }
 
-// back is the management screen again.
+// back is the management screen again, the focus on the choice picked if
+// it is still there (an approval done is gone), else on the first.
 func (m *Model) back() {
 	m.phase, m.field, m.note, m.on = "", nil, "", 0
+	for i, it := range m.items() {
+		if it.action == m.pick.action && it.i == m.pick.i && !it.approval() {
+			m.on = i
+		}
+	}
 }
 
 // own reports whether the version picked to approve is mine: nothing to
@@ -286,9 +297,16 @@ func (m *Model) manageFrames() string {
 	}
 	rows = append(rows, box("Hub", hub, w, 0)...)
 	rows = append(rows, box("Your repos", m.repoTable(), w, 0)...)
-	var acts []string
+	var waits, acts []string
 	for i, it := range m.items() {
-		acts = append(acts, m.item(i, it.label))
+		if it.approval() {
+			waits = append(waits, m.item(i, it.label))
+		} else {
+			acts = append(acts, m.item(i, it.label))
+		}
+	}
+	if len(waits) > 0 {
+		rows = append(rows, box("Waiting for you", waits, w, 0)...)
 	}
 	acts = append(acts, "", faint.Styled("Your nick and your hub can't change here yet; another hub needs its own rapt home (RAPT_HOME=…)."))
 	rows = append(rows, box("What to do", acts, w, 0)...)
