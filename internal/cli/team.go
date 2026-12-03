@@ -60,11 +60,11 @@ terminal also works. A version that replaces the teammate's current key needs
 			fmt.Fprintf(env.Stdout, "People card versions of %s:\n", p.Handle)
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 			if c := p.Current; c != nil {
-				fmt.Fprintf(tw, "  v%d\tcurrent\t%s\t%q\n", c.N, c.Key.Fingerprint(), c.Card.Name)
+				fmt.Fprintf(tw, "  v%d\tcurrent\t%q\n", c.N, c.Card.Name)
 			}
 			var v *registry.Version
 			for _, c := range pending {
-				fmt.Fprintf(tw, "  v%d\tpending\t%s\t%q\n", c.N, c.Key.Fingerprint(), c.Card.Name)
+				fmt.Fprintf(tw, "  v%d\tpending\t%q\n", c.N, c.Card.Name) // no fingerprint: the admin has it from the teammate alone
 				if (version == 0 || c.N == version) && (fp == "" || c.Key.Fingerprint() == fp) {
 					v = c
 				}

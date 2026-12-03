@@ -50,6 +50,9 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		return nil, setup.Done{}, err
 	}
 	team := hubWords(st.Team)
+	if st.Waiting && !st.Joining { // a member whose new key waits: a claim needs a key an admin approved
+		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves your key next: your human tells them the fingerprint 'rapt setup' shows, in person or on a call. Until then no repo can be added.", id.Handle, team)}, nil
+	}
 	projects, err := responder.LoadProjects(p)
 	if err != nil {
 		return nil, setup.Done{}, err

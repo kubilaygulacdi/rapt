@@ -314,18 +314,17 @@ type Added struct {
 	RulesAt     time.Time           `json:"rules_at,omitzero"` // when install last added the rules: a Claude session started before may lack them
 }
 
-// Installed reports whether rapt is in Claude Code at c's scope already,
-// whatever its version: rapt's record names c's settings file, or Claude
-// Code has an MCP server rapt there. Install then updates it.
+// Installed reports whether rapt installed itself at c's scope before,
+// whatever its version: rapt's own record names c's settings file. Install
+// then updates it. Nothing else counts: an MCP server named rapt that rapt
+// did not register is someone else's.
 func (c Claude) Installed() bool {
 	rec := map[string]Added{}
-	if b, err := os.ReadFile(c.record()); err == nil && json.Unmarshal(b, &rec) == nil {
-		if _, ok := rec[c.Settings()]; ok {
-			return true
-		}
+	if b, err := os.ReadFile(c.record()); err != nil || json.Unmarshal(b, &rec) != nil {
+		return false
 	}
-	s, _, err := c.registered()
-	return err == nil && s.Command != ""
+	_, ok := rec[c.Settings()]
+	return ok
 }
 
 // RulesAt is when install last added rapt's rules at c's scope, as its

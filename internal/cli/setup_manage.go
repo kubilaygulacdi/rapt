@@ -47,6 +47,7 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 		return st, err
 	}
 	st.Waiting = person.Current == nil || person.Current.Key != mine
+	st.Joining = person.Current == nil // a claim of mine waits for the admin with me (registry.Waiting)
 	if !st.Waiting && person.Current.Card.Name != me.Name {
 		st.Name, st.NameWaiting = person.Current.Card.Name, me.Name // teammates see the first until an admin approves
 	}
@@ -54,7 +55,7 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 		st.Claude = "not installed"
 	} else if c, _, ok, err := isConnected(ctx, env); err != nil || !ok {
 		st.Claude = "not connected: rapt setup connects it"
-		if err == nil && c.Installed() {
+		if err == nil && c.Installed() { // rapt's own record: no foreign MCP server named rapt counts
 			st.Claude = "connected, not up to date: rapt setup updates it"
 		}
 	}

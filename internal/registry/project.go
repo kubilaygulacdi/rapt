@@ -24,8 +24,11 @@ package registry
 //     keys, or the author's people card is flooded, current becomes none:
 //     the project needs a re-claim. A stopped version keeps no card: a
 //     flood stop needs no key, so anyone could have written its fields.
-//   - wait: with current none, a claim its author signed with the key of
-//     their own pending people card, not approved yet, is waiting. It
+//   - wait: with current none, a claim its author, who has no approved
+//     people card at all, signed with the key of their own pending people
+//     card is waiting. (A member's pending version is a key rotation that
+//     anyone who can write to the hub can propose: a claim signed with it
+//     is invalid, so no one pins a waiting claim on a member.) It
 //     counts for nothing, as an invalid version, and no admin can approve
 //     it; once an admin approved that people card, the same claim, read
 //     again, is a claim as above: pending until an admin approves it too.
@@ -221,7 +224,7 @@ func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion, assum
 		v.Reason = fmt.Sprintf("the people card of %s, its author, can't be read", s.Signer)
 	case slices.ContainsFunc(p.Versions, old):
 		v.Reason = fmt.Sprintf("%s, its author, signed with a key that is no longer theirs", s.Signer)
-	case cur == nil && pending >= 0:
+	case cur == nil && p.Current == nil && pending >= 0: // never a member yet: a pending key of a member is a rotation anyone can write
 		v.Status, v.Card, v.Author, v.Key = Waiting, c, s.Signer, p.Pending()[pending].Key
 		v.Reason = fmt.Sprintf("%s, its author, is not approved yet: an admin approves them first", s.Signer)
 		return v, nil
@@ -288,8 +291,8 @@ func printable(s string, n int) bool {
 // current version, id must be one of its owners, and the new version is an
 // update, current at once. Without (none yet, or stopped), it is a claim:
 // c's owners must include id, and it is pending until an admin approves it.
-// id must be a member, or, for a claim, have id's key on a pending people
-// card of theirs: the claim then waits for an admin to approve them (see
+// id must be a member, or, for a claim, have no approved people card yet
+// and id's key on a pending one: the claim then waits for an admin to approve them (see
 // the walk). Every owner it adds to the baseline but id must be a member,
 // as a guard against typos; owners already there need not be. It
 // publishes nothing, and returns "", if the current version, or id's latest
@@ -302,7 +305,9 @@ func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c P
 	waiting := false // id's key is on a pending people card of theirs, not approved yet
 	if k, ok, err := r.Member(id.Handle); err != nil {
 		return "", err
-	} else if !ok || k != id.PublicKey() {
+	} else if ok && k != id.PublicKey() {
+		return "", notMember
+	} else if !ok {
 		p, err := r.Person(id.Handle)
 		if err != nil {
 			return "", err

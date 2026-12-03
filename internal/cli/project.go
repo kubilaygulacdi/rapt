@@ -216,7 +216,7 @@ valid card, its owners change it without approval.`,
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 			var match []*registry.ProjectVersion
 			for _, c := range pending {
-				fmt.Fprintf(tw, "  v%d\tby %s\t%s\towners %s\tallow %s\t%q\n", c.N, c.Author, c.Key.Fingerprint(), strings.Join(c.Card.Owners, ","), c.Card.Allow, c.Card.Description)
+				fmt.Fprintf(tw, "  v%d\tby %s\towners %s\tallow %s\t%q\n", c.N, c.Author, strings.Join(c.Card.Owners, ","), c.Card.Allow, c.Card.Description) // no fingerprint: the admin has it from the author alone
 				if (version == 0 || c.N == version) && (fp == "" || c.Key.Fingerprint() == fp) {
 					match = append(match, c)
 				}

@@ -89,17 +89,17 @@ func TestManage(t *testing.T) {
 		not:   []string{"Approve", "Teammates join", "Approvals"},
 	}, {
 		name:  "waiting for the admin: a repo to add all the same",
-		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, NameWaiting: "Bora Ç.", Here: "/src/billing"},
+		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, Joining: true, NameWaiting: "Bora Ç.", Here: "/src/billing"},
 		shows: []string{`the hub "team", an admin approves you next`, "Bora · nick bora (Bora Ç. waits for an admin)", "❯ Add a repo", "  Change your name"},
 		not:   []string{"Approvals"},
 	}, {
 		name: "waiting for the admin: adding a repo",
-		st:   Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, Here: "/src/billing"},
+		st:   Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, Joining: true, Here: "/src/billing"},
 		keys: []string{"enter", "enter", "enter", "enter", "enter"},
 		acts: []Action{{Kind: "repo", Dir: "/src/billing", Allow: "team"}},
 	}, {
 		name: "waiting for the admin: my repo waits too",
-		st: Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true,
+		st: Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, Joining: true,
 			Repos: []Repo{{Slug: "core-api", Path: "~/src/core-api", State: "waiting for an admin"}}},
 		shows: []string{"Your repos ─ Project State Folder core-api waiting for an admin ~/src/core-api"},
 	}, {
@@ -157,7 +157,25 @@ func TestManage(t *testing.T) {
 		name:  "approve a teammate: the check",
 		st:    admin,
 		keys:  []string{"enter"},
-		shows: []string{"Approve bora (Bora Çelik)?", "SHA256:bora0123456789", "Check it with bora in person or on a call: type the fingerprint they tell you, at least its last 8 characters.", "❯ Fingerprint", "enter approve · esc back"},
+		shows: []string{"Approve bora (Bora Çelik)?", "Ask bora for their fingerprint (rapt shows it on their screen), in person or on a call, and type it here: at least its last 8 characters.", "❯ Fingerprint", "enter approve · esc back"},
+		not:   []string{"SHA256:", "on the hub"},
+	}, {
+		name:  "a new key: asked for, never shown",
+		st:    admin,
+		keys:  []string{"down", "enter"},
+		shows: []string{"Approve a new key for cem (Cem)?", "This replaces the key cem has now.", "Ask cem for their new fingerprint (rapt shows it on their screen), in person or on a call, and type it here: the whole of it."},
+		not:   []string{"SHA256:", "on the hub"},
+	}, {
+		name:  "a teammate's project: the fingerprint asked for, never shown",
+		st:    admin,
+		keys:  []string{"down", "down", "down", "enter"},
+		shows: []string{"Approve the project core-api, by bora?", "Ask bora for their fingerprint (rapt shows it on their screen), in person or on a call, and type it here: at least its last 8 characters."},
+		not:   []string{"SHA256:", "on the hub"},
+	}, {
+		name:  "a member whose new key waits: no repo to add",
+		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true},
+		shows: []string{`the hub "team", an admin approves you next`, "❯ Change your name"},
+		not:   []string{"Add a repo"},
 	}, {
 		name:  "approve a teammate: no fingerprint, no approval",
 		st:    admin,

@@ -122,13 +122,14 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		facts["admin"] = "yes"
 		facts["join"] = joinCmd(fp, g.Config().URL)
 	}
-	k, ok, err := r.Member(id.Handle)
+	_, ok, err := r.Member(id.Handle)
 	if err != nil {
 		return nil, setup.Done{}, err
 	}
-	// Waiting for an admin, the person still registers this repo: its
-	// claim waits on the hub until the admin approved them.
-	waiting := !ok || k != id.PublicKey()
+	// Waiting for an admin, with no approved card yet, the person still
+	// registers this repo: its claim waits on the hub until the admin
+	// approved them.
+	waiting := !ok
 	switch {
 	case waiting && !sawFP:
 		return s.fingerprintStep(team, "you", facts), setup.Done{}, nil
@@ -672,14 +673,15 @@ func (s *setupSteps) ownOnly(ctx context.Context, slug string) (n int, alone, un
 	return n, alone, len(p.Versions) > 0 && !base
 }
 
-// member reports whether an admin approved me, with the key I have.
+// member reports whether an admin approved a card of mine: until then a
+// claim of mine waits for them (registry.Waiting).
 func (s *setupSteps) member(ctx context.Context) bool {
 	f, err := openFlow(ctx, s.env)
 	if err != nil {
 		return false
 	}
-	k, ok, err := f.Reg.Member(f.Me.Handle)
-	return err == nil && ok && k == f.Me.PublicKey()
+	_, ok, err := f.Reg.Member(f.Me.Handle)
+	return err == nil && ok
 }
 
 // withFact is facts with k set to v, in a copy.

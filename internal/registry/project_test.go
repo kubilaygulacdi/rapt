@@ -669,3 +669,26 @@ func TestProjectByJoinerOtherKey(t *testing.T) {
 		t.Error("a claim by the key the admin did not approve")
 	}
 }
+
+// TestProjectWaitNotPinnedOnMember: a pending people version of a member
+// is a key rotation anyone who can write to the hub can propose. A claim
+// signed with that key is invalid, never waiting "by" the member: no one
+// makes rapt tell an admin to approve a member first. Nor can that key
+// propose a claim.
+func TestProjectWaitNotPinnedOnMember(t *testing.T) {
+	ada, bora := newID(t, "ada"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	forged := newID(t, "bora") // a key of the forger's, under bora's handle
+	if p, err := load(t, f, pin).Propose(ctx, forged, created); err != nil || p != "people/bora/v2.json" {
+		t.Fatalf("the forged rotation: %q, %v", p, err)
+	}
+	pcard(t, f, "payments", 1, &forged, nil, owners("bora"))
+	pr := walk(t, f, pin, "payments", 0, Invalid)
+	if len(pr.Waiting()) != 0 || len(pr.Pending()) != 0 || pr.Versions[0].Author != "" || !strings.Contains(pr.Versions[0].Reason, "no valid author signature by bora") {
+		t.Errorf("a claim by a member's pending key: %+v", pr.Versions[0])
+	}
+	if _, err := load(t, f, pin).ProposeProject(ctx, forged, ProjectCard{Slug: "web", Owners: []string{"bora"}}, created); err == nil || !strings.Contains(err.Error(), "bora is not a member of this hub (with this key)") {
+		t.Errorf("a claim proposed by a member's pending key: %v", err)
+	}
+}

@@ -1231,3 +1231,26 @@ func TestReviewBareExeInRepo(t *testing.T) {
 		})
 	}
 }
+
+// TestInstalled: only rapt's own record of an install at a scope makes it
+// installed (setup then speaks of an update); an MCP server named rapt
+// that someone else registered does not, and uninstall forgets it.
+func TestInstalled(t *testing.T) {
+	c, _ := fakeClaude(t, "user")
+	if c.Installed() {
+		t.Fatal("installed before any install")
+	}
+	writeFile(t, c.State, `{"mcpServers":{"rapt":{"type":"stdio","command":"/usr/bin/other","args":["serve"]}}}`)
+	if c.Installed() {
+		t.Error("someone else's MCP server named rapt counts as rapt installed")
+	}
+	writeFile(t, c.State, `{}`)
+	apply(t, plan(t, c, true))
+	if !c.Installed() {
+		t.Error("not installed after an install")
+	}
+	apply(t, plan(t, c, false))
+	if c.Installed() {
+		t.Error("installed after uninstall")
+	}
+}

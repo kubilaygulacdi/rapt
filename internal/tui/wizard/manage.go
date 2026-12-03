@@ -17,6 +17,7 @@ type Status struct {
 	Team, Join              string // the hub's name; for an admin, the line teammates join with
 	Admin                   bool
 	Waiting                 bool   // an admin approves me next
+	Joining                 bool   // no card of mine approved yet: a repo I add waits for the admin with me
 	Claude                  string // connected, not connected, not installed
 	Here                    string // the repo rapt setup runs in, if it is no project of mine
 	Repos                   []Repo
@@ -115,7 +116,9 @@ func (m *Model) items() []item {
 		}
 		out = append(out, item{label: l, action: "project", i: i})
 	}
-	out = append(out, item{label: "Add a repo", action: "repo"})
+	if !st.Waiting || st.Joining { // a new key of mine waiting can't claim a repo
+		out = append(out, item{label: "Add a repo", action: "repo"})
+	}
 	out = append(out, item{label: "Change your name", action: "name"})
 	return append(out, item{label: "Quit", action: "quit"})
 }
@@ -356,12 +359,11 @@ func (m *Model) approveBody() []string {
 			b = append(b, bold.Styled("Approve your new name, "+p.Name+"?"), "It is your own card: nothing to check.")
 		case p.Replaces:
 			b = append(b, bold.Styled("Approve a new key for "+p.Handle+" ("+p.Name+")?"),
-				"This replaces the key "+p.Handle+" has now. Their new fingerprint, on the hub:", "", whole("  "+p.Fingerprint), "",
-				"Check it with "+p.Handle+" in person or on a call: type the whole fingerprint they tell you.")
+				"This replaces the key "+p.Handle+" has now.",
+				askFP(p.Handle, "new fingerprint", "the whole of it"))
 		default:
 			b = append(b, bold.Styled(fmt.Sprintf("Approve %s (%s)?", p.Handle, p.Name)),
-				"Their fingerprint, on the hub:", "", whole("  "+p.Fingerprint), "",
-				"Check it with "+p.Handle+" in person or on a call: type the fingerprint they tell you, at least its last 8 characters.")
+				askFP(p.Handle, "fingerprint", "at least its last 8 characters"))
 		}
 	default:
 		c := m.status.Projects[m.pick.i]
@@ -374,13 +376,19 @@ func (m *Model) approveBody() []string {
 			break
 		}
 		b = append(b, bold.Styled(fmt.Sprintf("Approve the project %s, by %s?", c.Slug, c.Author)), card,
-			c.Author+"'s fingerprint, on the hub:", "", whole("  "+c.Fingerprint), "",
-			"Check it with "+c.Author+" in person or on a call: type the fingerprint they tell you, at least its last 8 characters.")
+			askFP(c.Author, "fingerprint", "at least its last 8 characters"))
 	}
 	if len(m.field) > 0 {
 		b = append(b, "", m.fieldLine(0, m.field[0], 0))
 	}
 	return b
+}
+
+// askFP asks the admin for who's fingerprint, what, as who tells it: the
+// screen never shows the one on the hub, which anyone who can write there
+// could have put, so the admin can only have it from who.
+func askFP(who, what, how string) string {
+	return "Ask " + who + " for their " + what + " (rapt shows it on their screen), in person or on a call, and type it here: " + how + "."
 }
 
 // summary is who I am, my hub and my repos: the top of the management

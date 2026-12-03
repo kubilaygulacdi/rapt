@@ -215,8 +215,10 @@ func TestTeamFlow(t *testing.T) {
 
 	tm.run("bora", "", exitError, "", "only an admin", "team", "approve", "bora")
 	tm.run("ada", "", exitError, "", "has no people card version pending", "team", "approve", "dan")
-	tm.run("ada", "", exitError, "People card versions of bora:\n  v1  pending  "+tm.fp("bora")+"  \"Bora\"\n",
-		"not confirmed", "team", "approve", "bora")
+	if out := tm.run("ada", "", exitError, "People card versions of bora:\n  v1  pending  \"Bora\"\n",
+		"not confirmed", "team", "approve", "bora"); strings.Contains(out, "SHA256:") {
+		t.Errorf("approving shows the hub's fingerprint, which the admin must have from the teammate:\n%s", out)
+	}
 	tm.run("ada", "", exitError, "", "no version pending above the current one matches", "team", "approve", "--fingerprint", tm.fp("carol"), "bora")
 	tm.run("ada", "yes\n", exitError, "", "not confirmed", "team", "approve", "bora")
 	tm.run("ada", "", exitOK, "Approved bora v1.", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
@@ -300,8 +302,11 @@ func TestSquatFlow(t *testing.T) {
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
 	tm.run("fake", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
 	tm.run("bora", "", exitOK, "Joined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
-	out := tm.run("ada", "", exitUsage, "  v1  pending  "+tm.fp("fake"), "several versions are pending", "team", "approve", "bora")
-	check(t, "approve stdout", out, "  v2  pending  "+tm.fp("bora"))
+	out := tm.run("ada", "", exitUsage, "  v1  pending", "several versions are pending", "team", "approve", "bora")
+	check(t, "approve stdout", out, "  v2  pending")
+	if strings.Contains(out, "SHA256:") {
+		t.Errorf("approving shows the hub's fingerprints:\n%s", out)
+	}
 	tm.run("ada", "", exitOK, "Approved bora v2.", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
 	tm.member("ada", "bora", tm.ids["bora"].PublicKey())
 	tm.run("ada", "", exitError, "", "has no people card version pending", "team", "approve", "--version", "1", "bora")
@@ -315,8 +320,11 @@ func TestApproveReplacement(t *testing.T) {
 	tm.run("bora", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
 	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
 	tm.run("bora2", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote) // a new key for bora
-	out := tm.run("ada", tm.fp("bora2")+"\n", exitError, "  v2  pending  "+tm.fp("bora2"), "then pass it with --fingerprint", "team", "approve", "bora")
-	check(t, "approve stdout", out, "  v1  current  "+tm.fp("bora"))
+	out := tm.run("ada", tm.fp("bora2")+"\n", exitError, "  v2  pending", "then pass it with --fingerprint", "team", "approve", "bora")
+	check(t, "approve stdout", out, "  v1  current")
+	if strings.Contains(out, "SHA256:") {
+		t.Errorf("approving a new key shows the hub's fingerprints:\n%s", out)
+	}
 	tm.member("ada", "bora", tm.ids["bora"].PublicKey())
 	tm.run("ada", "", exitOK, "Approved bora v2.", "", "team", "approve", "--fingerprint", tm.fp("bora2"), "bora")
 	tm.member("bora", "bora", tm.ids["bora2"].PublicKey())
@@ -353,7 +361,7 @@ func TestApproveRotationOwnKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := tm.run("ada2", tm.fp("bora2")+"\n", exitError, "  v2  pending  "+tm.fp("bora2"), "then pass it with --fingerprint", "team", "approve", "bora")
+	out := tm.run("ada2", tm.fp("bora2")+"\n", exitError, "  v2  pending", "then pass it with --fingerprint", "team", "approve", "bora")
 	if strings.Contains(out, "by you") {
 		t.Errorf("a rotation to the admin's own key skipped its prompt:\n%s", out)
 	}

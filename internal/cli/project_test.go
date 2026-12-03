@@ -95,8 +95,10 @@ func TestProjectFlow(t *testing.T) {
 	}
 	tm.run("bora", "", exitError, "", "only an admin", "project", "approve", "core-api")
 	tm.run("ada", "", exitError, "", "has no project card version pending", "project", "approve", "web")
-	tm.run("ada", "", exitError, "Pending card versions of core-api:\n  v1  by bora  "+tm.fp("bora")+"  owners bora  allow team  \"Payments and refunds API\"\n",
-		"not confirmed", "project", "approve", "core-api")
+	if out := tm.run("ada", "", exitError, "Pending card versions of core-api:\n  v1  by bora  owners bora  allow team  \"Payments and refunds API\"\n",
+		"not confirmed", "project", "approve", "core-api"); strings.Contains(out, "SHA256:") {
+		t.Errorf("approving shows the hub's fingerprint, which the admin must have from the author:\n%s", out)
+	}
 	tm.run("ada", "yes\n", exitError, "", "not confirmed", "project", "approve", "core-api")
 	tm.run("ada", "", exitError, "", "no pending version matches", "project", "approve", "--fingerprint", tm.fp("ada"), "core-api")
 	tm.run("ada", "", exitOK, "--fingerprint matches bora's key (core-api v1's author).\nApproved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
@@ -152,8 +154,11 @@ func TestProjectSquatFlow(t *testing.T) {
 	}
 	tm.run("mallory", "", exitOK, "Proposed projects/core-api/v1.json", "", "register", "project")
 	tm.run("bora", "", exitOK, "Proposed projects/core-api/v2.json", "", "register", "project", "--owners", "bora", "--allow", "team")
-	out := tm.run("ada", "", exitUsage, "  v1  by mallory  "+tm.fp("mallory"), "several versions are pending", "project", "approve", "core-api")
-	check(t, "approve stdout", out, "  v2  by bora     "+tm.fp("bora"))
+	out := tm.run("ada", "", exitUsage, "  v1  by mallory  owners mallory", "several versions are pending", "project", "approve", "core-api")
+	check(t, "approve stdout", out, "  v2  by bora     owners bora")
+	if strings.Contains(out, "SHA256:") {
+		t.Errorf("approving shows the hub's fingerprints:\n%s", out)
+	}
 	tm.run("ada", "", exitOK, "Approved core-api v2.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
 	out = tm.run("ada", "", exitOK, "", "", "project", "list")
 	if got := row(t, out, "core-api", "approved"); !slices.Equal(got, []string{"core-api", "approved", "v2", "bora", "team", `""`, `"example.com:bora/core-api"`}) {
