@@ -64,9 +64,10 @@ func TestManage(t *testing.T) {
 		name: "the screen",
 		st:   admin,
 		shows: []string{"rapt setup · Your rapt", "You ─", "Name Ada Yılmaz · nick ada", "Fingerprint SHA256:mine", `Hub ─ the hub "team", you are its admin`,
-			"Teammates join with this line; send it to them:\nrapt hub join", "Your repos ─ Project State Folder checkout-web approved ~/src/checkout-web", "What to do ─",
-			"❯ Add a repo", "  Change your name", "  Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
-			"  Approve the project core-api, by bora", "  Approve your project shop", "  Quit",
+			"Teammates join with this line; send it to them:\nrapt hub join", "Your repos ─ Project State Folder checkout-web approved ~/src/checkout-web",
+			"Waiting for you ─ ❯ Approve bora (Bora Çelik) joining", "  Approve a new key for cem", "  Approve your new name, Ada Byron",
+			"  Approve the project core-api, by bora", "  Approve your project shop",
+			"What to do ─   Add a repo", "  Change your name", "  Quit",
 			"Your nick and your hub can't change here yet", "c copy the join line · q quit"},
 	}, {
 		name:  "a re-run in a repo that is no project yet opens it, not the repo step",
@@ -82,38 +83,38 @@ func TestManage(t *testing.T) {
 	}, {
 		name:  "add a repo: this one by default",
 		st:    admin,
-		keys:  []string{"enter"},
+		keys:  []string{"up", "up", "up", "enter"},
 		shows: []string{"Add a repo", "❯ Folder       /src/core-api█", "  Project name the folder's name", "  Who may ask  team", "↑↓ field · enter next · esc back"},
 	}, {
 		name:  "add a repo",
 		st:    admin,
-		keys:  []string{"enter", "tab", "api", "tab", "The core API", "tab", "enter"},
+		keys:  []string{"up", "up", "up", "enter", "tab", "api", "tab", "The core API", "tab", "enter"},
 		acts:  []Action{{Kind: "repo", Dir: "/src/core-api", Slug: "api", Description: "The core API", Allow: "team"}},
 		shows: []string{"Did it."},
 	}, {
 		name:  "add a repo: enter walks the fields, registers on the last",
 		st:    admin,
-		keys:  []string{"enter", "enter", "api", "enter", "The core API", "enter"},
+		keys:  []string{"up", "up", "up", "enter", "enter", "api", "enter", "The core API", "enter"},
 		shows: []string{"❯ Who may ask  team█", "↑↓ field · enter register · esc back"},
 	}, {
 		name: "add a repo: enter on the last field registers",
 		st:   admin,
-		keys: []string{"enter", "enter", "api", "enter", "The core API", "enter", "enter"},
+		keys: []string{"up", "up", "up", "enter", "enter", "api", "enter", "The core API", "enter", "enter"},
 		acts: []Action{{Kind: "repo", Dir: "/src/core-api", Slug: "api", Description: "The core API", Allow: "team"}},
 	}, {
 		name:  "add a repo: no folder, back to it",
 		st:    admin,
-		keys:  []string{"enter", "ctrl+u", "enter", "enter", "enter", "enter"},
+		keys:  []string{"up", "up", "up", "enter", "ctrl+u", "enter", "enter", "enter", "enter"},
 		shows: []string{"Give the repo's folder first.", "❯ Folder"},
 	}, {
 		name:  "add a repo: esc back",
 		st:    admin,
-		keys:  []string{"enter", "esc"},
+		keys:  []string{"up", "up", "up", "enter", "esc"},
 		shows: []string{"❯ Add a repo"},
 	}, {
 		name: "change my name",
 		st:   admin,
-		keys: []string{"down", "enter", "ctrl+u", "Ada  Byron", "enter"},
+		keys: []string{"up", "up", "enter", "ctrl+u", "Ada  Byron", "enter"},
 		acts: []Action{{Kind: "name", Name: "Ada Byron"}},
 	}, {
 		name:  "change my name: a member's waits for an admin",
@@ -123,48 +124,48 @@ func TestManage(t *testing.T) {
 	}, {
 		name:  "approve a teammate: the check",
 		st:    admin,
-		keys:  []string{"down", "down", "enter"},
+		keys:  []string{"enter"},
 		shows: []string{"Approve bora (Bora Çelik)?", "SHA256:bora0123456789", "Check it with bora in person or on a call: type the fingerprint they tell you, at least its last 8 characters.", "❯ Fingerprint", "enter approve · esc back"},
 	}, {
 		name:  "approve a teammate: no fingerprint, no approval",
 		st:    admin,
-		keys:  []string{"down", "down", "enter", "enter"},
+		keys:  []string{"enter", "enter"},
 		shows: []string{"That is not bora's fingerprint: check it with them in person or on a call."},
 	}, {
 		name:  "approve a teammate: a wrong one",
 		st:    admin,
-		keys:  []string{"down", "down", "enter", "99999999", "enter"},
+		keys:  []string{"enter", "99999999", "enter"},
 		shows: []string{"That is not bora's fingerprint"},
 	}, {
 		name: "approve a teammate: the last 8 characters",
 		st:   admin,
-		keys: []string{"down", "down", "enter", "23456789", "enter"},
+		keys: []string{"enter", "23456789", "enter"},
 		acts: []Action{{Kind: "person", Handle: "bora", Fingerprint: "SHA256:bora0123456789", Version: 1}},
 	}, {
 		name:  "a new key: the whole fingerprint",
 		st:    admin,
-		keys:  []string{"down", "down", "down", "enter", "99999999", "enter"},
+		keys:  []string{"down", "enter", "99999999", "enter"},
 		shows: []string{"This replaces the key cem has now.", "Type cem's whole fingerprint, as they tell you."},
 	}, {
 		name: "a new key, the whole fingerprint typed",
 		st:   admin,
-		keys: []string{"down", "down", "down", "enter", "SHA256:cemnewkey99999999", "enter"},
+		keys: []string{"down", "enter", "SHA256:cemnewkey99999999", "enter"},
 		acts: []Action{{Kind: "person", Handle: "cem", Fingerprint: "SHA256:cemnewkey99999999", Version: 3}},
 	}, {
 		name:  "my own new name: nothing to check",
 		st:    admin,
-		keys:  []string{"down", "down", "down", "down", "enter"},
+		keys:  []string{"down", "down", "enter"},
 		shows: []string{"Approve your new name, Ada Byron?", "It is your own card: nothing to check."},
 		not:   []string{"❯ Fingerprint"},
 	}, {
 		name: "a teammate's project",
 		st:   admin,
-		keys: []string{"down", "down", "down", "down", "down", "enter", "SHA256:bora0123456789", "enter"},
+		keys: []string{"down", "down", "down", "enter", "SHA256:bora0123456789", "enter"},
 		acts: []Action{{Kind: "project", Slug: "core-api", Fingerprint: "SHA256:bora0123456789", Version: 1}},
 	}, {
 		name: "my own project",
 		st:   admin,
-		keys: []string{"up", "up", "enter", "enter"},
+		keys: []string{"down", "down", "down", "down", "enter", "enter"},
 		acts: []Action{{Kind: "project", Slug: "shop", Fingerprint: "SHA256:mine", Version: 1}},
 	}} {
 		t.Run(c.name, func(t *testing.T) {
@@ -226,7 +227,7 @@ func TestManageNotices(t *testing.T) {
 	m := New(context.Background(), d)
 	drive(m, tea.WindowSizeMsg{Width: 200, Height: 40})
 	drive(m, m.Init()())
-	press(m, "down", "down", "down", "down", "down", "enter", "SHA256:bora0123456789", "enter")
+	press(m, "down", "down", "down", "enter", "SHA256:bora0123456789", "enter")
 	s := screen(m)
 	for _, w := range []string{"Approved the project core-api.\nApproving v1 also puts v2 in use", "  v2  ! allow: adds team"} {
 		if !hasWords(s, w) {
