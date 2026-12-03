@@ -37,11 +37,12 @@ type Person struct {
 }
 
 // Claim is a pending version of a project card; Own if its author's key
-// is mine.
+// is mine; AuthorWaits if its author is no member yet, so an admin
+// approves them first (it is not pending until then).
 type Claim struct {
 	Slug, Author, Fingerprint, Owners, Allow, Description string
 	Version                                               int
-	Own                                                   bool
+	Own, AuthorWaits                                      bool
 }
 
 // Action is what the person asked for on the management screen: add a
@@ -106,14 +107,15 @@ func (m *Model) items() []item {
 	}
 	for i, c := range st.Projects {
 		l := fmt.Sprintf("Approve the project %s, by %s", c.Slug, c.Author)
-		if c.Own {
+		switch {
+		case c.AuthorWaits:
+			l = fmt.Sprintf("The project %s, by %s: approve %s first", c.Slug, c.Author, c.Author)
+		case c.Own:
 			l = fmt.Sprintf("Approve your project %s", c.Slug)
 		}
 		out = append(out, item{label: l, action: "project", i: i})
 	}
-	if !st.Waiting {
-		out = append(out, item{label: "Add a repo", action: "repo"})
-	}
+	out = append(out, item{label: "Add a repo", action: "repo"})
 	out = append(out, item{label: "Change your name", action: "name"})
 	return append(out, item{label: "Quit", action: "quit"})
 }
@@ -152,7 +154,13 @@ func (m *Model) manageKey(key string) tea.Cmd {
 			case "name":
 				m.phase, m.on = "name", 0
 				m.field = []*input{{label: "Your name", value: m.status.Name}}
-			case "person", "project":
+			case "project":
+				if c := m.status.Projects[it.i]; c.AuthorWaits {
+					m.note = "Approve " + c.Author + " first: then " + c.Slug + " waits for your approval here."
+					return nil
+				}
+				fallthrough
+			case "person":
 				m.phase, m.on = "approve", 0
 				m.field = []*input{{label: "Fingerprint"}}
 				if m.own() {

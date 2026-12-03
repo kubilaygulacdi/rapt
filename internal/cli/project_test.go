@@ -49,8 +49,8 @@ func repo(t *testing.T, name, remote string) string {
 }
 
 // TestProjectFlow is the two-person flow on a local bare hub: Ada is the
-// admin, Bora registers core-api from her repo, Ada approves it by Bora's
-// fingerprint, and then Ada sees Bora as its owner and may ask it.
+// admin, Bora registers core-api from his repo before she approved him,
+// she approves him, then it by his fingerprint, and then Ada sees Bora as its owner and may ask it.
 func TestProjectFlow(t *testing.T) {
 	tm := newTeam(t, "ada", "bora")
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
@@ -64,15 +64,22 @@ func TestProjectFlow(t *testing.T) {
 	tm.wd["bora"] = t.TempDir()
 	tm.run("bora", "", exitError, "", "is not in a git work tree", "register", "project")
 	tm.wd["bora"] = filepath.Join(core, "src")
-	tm.run("bora", "", exitError, "", "bora is not a member of this hub", "register", "project")
-	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
 	tm.run("bora", "", exitUsage, "", `invalid project slug "Core"`, "register", "project", "--slug", "Core")
 	tm.run("bora", "", exitUsage, "", "--allow: invalid handle", "register", "project", "--allow", "ada,", "--description", "x")
 
+	// Not approved yet, Bora registers all the same: the claim waits for
+	// Ada to approve him first, then it.
 	mapping := filepath.Join(tm.homes["bora"], "config", "projects.json")
 	out := tm.run("bora", "", exitOK, "", "", "register", "project", "--description", "Payments and refunds API")
-	check(t, "register stdout", out, "Proposed projects/core-api/v1.json (owners bora, allow team). It is pending until an admin approves it with\n'rapt project approve core-api'; give them your fingerprint, "+tm.fp("bora")+".\n")
+	check(t, "register stdout", out, "Proposed projects/core-api/v1.json (owners bora, allow team). An admin approves you first, with 'rapt team approve bora',\nthen it, with 'rapt project approve core-api'; give them your fingerprint, "+tm.fp("bora")+".\n")
 	check(t, "register stdout", out, "Mapped core-api to "+core+` (branch "main") in `+mapping+"; this file stays on this machine.\n")
+	tm.run("bora", "", exitOK, "already says this; nothing was published", "", "register", "project")
+	out = tm.run("ada", "", exitOK, "SLUG", "", "project", "list")
+	if got := row(t, out, "core-api", "waiting"); len(got) < 5 || !slices.Equal(got[:5], []string{"core-api", "waiting", "v1", "bora", "team"}) {
+		t.Errorf("core-api's row while bora waits = %q", got)
+	}
+	tm.run("ada", "", exitError, "", "bora's claim to core-api waits for you to approve bora first, with 'rapt team approve bora'", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
+	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
 	tm.run("bora", "", exitOK, "already says this; nothing was published", "", "register", "project")
 	m, err := responder.LoadProjects(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")})
 	if want := map[string]responder.LocalProject{"core-api": {Path: core, Branch: "main"}}; err != nil || !maps.Equal(m, want) {

@@ -73,6 +73,7 @@ const (
 	Approved Status = "approved" // valid, see the package doc; for a project, it became current
 	Pending  Status = "pending"  // valid but for an admin countersignature
 	Stopped  Status = "stopped"  // a project version that left the project with no current card (project.go)
+	Waiting  Status = "waiting"  // a project claim whose author is not approved yet: it counts for nothing (project.go)
 	Invalid  Status = "invalid"
 )
 

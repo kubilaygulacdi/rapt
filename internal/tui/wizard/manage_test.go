@@ -48,6 +48,14 @@ var admin = Status{
 	},
 }
 
+// joiner is an admin's screen with a teammate who joined and registered
+// their repo in the same run: both wait for the admin, the person first.
+var joiner = Status{
+	Name: "Ada Yılmaz", Nick: "ada", Fingerprint: "SHA256:mine", Team: "team", Admin: true, Claude: "connected",
+	People:   []Person{{Handle: "bora", Name: "Bora Çelik", Fingerprint: "SHA256:bora0123456789", Version: 1}},
+	Projects: []Claim{{Slug: "core-api", Author: "bora", Fingerprint: "SHA256:bora0123456789", Owners: "bora", Allow: "team", Version: 1, AuthorWaits: true}},
+}
+
 // TestManage: setup run again shows what is set up and its actions; each
 // action runs with what the person typed, and an approval only once the
 // admin typed the fingerprint the teammate told them.
@@ -80,10 +88,30 @@ func TestManage(t *testing.T) {
 		shows: []string{"Your repos ─ none yet", "❯ Add a repo"},
 		not:   []string{"Approve", "Teammates join", "Approvals"},
 	}, {
-		name:  "waiting for the admin: no repo to add",
-		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, NameWaiting: "Bora Ç."},
-		shows: []string{`the hub "team", an admin approves you next`, "Bora · nick bora (Bora Ç. waits for an admin)", "❯ Change your name"},
-		not:   []string{"Add a repo"},
+		name:  "waiting for the admin: a repo to add all the same",
+		st:    Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, NameWaiting: "Bora Ç.", Here: "/src/billing"},
+		shows: []string{`the hub "team", an admin approves you next`, "Bora · nick bora (Bora Ç. waits for an admin)", "❯ Add a repo", "  Change your name"},
+		not:   []string{"Approvals"},
+	}, {
+		name: "waiting for the admin: adding a repo",
+		st:   Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true, Here: "/src/billing"},
+		keys: []string{"enter", "enter", "enter", "enter", "enter"},
+		acts: []Action{{Kind: "repo", Dir: "/src/billing", Allow: "team"}},
+	}, {
+		name: "waiting for the admin: my repo waits too",
+		st: Status{Name: "Bora", Nick: "bora", Team: "team", Waiting: true,
+			Repos: []Repo{{Slug: "core-api", Path: "~/src/core-api", State: "waiting for an admin"}}},
+		shows: []string{"Your repos ─ Project State Folder core-api waiting for an admin ~/src/core-api"},
+	}, {
+		name:  "an admin: a project whose author waits, shown with who comes first",
+		st:    joiner,
+		shows: []string{"Approvals ─ ❯ Approve bora (Bora Çelik) joining", "  The project core-api, by bora: approve bora first"},
+	}, {
+		name:  "an admin: picking that project says to approve its author first",
+		st:    joiner,
+		keys:  []string{"down", "enter"},
+		shows: []string{"Approve bora first: then core-api waits for your approval here.", "❯ The project core-api, by bora: approve bora first"},
+		not:   []string{"❯ Fingerprint"},
 	}, {
 		name:  "add a repo: this one by default",
 		st:    admin,

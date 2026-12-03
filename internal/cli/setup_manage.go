@@ -21,8 +21,8 @@ import (
 // status is what 'rapt setup' shows once setup is done: who I am, my hub
 // (with the line teammates join with, for an admin), my projects on this
 // machine and where each stands, and, for an admin, the people and
-// project card versions waiting for their approval, from the hub as it
-// is now.
+// project card versions waiting for their approval, with the claims of
+// people they approve first, from the hub as it is now.
 func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 	env := s.env
 	p, err := config.Resolve(env.Getenv)
@@ -52,8 +52,11 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		st.Claude = "not installed"
-	} else if _, _, ok, err := isConnected(ctx, env); err != nil || !ok {
+	} else if c, _, ok, err := isConnected(ctx, env); err != nil || !ok {
 		st.Claude = "not connected: rapt setup connects it"
+		if err == nil && c.Installed() {
+			st.Claude = "connected, not up to date: rapt setup updates it"
+		}
 	}
 
 	projects, err := responder.LoadProjects(p)
@@ -72,7 +75,8 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 			state = "someone else's"
 		case slices.ContainsFunc(pr.Pending(), func(v *registry.ProjectVersion) bool { return v.Key == mine }) && st.Admin:
 			state = "waiting for you"
-		case slices.ContainsFunc(pr.Pending(), func(v *registry.ProjectVersion) bool { return v.Key == mine }):
+		case slices.ContainsFunc(pr.Pending(), func(v *registry.ProjectVersion) bool { return v.Key == mine }),
+			slices.ContainsFunc(pr.Waiting(), func(v *registry.ProjectVersion) bool { return v.Key == mine }):
 			state = "waiting for an admin"
 		}
 		st.Repos = append(st.Repos, wizard.Repo{Slug: slug, Path: tilde(env, lp.Path), State: state})
@@ -107,6 +111,12 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 		for _, v := range pr.Pending() {
 			st.Projects = append(st.Projects, wizard.Claim{Slug: pr.Slug, Author: v.Author, Fingerprint: v.Key.Fingerprint(),
 				Owners: strings.Join(v.Card.Owners, ","), Allow: v.Card.Allow.String(), Description: v.Card.Description, Version: v.N, Own: v.Key == mine})
+		}
+		// A claim whose author waits for my approval: shown, approved
+		// only once its author is.
+		for _, v := range pr.Waiting() {
+			st.Projects = append(st.Projects, wizard.Claim{Slug: pr.Slug, Author: v.Author, Fingerprint: v.Key.Fingerprint(),
+				Owners: strings.Join(v.Card.Owners, ","), Allow: v.Card.Allow.String(), Description: v.Card.Description, Version: v.N, AuthorWaits: true})
 		}
 	}
 	return st, nil

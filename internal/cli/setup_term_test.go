@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,7 +21,8 @@ import (
 // even with a git name and an OS one; Ada starts the hub, sees the join line, and
 // registers her repo, which, hers as the admin, is approved at once; Bora
 // joins with a nick that is Ada's, is refused with nothing stored, takes
-// another and joins; outside a repo there is no repo step.
+// another and joins, then registers his repo in the same run, which waits
+// for Ada to approve him first; outside a repo there is no repo step.
 func TestSetupTerm(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX paths")
@@ -174,7 +176,14 @@ func TestSetupTerm(t *testing.T) {
 	if err := run(boraRun, "fingerprint", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, d = next(bora, ""); d.Facts["member"] != "waiting" || d.Facts["nick"] != "bora" {
+	// Waiting for Ada, he registers his repo all the same, in this run.
+	if st, _ = next(bora, "project"); st.Facts["slug"] != "core-api" || st.Facts["waiting"] != "yes" || st.Facts["admin"] != "" {
+		t.Errorf("Bora's project facts %v", st.Facts)
+	}
+	if out, err := boraRun.Run(ctx, setup.Args{}, "project", map[string]any{"choice": "yes", "slug": "core-api", "allow": "team"}); err != nil || out != "rapt: registered core-api; an admin approves you first, then it." {
+		t.Fatalf("Bora registers while waiting: %q, %v", out, err)
+	}
+	if _, d = next(bora, ""); d.Facts["member"] != "waiting" || d.Facts["nick"] != "bora" || d.Facts["project"] != "core-api" || d.Facts["project_state"] != "waiting with you" {
 		t.Errorf("done facts %v", d.Facts)
 	}
 	if code, out, _ := runIn(t, boraVars["RAPT_HOME"], "", nil, "hub", "status"); code != exitOK || !strings.Contains(out, "You are bora,") {
@@ -219,6 +228,13 @@ func TestSetupTerm(t *testing.T) {
 	}
 	if err := joiner("bora"); !errors.Is(err, setup.ErrNickTaken) {
 		t.Errorf("joined as bora, a member's nick: %v", err)
+	}
+	// Bora approved, his project waits for Ada next; he does nothing more.
+	if _, d = next(ada, ""); !slices.Contains(d.Commands, "rapt project approve core-api") || slices.Contains(d.Commands, "rapt team approve bora") {
+		t.Errorf("Ada's commands once Bora is approved: %v", d.Commands)
+	}
+	if _, d = next(bora, ""); d.Facts["member"] != "yes" || d.Facts["project_state"] != "waiting" {
+		t.Errorf("Bora's done facts once approved: %v", d.Facts)
 	}
 
 	// Bora claims the slug shared first; Ada registering a repo named
@@ -278,7 +294,8 @@ func TestSetupTerm(t *testing.T) {
 // TestSetupTermConnect: with Claude Code on PATH, connecting is the first
 // step; not now skips it for this run. Run from the home folder, as after
 // install.sh, with rapt in ~/.local/bin, Connect works, and its rules keep
-// the agent off that binary.
+// the agent off that binary. With rapt there already and only more to add,
+// the step is an update.
 func TestSetupTermConnect(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake claude is a shell script")
@@ -309,7 +326,7 @@ esac`,
 	}
 	s, u := steps()
 	st, _, err := s.Next(context.Background(), true)
-	if err != nil || st == nil || st.Name != "connect" {
+	if err != nil || st == nil || st.Name != "connect" || st.Facts["update"] != "" {
 		t.Fatalf("first step %v, %v", st, err)
 	}
 	if _, err := u.Run(context.Background(), setup.Args{}, "connect", map[string]any{"choice": "no"}); err != nil {
@@ -333,6 +350,30 @@ esac`,
 	}
 	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
 		t.Fatalf("after connecting: %v", st)
+	}
+
+	// rapt is in Claude Code, but this rapt has more to add (here, its
+	// skill): the step is an update, saying what changes.
+	skill := filepath.Join(home, ".claude", "skills", "rapt", "SKILL.md")
+	if err := os.Remove(skill); err != nil {
+		t.Fatal(err)
+	}
+	s, u = steps()
+	if st, _, err = s.Next(context.Background(), true); err != nil || st == nil || st.Name != "connect" || st.Facts["update"] != "yes" || st.Facts["changes"] != "its /rapt skill" {
+		t.Fatalf("an update: %+v, %v", st, err)
+	}
+	if out, err := u.Run(context.Background(), setup.Args{}, "connect", map[string]any{"choice": "no"}); err != nil || out != "rapt in Claude Code is not updated; 'rapt setup' updates it later." {
+		t.Errorf("an update, not now: %q, %v", out, err)
+	}
+	s, u = steps()
+	if out, err := u.Run(context.Background(), setup.Args{}, "connect", map[string]any{"choice": "yes"}); err != nil || out != "rapt: updated in Claude Code, for every session on this machine." {
+		t.Errorf("an update: %q, %v", out, err)
+	}
+	if _, err := os.Stat(skill); err != nil {
+		t.Errorf("the update wrote no skill: %v", err)
+	}
+	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
+		t.Fatalf("after updating: %v", st)
 	}
 }
 
@@ -359,7 +400,8 @@ func termPerson(t *testing.T, gitName, repo string) (*setupSteps, map[string]str
 // TestSetupManage: the management screen's status and actions against a
 // real hub: Ada, its admin, adds a repo, which is approved at once, sees
 // Bora join and approves him, and his project and new name; Bora's own
-// repo and name wait for her.
+// repo and name wait for her. Cem, waiting for her, adds his repo all the
+// same: she approves him, then it.
 func TestSetupManage(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX paths")
@@ -451,6 +493,41 @@ func TestSetupManage(t *testing.T) {
 	}
 	if bst := status(bora); bst.Repos[0].State != "approved" {
 		t.Errorf("Bora's repos %+v", bst.Repos)
+	}
+
+	// Cem joins and, waiting for Ada, adds his repo on the management
+	// screen: Ada sees it after him; approving it first is refused, and
+	// says to approve him first. Approved, he does nothing more.
+	cem, cemVars, cemRepo := termPerson(t, "Cem Kaya", "billing")
+	if code, o, e := runIn(t, cemVars["RAPT_HOME"], "", nil, "register", "user", "--handle", "cem", "--name", "Cem Kaya"); code != exitOK {
+		t.Fatal(o, e)
+	}
+	if code, o, e := runIn(t, cemVars["RAPT_HOME"], "", nil, "hub", "join", "--admin-fingerprint", st.Fingerprint, hubDir); code != exitOK {
+		t.Fatal(o, e)
+	}
+	if cst := status(cem); !cst.Waiting || cst.Here != cemRepo {
+		t.Errorf("Cem's status %+v", cst)
+	}
+	act(cem, wizard.Action{Kind: "repo", Dir: cemRepo}, "rapt: registered billing; an admin approves you first, then it.")
+	if cst := status(cem); !cst.Waiting || len(cst.Repos) != 1 || cst.Repos[0].State != "waiting for an admin" || cst.Here != "" {
+		t.Errorf("Cem's status %+v", cst)
+	}
+	st = status(ada)
+	if len(st.People) != 1 || st.People[0].Handle != "cem" || len(st.Projects) != 1 || !st.Projects[0].AuthorWaits || st.Projects[0].Slug != "billing" || st.Projects[0].Author != "cem" {
+		t.Fatalf("Ada's approvals: people %+v, projects %+v", st.People, st.Projects)
+	}
+	claim := st.Projects[0]
+	if _, err := ada.act(ctx, wizard.Action{Kind: "project", Slug: "billing", Fingerprint: claim.Fingerprint, Version: claim.Version}); err == nil || !strings.Contains(err.Error(), "approve cem first") {
+		t.Errorf("approving billing before cem: %v", err)
+	}
+	act(ada, wizard.Action{Kind: "person", Handle: "cem", Fingerprint: st.People[0].Fingerprint, Version: 1}, "approved cem")
+	st = status(ada)
+	if len(st.Projects) != 1 || st.Projects[0].AuthorWaits || st.Projects[0].Slug != "billing" || st.Projects[0].Version != claim.Version {
+		t.Fatalf("Ada's approvals once cem is: %+v", st.Projects)
+	}
+	act(ada, wizard.Action{Kind: "project", Slug: "billing", Fingerprint: st.Projects[0].Fingerprint, Version: st.Projects[0].Version}, "approved the project billing")
+	if cst := status(cem); cst.Waiting || cst.Repos[0].State != "approved" {
+		t.Errorf("Cem's status once approved %+v", cst)
 	}
 
 	// Names: with the hub out of reach, nothing changes, here either.

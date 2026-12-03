@@ -13,8 +13,8 @@ import (
 )
 
 // people is a hub's people for newTeam: ada (me, an admin) owns
-// checkout-web, bora core-api and billing; cem and dan wait for an admin;
-// eve has no card that counts.
+// checkout-web, bora core-api and billing; cem and dan wait for an admin,
+// cem with payments, registered meanwhile; eve has no card that counts.
 func people() ([]registry.Person, []registry.Project) {
 	approved := func(handle, name string) registry.Person {
 		p := registry.Person{Handle: handle}
@@ -32,6 +32,8 @@ func people() ([]registry.Person, []registry.Project) {
 		p.Current = &registry.ProjectVersion{N: 1, Status: registry.Approved, Card: registry.ProjectCard{Slug: slug, Owners: owners}}
 		return p
 	}
+	claimed := registry.Project{Slug: "payments"} // cem registered it while waiting
+	claimed.Versions = []*registry.ProjectVersion{{N: 1, Status: registry.Waiting, Author: "cem", Card: registry.ProjectCard{Slug: "payments", Owners: []string{"cem"}}}}
 	eve := registry.Person{Handle: "eve"}
 	eve.Versions = []*registry.Version{{N: 1, Status: registry.Invalid}}
 	return []registry.Person{
@@ -39,13 +41,13 @@ func people() ([]registry.Person, []registry.Project) {
 		waiting("dan", "Dan Ek"), eve, approved("zed", "ali Zed"),
 	}, []registry.Project{
 		project("billing", "bora"), project("checkout-web", "ada"), project("core-api", "bora"),
-		{Slug: "stopped"},
+		claimed, {Slug: "stopped"},
 	}
 }
 
 // TestNewTeam: me first, then the approved by name, then those waiting
 // for an admin; each with their projects, "you", or "waiting", which an
-// admin reads as "waiting for you". Only the approved count as members; a
+// admin reads as "waiting for you", with the projects that wait with them. Only the approved count as members; a
 // person with no card that counts is left out.
 func TestNewTeam(t *testing.T) {
 	ps, prs := people()
@@ -55,8 +57,8 @@ func TestNewTeam(t *testing.T) {
 		admin bool
 		want  []string
 	}{
-		{"ada", true, []string{"Ada Yılmaz · you · admin", "ali Zed", "Bora Demir · billing, core-api", "Cem Kaya · waiting for you", "Dan Ek · waiting for you"}},
-		{"bora", false, []string{"Bora Demir · you", "Ada Yılmaz · checkout-web · admin", "ali Zed", "Cem Kaya · waiting", "Dan Ek · waiting"}},
+		{"ada", true, []string{"Ada Yılmaz · you · admin", "ali Zed", "Bora Demir · billing, core-api", "Cem Kaya · waiting for you · payments", "Dan Ek · waiting for you"}},
+		{"bora", false, []string{"Bora Demir · you", "Ada Yılmaz · checkout-web · admin", "ali Zed", "Cem Kaya · waiting · payments", "Dan Ek · waiting"}},
 		{"cem", false, []string{"Cem Kaya · you", "Ada Yılmaz · checkout-web · admin", "ali Zed", "Bora Demir · billing, core-api", "Dan Ek · waiting"}},
 	} {
 		tm := newTeam("team-hub", ps, 0, prs, c.me, c.admin, isAdmin)
@@ -89,7 +91,7 @@ func TestTeamView(t *testing.T) {
 			" ├ Ada Yılmaz · you · admin",
 			" ├ ali Zed",
 			" ├ Bora Demir · billing, core-api",
-			" ├ Cem Kaya · waiting for you",
+			" ├ Cem Kaya · waiting for you · payments",
 			" └ Dan Ek · waiting for you",
 		}},
 		{30, []string{

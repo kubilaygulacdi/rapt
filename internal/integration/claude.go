@@ -314,6 +314,20 @@ type Added struct {
 	RulesAt     time.Time           `json:"rules_at,omitzero"` // when install last added the rules: a Claude session started before may lack them
 }
 
+// Installed reports whether rapt is in Claude Code at c's scope already,
+// whatever its version: rapt's record names c's settings file, or Claude
+// Code has an MCP server rapt there. Install then updates it.
+func (c Claude) Installed() bool {
+	rec := map[string]Added{}
+	if b, err := os.ReadFile(c.record()); err == nil && json.Unmarshal(b, &rec) == nil {
+		if _, ok := rec[c.Settings()]; ok {
+			return true
+		}
+	}
+	s, _, err := c.registered()
+	return err == nil && s.Command != ""
+}
+
 // RulesAt is when install last added rapt's rules at c's scope, as its
 // record says; zero if never.
 func (c Claude) RulesAt() time.Time {
@@ -832,6 +846,7 @@ func (c Claude) Install() (Plan, error) {
 			return fmt.Errorf("%s is there and is not rapt's: move it away first", c.skill())
 		case err == nil || errors.Is(err, fs.ErrNotExist):
 			a.Skill = c.skill()
+			p.changes("its /rapt skill")
 			p.step("Write the skill "+c.skill()+" (the text of 'rapt --skill').", func(context.Context) error {
 				return c.unlinked(c.skill(), func() error { return write(c.skill(), want, 0o600) })
 			})
@@ -852,6 +867,7 @@ func (c Claude) Install() (Plan, error) {
 			}
 			return fmt.Errorf("Claude Code already has an MCP server named rapt that rapt did not register (%s, with %d env variables): run install with --replace to replace it; uninstall then puts it back", s, len(s.Env))
 		case s.Command != "":
+			p.changes("its MCP server")
 			p.step(fmt.Sprintf("Replace Claude Code's MCP server rapt (%s): claude mcp remove --scope %s rapt, then claude %s", s, c.mcpScope(), strings.Join(add, " ")),
 				func(ctx context.Context) error {
 					if err := c.claude(ctx, "mcp", "remove", "--scope", c.mcpScope(), "rapt"); err != nil {
@@ -864,6 +880,7 @@ func (c Claude) Install() (Plan, error) {
 			}
 			a.MCP, a.Server = c.mcpScope(), c.Exe+" mcp"
 		default:
+			p.changes("its MCP server")
 			p.step("Register rapt's MCP server: claude "+strings.Join(add, " "), func(ctx context.Context) error { return c.claude(ctx, add...) })
 			a.MCP, a.Server = c.mcpScope(), c.Exe+" mcp"
 		}
@@ -1041,6 +1058,7 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 		p.steps = append(p.steps, save)
 	}
 	if changed {
+		p.changes("its rules in Claude Code's settings")
 		sum := sha256.Sum256([]byte(file))
 		bak := filepath.Join(c.Rapt.Config, "backups", fmt.Sprintf("%s-%x-%s", filepath.Base(file), sum[:4], time.Now().UTC().Format("20060102T150405Z")))
 		p.step(fmt.Sprintf("%s (a backup goes to %s):\n%s", file, bak, strings.TrimSuffix(diff(old, neu), "\n")),
@@ -1049,6 +1067,9 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 			})
 	}
 	p.Text, p.steps = p.Text+rest.Text, append(p.steps, rest.steps...)
+	for _, w := range rest.what {
+		p.changes(w)
+	}
 	switch {
 	case install && !p.Empty():
 		p.Text += "Record what rapt added in " + c.record() + ", for uninstall.\n"

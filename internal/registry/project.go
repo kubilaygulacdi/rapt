@@ -24,6 +24,13 @@ package registry
 //     keys, or the author's people card is flooded, current becomes none:
 //     the project needs a re-claim. A stopped version keeps no card: a
 //     flood stop needs no key, so anyone could have written its fields.
+//   - wait: with current none, a claim its author signed with the key of
+//     their own pending people card, not approved yet, is waiting. It
+//     counts for nothing, as an invalid version, and no admin can approve
+//     it; once an admin approved that people card, the same claim, read
+//     again, is a claim as above: pending until an admin approves it too.
+//     So a teammate who joined can register their repo at once, and the
+//     admin approves them first, then their project.
 //   - skip: anything else (junk, another author, a bad signature, a broken
 //     prev, and what would be a stop while current is none) is invalid and
 //     leaves current, and what an admin can approve, as they are.
@@ -205,6 +212,7 @@ func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion, assum
 	}
 	old := func(pv *Version) bool { return pv.Status == Approved && verifies(pv.Key) }
 	stop := cur != nil // only a current card can stop
+	pending := slices.IndexFunc(p.Pending(), func(pv *Version) bool { return verifies(pv.Key) })
 	switch {
 	case p.Current != nil && verifies(p.Current.Key):
 		v.Author, v.Key = s.Signer, p.Current.Key
@@ -213,6 +221,10 @@ func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion, assum
 		v.Reason = fmt.Sprintf("the people card of %s, its author, can't be read", s.Signer)
 	case slices.ContainsFunc(p.Versions, old):
 		v.Reason = fmt.Sprintf("%s, its author, signed with a key that is no longer theirs", s.Signer)
+	case cur == nil && pending >= 0:
+		v.Status, v.Card, v.Author, v.Key = Waiting, c, s.Signer, p.Pending()[pending].Key
+		v.Reason = fmt.Sprintf("%s, its author, is not approved yet: an admin approves them first", s.Signer)
+		return v, nil
 	default:
 		v.Reason, stop = fmt.Sprintf("no valid author signature by %s, %s", s.Signer, whose), false
 	}
@@ -233,6 +245,19 @@ func (p Project) Baseline() *ProjectVersion {
 		}
 	}
 	return b
+}
+
+// Waiting returns the claims above Settled whose authors an admin has not
+// approved yet: an admin approves each author first (with 'rapt team
+// approve'), and the claim is then pending.
+func (p Project) Waiting() []*ProjectVersion {
+	var out []*ProjectVersion
+	for _, v := range p.Versions {
+		if v.Status == Waiting && v.N > p.Settled {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // fieldsOK checks the fields a proposer chooses.
@@ -263,39 +288,52 @@ func printable(s string, n int) bool {
 // current version, id must be one of its owners, and the new version is an
 // update, current at once. Without (none yet, or stopped), it is a claim:
 // c's owners must include id, and it is pending until an admin approves it.
-// id must be a member, and so must, as a guard against typos, every owner
-// it adds to the baseline; owners already there need not be. It
+// id must be a member, or, for a claim, have id's key on a pending people
+// card of theirs: the claim then waits for an admin to approve them (see
+// the walk). Every owner it adds to the baseline but id must be a member,
+// as a guard against typos; owners already there need not be. It
 // publishes nothing, and returns "", if the current version, or id's latest
-// pending claim, already says what c says.
+// pending or waiting claim, already says what c says.
 func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c ProjectCard, created time.Time) (string, error) {
 	if !c.fieldsOK() {
 		return "", errors.New("the card's slug, description, owners, allow or remote is not valid")
 	}
+	notMember := fmt.Errorf("%s is not a member of this hub (with this key): an admin approves members with 'rapt team approve'", id.Handle)
+	waiting := false // id's key is on a pending people card of theirs, not approved yet
 	if k, ok, err := r.Member(id.Handle); err != nil {
 		return "", err
 	} else if !ok || k != id.PublicKey() {
-		return "", fmt.Errorf("%s is not a member of this hub (with this key): an admin approves members with 'rapt team approve'", id.Handle)
+		p, err := r.Person(id.Handle)
+		if err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(p.Pending(), func(v *Version) bool { return v.Key == id.PublicKey() }) {
+			return "", notMember
+		}
+		waiting = true
 	}
 	dir := "projects/" + c.Slug
 	defer func() { r.pmu.Lock(); delete(r.projects, c.Slug); r.pmu.Unlock() }()
 	return propose(r, ctx, dir, func() (versions[ProjectCard], bool, error) {
 		p, err := r.loadProject(c.Slug, 0)
 		cur := p.Current
-		if err == nil && cur != nil && !slices.Contains(cur.Card.Owners, id.Handle) {
+		if err == nil && cur != nil && waiting {
+			err = notMember // an update counts only by a member's key
+		} else if err == nil && cur != nil && !slices.Contains(cur.Card.Owners, id.Handle) {
 			err = fmt.Errorf("project %s belongs to %s: only an owner can change its card", c.Slug, strings.Join(cur.Card.Owners, ", "))
 		} else if err == nil && cur == nil && !slices.Contains(c.Owners, id.Handle) {
 			err = fmt.Errorf("project %s has no current card, so a claim must list you among its owners", c.Slug)
 		}
 		for _, o := range c.Owners { // a guard against typos: owners it adds must be members
-			if base := p.Baseline(); err == nil && (base == nil || !slices.Contains(base.Card.Owners, o)) {
+			if base := p.Baseline(); err == nil && o != id.Handle && (base == nil || !slices.Contains(base.Card.Owners, o)) {
 				if _, ok, merr := r.Member(o); merr != nil || !ok {
 					err = cmp.Or(merr, fmt.Errorf("%s is not a member of this hub: only members can be added as owners", o))
 				}
 			}
 		}
-		var last *ProjectVersion // id's latest pending claim
-		for _, v := range p.Pending() {
-			if v.Author == id.Handle {
+		var last *ProjectVersion // id's latest pending or waiting claim
+		for _, v := range p.Versions {
+			if (v.Status == Pending || v.Status == Waiting) && v.N > p.Settled && v.Author == id.Handle && v.Key == id.PublicKey() {
 				last = v
 			}
 		}

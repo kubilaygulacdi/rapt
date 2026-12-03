@@ -307,6 +307,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch m.step.Name {
 	case "connect":
 		return m.list(key, 2, func(i int) tea.Cmd {
+			if i == 0 && m.step.Facts["update"] == "yes" {
+				return m.run("Updating rapt in Claude Code…", map[string]any{"choice": "yes"})
+			}
 			if i == 0 {
 				return m.run("Connecting rapt to Claude Code…", map[string]any{"choice": "yes"})
 			}
@@ -656,6 +659,11 @@ func (m *Model) body(b *[]string) (key, keys string) {
 	}
 	switch st.Name {
 	case "connect":
+		if st.Facts["update"] == "yes" {
+			add(bold.Styled("Update rapt in Claude Code?"), "This rapt changes "+cmpOr(st.Facts["changes"], "its files")+", for every Claude Code session on this machine.", "",
+				m.item(0, "Update"), m.item(1, "Not now"))
+			return key, "↑↓ choose · enter select"
+		}
 		what := "Every Claude Code session on this machine gets rapt's tools and /rapt, and rules that keep agents out of rapt's files."
 		if st.Facts["sandbox"] == "yes" {
 			what += " It also turns on Claude Code's command sandbox."
@@ -696,8 +704,11 @@ func (m *Model) body(b *[]string) (key, keys string) {
 			return key, "↑↓ choose · enter select"
 		}
 		next := "An admin approves it next."
-		if st.Facts["admin"] == "yes" {
+		switch {
+		case st.Facts["admin"] == "yes":
 			next = "As the hub's admin, you approve it here too: it is your own."
+		case st.Facts["waiting"] == "yes":
+			next = "An admin approves you first, then it."
 		}
 		add(bold.Styled("Register "+repo), "rapt publishes a project card to your hub: its name, your description and the repo's origin URL, without credentials. "+next, "")
 		for i, f := range m.field {
@@ -796,16 +807,16 @@ func (m *Model) doneOf() done {
 	}
 	repo := ""
 	switch {
-	case f["member"] == "waiting":
 	case f["repo_home"] == "yes":
 		row("This repo", "none: your home folder is not offered as a repo")
 	case f["repo"] == "":
 		row("This repo", "none: rapt setup ran outside a git repo")
 	case f["project"] != "":
 		state := map[string]string{
-			"approved":        "approved",
-			"waiting":         "an admin approves it next",
-			"waiting for you": "waiting for your approval: rapt project approve " + f["project"],
+			"approved":         "approved",
+			"waiting":          "an admin approves it next",
+			"waiting for you":  "waiting for your approval: rapt project approve " + f["project"],
+			"waiting with you": "an admin approves you first, then it",
 		}[f["project_state"]]
 		row("This repo", f["project"]+", "+state)
 		repo = f["repo"]
@@ -814,7 +825,9 @@ func (m *Model) doneOf() done {
 	}
 	row("Claude Code", map[string]string{
 		"connected":     "connected",
+		"updated":       "connected, updated now",
 		"not now":       "not connected: rapt setup connects it later",
+		"not updated":   "connected, not updated: rapt setup updates it later",
 		"not installed": "not installed",
 	}[f["claude"]])
 	if f["claude"] == "not now" || f["claude"] == "not installed" {
@@ -824,9 +837,11 @@ func (m *Model) doneOf() done {
 		d.notes = append(d.notes, append([]string{"Optional: Claude Code's command sandbox can't run here yet; rapt works without it."}, strings.Split(fix, "\n")...))
 	}
 	switch {
+	case f["member"] == "waiting" && f["project"] != "":
+		d.next = []string{"Next: tell your admin your fingerprint. Once they approved you and " + f["project"] + ", run 'rapt' for the workspace."}
 	case f["member"] == "waiting":
-		d.next = []string{"Next: once an admin approved you, run 'rapt setup' again in your repo to register it."}
-	case repo != "" && f["claude"] == "connected":
+		d.next = []string{"Next: tell your admin your fingerprint. Once they approved you, run 'rapt' for the workspace; to register a repo, run 'rapt setup' inside it."}
+	case repo != "" && (f["claude"] == "connected" || f["claude"] == "updated" || f["claude"] == "not updated"):
 		d.next = []string{"Next: " + bold.Styled("cd "+shellQuote(repo)+" && claude"), "Or run 'rapt' for the workspace."}
 	case f["repo"] == "":
 		d.next = []string{"Next: run 'rapt' for the workspace. To register a repo, run 'rapt setup' inside it."}

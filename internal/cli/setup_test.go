@@ -65,7 +65,7 @@ func answer(content map[string]any) func(*sdk.ElicitParams) *sdk.ElicitResult {
 // rapt_add_repo registers a repo on the person's Accept in rapt's form,
 // with plain fields; setting rapt up is 'rapt setup”s, in a terminal,
 // and approving stays there. Ada, the hub's admin, adds the repo she works
-// in; Bora, once approved, a folder he names. A Decline, a closed form, a
+// in; Bora, a folder he names, before Ada approved him. A Decline, a closed form, a
 // client with no form and a hook that could answer one change nothing;
 // what the agent learns holds no path and no fingerprint.
 func TestSetup(t *testing.T) {
@@ -174,7 +174,8 @@ func TestSetup(t *testing.T) {
 		call(cs, h, nil, "rapt_add_repo", map[string]any{"path": path}, "rapt: nothing was changed: "+want)
 	}
 
-	// Bora joins; until Ada approves him, he can add nothing.
+	// Bora joins, and adds his repo before Ada approves him: it waits for
+	// her with him. She approves him first, then it.
 	bora, boraRepo := newPerson("bora")
 	if code, out, errOut := runIn(t, bora["RAPT_HOME"], "", nil, "register", "user", "--handle", "bora", "--name", "Bora"); code != exitOK {
 		t.Fatal(out, errOut)
@@ -188,34 +189,41 @@ func TestSetup(t *testing.T) {
 	}
 	hb := &person{t: t}
 	cb := setupSession(t, bora, bora["HOME"], true, hb.opts())
-	for _, tool := range []string{"rapt_setup", "rapt_add_repo"} {
-		call(cb, hb, nil, tool, nil, `rapt: you are bora on the hub "team", and an admin approves you next`)
-	}
-	call(cs, h, nil, "rapt_setup", nil, "As an admin, your human approves bora", "rapt team approve bora")
-	boraID, err := identity.Load(filepath.Join(bora["RAPT_HOME"], "config", "identity"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runIn(t, ada["RAPT_HOME"], "", nil, "team", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "bora"); code != exitOK {
-		t.Fatal(out, errOut)
-	}
+	call(cb, hb, nil, "rapt_setup", nil, `rapt: you are bora on the hub "team", and an admin approves you next`, "A repo added now waits for that admin too.", "No repo of yours is in rapt yet.")
 	// From his home folder, no repo of his session's: he names one.
 	call(cb, hb, nil, "rapt_add_repo", nil, "the folder this session works in is no git repo of yours")
-	call(cb, hb, answer(map[string]any{"allow": "ada"}), "rapt_add_repo", map[string]any{"path": "~/code/core-api/"}, "rapt: registered core-api; an admin approves it next.")
+	call(cb, hb, answer(map[string]any{"allow": "ada"}), "rapt_add_repo", map[string]any{"path": "~/code/core-api/"}, "rapt: registered core-api; an admin approves you first, then it.")
 	if m := hb.shown[0].Message; !strings.HasPrefix(m, `Add "~/code/core-api" to rapt?`) {
 		t.Errorf("Bora's form: %q", m)
 	}
 	if b, _ := os.ReadFile(filepath.Join(bora["RAPT_HOME"], "config", "projects.json")); !bytes.Contains(b, []byte(boraRepo)) {
 		t.Errorf("core-api is not mapped here:\n%s", b)
 	}
-	call(cb, hb, nil, "rapt_setup", nil, "Your repos in rapt: core-api (waiting for an admin).")
+	call(cb, hb, nil, "rapt_setup", nil, "an admin approves you next", "Your repos in rapt: core-api (waiting for an admin).")
+	out := call(cs, h, nil, "rapt_setup", nil, "As an admin, your human approves bora", "rapt team approve bora")
+	if strings.Contains(out, "core-api") {
+		t.Errorf("Ada is to approve core-api before bora:\n%s", out)
+	}
+	boraID, err := identity.Load(filepath.Join(bora["RAPT_HOME"], "config", "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The project before the person: Ada is told to approve him first.
+	if code, out, errOut := runIn(t, ada["RAPT_HOME"], "", nil, "project", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "core-api"); code != exitError ||
+		!strings.Contains(errOut, "bora's claim to core-api waits for you to approve bora first, with 'rapt team approve bora'") {
+		t.Errorf("the project before its author: %d %s %s", code, out, errOut)
+	}
+	if code, out, errOut := runIn(t, ada["RAPT_HOME"], "", nil, "team", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "bora"); code != exitOK {
+		t.Fatal(out, errOut)
+	}
+	call(cb, hb, nil, "rapt_setup", nil, `rapt is set up: you are bora on the hub "team".`, "Your repos in rapt: core-api (waiting for an admin).")
 	call(cs, h, nil, "rapt_setup", nil, "As an admin, your human approves the project core-api", "rapt project approve core-api")
 
 	// What waits: Ada's draft, by thread and project, never its title.
 	if code, out, errOut := runIn(t, ada["RAPT_HOME"], "", nil, "project", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "core-api"); code != exitOK {
 		t.Fatal(out, errOut)
 	}
-	out := callTool(t, cs, "rapt_draft_request", goodArgs, false, "")
+	out = callTool(t, cs, "rapt_draft_request", goodArgs, false, "")
 	thread := regexp.MustCompile(`T-[a-z0-9]+`).FindString(out)
 	out = call(cs, h, nil, "rapt_setup", nil, "Waiting for you in rapt's inbox (1): "+thread+" to core-api: Ready: check and send.")
 	if strings.Contains(out, "Refund") {
