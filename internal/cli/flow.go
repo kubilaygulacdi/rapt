@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -518,7 +519,7 @@ agents run.`,
 				}
 				for _, m := range s.msgs {
 					if m.Err != nil {
-						fmt.Fprintf(env.Stdout, "  %s: %s\n", m.Path, flow.Printable(m.Err.Error()))
+						fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
 					} else {
 						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", m.Msg.Thread, about(m.Msg), flow.Printable(title(m.Msg.Body)))
 					}
@@ -528,6 +529,11 @@ agents run.`,
 		},
 	}
 }
+
+// oneLine is s, text from the hub such as why a file is invalid, as one
+// line of rapt's output: printable, each line end shown as a space, so no
+// part of it starts a line of its own.
+func oneLine(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
 func showCmd() *command {
 	var full bool
@@ -557,14 +563,20 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 					_, asked := flow.About(m.Msg, msgs)
 					lines := flow.Brief(m.Msg, asked, func(h string) string { return h })
 					if m.Err != nil {
-						one := func(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
-						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: one(m.Err.Error())}, {Lead: "  ", Text: one(m.Path)}}
+						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: oneLine(m.Err.Error())}, {Lead: "  ", Text: oneLine(m.Path)}}
 					}
 					fmt.Fprintf(env.Stdout, "%s\n\n", strings.Join(flow.Lay(lines, width(env.Stdout)), "\n"))
 				} else if m.Err != nil {
-					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", m.Path, flow.Printable(m.Err.Error()))
+					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", oneLine(m.Path), oneLine(m.Err.Error()))
 				} else {
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Tabs(flow.Printable(m.Msg.Body)))
+					// Each line of the text after the gutter, so none passes for
+					// rapt's own "== " and "valid, signed by" lines; wrapped to a
+					// terminal's width, and not at all for an agent's shell.
+					w := math.MaxInt32
+					if env.OutIsTerminal != nil && env.OutIsTerminal() {
+						w = width(env.Stdout)
+					}
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Screen(flow.Printable(m.Msg.Body), w))
 				}
 			}
 			return err
@@ -611,7 +623,7 @@ state can't be computed is listed invalid, with the reason.`,
 				fmt.Fprintf(env.Stdout, "Invalid, never acted on (%d):\n", len(invalid))
 			}
 			for _, m := range invalid {
-				fmt.Fprintf(env.Stdout, "  %s: %s\n", m.Path, flow.Printable(m.Err.Error()))
+				fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
 			}
 			return err
 		},

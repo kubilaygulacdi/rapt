@@ -16,6 +16,7 @@ import (
 	"io"
 	"text/tabwriter"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
@@ -172,7 +173,9 @@ func (c *command) fail(env Env, err error) int {
 	if x, ok := errors.AsType[exitWith](err); ok {
 		return int(x)
 	}
-	fmt.Fprintf(env.Stderr, "%s: %v\n", c.path(), err)
+	// An error can quote what a remote or the hub holds: shown printable,
+	// so no escape sequence in it reaches the terminal.
+	fmt.Fprintf(env.Stderr, "%s: %s\n", c.path(), flow.Printable(err.Error()))
 	if errors.As(err, new(usageError)) {
 		fmt.Fprintf(env.Stderr, "Run '%s' for usage.\n", c.helpPath())
 		return exitUsage

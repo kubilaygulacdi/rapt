@@ -150,7 +150,7 @@ func (in Info) check() error {
 		_, err := identity.ParsePublicKey(a.PublicKey)
 		errs = append(errs, identity.ValidHandle(a.Handle), err)
 		if slices.ContainsFunc(in.Admins[:i], func(b Admin) bool { return b.Handle == a.Handle }) {
-			errs = append(errs, fmt.Errorf("admin %s is listed twice", a.Handle))
+			errs = append(errs, fmt.Errorf("admin %.40q is listed twice", a.Handle))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

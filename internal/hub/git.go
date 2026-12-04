@@ -1082,10 +1082,15 @@ func (c *capped) Write(p []byte) (int, error) {
 
 func (c *capped) String() string { return c.buf.String() }
 
-// pathList shows the NUL-separated paths from git -z output, for an error.
+// pathList shows the NUL-separated paths from git -z output, for an error:
+// each quoted, as anyone who can push to the hub names them, so a line end,
+// an escape or a format character in one shows escaped; at most 300 bytes.
 func pathList(z string) string {
-	s := strings.Map(dropControl, strings.ReplaceAll(strings.TrimSuffix(z, "\x00"), "\x00", ", "))
-	return fmt.Sprintf("%.300s", s)
+	var q []string
+	for _, p := range strings.Split(strings.TrimSuffix(z, "\x00"), "\x00") {
+		q = append(q, strconv.Quote(p))
+	}
+	return fmt.Sprintf("%.300s", strings.Join(q, ", "))
 }
 
 // exitCode is git's exit status in err, or -1 for none (err nil, or git

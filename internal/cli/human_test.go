@@ -18,7 +18,7 @@ import (
 
 // TestShowHuman: on a terminal 'rapt show' says in short, plain words what
 // each message says; --full, or output that is no terminal (an agent's
-// shell), is each message's exact text, as before.
+// shell), is each message's exact text, each line after the gutter.
 func TestShowHuman(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	show := func(term bool, args ...string) string {
@@ -37,7 +37,7 @@ func TestShowHuman(t *testing.T) {
 		return ansi.Strip(out.String())
 	}
 	human := []string{"ada asks about core-api\n", "  1. Where does a refund change state?\n", "bora answered\n", "  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n", " — not found: "}
-	exact := []string{"valid, signed by ada: request", "\n**Q1.** Where does a refund change state?\n", "\n**A1.** [answered] In advance()"}
+	exact := []string{"valid, signed by ada: request", "\n" + flow.Gutter + "**Q1.** Where does a refund change state?\n", "\n" + flow.Gutter + "**A1.** [answered] In advance()"}
 	for _, c := range []struct {
 		name       string
 		out        string
