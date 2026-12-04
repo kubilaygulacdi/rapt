@@ -161,8 +161,8 @@ func TestSetup(t *testing.T) {
 	// as the form says.
 	call(cs, h, answer(map[string]any{"description": "The shop's checkout"}), "rapt_add_repo", nil,
 		"rapt: registered and approved checkout-web, your own project.")
-	if m := h.shown[0].Message; m != `Add "~/code/checkout-web" to rapt?`+"\nYou're the hub's admin: Accept also approves it." || shown(h, "slug", "default") != "checkout-web" || shown(h, "allow", "default") != "team" ||
-		!strings.Contains(shown(h, "slug", "description").(string), "Accept publishes a project card to your hub") || !strings.Contains(shown(h, "slug", "description").(string), "and approves it, your own") {
+	if m := h.shown[0].Message; m != `Add "~/code/checkout-web" to rapt?`+"\nYou're the hub's admin: if no one else has claimed this name, Accept also approves it." || shown(h, "slug", "default") != "checkout-web" || shown(h, "allow", "default") != "team" ||
+		!strings.Contains(shown(h, "slug", "description").(string), "Accept publishes a project card to your hub") || !strings.Contains(shown(h, "slug", "description").(string), "and, if no one else has claimed this name, approves it, your own") {
 		t.Errorf("the form: %q, %v", m, h.shown[0].RequestedSchema)
 	}
 	if code, out, _ := runIn(t, ada["RAPT_HOME"], "", nil, "project", "list"); code != exitOK || len(row(t, out, "checkout-web", "approved")) == 0 {
@@ -252,8 +252,8 @@ func TestSetup(t *testing.T) {
 	gitDo(t, filepath.Join(ada["HOME"], "code"), "init", "-q", "-b", "main", filepath.Join(ada["HOME"], "code", "ledger"))
 	call(cs, h, answer(map[string]any{"slug": "ledger"}), "rapt_add_repo", map[string]any{"path": "~/code/ledger"},
 		"rapt: registered ledger; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.")
-	if m := h.shown[0].Message; strings.Contains(m, "approves it") {
-		t.Errorf("the form for a slug someone else claims says Accept approves it: %q", m)
+	if m := h.shown[0].Message; !strings.HasSuffix(m, "\nYou're the hub's admin: if no one else has claimed this name, Accept also approves it.") {
+		t.Errorf("the admin's form for a name someone else claims: %q, want the rule", m)
 	}
 	code, out, _ := runIn(t, ada["RAPT_HOME"], "", nil, "project", "list")
 	var ledger []string

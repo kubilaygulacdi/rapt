@@ -570,7 +570,7 @@ func joinLine(s string) (fp, url string, err error) {
 // check; in the terminal (term) and in Claude Code alike. In Claude Code
 // (rapt_add_repo) it is a form with plain fields, no choice: the person's
 // Accept registers the repo the form names, and, for the hub's admin alone
-// on the slug, approves it, which the form's message says; any other
+// on the slug, approves it; the admin's form states that rule; any other
 // approving stays in their terminal. A form's message is
 // two short lines, as Claude Code shows a message's first lines only; the
 // rest is in its first field's description.
@@ -579,12 +579,10 @@ func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admi
 	second := "Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
 	publish := "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials; an admin approves it first."
 	if admin && !term {
-		if _, alone, _ := s.ownOnly(ctx, slug); alone {
-			// The hub's admin's own claim, alone: Accept approves it too,
-			// as the terminal does (register checks again after publishing).
-			second = "You're the hub's admin: Accept also approves it."
-			publish = "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials, and approves it, your own. Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
-		}
+		// The rule, not a guess: the person may type another name, and
+		// the hub may change, before Accept; register checks it then.
+		second = "You're the hub's admin: if no one else has claimed this name, Accept also approves it."
+		publish = "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials, and, if no one else has claimed this name, approves it, your own. Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
 	}
 	return &setup.Step{
 		Name:    "project",
