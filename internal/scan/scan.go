@@ -7,6 +7,7 @@ package scan
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/netip"
@@ -97,6 +98,11 @@ var rules = []rule{
 		re: regexp.MustCompile(`\b[\w.\-]+:([^\s/?#@"'<>]+)@(?:tcp|unix)\(`)},
 	{id: "auth-header", kind: Secret, hints: []string{"bearer", "basic"},
 		re: regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([\w\-.~+/]{16,}=*)`), ok: authHeader},
+	// A line of config, NAME=value, name: value, a.b.password=value (.env,
+	// YAML, .properties): its value is the rest of the line, up to " #".
+	{id: "secret-assignment", kind: Secret, hints: []string{"pass", "pwd", "secret", "token", "credential", "key"},
+		re: regexp.MustCompile(`(?i)^[ \t]*(?:export[ \t]+)?([\w.\-]*` + secretName + `[\w.\-]*)[ \t]*[:=][ \t]*([^\s"'` + "`" + `].*?)[ \t]*(?:[ \t]#.*)?$`),
+		ok: configured},
 	// name = value, name: Type = value, var name Type = value, name is value
 	{id: "secret-assignment", kind: Secret, hints: []string{"pass", "pwd", "secret", "token", "credential", "key"},
 		re: regexp.MustCompile(`(?i)(` + secretName + `[\w.\-]*)["']?(?:\s*:\s*[A-Za-z_][\w.\[\]<>|?]*\s*=|\s+[A-Za-z_][\w.\[\]*]*\s*=|\s*(?::=|=>|[:=])|\s+is\s)\s*` + literal),
@@ -108,9 +114,12 @@ var rules = []rule{
 		ok: assigned},
 	// curl -u user:password, docker login -p password
 	{id: "secret-assignment", kind: Secret, hints: []string{"curl", "docker"},
-		re: regexp.MustCompile(`\bcurl\b[^|;&]*?\s(-u|--user)[ =]["']?[^\s:"']*:([^\s"']+)|\bdocker\s+login\b[^|;&]*?\s(-p|--password)[ =]` + literal),
+		re: regexp.MustCompile(`\bcurl\b[^|;&]*?\s(-u|--user)[ =]["']?[^\s:"']*:([^\s"']+)|\bdocker\s+login\b[^|;&]*?\s(-p|--password)[ =](?:` + quoted + `|([^\s"'` + "`" + `;&|]+))`),
 		ok: assigned},
 	{id: "high-entropy", kind: Secret, re: tokens{}, ok: highEntropy},
+	// Text hidden in base64 or hex: what high-entropy lets pass as base64
+	// of words is how an agent would carry a secret past a person.
+	{id: "encoded-text", kind: Secret, re: tokens{}, ok: encodedText},
 
 	{id: "email", kind: PII, hints: []string{"@"},
 		re: regexp.MustCompile(`\b[\w.%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b`), ok: personalEmail},
@@ -201,15 +210,19 @@ var notSecretName = regexp.MustCompile(`(?:url|uri|path|file|dir|name|type|key_?
 var reference = regexp.MustCompile(`^\$(?:\{|\(|[A-Z_][A-Z0-9_]*$)|^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+!$|^process\.env\.|^os\.Getenv\(|^[A-Z][A-Z0-9]*(?:_[A-Z][A-Z0-9]*)+$`)
 
 var (
-	pemBody  = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/=]+[ \t]*$`)         // a line of a key's base64
-	pemExtra = regexp.MustCompile(`^[ \t]*(?:[A-Za-z][\w-]*: .*)?[ \t]*$`) // armor headers and blank lines
-	phoneKey = regexp.MustCompile(`(?:tel|phone|mobile|gsm)[a-z_\-]*["']?\s*[:=]?\s*["']?$`)
-	notPhone = regexp.MustCompile(`(?:_id|order[a-z_]*)["']?\s*[:=]?\s*["']?$`)
-	dateTime = regexp.MustCompile(`\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[\-./]\d{1,2}[\-./]\d{4}`)
-	mobile   = regexp.MustCompile(`^0(?:5[0345]|7[1-9])`)      // Turkish and British mobile prefixes
-	words    = regexp.MustCompile(`^[a-z]+(?:[-_ .][a-z]+)*$`) // ordinary lower-case words
-	wordRun  = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
-	ident    = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$|^[A-Za-z_]+$`) // a field path or a plain name
+	pemBody   = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/=]+[ \t]*$`)         // a line of a key's base64
+	pemExtra  = regexp.MustCompile(`^[ \t]*(?:[A-Za-z][\w-]*: .*)?[ \t]*$`) // armor headers and blank lines
+	phoneKey  = regexp.MustCompile(`(?:tel|phone|mobile|gsm)[a-z_\-]*["']?\s*[:=]?\s*["']?$`)
+	notPhone  = regexp.MustCompile(`(?:_id|order[a-z_]*)["']?\s*[:=]?\s*["']?$`)
+	dateTime  = regexp.MustCompile(`\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[\-./]\d{1,2}[\-./]\d{4}`)
+	mobile    = regexp.MustCompile(`^0(?:5[0345]|7[1-9])`)      // Turkish and British mobile prefixes
+	words     = regexp.MustCompile(`^[a-z]+(?:[-_ .][a-z]+)*$`) // ordinary lower-case words
+	wordRun   = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
+	yamlAlias = regexp.MustCompile(`^\*[\w.\-]+$`)
+	// codeValue is a value of a line of config that is code after all: a
+	// call or an index (os.environ["X"], getenv("X")), or a file path.
+	codeValue = regexp.MustCompile(`^[A-Za-z_$][\w$.]*[(\[].*[)\]]$|^(?:~|\.{1,2})?/[\w.\-/]*$`)
+	ident     = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$|^[A-Za-z_]+$`) // a field path or a plain name
 )
 
 // Scan returns the flags for text in reading order.
@@ -226,11 +239,11 @@ func Scan(text string) []Flag {
 		first := len(flags)
 		flags = scanLine(flags, line, n, on)
 		// One flag per private key: every line is scanned, but a base64 line
-		// of a key drops its high-entropy flags. The key ends at its END
+		// of a key drops its high-entropy and encoded-text flags. The key ends at its END
 		// line or the first line that is not base64, a header or blank.
 		body := inKey && pemBody.MatchString(line)
 		if body {
-			kept := slices.DeleteFunc(flags[first:], func(f Flag) bool { return f.Rule == "high-entropy" })
+			kept := slices.DeleteFunc(flags[first:], func(f Flag) bool { return f.Rule == "high-entropy" || f.Rule == "encoded-text" })
 			flags = flags[:first+len(kept)]
 		}
 		inKey = !strings.Contains(line, "-----END ") && (body || inKey && pemExtra.MatchString(line) ||
@@ -354,8 +367,29 @@ func assigned(line string, m []int) bool {
 	if len(v) < 8 || notSecretName.MatchString(name) || words.MatchString(v) || ref || strings.Contains(v, "://") {
 		return false
 	}
-	if strings.IndexByte("\"'`", quote) < 0 && (strings.ContainsAny(v, "([{<") || ident.MatchString(v) || strings.IndexByte("*/-?", v[0]) >= 0) {
+	// A command's flag (curl -u, docker login -p) takes a value, not code.
+	if strings.IndexByte("\"'`", quote) < 0 && name[0] != '-' && (strings.ContainsAny(v, "([{<") || ident.MatchString(v) || strings.IndexByte("*/-?", v[0]) >= 0) {
 		return false // code: a call, an index, a name, a field path, a dereference, a path, a flag, ${X:-…}
+	}
+	return len(v) >= 20 || entropy(v) >= 2.5
+}
+
+// configured confirms the value of a line of config, NAME=value or name:
+// value: not a reference, a placeholder, a URL, ordinary words, a field
+// path, a plain lower- or upper-case name, a file path, a call or an
+// index (os.environ["X"]), or text with a blank (prose, such as "Token:
+// refreshed hourly."); not a line of code, which ends in
+// ',', ';' or '{' (an object's or a struct's field) or declares a type
+// (name: Type = value), nor a YAML alias (*name). Brackets, a leading * /
+// - ? and the characters , ; & ) ] } in it do not make it code: the rest
+// of the line is the value. Then it is high-entropy or long.
+func configured(line string, m []int) bool {
+	name, v := strings.ToLower(line[m[2]:m[3]]), line[m[4]:m[5]]
+	switch {
+	case len(v) < 8 || notSecretName.MatchString(name) || words.MatchString(v) || reference.MatchString(v) || strings.Contains(v, "://"),
+		strings.ContainsAny(v, " \t") || strings.ContainsAny(v[len(v)-1:], ",;{") || yamlAlias.MatchString(v) || codeValue.MatchString(v),
+		ident.MatchString(v) && (!strings.ContainsFunc(v, unicode.IsUpper) || !strings.ContainsFunc(v, unicode.IsLower) || strings.Contains(v, ".")):
+		return false
 	}
 	return len(v) >= 20 || entropy(v) >= 2.5
 }
@@ -392,6 +426,22 @@ func highEntropy(line string, m []int) bool {
 	}
 	before := strings.ToLower(line[max(0, m[0]-24):m[0]])
 	return !slices.ContainsFunc(publicLabels, func(l string) bool { return strings.HasSuffix(before, l) || strings.HasPrefix(v, l) })
+}
+
+// encodedText confirms text in an encoding: base64 of 24 or more
+// characters, or hex of 32 or more, that decodes to text, not labelled as
+// public (a data: URI, a public key).
+func encodedText(line string, m []int) bool {
+	v := strings.TrimRight(line[m[0]:m[1]], "=")
+	before := strings.ToLower(line[max(0, m[0]-24):m[0]])
+	if slices.ContainsFunc(publicLabels, func(l string) bool { return strings.HasSuffix(before, l) || strings.HasPrefix(v, l) }) {
+		return false
+	}
+	if len(v) >= 32 && len(v)%2 == 0 && strings.Trim(v, "0123456789abcdefABCDEF") == "" {
+		b, err := hex.DecodeString(v)
+		return err == nil && isText(b)
+	}
+	return len(v) >= 24 && textBase64(v)
 }
 
 // alphabet reports whether v is mostly runs of consecutive characters, as in
@@ -439,7 +489,12 @@ func textBase64(v string) bool {
 		enc = base64.RawURLEncoding
 	}
 	b, err := enc.DecodeString(v)
-	return err == nil && utf8.Valid(b) && !strings.ContainsFunc(string(b), func(r rune) bool {
+	return err == nil && isText(b)
+}
+
+// isText reports whether b is UTF-8 text: no control but line ends and tabs.
+func isText(b []byte) bool {
+	return utf8.Valid(b) && !strings.ContainsFunc(string(b), func(r rune) bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r'
 	})
 }

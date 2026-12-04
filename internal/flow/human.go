@@ -134,13 +134,14 @@ func unsaid(text, w string) string {
 // Summary is what m, a valid message, says, short, as a gate's short view
 // and the thread view show it (docs/design.md §2.4). A request or a
 // follow-up: each question on one line, how many other lines of text it
-// has, and how many rules for the answering agent its sender added. An
-// answer: each answer as its question in short, its status unless
-// answered, and its first sentence, how many lines of it are not shown,
-// and the lines and size of its detail for the asking agent, if it has
-// one; then how many lines of the answers section are in no answer, and
-// how many files its sources cite.
-// A note or a close: its first line. " …" ends what has more. asked is the
+// has (a heading rapt does not write counted too), and how many rules for
+// the answering agent its sender added. An answer: each answer as its
+// question in short, its status unless answered, and its first sentence,
+// how many lines of it are not shown, and the lines and size of its
+// detail for the asking agent, if it has one; then how many lines that
+// rapt does not write are in no answer, in any section, and how many
+// files its sources cite. A note or a close: its first line, " …" if any
+// other line, a heading too, follows. " …" ends what has more. asked is the
 // message m answers, for its questions; name gives a handle's display
 // name, printable.
 func Summary(m, asked message.Message, name func(string) string) (out []Line) {
@@ -150,6 +151,9 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	case message.KindRequest, message.KindFollowup:
 		other, rules, titled := 0, 0, title(m) != ""
 		for i, s := range sections(m.Body) {
+			if i > 0 && !slices.Contains(requestHeads, s.head) && !strings.HasPrefix(s.head, "What we need from ") {
+				other++ // a heading rapt does not write is text too
+			}
 			for j, l := range s.lines {
 				switch q := qText.FindStringSubmatch(l); {
 				case q != nil:
@@ -177,29 +181,27 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			}
 		}
 		var files []string
-		other, inAnswers, answered := 0, false, false
-		lines := strings.Split(m.Body, "\n")
-		for i, l := range lines {
-			if src := srcText.FindStringSubmatch(l); src != nil {
-				for _, s := range strings.Split(src[1], ", ") {
-					s, _, _ = strings.Cut(s, "@")
-					if f := sourceRe.FindStringSubmatch(s); f != nil && !slices.Contains(files, f[1]) {
-						files = append(files, f[1])
-					}
-				}
-			}
-			if h, ok := strings.CutPrefix(l, "## "); ok {
-				inAnswers = strings.HasPrefix(strings.ToLower(h)+" ", "answers ")
-			}
+		var loose [][2]string // the lines in no answer, not empty, with their section
+		lines, head := strings.Split(m.Body, "\n"), ""
+		for i := 0; i < len(lines); i++ {
+			l := lines[i]
 			a := aText.FindStringSubmatch(l)
 			if a == nil {
-				if inAnswers && !answered && strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "## ") {
-					other++
+				if h, ok := strings.CutPrefix(l, "## "); ok {
+					head = h
+				}
+				if strings.TrimSpace(l) != "" {
+					loose = append(loose, [2]string{head, l})
 				}
 				continue
 			}
-			answered = true
 			b := block(lines[i+1:])
+			i += b.n
+			for _, f := range b.files {
+				if !slices.Contains(files, f) {
+					files = append(files, f)
+				}
+			}
 			said := a[3]
 			if w, ok := status[a[2]]; ok && a[2] != "by_human" {
 				said = unsaid(said, w) // "not found: (not found) …" says it once
@@ -226,6 +228,12 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 				add(pad, "detail: "+count(b.lines, "line")+", "+size(b.size), true)
 			}
 		}
+		other := 0
+		for _, x := range loose {
+			if !generated(x[0], x[1], files) {
+				other++
+			}
+		}
 		if other > 0 {
 			add("  ", "other text: "+count(other, "line"), true)
 		}
@@ -234,8 +242,10 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		}
 	default:
 		var lines []string
-		for _, s := range sections(m.Body) {
-			lines = append(lines, s.lines...)
+		for l := range strings.Lines(m.Body) {
+			if l = strings.TrimSuffix(l, "\n"); l != "" {
+				lines = append(lines, l)
+			}
 		}
 		if len(lines) > 0 {
 			add("  ", clean(lines[0])+more[len(lines) > 1], false)
@@ -244,29 +254,96 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	return out
 }
 
+var (
+	// requestHeads are the sections rapt writes in a request or a
+	// follow-up, with "What we need from <project>".
+	requestHeads = []string{"Context", "What we plan", "Questions", rulesHead, "Answer format", "Why"}
+	// answerHeads are the sections rapt writes in an answer (AnswerBody).
+	answerHeads = []string{"Sources used", "Read first", "Answers", "Still open"}
+	// The other lines rapt writes in an answer, outside its answers: its
+	// title, and each section's lines. A file on a list must be one the
+	// answers' sources cite.
+	answerTitle = regexp.MustCompile(`^# Answers to Q[0-9]+(?:-Q[0-9]+)? of T-[0-9a-z]+$`)
+	commitLine  = regexp.MustCompile(`^Each at commit [0-9a-f]{4,64}\.$`)
+	usedLine    = regexp.MustCompile(`^- (\S+) \(A[0-9]+(?:, A[0-9]+)*\)$`)
+	firstLine   = regexp.MustCompile(`^- (\S+), cited by [0-9]+ of the answers$`)
+	openLine    = regexp.MustCompile(`^Q[0-9]+(?:, Q[0-9]+)*$`)
+	// srcItem is one source on a "  Sources:" line: path:line or
+	// path:start-end, at a commit or not, the path with no blank.
+	srcItem = regexp.MustCompile(`^(\S+):[0-9]+(?:-[0-9]+)?(?:@[0-9a-f]{4,64})?$`)
+)
+
+// generated reports whether l, a line of an answer in no answer's block,
+// in the section head, is one rapt writes there (AnswerBody), so the short
+// view need not count it as other text: files are those the answers'
+// sources cite.
+func generated(head, l string, files []string) bool {
+	listed := func(re *regexp.Regexp) bool {
+		m := re.FindStringSubmatch(l)
+		return m != nil && slices.Contains(files, m[1])
+	}
+	if h, ok := strings.CutPrefix(l, "## "); ok {
+		return slices.Contains(answerHeads, h)
+	}
+	switch head {
+	case "":
+		return answerTitle.MatchString(l)
+	case "Sources used":
+		return l == "None." || commitLine.MatchString(l) || listed(usedLine)
+	case "Read first":
+		return l == "None." || listed(firstLine)
+	case "Still open":
+		return l == "None." || openLine.MatchString(l)
+	}
+	return false
+}
+
+// sources is the files a "  Sources:" line's list s cites, and whether
+// each of its items is a source, path:line or path:start-end.
+func sources(s string) (files []string, ok bool) {
+	for _, it := range strings.Split(s, ", ") {
+		m := srcItem.FindStringSubmatch(it)
+		if m == nil {
+			return nil, false
+		}
+		files = append(files, m[1])
+	}
+	return files, true
+}
+
 // answerBlock is what an answer's lines after its **A<n>.** line hold,
-// up to the next answer or "## " heading: how many lines that are not
-// empty a person's view does not show (more), and whether it has a detail
-// block, from its "  Detail:" line on, with how many lines that are not
-// empty and how many bytes.
+// up to the next answer or "## " heading: how many lines it has (n), how
+// many lines that are not empty a person's view does not show (more), the
+// files its "  Sources:" line cites, and whether it has a detail block,
+// from its "  Detail:" line on, with how many lines that are not empty and
+// how many bytes. A "  Sources:" line with an item that is not a source,
+// or a second one, is one more line not shown.
 type answerBlock struct {
-	more, lines, size int
-	detail            bool
+	n, more, lines, size int
+	files                []string
+	detail               bool
 }
 
 func block(lines []string) (b answerBlock) {
+	cited := false
 	for _, l := range lines {
-		switch {
+		switch src := srcText.FindStringSubmatch(l); {
 		case aText.MatchString(l) || strings.HasPrefix(l, "## "):
 			return b
 		case l == detailHead && !b.detail:
 			b.detail = true
-		case strings.TrimSpace(l) == "" || srcText.MatchString(l) && !b.detail:
+		case strings.TrimSpace(l) == "":
 		case b.detail:
 			b.lines, b.size = b.lines+1, b.size+len(l)+1
+		case src != nil && !cited:
+			files, ok := sources(src[1])
+			if cited, b.files = ok, files; !ok {
+				b.more++
+			}
 		default:
 			b.more++
 		}
+		b.n++
 	}
 	return b
 }
