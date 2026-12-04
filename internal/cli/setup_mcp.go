@@ -26,8 +26,8 @@ const notSetUp = "rapt is not set up on this machine yet: your human runs 'rapt 
 // repos in rapt and where each stands, whether the session's repo is one,
 // and what waits for me in rapt; never a path. rapt_add_repo returns the
 // form that registers the repo at a.Path, inside my home folder, or the
-// session's, once I am a member: the person's Accept registers it, and
-// approving it stays in their terminal.
+// session's: the person's Accept registers it, and approving it stays in
+// their terminal; before an admin approved me, its claim waits for them too.
 func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, setup.Done, error) {
 	env := s.env
 	p, err := config.Resolve(env.Getenv)
@@ -50,8 +50,8 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		return nil, setup.Done{}, err
 	}
 	team := hubWords(st.Team)
-	if st.Waiting {
-		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next: your human tells them the fingerprint 'rapt setup' shows, in person or on a call. Until then no repo can be added.", id.Handle, team)}, nil
+	if st.Waiting && !st.Joining { // a member whose new key waits: a claim needs a key an admin approved
+		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves your key next: your human tells them the fingerprint 'rapt setup' shows, in person or on a call. Until then no repo can be added.", id.Handle, team)}, nil
 	}
 	projects, err := responder.LoadProjects(p)
 	if err != nil {
@@ -96,6 +96,9 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 	}
 
 	b := []string{fmt.Sprintf("rapt is set up: you are %s on %s.", id.Handle, team)}
+	if st.Waiting {
+		b = []string{fmt.Sprintf("rapt: you are %s on %s, and an admin approves you next: your human tells them the fingerprint 'rapt setup' shows, in person or on a call. A repo added now waits for that admin too.", id.Handle, team)}
+	}
 	if st.Admin {
 		b = append(b, "As its admin, your human finds the line teammates join with, and approves them and their projects, in 'rapt setup' in their own terminal.")
 	}
@@ -114,6 +117,9 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		b = append(b, "The repo you work in is "+slug+".")
 	default:
 		b = append(b, "The repo you work in is not in rapt: if your human wants teammates' agents to ask it, call rapt_add_repo.")
+	}
+	if st.Waiting { // no inbox, no approvals: an admin approves me first
+		return nil, setup.Done{Text: strings.Join(b, " ")}, nil
 	}
 	f, err := openFlow(ctx, env)
 	if err != nil {

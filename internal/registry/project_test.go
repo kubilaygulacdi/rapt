@@ -93,9 +93,21 @@ func TestProjectValidity(t *testing.T) {
 		{"v1 naming a non-member owner, who just can't sign", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &bora, &ada, owners("bora", "zed"))
 		}, 1, []string{"bora", "zed"}, Approved, ""},
-		{"v1 signed by a pending member", func(t *testing.T, f *fakeHub) {
+		{"v1 signed by a pending member waits for them", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &dan, &ada, owners("dan"))
+		}, 0, nil, Waiting, "dan, its author, is not approved yet"},
+		{"v1 signed by a pending member with another key", func(t *testing.T, f *fakeHub) {
+			notDan := newID(t, "dan") // a key on no card of dan's
+			pcard(t, f, "core-api", 1, &notDan, &ada, owners("dan"))
 		}, 0, nil, Invalid, "no valid author signature by dan"},
+		{"v2 by a pending member above a current card", func(t *testing.T, f *fakeHub) {
+			ok(t, f)
+			pcard(t, f, "core-api", 2, &dan, nil, owners("dan"))
+		}, 1, []string{"bora"}, Invalid, "not signed by an owner of v1"},
+		{"v2 by a pending owner above a current card", func(t *testing.T, f *fakeHub) {
+			pcard(t, f, "core-api", 1, &bora, &ada, owners("bora", "dan"))
+			pcard(t, f, "core-api", 2, &dan, nil, owners("dan"))
+		}, 1, []string{"bora", "dan"}, Invalid, "no valid author signature by dan"},
 		{"v1 signed by a non-member", func(t *testing.T, f *fakeHub) {
 			pcard(t, f, "core-api", 1, &zed, &ada, owners("zed"))
 		}, 0, nil, Invalid, "no valid author signature by zed"},
@@ -571,4 +583,112 @@ func TestProjectPastSignerRotation(t *testing.T) {
 	walk(t, f, pin, "web", 3, Approved, Approved, Approved)
 	rotate(t, f, pin, ada, newID(t, "bora"))
 	walk(t, f, pin, "web", 0, Invalid, Invalid, Pending)
+}
+
+// TestProjectByJoiner: a teammate who joined, not approved yet, claims a
+// project with the key of their pending people card. The claim waits: no
+// admin can approve it, and it counts for nothing, until an admin approves
+// its author. Then it is a pending claim, approved as any other. The
+// claim is no foothold: its author can't update a card in use, and a key
+// other than the one the admin approves never makes it count.
+func TestProjectByJoiner(t *testing.T) {
+	ada, bora, dan := newID(t, "ada"), newID(t, "bora"), newID(t, "dan")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	propose := func(id identity.Identity, c ProjectCard) (string, error) {
+		return load(t, f, pin).ProposeProject(ctx, id, c, created)
+	}
+	claim := ProjectCard{Slug: "core-api", Description: "Payments", Owners: []string{"dan"}}
+
+	// Not joined at all: refused, as before.
+	if _, err := propose(dan, claim); err == nil || !strings.Contains(err.Error(), "dan is not a member") {
+		t.Fatalf("a claim with no people card: %v", err)
+	}
+	if _, err := load(t, f, pin).Propose(ctx, dan, created); err != nil { // dan joins
+		t.Fatal(err)
+	}
+	if p, err := propose(dan, claim); err != nil || p != "projects/core-api/v1.json" {
+		t.Fatalf("dan's claim while waiting: %q, %v", p, err)
+	}
+	if p, err := propose(dan, claim); err != nil || p != "" {
+		t.Errorf("dan's claim again: %q, %v; want nothing published", p, err)
+	}
+	if _, err := propose(dan, ProjectCard{Slug: "web", Owners: []string{"dan", "zed"}}); err == nil || !strings.Contains(err.Error(), "zed is not a member") {
+		t.Errorf("a waiting claim adding a non-member owner: %v", err)
+	}
+	r := load(t, f, pin)
+	pr := project(t, r, "core-api")
+	if w := pr.Waiting(); pr.Current != nil || len(pr.Pending()) != 0 || len(w) != 1 || w[0].Author != "dan" || w[0].Key != dan.PublicKey() || w[0].Card.Description != "Payments" {
+		t.Fatalf("while dan waits: current %+v, pending %+v, waiting %+v", pr.Current, pr.Pending(), w)
+	}
+	// The project before the person: nothing to approve yet.
+	if _, err := r.CountersignProject(ada, pr, 1); err == nil {
+		t.Error("an admin approved a claim whose author is not approved yet")
+	}
+	if ok, _, _ := r.CanAsk("bora", "core-api"); ok {
+		t.Error("a waiting claim can be asked")
+	}
+
+	// The person first, then the project.
+	files, err := r.Countersign(ada, person(t, r, "dan"), 1)
+	put(t, f, files, err)
+	r = load(t, f, pin)
+	pr = project(t, r, "core-api")
+	if ps := pr.Pending(); pr.Current != nil || len(ps) != 1 || ps[0].N != 1 || ps[0].Author != "dan" || len(pr.Waiting()) != 0 {
+		t.Fatalf("dan approved: current %+v, pending %+v, waiting %+v", pr.Current, ps, pr.Waiting())
+	}
+	if p, err := propose(dan, claim); err != nil || p != "" {
+		t.Errorf("dan's claim again once pending: %q, %v; want nothing published", p, err)
+	}
+	files, err = r.CountersignProject(ada, pr, 1)
+	put(t, f, files, err)
+	if pr = project(t, load(t, f, pin), "core-api"); pr.Current == nil || pr.Current.N != 1 || pr.Current.Author != "dan" {
+		t.Fatalf("approved: current %+v", pr.Current)
+	}
+}
+
+// TestProjectByJoinerOtherKey: a claim waiting on one pending key never
+// counts once the admin approves another key for its author.
+func TestProjectByJoinerOtherKey(t *testing.T) {
+	ada, dan := newID(t, "ada"), newID(t, "dan")
+	f, pin := genesis(t, ada)
+	if _, err := load(t, f, pin).Propose(ctx, dan, created); err != nil { // dan v1, pending
+		t.Fatal(err)
+	}
+	pcard(t, f, "core-api", 1, &dan, nil, owners("dan"))
+	walk(t, f, pin, "core-api", 0, Waiting)
+	dan2 := newID(t, "dan") // dan's card v2, with another key, is what the admin approves
+	if _, err := load(t, f, pin).Propose(ctx, dan2, created); err != nil {
+		t.Fatal(err)
+	}
+	r := load(t, f, pin)
+	files, err := r.Countersign(ada, person(t, r, "dan"), 2)
+	put(t, f, files, err)
+	walk(t, f, pin, "core-api", 0, Invalid)
+	if _, err := load(t, f, pin).ProposeProject(ctx, dan, ProjectCard{Slug: "web", Owners: []string{"dan"}}, created); err == nil {
+		t.Error("a claim by the key the admin did not approve")
+	}
+}
+
+// TestProjectWaitNotPinnedOnMember: a pending people version of a member
+// is a key rotation anyone who can write to the hub can propose. A claim
+// signed with that key is invalid, never waiting "by" the member: no one
+// makes rapt tell an admin to approve a member first. Nor can that key
+// propose a claim.
+func TestProjectWaitNotPinnedOnMember(t *testing.T) {
+	ada, bora := newID(t, "ada"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	forged := newID(t, "bora") // a key of the forger's, under bora's handle
+	if p, err := load(t, f, pin).Propose(ctx, forged, created); err != nil || p != "people/bora/v2.json" {
+		t.Fatalf("the forged rotation: %q, %v", p, err)
+	}
+	pcard(t, f, "payments", 1, &forged, nil, owners("bora"))
+	pr := walk(t, f, pin, "payments", 0, Invalid)
+	if len(pr.Waiting()) != 0 || len(pr.Pending()) != 0 || pr.Versions[0].Author != "" || !strings.Contains(pr.Versions[0].Reason, "no valid author signature by bora") {
+		t.Errorf("a claim by a member's pending key: %+v", pr.Versions[0])
+	}
+	if _, err := load(t, f, pin).ProposeProject(ctx, forged, ProjectCard{Slug: "web", Owners: []string{"bora"}}, created); err == nil || !strings.Contains(err.Error(), "bora is not a member of this hub (with this key)") {
+		t.Errorf("a claim proposed by a member's pending key: %v", err)
+	}
 }

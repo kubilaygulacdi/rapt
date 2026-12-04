@@ -16,7 +16,8 @@ import (
 // as 'rapt hub status' shows it, how many people are approved, and one row
 // per person, in a tree: their name, then "you" for me, else the projects
 // they own, or, for one waiting for an admin, "waiting" (a faint row), to
-// an admin "waiting for you". Display only: its rows are never selected.
+// an admin "waiting for you", then the projects they registered meanwhile,
+// which wait with them. Display only: its rows are never selected.
 // It is read from the hub as the sync left it, with the rest of the
 // sidebar; everything in it that someone else wrote is printable.
 
@@ -30,11 +31,12 @@ type team struct {
 }
 
 // mate is a person's row: their display name, and what follows it, "you",
-// their projects, "waiting" or "waiting for you"; admin, a pinned admin of
+// their projects, "waiting" or "waiting for you", then, where it fits,
+// the projects that wait with them; admin, a pinned admin of
 // the hub; me, mine; waiting, not approved yet. A row with more > 0 is no
 // person but "+N more": the people not shown.
 type mate struct {
-	name, what         string
+	name, what, also   string // also: the projects of one waiting, shown only where they fit whole
 	admin, me, waiting bool
 	more               int
 }
@@ -62,11 +64,17 @@ func readTeam(f *flow.Flow) team {
 // and its projects, as me sees it: admin, me is a pinned admin of the hub,
 // with my own key; isAdmin tells the pinned admins' handles.
 func newTeam(hub string, people []registry.Person, more int, projects []registry.Project, me string, admin bool, isAdmin func(string) bool) team {
-	owns := map[string][]string{} // by handle, the projects they own, by slug
+	owns := map[string][]string{}   // by handle, the projects they own, by slug
+	claims := map[string][]string{} // by handle, the projects they claimed while waiting, by slug
 	for _, p := range projects {
 		if p.Current != nil {
 			for _, o := range p.Current.Card.Owners {
 				owns[o] = append(owns[o], one(p.Slug))
+			}
+		}
+		for _, v := range p.Waiting() {
+			if !slices.Contains(claims[v.Author], one(p.Slug)) {
+				claims[v.Author] = append(claims[v.Author], one(p.Slug))
 			}
 		}
 	}
@@ -82,13 +90,14 @@ func newTeam(hub string, people []registry.Person, more int, projects []registry
 			if admin {
 				x.what = "waiting for you"
 			}
+			x.also = strings.Join(claims[p.Handle], ", ")
 		default: // no card that counts
 			if p.Handle != me {
 				continue
 			}
 		}
 		if x.name = one(cmp.Or(x.name, p.Handle)); p.Handle == me {
-			x.me, x.what = true, "you"
+			x.me, x.what, x.also = true, "you", ""
 		}
 		t.mates = append(t.mates, x)
 	}
@@ -178,6 +187,9 @@ func mateText(x mate, w int) string {
 	}
 	join := func(what string) string {
 		return strings.Join(slices.DeleteFunc([]string{x.name, what}, func(s string) bool { return s == "" }), " · ")
+	}
+	if x.also != "" && ansi.StringWidth(join(x.what+" · "+x.also)) <= w {
+		x.what += " · " + x.also
 	}
 	s := join(x.what)
 	over := ansi.StringWidth(s) - w

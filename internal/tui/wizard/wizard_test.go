@@ -181,6 +181,15 @@ func TestWizard(t *testing.T) {
 		keys:  []string{"down", "enter"},
 		ran:   []string{"connect"}, in: map[string]any{"choice": "no"},
 	}, {
+		name:  "connect: an update, rapt there already",
+		steps: []*setup.Step{step("connect", map[string]string{"sandbox": "yes", "update": "yes", "changes": "its rules in Claude Code's settings and its /rapt skill"})},
+		shows: []string{"● Claude Code", "Update rapt in Claude Code?", "This rapt changes its rules in Claude Code's settings and its /rapt skill, for every Claude Code session on this machine.", "❯ Update", "  Not now"},
+	}, {
+		name:  "connect: update",
+		steps: []*setup.Step{step("connect", map[string]string{"update": "yes"})},
+		keys:  []string{"enter"},
+		ran:   []string{"connect"}, in: map[string]any{"choice": "yes"},
+	}, {
 		name:  "you: both fields, the name empty",
 		steps: []*setup.Step{step("identity", nil)},
 		shows: []string{"● You", "❯ Your name █", "  Nick      made from your name when you get here, or type one", "A nick is 2-32 characters", "type your name · ↑↓ field · enter next"},
@@ -504,10 +513,24 @@ func TestDone(t *testing.T) {
 			"This repo    checkout-web, approved", "Claude Code  connected", "Teammates join with this line; send it to them:\nrapt hub join --admin-fingerprint SHA256:mine /hub",
 			"Next ─", "cd '/src/checkout web' && claude", "Or run 'rapt' for the workspace.", "c copy the join line · enter quit"},
 	}, {
-		name:  "waiting for the admin",
-		done:  setup.Done{Facts: with("member", "waiting", "repo", "/src/core-api")},
-		shows: []string{"rapt is set up, but for one step: an admin approves you.", `the hub "team", an admin approves you next`, "Once an admin approved you, run 'rapt setup' again in your repo to register it."},
-		not:   []string{"This repo", "join"},
+		name:  "waiting for the admin, the repo not registered",
+		done:  setup.Done{Facts: with("member", "waiting", "repo", "/src/core-api", "project_state", "not registered")},
+		shows: []string{"rapt is set up, but for one step: an admin approves you.", `the hub "team", an admin approves you next`, "This repo    not registered", "Tell your admin your fingerprint. Once they approved you, run 'rapt' for the workspace; to register a repo, run 'rapt setup' inside it."},
+		not:   []string{"join", "&& claude"},
+	}, {
+		name:  "waiting for the admin, the repo registered",
+		done:  setup.Done{Facts: with("member", "waiting", "repo", "/src/core-api", "project", "core-api", "project_state", "waiting with you")},
+		shows: []string{"rapt is set up, but for one step: an admin approves you.", "This repo    core-api, an admin approves you first, then it", "Tell your admin your fingerprint. Once they approved you and core-api, run 'rapt' for the workspace."},
+		not:   []string{"join", "&& claude"},
+	}, {
+		name:  "Claude Code updated in this run",
+		done:  setup.Done{Facts: with("repo", "/src/core-api", "project", "core-api", "project_state", "approved", "claude", "updated")},
+		shows: []string{"Claude Code  connected, updated now", "cd /src/core-api && claude"},
+	}, {
+		name:  "Claude Code not updated",
+		done:  setup.Done{Facts: with("repo", "/src/core-api", "project", "core-api", "project_state", "approved", "claude", "not updated")},
+		shows: []string{"Claude Code  connected, not updated: rapt setup updates it later"},
+		not:   []string{"keeps agents out"},
 	}, {
 		name:  "outside a repo",
 		done:  setup.Done{Facts: with("repo", "")},

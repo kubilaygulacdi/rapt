@@ -171,3 +171,25 @@ func TestBackup(t *testing.T) {
 		t.Errorf("a new file got a backup: %v", err)
 	}
 }
+
+// TestChanges: what a plan changes of rapt's install, in one line, each
+// part once.
+func TestChanges(t *testing.T) {
+	for _, c := range []struct {
+		what []string
+		want string
+	}{
+		{nil, "its files"},
+		{[]string{"its /rapt skill"}, "its /rapt skill"},
+		{[]string{"its MCP server", "its MCP server"}, "its MCP server"},
+		{[]string{"its rules in Claude Code's settings", "its /rapt skill", "its MCP server"}, "its rules in Claude Code's settings, its /rapt skill and its MCP server"},
+	} {
+		var p Plan
+		for _, w := range c.what {
+			p.changes(w)
+		}
+		if got := p.Changes(); got != c.want {
+			t.Errorf("%q: %q, want %q", c.what, got, c.want)
+		}
+	}
+}

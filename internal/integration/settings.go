@@ -15,14 +15,38 @@ import (
 	"strings"
 )
 
-// Plan is a change to files on this machine, made in steps: Text says it.
+// Plan is a change to files on this machine, made in steps: Text says it,
+// and what, in a few words each, the parts of rapt's install it changes.
 type Plan struct {
 	Text  string
 	steps []func(context.Context) error
+	what  []string
 }
 
 // Empty reports a plan that changes nothing.
 func (p Plan) Empty() bool { return len(p.steps) == 0 }
+
+// Changes is what the plan changes of rapt's install, as one line: "its
+// rules in Claude Code's settings, its /rapt skill and its MCP server";
+// "its files" when it changes none of those three (an exclude file, a
+// directory).
+func (p Plan) Changes() string {
+	switch n := len(p.what); n {
+	case 0:
+		return "its files"
+	case 1:
+		return p.what[0]
+	default:
+		return strings.Join(p.what[:n-1], ", ") + " and " + p.what[n-1]
+	}
+}
+
+// changes notes that the plan changes w, once.
+func (p *Plan) changes(w string) {
+	if !slices.Contains(p.what, w) {
+		p.what = append(p.what, w)
+	}
+}
 
 // Apply makes p's changes, in order.
 func (p Plan) Apply(ctx context.Context) error {

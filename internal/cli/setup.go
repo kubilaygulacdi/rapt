@@ -35,11 +35,11 @@ import (
 
 // setupSteps is rapt's setup for this machine and the repo env works in.
 // Next is 'rapt setup”s next step, in the person's terminal: connect rapt
-// to Claude Code (with it on PATH), the identity, the hub, then, once an
-// admin approved me, this repo as a project, unless the person said not
-// now. mcpNext serves the person's Claude Code: rapt_setup says what is set
-// up, and rapt_add_repo registers a repo on the person's Accept in rapt's
-// form. Each step but connecting runs the command a person would run, in
+// to Claude Code (with it on PATH), the identity, the hub, then this repo
+// as a project, unless the person said not now: before an admin approved
+// me too, its claim then waiting on the hub until they have. mcpNext
+// serves the person's Claude Code: rapt_setup says what is set up, and
+// rapt_add_repo registers a repo on the person's Accept in rapt's form. Each step but connecting runs the command a person would run, in
 // this process, with no terminal and no stdin, so it does and checks
 // exactly what that command does. What an agent learns is rapt's own short
 // outcome, with no path, never the command's output.
@@ -49,7 +49,9 @@ type setupSteps struct {
 
 	mu       sync.Mutex
 	declined bool // the person said not now to registering this repo
-	noClaude bool // the person said not now to connecting Claude Code
+	noClaude bool // the person said not now to connecting Claude Code, or to updating it
+	update   bool // that step was an update: rapt was in Claude Code already
+	updated  bool // this run updated rapt in Claude Code
 	renameOK bool // the last join was refused for a taken nick, with no card of mine under it
 	share    bool // this process started the hub, and the person hasn't seen its share screen yet
 	sawFP    bool // the person saw their fingerprint on rapt's screen
@@ -59,22 +61,27 @@ type setupSteps struct {
 func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setup.Done, error) {
 	env := s.env
 	s.mu.Lock()
-	share, sawFP, noClaude := s.share, s.sawFP, s.noClaude
+	share, sawFP, noClaude, update, updated := s.share, s.sawFP, s.noClaude, s.update, s.updated
 	s.mu.Unlock()
 	facts := map[string]string{"claude": "connected"}
 	_, lookErr := exec.LookPath("claude")
 	switch {
 	case lookErr != nil:
 		facts["claude"] = "not installed"
+	case noClaude && update:
+		facts["claude"] = "not updated"
 	case noClaude:
 		facts["claude"] = "not now"
 	default:
+		if updated {
+			facts["claude"] = "updated"
+		}
 		c, _, done, err := isConnected(ctx, env)
 		if err != nil {
 			return nil, setup.Done{}, err
 		}
 		if !done {
-			return s.connectStep(c), setup.Done{}, nil
+			return s.connectStep(c)
 		}
 		// Optional hardening, said with its exact commands: rapt never
 		// runs them.
@@ -115,17 +122,24 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		facts["admin"] = "yes"
 		facts["join"] = joinCmd(fp, g.Config().URL)
 	}
-	if _, ok, err := r.Member(id.Handle); err != nil {
+	_, ok, err := r.Member(id.Handle)
+	if err != nil {
 		return nil, setup.Done{}, err
-	} else if !ok && !sawFP {
-		return s.fingerprintStep(team, "you", facts), setup.Done{}, nil
-	} else if !ok {
-		facts["member"] = "waiting"
-		return nil, setup.Done{Facts: facts}, nil
 	}
-	facts["member"] = "yes"
-	if share {
+	// Waiting for an admin, with no approved card yet, the person still
+	// registers this repo: its claim waits on the hub until the admin
+	// approved them.
+	waiting := !ok
+	switch {
+	case waiting && !sawFP:
+		return s.fingerprintStep(team, "you", facts), setup.Done{}, nil
+	case waiting:
+		facts["member"] = "waiting"
+	case share:
+		facts["member"] = "yes"
 		return s.shareStep(facts), setup.Done{}, nil
+	default:
+		facts["member"] = "yes"
 	}
 	projects, err := responder.LoadProjects(p)
 	if err != nil {
@@ -144,6 +158,9 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 	}
 	facts["repo"] = top
 	finish := func() setup.Done {
+		if waiting { // no inbox, no approvals: an admin approves me first
+			return setup.Done{Facts: facts}
+		}
 		d := s.waiting(f, "")
 		d.Facts = facts
 		return d
@@ -155,6 +172,8 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		facts["project"], facts["project_state"] = slug, "approved"
 		switch pr, err := r.Project(slug); {
 		case err != nil || pr.Current != nil:
+		case waiting:
+			facts["project_state"] = "waiting with you"
 		case r.IsAdmin(id.Handle):
 			facts["project_state"] = "waiting for you"
 		case !sawFP:
@@ -174,7 +193,11 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		facts["project_state"] = "not registered"
 		return nil, finish(), nil
 	}
-	return s.projectStep(top, fp, id.Handle, r.IsAdmin(id.Handle), true), setup.Done{}, nil
+	st := s.projectStep(top, fp, id.Handle, r.IsAdmin(id.Handle), true)
+	if waiting {
+		st.Facts["waiting"] = "yes"
+	}
+	return st, setup.Done{}, nil
 }
 
 // waiting is done, then what waits for me in rapt: the inbox's rows that
@@ -295,15 +318,32 @@ func isConnected(ctx context.Context, env Env) (integration.Claude, time.Time, b
 	return c, time.Time{}, false, nil
 }
 
-func (s *setupSteps) connectStep(c integration.Claude) *setup.Step {
+// connectStep connects rapt to Claude Code at user scope, c; or, when rapt
+// is there already (c.Installed) and only this rapt's install has more to
+// add, updates it: facts update "yes", with what changes, in one line.
+func (s *setupSteps) connectStep(c integration.Claude) (*setup.Step, setup.Done, error) {
+	facts := map[string]string{"sandbox": map[bool]string{true: "yes"}[c.GOOS != "windows"]}
+	update := c.Installed()
+	if update {
+		facts["update"] = "yes"
+		if p, err := c.Install(); err == nil { // an error shows when the person picks Update
+			facts["changes"] = p.Changes()
+		}
+	}
+	s.mu.Lock()
+	s.update = update
+	s.mu.Unlock()
 	return &setup.Step{
 		Name:  "connect",
-		Facts: map[string]string{"sandbox": map[bool]string{true: "yes"}[c.GOOS != "windows"]},
+		Facts: facts,
 		Do: func(ctx context.Context, in map[string]any) (string, error) {
 			if setup.Text(in, "choice") != "yes" {
 				s.mu.Lock()
 				s.noClaude = true
 				s.mu.Unlock()
+				if update {
+					return "rapt in Claude Code is not updated; 'rapt setup' updates it later.", nil
+				}
 				return "rapt is not connected to Claude Code; 'rapt setup' connects it later.", nil
 			}
 			p, err := c.Install()
@@ -313,9 +353,15 @@ func (s *setupSteps) connectStep(c integration.Claude) *setup.Step {
 			if err != nil {
 				return "", err
 			}
+			if update {
+				s.mu.Lock()
+				s.updated = true
+				s.mu.Unlock()
+				return "rapt: updated in Claude Code, for every session on this machine.", nil
+			}
 			return "rapt: connected to Claude Code, for every session on this machine.", nil
 		},
-	}
+	}, setup.Done{}, nil
 }
 
 // identityStep asks the person's name: the field starts empty, nothing
@@ -584,6 +630,8 @@ func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, 
 	switch {
 	case admin && !approve:
 		return "rapt: registered " + slug + "; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.", nil
+	case !admin && !s.member(ctx):
+		return "rapt: registered " + slug + "; an admin approves you first, then it.", nil
 	case !admin:
 		return "rapt: registered " + slug + "; an admin approves it next.", nil
 	}
@@ -598,7 +646,7 @@ func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, 
 }
 
 // ownOnly reports whether the project slug, as the hub has it now, has no
-// card in use and no pending version by a key other than mine (alone),
+// card in use and no pending or waiting version by a key other than mine (alone),
 // the highest pending version, 0 if none, and whether it has versions but
 // no card in use, nor a pending one of mine, to start mine from
 // (unclaimed).
@@ -619,7 +667,21 @@ func (s *setupSteps) ownOnly(ctx context.Context, slug string) (n int, alone, un
 			n, base = max(n, v.N), true
 		}
 	}
+	for _, v := range p.Waiting() { // a claim waiting for an admin to approve its author
+		alone, base = alone && v.Key == mine, base || v.Key == mine
+	}
 	return n, alone, len(p.Versions) > 0 && !base
+}
+
+// member reports whether an admin approved a card of mine: until then a
+// claim of mine waits for them (registry.Waiting).
+func (s *setupSteps) member(ctx context.Context) bool {
+	f, err := openFlow(ctx, s.env)
+	if err != nil {
+		return false
+	}
+	_, ok, err := f.Reg.Member(f.Me.Handle)
+	return err == nil && ok
 }
 
 // withFact is facts with k set to v, in a copy.

@@ -33,7 +33,9 @@ func registerProjectCmd() *command {
 		short: "Register the git repo you are in as a project on the hub",
 		long: `Register the git repo you are in as a project: publish its project card to
 the hub, and map the project to this repo in projects.json in the config
-directory, which is never published. Only members can register projects.
+directory, which is never published. A teammate who joined the hub can
+register a project before an admin approved them: the admin approves them
+first, then the project.
 
 A new project's card is pending until an admin approves it with 'rapt project
 approve'. Run again in the repo to change the card: as an owner, your new
@@ -87,8 +89,8 @@ repo's origin and published for display only, without any user or token.`,
 			// accepted (never a stopped version, whose fields anyone may have
 			// written), or your own pending claim above it.
 			base := p.Baseline()
-			for _, v := range p.Pending() {
-				if v.Author == id.Handle {
+			for _, v := range append(p.Pending(), p.Waiting()...) {
+				if v.Author == id.Handle && v.Key == id.PublicKey() && (base == nil || v.N > base.N) {
 					base = v
 				}
 			}
@@ -112,6 +114,11 @@ repo's origin and published for display only, without any user or token.`,
 			if err != nil {
 				return err
 			}
+			k, member, err := r.Member(id.Handle)
+			if err != nil {
+				return err
+			}
+			member = member && k == id.PublicKey()
 			remote, _ := repoGit(ctx, env, top, "remote", "get-url", "origin")
 			c.Remote = normalizeRemote(remote)
 			path, err := r.ProposeProject(ctx, id, c, time.Now().UTC().Truncate(time.Second))
@@ -122,6 +129,8 @@ repo's origin and published for display only, without any user or token.`,
 			switch {
 			case path == "":
 				fmt.Fprintf(env.Stdout, "The card of %s on the hub already says this; nothing was published.\n", slug)
+			case p.Current == nil && !member:
+				fmt.Fprintf(env.Stdout, "Proposed %s (%s). An admin approves you first, with 'rapt team approve %s',\nthen it, with 'rapt project approve %s'; give them your fingerprint, %s.\n", path, card, id.Handle, slug, id.PublicKey().Fingerprint())
 			case p.Current == nil:
 				fmt.Fprintf(env.Stdout, "Proposed %s (%s). It is pending until an admin approves it with\n'rapt project approve %s'; give them your fingerprint, %s.\n", path, card, slug, id.PublicKey().Fingerprint())
 			default:
@@ -196,6 +205,10 @@ valid card, its owners change it without approval.`,
 				return err
 			}
 			pending := p.Pending()
+			if w := p.Waiting(); len(pending) == 0 && len(w) > 0 {
+				by := w[len(w)-1].Author
+				return fmt.Errorf("%s's claim to %s waits for you to approve %s first, with 'rapt team approve %s'", by, p.Slug, by, by)
+			}
 			if len(pending) == 0 {
 				return fmt.Errorf("%.50q has no project card version pending (see 'rapt project list')", args[0])
 			}
@@ -203,7 +216,7 @@ valid card, its owners change it without approval.`,
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 			var match []*registry.ProjectVersion
 			for _, c := range pending {
-				fmt.Fprintf(tw, "  v%d\tby %s\t%s\towners %s\tallow %s\t%q\n", c.N, c.Author, c.Key.Fingerprint(), strings.Join(c.Card.Owners, ","), c.Card.Allow, c.Card.Description)
+				fmt.Fprintf(tw, "  v%d\tby %s\towners %s\tallow %s\t%q\n", c.N, c.Author, strings.Join(c.Card.Owners, ","), c.Card.Allow, c.Card.Description) // no fingerprint: the admin has it from the author alone
 				if (version == 0 || c.N == version) && (fp == "" || c.Key.Fingerprint() == fp) {
 					match = append(match, c)
 				}
