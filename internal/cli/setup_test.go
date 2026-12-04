@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,13 +154,23 @@ func TestSetup(t *testing.T) {
 		"No repo of yours is in rapt yet.", "The repo you work in is not in rapt: if your human wants teammates' agents to ask it, call rapt_add_repo.")
 	call(cs, h, act("decline"), "rapt_add_repo", nil, "rapt: your human declined in rapt's form; nothing was changed.")
 	call(cs, h, act("cancel"), "rapt_add_repo", nil, "your human closed the form; nothing was changed", "\n  rapt setup")
+	if code, out, errOut := runIn(t, ada["RAPT_HOME"], "", nil, "project", "list"); code != exitOK || strings.Contains(out, "checkout-web") {
+		t.Errorf("a Decline or a closed form published: %s %s", out, errOut)
+	}
+	// Her own repo, which no one else claims: the same Accept approves it,
+	// as the form says.
 	call(cs, h, answer(map[string]any{"description": "The shop's checkout"}), "rapt_add_repo", nil,
-		"rapt: registered checkout-web; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.")
-	if m := h.shown[0].Message; !strings.HasPrefix(m, `Add "~/code/checkout-web" to rapt?`+"\n") || shown(h, "slug", "default") != "checkout-web" || shown(h, "allow", "default") != "team" ||
-		!strings.Contains(shown(h, "slug", "description").(string), "Accept publishes a project card to your hub") {
+		"rapt: registered and approved checkout-web, your own project.")
+	if m := h.shown[0].Message; m != `Add "~/code/checkout-web" to rapt?`+"\nYou're the hub's admin: Accept also approves it." || shown(h, "slug", "default") != "checkout-web" || shown(h, "allow", "default") != "team" ||
+		!strings.Contains(shown(h, "slug", "description").(string), "Accept publishes a project card to your hub") || !strings.Contains(shown(h, "slug", "description").(string), "and approves it, your own") {
 		t.Errorf("the form: %q, %v", m, h.shown[0].RequestedSchema)
 	}
-	call(cs, h, nil, "rapt_setup", nil, "Your repos in rapt: checkout-web (waiting for you).", "The repo you work in is checkout-web.", "rapt project approve checkout-web")
+	if code, out, _ := runIn(t, ada["RAPT_HOME"], "", nil, "project", "list"); code != exitOK || len(row(t, out, "checkout-web", "approved")) == 0 {
+		t.Errorf("checkout-web is not in use after Accept:\n%s", out)
+	}
+	if out := call(cs, h, nil, "rapt_setup", nil, "Your repos in rapt: checkout-web (approved).", "The repo you work in is checkout-web."); strings.Contains(out, "rapt project approve checkout-web") {
+		t.Errorf("Ada is to approve her own repo still:\n%s", out)
+	}
 	call(cs, h, nil, "rapt_add_repo", nil, "that repo is your project checkout-web in rapt already; nothing was changed.")
 	if err := os.MkdirAll(filepath.Join(ada["HOME"], "notes"), 0o700); err != nil {
 		t.Fatal(err)
@@ -228,6 +239,31 @@ func TestSetup(t *testing.T) {
 	out = call(cs, h, nil, "rapt_setup", nil, "Waiting for you in rapt's inbox (1): "+thread+" to core-api: Ready: check and send.")
 	if strings.Contains(out, "Refund") {
 		t.Errorf("rapt_setup shows the request's text:\n%s", out)
+	}
+
+	// Someone else claims ledger first: Ada's own claim is published,
+	// not approved over it; she picks between them in her terminal.
+	writeRepo(t, filepath.Join(bora["HOME"], "code", "ledger"), map[string]string{"README": "x"})
+	gitDo(t, filepath.Join(bora["HOME"], "code"), "init", "-q", "-b", "main", filepath.Join(bora["HOME"], "code", "ledger"))
+	if code, out, errOut := runIn(t, bora["RAPT_HOME"], filepath.Join(bora["HOME"], "code", "ledger"), nil, "register", "project"); code != exitOK {
+		t.Fatal(out, errOut)
+	}
+	writeRepo(t, filepath.Join(ada["HOME"], "code", "ledger"), map[string]string{"README": "x"})
+	gitDo(t, filepath.Join(ada["HOME"], "code"), "init", "-q", "-b", "main", filepath.Join(ada["HOME"], "code", "ledger"))
+	call(cs, h, answer(map[string]any{"slug": "ledger"}), "rapt_add_repo", map[string]any{"path": "~/code/ledger"},
+		"rapt: registered ledger; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.")
+	if m := h.shown[0].Message; strings.Contains(m, "approves it") {
+		t.Errorf("the form for a slug someone else claims says Accept approves it: %q", m)
+	}
+	code, out, _ := runIn(t, ada["RAPT_HOME"], "", nil, "project", "list")
+	var ledger []string
+	for l := range strings.Lines(out) {
+		if f := strings.Fields(l); len(f) > 3 && f[0] == "ledger" {
+			ledger = append(ledger, f[1]+" "+f[2]+" "+f[3])
+		}
+	}
+	if code != exitOK || !slices.Equal(ledger, []string{"pending v1 bora", "pending v2 ada"}) {
+		t.Errorf("ledger, claimed by bora first, then by Ada: %q\n%s", ledger, out)
 	}
 
 	// No form someone else could answer: no client form, or a hook.
@@ -365,7 +401,7 @@ func TestAddRepoPinned(t *testing.T) {
 		if err := os.Symlink(private, link); err != nil {
 			t.Fatal(err)
 		}
-	}, "rapt: registered core-api;")
+	}, "rapt: registered and approved core-api, your own project.") // the hub's admin, alone on the slug
 	if !strings.HasPrefix(msg, `Add "~/code/core-api" to rapt?`) || strings.Contains(mapped(), "private-repo") || !strings.Contains(mapped(), core) {
 		t.Errorf("form %q; mapped:\n%s", msg, mapped())
 	}

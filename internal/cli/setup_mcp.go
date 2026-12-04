@@ -90,7 +90,7 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		if err != nil {
 			return nil, setup.Done{}, fmt.Errorf("the repo's .git: %w", err)
 		}
-		step := s.projectStep(top, st.Fingerprint, id.Handle, st.Admin, false)
+		step := s.projectStep(ctx, top, st.Fingerprint, id.Handle, st.Admin, false)
 		step.Same = func(ctx context.Context) error { return s.sameRepo(ctx, top, was, gitWas) }
 		return step, setup.Done{}, nil
 	}
