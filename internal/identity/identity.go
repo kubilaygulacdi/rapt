@@ -283,10 +283,13 @@ func generateKey(path string) (ed25519.PrivateKey, error) {
 }
 
 // readKey reads the private key at path. Like ssh, it refuses a file that
-// isn't the user's own or that group or others have any access to. Errors
-// never quote the file.
+// isn't the user's own or that group or others have any access to (on
+// Windows: that any other account's ACL entry lets in). Errors never quote
+// the file.
 func readKey(path string) (ed25519.PrivateKey, error) {
-	data, err := readSmall(path, func(st fs.FileInfo) error { return safefs.CheckOwner(path, st, getuid(), 0o077) })
+	data, err := readSmall(path, func(f *os.File, st fs.FileInfo) error {
+		return errors.Join(safefs.CheckOwner(path, st, getuid(), 0o077), safefs.CheckPrivate(path, f))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read key: %w", err)
 	}
@@ -310,7 +313,7 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 // readSmall reads a regular file of at most maxFileSize bytes. It opens
 // with O_NONBLOCK so a FIFO can't hang it, then checks the opened file with
 // fstat (no race with the path) and with check, if set.
-func readSmall(path string, check func(fs.FileInfo) error) ([]byte, error) {
+func readSmall(path string, check func(*os.File, fs.FileInfo) error) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -324,7 +327,7 @@ func readSmall(path string, check func(fs.FileInfo) error) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	if check != nil {
-		if err := check(st); err != nil {
+		if err := check(f, st); err != nil {
 			return nil, err
 		}
 	}
@@ -335,21 +338,19 @@ func readSmall(path string, check func(fs.FileInfo) error) ([]byte, error) {
 	return data, err
 }
 
-// writeNew writes data to a new file at path, mode 0600, atomically and
-// without ever replacing an existing file: it writes and syncs a temp file in
-// the same directory, then hard-links it to path. The link fails with
-// fs.ErrExist if path exists, where a rename would silently replace it.
+// writeNew writes data to a new file at path, private to the user (mode
+// 0600; on Windows an ACL for the user alone), atomically and without ever
+// replacing an existing file: it writes and syncs a temp file in the same
+// directory, then hard-links it to path. The link fails with fs.ErrExist if
+// path exists, where a rename would silently replace it.
 func writeNew(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, tempPrefix) // O_EXCL: never a symlink
+	f, err := createTemp(dir)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = f.Chmod(0o600)
-	if err == nil {
-		_, err = f.Write(data)
-	}
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -363,4 +364,16 @@ func writeNew(path string, data []byte) error {
 		safefs.SyncDir(dir)
 	}
 	return err
+}
+
+// createTemp creates a new private file named tempPrefix and random
+// letters in dir (safefs.CreatePrivate: never a symlink, and on Windows
+// private from the moment it exists).
+func createTemp(dir string) (*os.File, error) {
+	for {
+		f, err := safefs.CreatePrivate(filepath.Join(dir, tempPrefix+rand.Text()))
+		if !errors.Is(err, fs.ErrExist) {
+			return f, err
+		}
+	}
 }

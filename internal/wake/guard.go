@@ -85,6 +85,12 @@ func Guard(in io.Reader, root string, rapt []string, denied func(path string) (w
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(base, path)
 	}
+	// Before any file system call: on Windows, looking up a UNC or device
+	// path, even only for its symlinks, can connect to another host and
+	// send it the person's credentials.
+	if far(runtime.GOOS, root, path) {
+		return fmt.Errorf("rapt: the research agent reads only inside the project %s: %.200q is on another drive or host", root, path)
+	}
 	p := resolve(filepath.Clean(path))
 	rel, ok := Rel(runtime.GOOS, resolve(root), p)
 	if !ok {
@@ -115,6 +121,32 @@ func leaves(p string) bool {
 // dotdot reports whether p has a .. between its slashes or backslashes.
 func dotdot(p string) bool {
 	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
+}
+
+// far reports whether p is on another volume than root on goos windows: a
+// drive, a UNC share (\\host\share) or a device path (\\?\, \\.\, \??\)
+// other than root's own, told by the names alone, in any case.
+func far(goos, root, p string) bool {
+	return goos == "windows" && !strings.EqualFold(volume(root), volume(p))
+}
+
+// volume is the Windows volume p starts with, by its names alone and with
+// \ between them: C:, \\host\share, \\?\C: or \\?\UNC\host\share; "" for
+// none.
+func volume(p string) string {
+	sep := func(r rune) bool { return r == '/' || r == '\\' }
+	switch {
+	case len(p) >= 2 && p[1] == ':':
+		return p[:2]
+	case len(p) < 2 || !sep(rune(p[0])) || !sep(rune(p[1])) && !strings.HasPrefix(p[1:], "??"):
+		return ""
+	}
+	names := strings.FieldsFunc(p, sep)
+	n := 2 // \\host\share, \\?\C:
+	if len(names) > 1 && slices.Contains([]string{"?", ".", "??"}, names[0]) && strings.EqualFold(names[1], "UNC") {
+		n = 4 // \\?\UNC\host\share
+	}
+	return `\\` + strings.Join(names[:min(n, len(names))], `\`)
 }
 
 // resolve is p with its symlinks resolved, up to its longest part that

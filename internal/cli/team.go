@@ -27,7 +27,7 @@ func teamApproveCmd() *command {
 		long: `Approve a version of a teammate's people card that is pending above their
 current one. Pick it with --fingerprint, the key fingerprint the teammate
 gave you by a channel you already trust, or --version; with one pending
-version, typing its fingerprint (at least the last 8 characters) on a
+version, typing its fingerprint (at least the last 16 characters) on a
 terminal also works. A version that replaces the teammate's current key needs
 --fingerprint.`,
 		flags: func(fs *flag.FlagSet) {

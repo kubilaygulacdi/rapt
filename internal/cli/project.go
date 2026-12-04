@@ -179,7 +179,7 @@ func projectApproveCmd() *command {
 no valid card yet. Pick it with --fingerprint, the key fingerprint of the
 member who wrote it, which they gave you by a channel you already trust, or
 --version; with one pending version, typing its author's fingerprint (at
-least the last 8 characters) on a terminal also works. Once a project has a
+least the last 16 characters) on a terminal also works. Once a project has a
 valid card, its owners change it without approval.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&fp, "fingerprint", "", "the author's key fingerprint, SHA256:..., as they gave it to you")

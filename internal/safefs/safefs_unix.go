@@ -51,3 +51,15 @@ func Lock(f *os.File, how int) error {
 		}
 	}
 }
+
+// CreatePrivate creates the new file path, mode 0600, failing if it
+// exists or is a symlink.
+func CreatePrivate(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|NoFollow, 0o600)
+}
+
+// CheckPrivate accepts f: on Unix CheckOwner's owner and mode check is the
+// whole of it.
+func CheckPrivate(path string, f *os.File) error {
+	return nil
+}

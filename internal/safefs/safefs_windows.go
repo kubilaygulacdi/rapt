@@ -2,9 +2,11 @@ package safefs
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -43,4 +45,100 @@ func Lock(f *os.File, how int) error {
 		return syscall.EWOULDBLOCK
 	}
 	return err
+}
+
+// CreatePrivate creates the new file path, failing if it exists, with an
+// ACL that lets only the user open it, set as the file is created, so no
+// other account can open it even for a moment, and inheriting nothing from
+// its directory.
+func CreatePrivate(path string) (*os.File, error) {
+	me, err := user()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + me.String() + ")")
+	if err != nil {
+		return nil, fmt.Errorf("make a private ACL: %w", err)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, sa,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// CheckPrivate refuses f, the open file path, unless the user owns it (or
+// the Administrators group or the system, as Windows makes an elevated
+// process's files) and its ACL lets no other account in: an entry for
+// anyone else but those two, who can read every file anyway, is refused.
+func CheckPrivate(path string, f *os.File) error {
+	me, err := user()
+	if err != nil {
+		return err
+	}
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the ACL of %s: %w", path, err)
+	}
+	trusted := func(s *windows.SID) bool {
+		return s.Equals(me) || s.IsWellKnown(windows.WinLocalSystemSid) || s.IsWellKnown(windows.WinBuiltinAdministratorsSid)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	if !trusted(owner) {
+		return fmt.Errorf("%s is not owned by you but by %s", path, account(owner))
+	}
+	fix := `it must be private to you; run: icacls "` + path + `" /inheritance:r /grant:r "` + account(me) + `:F"`
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return fmt.Errorf("%s has no ACL, so everyone on this computer can open it: %s", path, fix)
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return fmt.Errorf("read the ACL of %s: %w", path, err)
+		}
+		switch {
+		case ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0:
+			continue
+		case ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE:
+			return fmt.Errorf("%s has an ACL entry rapt can't check: %s", path, fix)
+		}
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !trusted(sid) {
+			return fmt.Errorf("%s can be opened by %s too: %s", path, account(sid), fix)
+		}
+	}
+	return nil
+}
+
+// user is the SID of the account rapt runs as.
+func user() (*windows.SID, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("find your Windows account: %w", err)
+	}
+	return u.User.Sid, nil
+}
+
+// account is the name of the account or group sid is, DOMAIN\name, or the
+// SID itself if it has none.
+func account(sid *windows.SID) string {
+	name, domain, _, err := sid.LookupAccount("")
+	switch {
+	case err != nil:
+		return sid.String()
+	case domain == "":
+		return name
+	}
+	return domain + `\` + name
 }

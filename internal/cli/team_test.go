@@ -199,13 +199,13 @@ func TestTeamFlow(t *testing.T) {
 	tm.notJoined("bora")
 	tm.run("bora", "", exitError, "", "is not the fingerprint of ada (who signed hub.json); nothing was stored", "hub", "join", "--admin-fingerprint", tm.fp("bora"), tm.remote)
 	tm.notJoined("bora")
-	for _, typed := range []string{"yes\n", tm.fp("ada")[len(tm.fp("ada"))-7:] + "\n", tm.fp("bora") + "\n"} {
+	for _, typed := range []string{"yes\n", tm.fp("ada")[len(tm.fp("ada"))-15:] + "\n", tm.fp("bora") + "\n"} {
 		tm.run("bora", typed, exitError, "Type the fingerprint of ada (who signed hub.json)", "not confirmed", "hub", "join", tm.remote)
 		tm.notJoined("bora")
 	}
 
 	tm.run("bora", "", exitOK, "--admin-fingerprint matches ada (who signed hub.json).\nJoined the hub.", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
-	tm.run("carol", tm.fp("ada")[len(tm.fp("ada"))-8:]+"\n", exitOK, "Joined the hub.", "", "hub", "join", tm.remote)
+	tm.run("carol", tm.fp("ada")[len(tm.fp("ada"))-16:]+"\n", exitOK, "Joined the hub.", "", "hub", "join", tm.remote)
 	for _, name := range []string{"ada", "bora"} {
 		out = tm.run(name, "", exitOK, "", "", "team", "list")
 		if got, want := row(t, out, "bora", "pending"), []string{"bora", `"Bora"`, "pending", "v1", tm.fp("bora")}; !slices.Equal(got, want) {
@@ -222,7 +222,8 @@ func TestTeamFlow(t *testing.T) {
 	tm.run("ada", "", exitError, "", "no version pending above the current one matches", "team", "approve", "--fingerprint", tm.fp("carol"), "bora")
 	tm.run("ada", "yes\n", exitError, "", "not confirmed", "team", "approve", "bora")
 	tm.run("ada", "", exitOK, "Approved bora v1.", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
-	tm.run("ada", tm.fp("carol")[len(tm.fp("carol"))-8:]+"\n", exitOK, "Approved carol v1.", "", "team", "approve", "carol")
+	tm.run("ada", tm.fp("carol")[len(tm.fp("carol"))-15:]+"\n", exitError, "", "not confirmed", "team", "approve", "carol")
+	tm.run("ada", tm.fp("carol")[len(tm.fp("carol"))-16:]+"\n", exitOK, "Approved carol v1.", "", "team", "approve", "carol")
 	tm.run("ada", "", exitError, "", "has no people card version pending", "team", "approve", "bora")
 
 	for _, name := range []string{"ada", "bora"} {

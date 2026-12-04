@@ -620,6 +620,8 @@ func (m *Model) state(r row) row {
 		return r
 	}
 	switch s := a.state(); {
+	case s == "waiting":
+		r.glyph, r.status, r.full = busy, "agent queued", fmt.Sprintf("Agent queued: at most %d run at once; it starts when one ends", MaxAgents)
 	case s == "running":
 		r.glyph, r.status, r.full = busy, "drafting "+m.elapsed(a), r.project+"'s agent is drafting · "+m.elapsed(a)
 	case s == "draft ready":
@@ -872,7 +874,7 @@ func (m *Model) key(k string) tea.Cmd {
 		}
 	case "stop":
 		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {
-			m.question = &question{"Stop the agent for " + r.title + "?", func() tea.Cmd { a.stop(); return nil }}
+			m.question = &question{"Stop the agent for " + r.title + "?", func() tea.Cmd { m.stopAgent(a); return nil }}
 		}
 	case "enter", "row", "open": // row: a click on the selected row; open: [ Send ] or [ Deliver ]
 		switch {
