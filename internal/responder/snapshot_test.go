@@ -206,7 +206,9 @@ func TestSnapshotNoFilters(t *testing.T) {
 }
 
 // shellQuote quotes s for sh.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(filepath.ToSlash(s), "'", `'\''`) + "'" }
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(filepath.ToSlash(s), "'", `'\''`) + "'"
+}
 
 // TestRunNotesSkipped: a file the snapshot skipped is a transcript line,
 // path and why, before the agent's events, and the agent doesn't see it.
