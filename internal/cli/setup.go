@@ -193,7 +193,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		facts["project_state"] = "not registered"
 		return nil, finish(), nil
 	}
-	st := s.projectStep(top, fp, id.Handle, r.IsAdmin(id.Handle), true)
+	st := s.projectStep(ctx, top, fp, id.Handle, r.IsAdmin(id.Handle), true)
 	if waiting {
 		st.Facts["waiting"] = "yes"
 	}
@@ -564,24 +564,33 @@ func joinLine(s string) (fp, url string, err error) {
 	return fp, url, nil
 }
 
-// projectStep registers the repo at top as a project, nick its owner. In
-// the terminal (term), for admin, the hub's admin, who signs it with fp's
-// key, it approves it too if the slug is theirs alone: their own card,
-// with no fingerprint to check. In Claude Code (rapt_add_repo) it is a form
-// with plain fields, no choice: the person's Accept registers the repo the
-// form names, and approving stays in their terminal. A form's message is
+// projectStep registers the repo at top as a project, nick its owner. For
+// admin, the hub's admin, who signs it with fp's key, it approves it too
+// if the slug is theirs alone: their own card, with no fingerprint to
+// check; in the terminal (term) and in Claude Code alike. In Claude Code
+// (rapt_add_repo) it is a form with plain fields, no choice: the person's
+// Accept registers the repo the form names, and, for the hub's admin alone
+// on the slug, approves it; the admin's form states that rule; any other
+// approving stays in their terminal. A form's message is
 // two short lines, as Claude Code shows a message's first lines only; the
 // rest is in its first field's description.
-func (s *setupSteps) projectStep(top, fp, nick string, admin, term bool) *setup.Step {
+func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admin, term bool) *setup.Step {
 	slug := cmp.Or(toSlug(filepath.Base(top)), filepath.Base(top))
+	second := "Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
+	publish := "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials; an admin approves it first."
+	if admin && !term {
+		// The rule, not a guess: the person may type another name, and
+		// the hub may change, before Accept; register checks it then.
+		second = "You're the hub's admin: if no one else has claimed this name, Accept also approves it."
+		publish = "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials, and, if no one else has claimed this name, approves it, your own. Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
+	}
 	return &setup.Step{
-		Name: "project",
-		Message: fmt.Sprintf("Add %q to rapt?\n", tilde(s.env, top)) + // whole: what Accept adds
-			"Teammates' agents can ask it; nothing leaves this machine until you approve an answer.",
-		Manual: "rapt setup",
+		Name:    "project",
+		Message: fmt.Sprintf("Add %q to rapt?\n", tilde(s.env, top)) + second, // the first line whole: what Accept adds
+		Manual:  "rapt setup",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"slug": map[string]any{"type": "string", "title": "Project name", "default": slug,
-				"description": "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials; an admin approves it first."},
+				"description": publish},
 			"description": map[string]any{"type": "string", "title": "One line on what it is"},
 			"allow":       map[string]any{"type": "string", "title": "Who may ask it", "description": "team, or nicks as ada,bora", "default": "team"},
 		}},
@@ -611,10 +620,12 @@ func sameDir(a, b string) bool {
 // register registers the repo at top as a project, as 'rapt register
 // project' run in it does: slug "" is its folder's name, allow "" the
 // team. A slug with others' claims and none of mine names nick its owner,
-// as a new card does. With approve, admin, the hub's admin with fp's key,
-// approves it at once if the slug is theirs alone: no card in use and no
-// pending version by anyone else, before and after this one.
-func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, approve bool, slug, desc, allow string) (string, error) {
+// as a new card does. admin, the hub's admin with fp's key, approves it at
+// once if the slug is theirs alone: no card in use and no pending or
+// waiting version by anyone else, before and after this one. Else, in the
+// terminal (term), they approve it with 'rapt project approve'; from Claude
+// Code, in 'rapt setup'.
+func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, term bool, slug, desc, allow string) (string, error) {
 	slug = cmp.Or(slug, filepath.Base(top))
 	args := []string{"register", "project", "--allow", cmp.Or(allow, "team"), "--slug", slug}
 	if desc != "" {
@@ -628,15 +639,16 @@ func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, 
 		return "", err
 	}
 	switch {
-	case admin && !approve:
-		return "rapt: registered " + slug + "; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.", nil
 	case !admin && !s.member(ctx):
 		return "rapt: registered " + slug + "; an admin approves you first, then it.", nil
 	case !admin:
 		return "rapt: registered " + slug + "; an admin approves it next.", nil
 	}
 	n, still, _ := s.ownOnly(ctx, slug)
-	if !alone || !still || n == 0 {
+	switch {
+	case (!alone || !still || n == 0) && !term:
+		return "rapt: registered " + slug + "; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.", nil
+	case !alone || !still || n == 0:
 		return "rapt: registered " + slug + "; approve it with 'rapt project approve " + slug + "'.", nil
 	}
 	if err := s.run(ctx, "project", "approve", "--fingerprint", fp, "--version", strconv.Itoa(n), slug); err != nil {

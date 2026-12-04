@@ -178,7 +178,7 @@ func New(d Deps) *sdk.Server {
 				return d.Setup(ctx, req, false, ""), nil, nil
 			})
 		sdk.AddTool(s, &sdk.Tool{Name: "rapt_add_repo",
-			Description: "Add a repo to rapt, so teammates' agents can ask it: the repo you work in, or a folder your human named, inside their home folder. Call it when your human asks to add a repo to rapt. rapt asks them in a form of its own, where they name it and describe it; only their Accept adds it. Never fill the form in for them. An admin approves it in their own terminal."},
+			Description: "Add a repo to rapt, so teammates' agents can ask it: the repo you work in, or a folder your human named, inside their home folder. Call it when your human asks to add a repo to rapt. rapt asks them in a form of its own, where they name it and describe it; only their Accept adds it. Never fill the form in for them. An admin approves it in their own terminal; for the hub's admin's own repo, which no one else claims, their Accept approves it too."},
 			func(ctx context.Context, req *sdk.CallToolRequest, in addRepoIn) (*sdk.CallToolResult, any, error) {
 				return d.Setup(ctx, req, true, strings.TrimSpace(in.Path)), nil, nil
 			})

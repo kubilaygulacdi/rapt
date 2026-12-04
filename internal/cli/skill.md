@@ -29,8 +29,9 @@ When they ask to add a repo to rapt, so teammates' agents can ask it, call
 `rapt_add_repo()` for the repo you work in, or `rapt_add_repo(path)` with
 the folder they named, such as `~/code/core-api`. rapt asks them in a form
 of its own; only their Accept adds it. Never fill in rapt's forms
-yourself. Approving people and projects stays in their own terminal
-(`rapt setup`).
+yourself. For the hub's admin, the same Accept also approves their own
+repo when no one else claims it; the form says so. Approving people and
+anyone else's projects stays in their own terminal (`rapt setup`).
 
 ## Request, answer, follow-up
 
