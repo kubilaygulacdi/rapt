@@ -2,6 +2,7 @@ package responder
 
 import (
 	"archive/tar"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,11 +46,37 @@ var DefaultDeny = []string{
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
-// git returns a git command on o.Repo. Variables that would point git at
-// another repository are dropped from its environment.
+// git returns a git command on o.Repo (Command).
 func git(ctx context.Context, o Opts, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.Repo, "-c", "core.fsmonitor=false"}, args...)...)
-	cmd.Env = append([]string{"GIT_TERMINAL_PROMPT=0"}, slices.DeleteFunc(slices.Clone(o.Env), func(kv string) bool {
+	return Command(ctx, o.Repo, o.Env, args...)
+}
+
+// hardened are the settings every git command on a person's repo runs
+// with. The repo's own config, which an agent working in it may be able to
+// write, can name commands git runs as the user, outside any sandbox: the
+// file system monitor (core.fsmonitor), hooks, and the fetch that a
+// promisor remote starts for a missing object (its upload-pack or ssh
+// command). These turn them off: no monitor, no hooks, and no transport
+// at all, so no fetch can start; GIT_NO_LAZY_FETCH (git 2.45) says the
+// same. A setting on the command line wins over every config file.
+var hardened = []string{
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "protocol.allow=never",
+	"-c", "protocol.file.allow=never",
+	"-c", "protocol.git.allow=never",
+	"-c", "protocol.ssh.allow=never",
+	"-c", "protocol.http.allow=never",
+	"-c", "protocol.https.allow=never",
+	"-c", "protocol.ext.allow=never",
+}
+
+// Command returns a git command on the repo at dir, with env, for reading
+// it only: with the hardened settings, and without the variables that would
+// point git at another repository.
+func Command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", slices.Concat([]string{"-C", dir}, hardened, args)...)
+	cmd.Env = append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}, slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		return envvar.Host.HasPrefix(kv, "GIT_") // git_dir is GIT_DIR on Windows
 	})...)
 	return cmd
@@ -143,36 +171,102 @@ func lockTmp(tmp string) (*os.File, error) {
 	return f, nil
 }
 
+// archive writes the regular files of commit, minus the denied ones, into
+// dir. It reads them as git stores them, never as a checkout would: the
+// tree from ls-tree, each file's bytes from cat-file --batch. So no
+// conversion touches them, nor a command the repo's config or attributes
+// name: no smudge or clean filter (git-crypt, transcrypt), no line-ending
+// change (Git for Windows' autocrlf), no ident or working-tree-encoding,
+// no export-subst or export-ignore.
 func archive(ctx context.Context, o Opts, commit string, deny []string, dir string) ([]skip, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// The committed bytes on every OS: no CRLF for autocrlf (Git for Windows
-	// sets it), nor for core.eol, which is CRLF there and applies to the
-	// files .gitattributes marks text.
-	cmd := git(ctx, o, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar", commit)
+	tree, err := git(ctx, o, "ls-tree", "-r", "-z", "--full-tree", commit).Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree: %w", err)
+	}
+	cmd := git(ctx, o, "cat-file", "--batch")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	out, err := cmd.StdoutPipe()
+	in, err := cmd.StdinPipe()
+	var out io.ReadCloser
+	if err == nil {
+		out, err = cmd.StdoutPipe()
+	}
 	if err == nil {
 		err = cmd.Start()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("git archive: %w", err)
+		return nil, fmt.Errorf("git cat-file: %w", err)
 	}
-	skipped, xerr := extract(out, dir, deny, runtime.GOOS)
-	if xerr == nil {
-		_, xerr = io.Copy(io.Discard, out) // the archive's padding
-	} else {
+	b := blobs{tree: string(tree), in: in, out: bufio.NewReader(out)}
+	skipped, xerr := extractFrom(b.next, dir, deny, runtime.GOOS)
+	in.Close()
+	if xerr != nil {
 		cancel()
 	}
 	if werr := cmd.Wait(); xerr == nil && werr != nil {
-		xerr = fmt.Errorf("git archive: %w: %.300s", werr, stderr.String())
+		xerr = fmt.Errorf("git cat-file: %w: %.300s", werr, stderr.String())
 	}
 	if xerr == nil && gitDirLayout(dir) {
 		xerr = errors.New("the commit's root has a HEAD file with objects/ and refs/ (or a commondir file): " +
 			"git would take the snapshot for a repository and could run commands its config names; refusing it")
 	}
 	return skipped, xerr
+}
+
+// blobs reads the regular files ls-tree -r -z listed (tree), each through
+// a cat-file --batch that reads object ids from in and writes the objects
+// to out.
+type blobs struct {
+	tree string
+	in   io.Writer
+	out  *bufio.Reader
+	left *io.LimitedReader // the last file's bytes, then its LF
+}
+
+// next is the next regular file: its path and its bytes, valid until the
+// next call. Symlinks and submodules are passed over. io.EOF ends it.
+func (b *blobs) next() (string, io.Reader, error) {
+	if b.left != nil {
+		if _, err := io.Copy(io.Discard, b.left); err != nil {
+			return "", nil, fmt.Errorf("read the commit's files: %w", err)
+		}
+		if c, err := b.out.ReadByte(); err != nil || c != '\n' {
+			return "", nil, errors.New("read the commit's files: git cat-file's output is malformed")
+		}
+		b.left = nil
+	}
+	for b.tree != "" {
+		rec, rest, _ := strings.Cut(b.tree, "\x00")
+		b.tree = rest
+		meta, name, ok := strings.Cut(rec, "\t") // <mode> SP <type> SP <object> TAB <path>
+		f := strings.Fields(meta)
+		if !ok || len(f) != 3 {
+			return "", nil, fmt.Errorf("read the commit's tree: malformed entry %.100q", rec)
+		}
+		if f[1] != "blob" || f[0] != "100644" && f[0] != "100755" {
+			continue // a symlink (120000) or a submodule (commit)
+		}
+		if !shaRe.MatchString(f[2]) {
+			return "", nil, fmt.Errorf("read the commit's tree: malformed object id %.100q", f[2])
+		}
+		if _, err := io.WriteString(b.in, f[2]+"\n"); err != nil {
+			return "", nil, fmt.Errorf("read the commit's files: %w", err)
+		}
+		head, err := b.out.ReadString('\n') // <object> SP blob SP <size> LF
+		h := strings.Fields(head)
+		if err != nil || len(h) != 3 || h[0] != f[2] || h[1] != "blob" {
+			return "", nil, fmt.Errorf("read %.100q: git cat-file answered %.100q: %v", name, strings.TrimSpace(head), err)
+		}
+		size, err := strconv.ParseInt(h[2], 10, 64)
+		if err != nil || size < 0 {
+			return "", nil, fmt.Errorf("read %.100q: git cat-file answered %.100q", name, strings.TrimSpace(head))
+		}
+		b.left = &io.LimitedReader{R: b.out, N: size}
+		return name, b.left, nil
+	}
+	return "", nil, io.EOF
 }
 
 // gitDirLayout reports whether git would take dir for a bare repository:
@@ -196,47 +290,62 @@ func gitName(seg string) bool {
 	}, seg), ".git")
 }
 
-// extract writes the regular files of the tar stream r into dir, minus the
-// denied ones, and returns the ones it skipped: those whose names goos
-// can't hold (see unportable) or the file system refused (see refused).
-// An unsafe or .git path fails it.
+// extract is extractFrom for the regular files of the tar stream r.
 func extract(r io.Reader, dir string, deny []string, goos string) ([]skip, error) {
 	tr := tar.NewReader(r)
+	return extractFrom(func() (string, io.Reader, error) {
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				if err != io.EOF {
+					err = fmt.Errorf("read archive: %w", err)
+				}
+				return "", nil, err
+			}
+			if h.Typeflag == tar.TypeReg { // directories come with their files; no symlinks or headers
+				return h.Name, tr, nil
+			}
+		}
+	}, dir, deny, goos)
+}
+
+// extractFrom writes the files next gives, until io.EOF, into dir, minus
+// the denied ones, and returns the ones it skipped: those whose names goos
+// can't hold (see unportable) or the file system refused (see refused).
+// An unsafe or .git path fails it.
+func extractFrom(next func() (string, io.Reader, error), dir string, deny []string, goos string) ([]skip, error) {
 	var skipped []skip
 	written := map[string]bool{} // each path written: true for a file, false for a directory
 	for {
-		h, err := tr.Next()
+		name, r, err := next()
 		if err == io.EOF {
 			return skipped, nil
 		} else if err != nil {
-			return nil, fmt.Errorf("read archive: %w", err)
+			return nil, err
 		}
-		if h.Typeflag != tar.TypeReg {
-			continue // directories come with their files; symlinks, submodules, git's pax header
+		if !fs.ValidPath(name) || name == "." { // no a/../b: deny globs match clean paths
+			return nil, fmt.Errorf("unsafe path %.100q in the commit", name)
 		}
-		if !fs.ValidPath(h.Name) || h.Name == "." { // no a/../b: deny globs match clean paths
-			return nil, fmt.Errorf("unsafe path %.100q in the archive", h.Name)
+		if slices.ContainsFunc(strings.Split(name, "/"), gitName) {
+			return nil, fmt.Errorf("the commit holds a .git path (%.100q), which git would read as a repository; refusing it", name)
 		}
-		if slices.ContainsFunc(strings.Split(h.Name, "/"), gitName) {
-			return nil, fmt.Errorf("the commit holds a .git path (%.100q), which git would read as a repository; refusing it", h.Name)
-		}
-		if denied(h.Name, deny) {
+		if denied(name, deny) {
 			continue
 		}
-		why := unportable(goos, h.Name)
-		if why == "" && !filepath.IsLocal(h.Name) { // whatever unportable missed fails, as before
-			return nil, fmt.Errorf("unsafe path %.100q in the archive", h.Name)
+		why := unportable(goos, name)
+		if why == "" && !filepath.IsLocal(name) { // whatever unportable missed fails, as before
+			return nil, fmt.Errorf("unsafe path %.100q in the commit", name)
 		}
 		if why == "" {
-			if why, err = refused(writeFile(filepath.Join(dir, h.Name), tr), h.Name, written); err != nil {
+			if why, err = refused(writeFile(filepath.Join(dir, name), r), name, written); err != nil {
 				return nil, err
 			}
 		}
 		if why != "" {
-			skipped = append(skipped, skip{Kind: "skipped", Path: h.Name, Why: why})
+			skipped = append(skipped, skip{Kind: "skipped", Path: name, Why: why})
 			continue
 		}
-		for p, file := h.Name, true; p != "."; p, file = path.Dir(p), false {
+		for p, file := name, true; p != "."; p, file = path.Dir(p), false {
 			written[p] = file
 		}
 	}

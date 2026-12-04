@@ -150,3 +150,33 @@ func TestProjects(t *testing.T) {
 }
 
 var _ harness.Harness = &fakeHarness{}
+
+// TestRepoConfigRunsNothing: commands the repo's own config names, which an
+// agent working in it may be able to write, don't run when rapt reads the
+// repo: a promisor remote's fetch for a missing object (its upload-pack)
+// and the file system monitor.
+func TestRepoConfigRunsNothing(t *testing.T) {
+	repo := newRepo(t, map[string]string{"ok.txt": "x\n"})
+	origin := newRepo(t, map[string]string{"ok.txt": "x\n"})
+	marker := filepath.Join(t.TempDir(), "ran")
+	run := "echo >" + shellQuote(marker) + "; exit 1"
+	for _, kv := range [][2]string{
+		{"core.repositoryFormatVersion", "1"}, {"extensions.partialClone", "origin"},
+		{"remote.origin.url", origin}, {"remote.origin.promisor", "true"}, {"remote.origin.uploadpack", run},
+		{"core.fsmonitor", run},
+	} {
+		gitOut(t, repo, "", "config", kv[0], kv[1])
+	}
+	missing := strings.Repeat("1", 40)
+	dirTree := strings.TrimSpace(gitOut(t, repo, "100644 blob "+missing+"\tdeny\n", "mktree", "--missing"))
+	commit := commitTree(t, repo, "040000 tree "+dirTree+"\t.rapt")
+	if _, err := LoadPolicy(context.Background(), repo, commit, gitEnv(t)); err == nil {
+		t.Error("LoadPolicy read a missing .rapt/deny")
+	}
+	if out, err := Command(context.Background(), repo, gitEnv(t), "ls-files").Output(); err != nil || string(out) != "ok.txt\n" {
+		t.Errorf("ls-files = %q, %v", out, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a command the repo's config names ran")
+	}
+}

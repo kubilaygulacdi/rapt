@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
-	"github.com/kubilaygulacdi/rapt/internal/envvar"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
@@ -374,14 +372,17 @@ func handleList(name, s string) ([]string, error) {
 	return slices.Compact(hs), nil
 }
 
-// repoGit runs git in dir, without the caller's GIT_ variables, which could
-// point it at another repository, and returns its output, trimmed.
+// repoGit runs git in dir, for reading it only, and returns its output,
+// trimmed: with responder.Command's settings, so nothing the repo's config
+// names runs (an agent working in the repo may be able to write it), and
+// without the caller's GIT_ variables, which could point it at another
+// repository.
 func repoGit(ctx context.Context, env Env, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	environ := os.Environ()
 	if env.Environ != nil {
-		cmd.Env = slices.DeleteFunc(env.Environ(), func(kv string) bool { return envvar.Host.HasPrefix(kv, "GIT_") })
+		environ = env.Environ()
 	}
-	out, err := cmd.Output()
+	out, err := responder.Command(ctx, dir, environ, args...).Output()
 	return strings.TrimSpace(string(out)), err
 }
 

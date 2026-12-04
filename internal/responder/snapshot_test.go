@@ -175,6 +175,39 @@ func TestSnapshotCommittedBytes(t *testing.T) {
 	}
 }
 
+// TestSnapshotNoFilters: a filter the repo's config and attributes name
+// (as git-crypt's smudge, which decrypts) never runs: the snapshot holds the
+// committed bytes, and export-ignore leaves nothing out.
+func TestSnapshotNoFilters(t *testing.T) {
+	files := map[string]string{".gitattributes": "*.yml filter=crypt ident\nhidden.txt export-ignore\n",
+		"config/prod.yml": "ciphertext $Id$\n", "hidden.txt": "kept\n"}
+	repo := newRepo(t, files)
+	marker := filepath.Join(t.TempDir(), "ran")
+	gitOut(t, repo, "", "config", "filter.crypt.smudge", "git hash-object --stdin && echo >"+shellQuote(marker))
+	gitOut(t, repo, "", "config", "filter.crypt.required", "true")
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
+	commit, err := resolve(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _, release, err := snapshot(context.Background(), o, commit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for name, data := range files {
+		if b, _ := os.ReadFile(filepath.Join(dir, name)); string(b) != data {
+			t.Errorf("%s = %q, want the committed %q", name, b, data)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the smudge filter ran")
+	}
+}
+
+// shellQuote quotes s for sh.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(filepath.ToSlash(s), "'", `'\''`) + "'" }
+
 // TestRunNotesSkipped: a file the snapshot skipped is a transcript line,
 // path and why, before the agent's events, and the agent doesn't see it.
 func TestRunNotesSkipped(t *testing.T) {

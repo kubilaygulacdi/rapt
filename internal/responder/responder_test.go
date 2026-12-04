@@ -949,12 +949,13 @@ func TestSnapshotRefusesGitLayouts(t *testing.T) {
 		})
 	}
 
-	// Trees git add cannot make. git archive itself refuses .git and .GIT;
-	// these get past it, so rapt's own checks must stop them.
+	// Trees git add cannot make: rapt's own checks must stop them.
 	repo := newRepo(t, map[string]string{"ok.txt": "x\n"})
 	blob := strings.Fields(commitTreeEntry(t, repo))[2]
 	inner := strings.TrimSpace(gitOut(t, repo, "100644 blob "+blob+"\tconfig\n", "mktree"))
 	for name, entries := range map[string][]string{
+		".git":                                {"040000 tree " + inner + "\t.git"},
+		".GIT":                                {"040000 tree " + inner + "\t.GIT"},
 		".g\u200cit with a zero-width joiner": {"040000 tree " + inner + "\t.g\u200cit"},
 		"a file twice":                        {"100644 blob " + blob + "\ta", "100644 blob " + blob + "\ta"},
 		"a file and a directory":              {"100644 blob " + blob + "\ta", "040000 tree " + inner + "\ta"},
