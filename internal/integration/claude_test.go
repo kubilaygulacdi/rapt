@@ -1254,3 +1254,41 @@ func TestInstalled(t *testing.T) {
 		t.Error("installed after uninstall")
 	}
 }
+
+// TestRewriteNoLinks: info/exclude, which an agent in the repo can replace
+// with a symlink, is never read through one, nor in a symlinked directory:
+// rapt would copy what it points to (key.pem) into the repo.
+func TestRewriteNoLinks(t *testing.T) {
+	tmp := t.TempDir()
+	secret := filepath.Join(tmp, "key.pem")
+	writeFile(t, secret, "PRIVATE KEY\n")
+	info := filepath.Join(tmp, "repo", "info")
+	writeFile(t, filepath.Join(info, "exclude"), "# git's\n")
+	add := func(b []byte) []byte { return append(b, "/x\n"...) }
+	if err := rewrite(filepath.Join(info, "exclude"), add); err != nil || readFile(t, filepath.Join(info, "exclude")) != "# git's\n/x\n" {
+		t.Fatalf("rewrite of a regular file: %v", err)
+	}
+	if err := rewrite(filepath.Join(info, "new"), add); err != nil || readFile(t, filepath.Join(info, "new")) != "/x\n" {
+		t.Fatalf("rewrite of a missing file: %v", err)
+	}
+	link := filepath.Join(info, "linked")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if err := rewrite(link, add); err == nil {
+		t.Error("rewrite read through a symlink")
+	}
+	if b, _ := os.ReadFile(link); string(b) != "PRIVATE KEY\n" {
+		t.Errorf("the symlink's target is now %q", b)
+	}
+	dirLink := filepath.Join(tmp, "repo", "linkdir")
+	if err := os.Symlink(tmp, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := rewrite(filepath.Join(dirLink, "key.pem"), add); err == nil {
+		t.Error("rewrite read in a symlinked directory")
+	}
+	if got := readFile(t, secret); got != "PRIVATE KEY\n" {
+		t.Errorf("key.pem is now %q", got)
+	}
+}

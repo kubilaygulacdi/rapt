@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // Claude is rapt's install into Claude Code at one scope.
@@ -923,12 +925,31 @@ func (c Claude) exclude(a *Added, p *Plan) {
 }
 
 // rewrite replaces file's bytes with what change makes of them, in its
-// mode (0644 for a new file, as git makes it).
+// mode (0644 for a new file, as git makes it). It reads only a regular
+// file, never through a symlink, in a directory that is no symlink: an
+// agent in the repo can plant one there, and rapt, which can read what the
+// agent may not (key.pem), would copy what it points to into the repo.
 func rewrite(file string, change func([]byte) []byte) error {
-	b, err := os.ReadFile(file)
+	if st, err := os.Lstat(filepath.Dir(file)); err == nil && !st.IsDir() {
+		return fmt.Errorf("%s is not a directory: rapt leaves it", filepath.Dir(file))
+	}
+	var b []byte
 	mode := fs.FileMode(0o644)
-	if st, serr := os.Stat(file); serr == nil {
-		mode = st.Mode().Perm()
+	f, err := os.OpenFile(file, os.O_RDONLY|safefs.NoFollow, 0)
+	if err == nil {
+		st, serr := f.Stat()
+		switch {
+		case serr != nil:
+			err = serr
+		case !st.Mode().IsRegular():
+			err = fmt.Errorf("%s is not a regular file: rapt leaves it", file)
+		default:
+			mode = st.Mode().Perm()
+			b, err = io.ReadAll(io.LimitReader(f, 16<<20))
+		}
+		f.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		err = fmt.Errorf("%s is no regular file rapt can read (a symlink?): %w", file, err)
 	}
 	if err = ignore(err); err == nil {
 		err = write(file, change(b), mode)
