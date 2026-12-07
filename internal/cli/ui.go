@@ -199,7 +199,46 @@ func paneClaude(goos string, c integration.Claude, cwd, path string, getenv func
 	case w != "":
 		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
 	}
+	// The shim execs real as it is spelled, so each symlink on the way to
+	// the binary, and each directory of one, must be out of the agent's
+	// reach too: the agent could swap a link it can write.
+	for _, l := range linkChain(real) {
+		for d := filepath.Dir(l); ; d = filepath.Dir(d) {
+			if w := c.Writable(d); w != "" {
+				return "", fmt.Sprintf("claude at %s leads through %s, %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, l, w)
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+	}
 	return real, ""
+}
+
+// linkChain is p and each path the symlinks from it lead to, in turn, up
+// to the first that is no symlink (at most 40).
+func linkChain(p string) []string {
+	chain := []string{p}
+	for range 40 {
+		st, err := os.Lstat(p)
+		if err != nil || st.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		to, err := os.Readlink(p)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(to) {
+			dir := filepath.Dir(p)
+			if r, err := filepath.EvalSymlinks(dir); err == nil {
+				dir = r
+			}
+			to = filepath.Join(dir, to)
+		}
+		p = filepath.Clean(to)
+		chain = append(chain, p)
+	}
+	return chain
 }
 
 // interpreters run a script named claude: Claude Code from npm, or an

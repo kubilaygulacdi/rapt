@@ -302,6 +302,45 @@ func TestPaneClaude(t *testing.T) {
 			}
 		})
 	}
+	// A symlink the agent could swap, on the way to a binary out of its
+	// reach: the shim execs the link, so it is refused too.
+	bin := fakeClaude(t, filepath.Join(home, ".local", "share", "claude"), "claude")
+	for name, link := range map[string]string{
+		"a link in the repo":         filepath.Join(repo, ".venv", "bin", "claude"),
+		"a link in a temp directory": filepath.Join(temp, "bin", "claude"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(bin, link); err != nil {
+			t.Skip("no symlinks here:", err)
+		}
+		if real, why := paneClaude("linux", c, repo, filepath.Dir(link)+":/usr/bin", getenv); real != "" || !strings.Contains(why, "could replace it") {
+			t.Errorf("%s: %q, %q", name, real, why)
+		}
+	}
+	// A link outside, to one in the repo that leads out again.
+	inner := filepath.Join(repo, "tools", "claude")
+	outer := filepath.Join(home, "bin2", "claude")
+	for _, d := range []string{filepath.Dir(inner), filepath.Dir(outer)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Symlink(bin, inner) != nil || os.Symlink(inner, outer) != nil {
+		t.Fatal("symlink")
+	}
+	if real, why := paneClaude("linux", c, repo, filepath.Dir(outer)+":/usr/bin", getenv); real != "" || !strings.Contains(why, inner) {
+		t.Errorf("a chain through the repo: %q, %q", real, why)
+	}
+	// Installed: a link in ~/.local/bin to the versions directory.
+	local := filepath.Join(home, "lb", "claude")
+	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil || os.Symlink(bin, local) != nil {
+		t.Fatal("symlink")
+	}
+	if real, why := paneClaude("linux", c, repo, filepath.Dir(local)+":/usr/bin", getenv); real != local || why != "" {
+		t.Errorf("an installed link: %q, %q", real, why)
+	}
 	// W7: no claude at all says so too, as does npm's claude.cmd on Windows.
 	if real, why := paneClaude("linux", c, repo, filepath.Join(tmp, "none"), getenv); real != "" || !strings.HasPrefix(why, "no claude on PATH") {
 		t.Errorf("without claude: %q, %q", real, why)
