@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -345,8 +346,8 @@ esac`,
 		t.Fatalf("connect from home with rapt in ~/.local/bin: %v", err)
 	}
 	b, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
-	if !strings.Contains(string(b), "Edit(/"+exe+")") || !strings.Contains(string(b), `"denyWrite"`) {
-		t.Errorf("no rule keeps the agent off %s:\n%s", exe, b)
+	if !strings.Contains(string(b), "Edit(/"+exe+")") || strings.Contains(string(b), `"sandbox"`) {
+		t.Errorf("no rule keeps the agent off %s, or Connect turned the sandbox on for every session:\n%s", exe, b)
 	}
 	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
 		t.Fatalf("after connecting: %v", st)
@@ -374,6 +375,32 @@ esac`,
 	}
 	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
 		t.Fatalf("after updating: %v", st)
+	}
+
+	// An earlier rapt turned the sandbox on for every session: the next
+	// run is an update that takes rapt's sandbox values out, the person's
+	// own value stays, and one line says so.
+	settings, record := filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, "rapt", "config", "claude-integration.json")
+	b, _ = os.ReadFile(settings)
+	b = bytes.Replace(b, []byte("{\n"), []byte(`{"sandbox": {"enabled": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": true},`+"\n"), 1)
+	writeTestFile(t, settings, string(b))
+	rec, _ := os.ReadFile(record)
+	writeTestFile(t, record, string(bytes.Replace(rec, []byte(`"lists":`), []byte(`"set":["sandbox.enabled","sandbox.allowUnsandboxedCommands"],"lists":`), 1)))
+	s, u = steps()
+	if st, _, err = s.Next(context.Background(), true); err != nil || st == nil || st.Name != "connect" || st.Facts["update"] != "yes" ||
+		st.Facts["notice"] != "rapt no longer turns on Claude Code's sandbox for every session; it is on in rapt's panes only" {
+		t.Fatalf("an update of an earlier rapt's sandbox: %+v, %v", st, err)
+	}
+	if out, err := u.Run(context.Background(), setup.Args{}, "connect", map[string]any{"choice": "yes"}); err != nil ||
+		out != "rapt: updated in Claude Code; rapt no longer turns on Claude Code's sandbox for every session; it is on in rapt's panes only." {
+		t.Errorf("that update: %q, %v", out, err)
+	}
+	b, _ = os.ReadFile(settings)
+	if !strings.Contains(string(b), "\"sandbox\": {\n    \"autoAllowBashIfSandboxed\": true\n  },") || strings.Contains(string(b), "enabled") || strings.Contains(string(b), "allowUnsandboxedCommands") {
+		t.Errorf("after the update the settings are:\n%s", b)
+	}
+	if st, _, _ = s.Next(context.Background(), true); st == nil || st.Name != "identity" {
+		t.Fatalf("after that update: %v", st)
 	}
 }
 

@@ -18,9 +18,10 @@ import (
 // Plan is a change to files on this machine, made in steps: Text says it,
 // and what, in a few words each, the parts of rapt's install it changes.
 type Plan struct {
-	Text  string
-	steps []func(context.Context) error
-	what  []string
+	Text   string
+	Notice string // a line for the person beside the change, "" for none: Unboxed
+	steps  []func(context.Context) error
+	what   []string
 }
 
 // Empty reports a plan that changes nothing.

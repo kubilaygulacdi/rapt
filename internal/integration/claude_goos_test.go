@@ -175,9 +175,9 @@ func TestInstallWindows(t *testing.T) {
 	}
 
 	checks, ready := c.Status()
-	for i, want := range []string{"registered as " + winExe + " mcp", "5 of rapt's 5 in " + c.Settings(), "Claude Code has no sandbox on native Windows: Bash and PowerShell commands run unsandboxed",
+	for i, want := range []string{"registered as " + winExe + " mcp", "5 of rapt's 5 in " + c.Settings(),
 		"SKILL.md", "each Claude pane gets rapt's deny rules with --settings; Windows has no sandbox"} {
-		if checks[i].Detail != want && !strings.HasSuffix(checks[i].Detail, want) || checks[i].OK == (i == 2) {
+		if checks[i].Detail != want && !strings.HasSuffix(checks[i].Detail, want) || !checks[i].OK || len(checks) != 4 {
 			t.Errorf("status %s: %v %s, want %q", checks[i].Name, checks[i].OK, checks[i].Detail, want)
 		}
 	}

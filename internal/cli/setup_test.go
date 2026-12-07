@@ -173,6 +173,14 @@ func TestSetup(t *testing.T) {
 	if out := call(cs, h, nil, "rapt_setup", nil, "Your repos in rapt: checkout-web (approved).", "The repo you work in is checkout-web."); strings.Contains(out, "rapt project approve checkout-web") {
 		t.Errorf("Ada is to approve her own repo still:\n%s", out)
 	}
+	// An earlier rapt turned the sandbox on for all her sessions: the
+	// status says to run 'rapt setup', until that takes it out.
+	oldSandbox(t, ada["HOME"], ada["RAPT_HOME"])
+	call(cs, h, nil, "rapt_setup", nil, "Your repos in rapt: checkout-web (approved). The repo you work in is checkout-web. Tell your human: run 'rapt setup' to take rapt's sandbox out of your other Claude Code sessions.")
+	os.Remove(filepath.Join(ada["RAPT_HOME"], "config", "claude-integration.json"))
+	if out := call(cs, h, nil, "rapt_setup", nil, "Your repos in rapt"); strings.Contains(out, "sandbox") {
+		t.Errorf("rapt_setup with no old sandbox: %s", out)
+	}
 	call(cs, h, nil, "rapt_add_repo", nil, "that repo is your project checkout-web in rapt already; nothing was changed.")
 	// Another repo named as one of her projects: the form never changes
 	// that project. A repo whose origin changes after the form showed it
@@ -575,5 +583,31 @@ func TestAddRepoPinned(t *testing.T) {
 	msg = add("~/code/web/sub", func() { gitDo(t, web, "init", "-q", sub) }, "rapt: nothing was changed: what rapt's form showed changed after it showed it, so nothing was registered")
 	if !strings.HasPrefix(msg, `Add "~/code/web" to rapt?`) || strings.Contains(mapped(), web) {
 		t.Errorf("form %q; mapped:\n%s", msg, mapped())
+	}
+}
+
+// oldSandbox gives home's Claude Code settings the sandbox value an
+// earlier rapt turned on for every session, and rapt's record (rapt is
+// RAPT_HOME) the line that says rapt set it.
+func oldSandbox(t *testing.T, home, rapt string) {
+	t.Helper()
+	settings := filepath.Join(home, ".claude", "settings.json")
+	writeTestFile(t, settings, `{"sandbox": {"enabled": true}}`+"\n")
+	b, _ := json.Marshal(map[string]any{settings: map[string]any{"set": []string{"sandbox.enabled"}}})
+	writeTestFile(t, filepath.Join(rapt, "config", "claude-integration.json"), string(b))
+}
+
+// TestRerunSetup: rapt ui's start line asks to run 'rapt setup' only while
+// the user-scope install still holds the sandbox an earlier rapt added.
+func TestRerunSetup(t *testing.T) {
+	home := realTempDir(t)
+	vars := map[string]string{"HOME": home, "USERPROFILE": home, "RAPT_HOME": filepath.Join(home, "rapt")}
+	env := Env{Getenv: func(k string) string { return vars[k] }}
+	if l := rerunSetup(context.Background(), env, home); l != "" {
+		t.Errorf("no install: %q", l)
+	}
+	oldSandbox(t, home, vars["RAPT_HOME"])
+	if l := rerunSetup(context.Background(), env, home); l != "run 'rapt setup' to take rapt's sandbox out of your other Claude Code sessions" {
+		t.Errorf("an old install: %q", l)
 	}
 }
