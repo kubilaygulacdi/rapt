@@ -185,11 +185,26 @@ func TestWakeGuardPolicy(t *testing.T) {
 			t.Errorf("Grep %s %q: %d %q, want %q", c.path, c.glob, code, errOut, c.why)
 		}
 	}
+	// Each tip's file list is kept for the guard's next calls.
+	if trees, _ := filepath.Glob(filepath.Join(tm.homes["bora"], "data", "cache", "trees", "*")); len(trees) != 2 {
+		t.Errorf("kept file lists: %q, want one per tip", trees)
+	}
 	writeRepo(t, core, map[string]string{"src/scratch.go": "package x\n"})
 	if code, _, errOut := raptHook(tm, "bora", env, grep("src", ""), "wake", "--guard"); code != 2 || !strings.Contains(errOut, "src/scratch.go") {
 		t.Errorf("Grep src with an untracked file: %d %q", code, errOut)
 	}
 	os.Remove(filepath.Join(core, "src", "scratch.go"))
+	// A repository inside, untracked: git lists it as one entry and doesn't
+	// go in, Grep does, so no glob narrows it.
+	nested := filepath.Join(core, "src", "vendored")
+	gitDo(t, filepath.Dir(nested), "init", "-q", filepath.Base(nested))
+	writeRepo(t, nested, map[string]string{"x.go": "package x\n", "secret.txt": "k\n"})
+	for _, glob := range []string{"", "*.go", "*.md"} {
+		if code, _, errOut := raptHook(tm, "bora", env, grep("src", glob), "wake", "--guard"); code != 2 || !strings.Contains(errOut, "src/vendored/") {
+			t.Errorf("Grep src %q with a repository inside: %d %q", glob, code, errOut)
+		}
+	}
+	os.RemoveAll(nested)
 	gate := `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`
 	if code, _, errOut := raptHook(tm, "bora", env, gate, "wake", "--guard"); code != 0 {
 		t.Errorf("rapt_request in rapt-research: %d %q", code, errOut)

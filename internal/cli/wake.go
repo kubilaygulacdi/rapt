@@ -270,16 +270,68 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 		if searched == nil {
 			return ""
 		}
-		return searchDeny(ctx, env, top, rel, tips, deny, searched)
+		return searchDeny(ctx, env, p.Data, top, rel, tips, deny, searched)
 	}, nil
 }
+
+// keptTrees is how many tips' file lists tipTree keeps.
+const keptTrees = 8
+
+// tipTree is the files of commit tip in the repo at top, path → mode, as
+// ls-tree -r lists them. A commit's tree never changes, so the list is
+// kept in <data>/cache/trees/<tip> for the guard's next calls, the
+// keptTrees newest only.
+func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]string, error) {
+	dir := filepath.Join(data, "cache", "trees")
+	cached := ""
+	if os.MkdirAll(dir, 0o700) == nil && safefs.CheckDir(dir, os.Getuid(), 0o077, false) == nil && tipRe.MatchString(tip) {
+		cached = filepath.Join(dir, tip)
+	}
+	var ls string
+	if b, err := os.ReadFile(cached); cached != "" && err == nil {
+		ls = string(b)
+		now := time.Now()
+		os.Chtimes(cached, now, now)
+	} else {
+		if ls, err = repoGit(ctx, env, top, "ls-tree", "-r", "-z", "--full-tree", tip); err != nil {
+			return nil, err
+		}
+		if cached != "" && os.WriteFile(cached+".new", []byte(ls), 0o600) == nil {
+			os.Rename(cached+".new", cached)
+			ents, _ := os.ReadDir(dir)
+			if len(ents) > keptTrees {
+				slices.SortFunc(ents, func(a, b os.DirEntry) int {
+					ai, _ := a.Info()
+					bi, _ := b.Info()
+					if ai == nil || bi == nil {
+						return 0
+					}
+					return bi.ModTime().Compare(ai.ModTime())
+				})
+				for _, e := range ents[keptTrees:] {
+					os.Remove(filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+	}
+	tree := map[string]string{}
+	for e := range strings.SplitSeq(ls, "\x00") {
+		if meta, name, ok := strings.Cut(e, "\t"); ok {
+			tree[name], _, _ = strings.Cut(meta, " ")
+		}
+	}
+	return tree, nil
+}
+
+// tipRe is a full commit id.
+var tipRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
 // searchDeny says why the research agent may not Grep the directory rel
 // of the repo at top, "" if it may: each file Grep reads there that
 // searched keeps, which git lists as tracked or untracked and not ignored
 // (Grep skips ignored ones, as git does), must be in each tip, no
 // submodule, and not denied.
-func searchDeny(ctx context.Context, env Env, top, rel string, tips, deny []string, searched func(string) bool) string {
+func searchDeny(ctx context.Context, env Env, data, top, rel string, tips, deny []string, searched func(string) bool) string {
 	spec := []string{"--"}
 	if rel != "" {
 		spec = append(spec, rel)
@@ -288,21 +340,18 @@ func searchDeny(ctx context.Context, env Env, top, rel string, tips, deny []stri
 	if err != nil {
 		return "rapt could not list the files there"
 	}
-	var trees []map[string]string // each tip's files below rel: path → mode
+	var trees []map[string]string // each tip's files: path → mode
 	for _, tip := range tips {
-		ls, err := repoGit(ctx, env, top, slices.Concat([]string{"--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", tip}, spec)...)
+		tree, err := tipTree(ctx, env, data, top, tip)
 		if err != nil {
 			return "rapt could not list the mapped branch's files there"
-		}
-		tree := map[string]string{}
-		for e := range strings.SplitSeq(ls, "\x00") {
-			if meta, name, ok := strings.Cut(e, "\t"); ok {
-				tree[name], _, _ = strings.Cut(meta, " ")
-			}
 		}
 		trees = append(trees, tree)
 	}
 	for f := range strings.SplitSeq(out, "\x00") {
+		if strings.HasSuffix(f, "/") { // a repository git doesn't enter, Grep does: whatever the glob
+			return fmt.Sprintf("holds the repository %.200q, whose files are not in the mapped branch's tip", f)
+		}
 		sub := f
 		if rel != "" {
 			sub = strings.TrimPrefix(f, rel+"/")
