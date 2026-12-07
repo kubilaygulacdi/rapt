@@ -181,7 +181,8 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			}
 		}
 		var files []string
-		var loose [][2]string // the lines in no answer, not empty, with their section
+		cited := map[string]bool{} // files, as a set: an answer may cite tens of thousands
+		var loose [][2]string      // the lines in no answer, not empty, with their section
 		lines, head := strings.Split(m.Body, "\n"), ""
 		for i := 0; i < len(lines); i++ {
 			l := lines[i]
@@ -198,8 +199,8 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			b := block(lines[i+1:])
 			i += b.n
 			for _, f := range b.files {
-				if !slices.Contains(files, f) {
-					files = append(files, f)
+				if !cited[f] {
+					files, cited[f] = append(files, f), true
 				}
 			}
 			said := a[3]
@@ -230,7 +231,7 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		}
 		other := 0
 		for _, x := range loose {
-			if !generated(x[0], x[1], files) {
+			if !generated(x[0], x[1], cited) {
 				other++
 			}
 		}
@@ -277,10 +278,10 @@ var (
 // in the section head, is one rapt writes there (AnswerBody), so the short
 // view need not count it as other text: files are those the answers'
 // sources cite.
-func generated(head, l string, files []string) bool {
+func generated(head, l string, files map[string]bool) bool {
 	listed := func(re *regexp.Regexp) bool {
 		m := re.FindStringSubmatch(l)
-		return m != nil && slices.Contains(files, m[1])
+		return m != nil && files[m[1]]
 	}
 	if h, ok := strings.CutPrefix(l, "## "); ok {
 		return slices.Contains(answerHeads, h)

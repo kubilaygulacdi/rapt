@@ -22,6 +22,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
@@ -620,6 +621,54 @@ func TestNoForgedLines(t *testing.T) {
 			if strings.HasPrefix(l, "rapt: run") || strings.HasPrefix(l, "  T-abc123") || strings.HasPrefix(l, "valid, signed by ada: note") {
 				t.Errorf("rapt %v printed a line from the hub as its own: %q\n%s", args, l, out)
 			}
+		}
+	}
+}
+
+// TestJunkCostsNoGit: the git commands an inbox, a status or a thread's
+// lookup runs don't grow with what a pusher adds: 300 names in the thread's
+// folder that are no message, and its id in 200 more year folders, each
+// holding only a signature, cost no git command each. The junk names are
+// listed invalid unread; the other folders hold no message.
+func TestJunkCostsNoGit(t *testing.T) {
+	r := newReview(t)
+	thread, sent, _ := r.send(reqBody)
+	w := t.TempDir()
+	git := func(stdin string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=x", "-c", "user.email=x@example.com"}, args...)...)
+		cmd.Dir, cmd.Env = w, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + w, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args[0], err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "clone", "-q", "--no-checkout", r.tm.remote, ".")
+	git("", "read-tree", "HEAD")
+	blob := git("x\n", "hash-object", "-w", "--stdin")
+	var index strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&index, "100644 %s\t%s/junk%03d\n", blob, path.Dir(sent), i)
+	}
+	for y := 1000; y < 1200; y++ {
+		fmt.Fprintf(&index, "100644 %s\tthreads/%d/%s/001-request.v1.md.sig\n", blob, y, thread)
+	}
+	git(index.String(), "update-index", "--add", "--index-info")
+	git("", "commit", "-q", "-m", "junk")
+	git("", "push", "-q", "origin", "HEAD:main")
+	r.tm.run("bora", "", exitOK, "", "", "hub", "sync")
+	for _, args := range [][]string{{"inbox"}, {"status"}, {"show", thread}} {
+		before := hub.GitCalls()
+		out := r.tm.run("bora", "", exitOK, "", "", args...)
+		n := hub.GitCalls() - before
+		t.Logf("rapt %s: %d git commands", args[0], n)
+		if n > 80 { // about 30 today; reading each junk name or folder would be over 700
+			t.Errorf("rapt %s ran %d git commands with junk on the hub, want a few", args[0], n)
+		}
+		if args[0] == "inbox" {
+			check(t, "inbox", out, "Requests to your projects (1)")
+			check(t, "inbox", out, path.Dir(sent)+"/junk299: ")
 		}
 	}
 }

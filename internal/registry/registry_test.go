@@ -25,9 +25,9 @@ var (
 )
 
 // fakeHub is a Transport over a map of files. bad paths fail Read with
-// their error, as a hostile hub's directory, symlink or huge file does;
-// they are listed unless hidden (git lists no symlink). Paths under failAt
-// fail Read and List with errIO. onAdd runs once, before the next Add, as
+// their error, as a hostile hub's directory, symlink or huge file does, one
+// with ErrTooLarge over hub.MaxFileSize; they are listed unless hidden.
+// Paths under failAt fail Read and listing with errIO. onAdd runs once, before the next Add, as
 // a client that gets there first.
 type fakeHub struct {
 	files  map[string][]byte
@@ -51,20 +51,72 @@ func (f *fakeHub) Read(p string) ([]byte, error) {
 	return nil, fmt.Errorf("read hub file %s: %w", p, fs.ErrNotExist)
 }
 
-func (f *fakeHub) List(dir string) ([]string, error) {
+// children lists dir's names as git would, sorted: a name is a folder if
+// a path continues below it. Hidden names are left out.
+func (f *fakeHub) children(dir string) (map[string]bool, error) {
 	if f.failAt != "" && strings.HasPrefix(dir+"/", f.failAt) {
 		return nil, errIO
 	} else if err := f.bad[dir+"/"]; err != nil { // a directory too large to list
 		return nil, err
 	}
-	names := map[string]bool{}
+	names := map[string]bool{} // name: is a folder
 	for _, p := range append(slices.Collect(maps.Keys(f.files)), slices.Collect(maps.Keys(f.bad))...) {
-		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && !f.hidden[p] {
-			name, _, _ := strings.Cut(rest, "/")
-			names[name] = true
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && rest != "" && !f.hidden[p] {
+			name, below, _ := strings.Cut(rest, "/")
+			names[name] = names[name] || below != ""
 		}
 	}
-	return slices.Sorted(maps.Keys(names)), nil
+	return names, nil
+}
+
+func (f *fakeHub) Subdirs(dirs []string, keep func(string) bool) (subs, tooLarge []string, err error) {
+	for _, d := range dirs {
+		names, err := f.children(d)
+		if errors.Is(err, hub.ErrTooLarge) {
+			tooLarge = append(tooLarge, d)
+			continue
+		} else if err != nil {
+			return nil, nil, err
+		}
+		for _, n := range slices.Sorted(maps.Keys(names)) {
+			if names[n] && keep(n) {
+				subs = append(subs, d+"/"+n)
+			}
+		}
+	}
+	return subs, tooLarge, nil
+}
+
+func (f *fakeHub) ReadDir(dir string, keep func(string, bool) bool, max int) (map[string]hub.File, error) {
+	out := map[string]hub.File{}
+	for level := []string{dir}; len(level) > 0; {
+		var next []string
+		for _, d := range level {
+			names, err := f.children(d)
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range slices.Sorted(maps.Keys(names)) {
+				p := d + "/" + n
+				rel := strings.TrimPrefix(p, dir+"/")
+				switch {
+				case names[n] && keep(rel, true):
+					next = append(next, p)
+				case !keep(rel, false):
+				case f.bad[p] != nil:
+					out[p] = hub.File{Size: hub.MaxFileSize + 1, Err: fmt.Errorf("read hub file %s: %w", p, f.bad[p])}
+				case names[n]:
+					out[p] = hub.File{Err: hub.ErrNotRegular}
+				case len(f.files[p]) > max:
+					out[p] = hub.File{Size: len(f.files[p]), Sum: sum(f.files[p]), Err: hub.ErrTooLarge}
+				default:
+					out[p] = hub.File{Data: f.files[p], Size: len(f.files[p]), Sum: sum(f.files[p])}
+				}
+			}
+		}
+		level = next
+	}
+	return out, nil
 }
 
 func (f *fakeHub) Add(_ context.Context, files map[string][]byte, _ string) error {
@@ -384,7 +436,7 @@ func TestHubContent(t *testing.T) {
 	f.bad["people/a000/v1.json.sig"] = hub.ErrNotRegular
 	f.bad["people/a001/v1.json.sig.d/ada.sig"] = hub.ErrTooLarge
 	for i := range MaxPersonFiles + 1 {
-		f.files[fmt.Sprintf("people/flood/x%d", i)] = nil
+		f.files[fmt.Sprintf("people/flood/v%d.json", i+1)] = nil
 	}
 	f.files["people/Not-A-Handle/v1.json"] = []byte("{}")
 
@@ -514,24 +566,93 @@ func TestSquat(t *testing.T) {
 }
 
 // TestProposeRace: when the next version is taken first, by another client
-// or by a symlink List doesn't show, Propose takes the one after. A
-// flooded handle can't propose.
+// or by a symlink, Propose takes the one after. A flooded handle can't
+// propose.
 func TestProposeRace(t *testing.T) {
 	ada, bora, carol := newID(t, "ada"), newID(t, "bora"), newID(t, "carol")
 	f, pin := genesis(t, ada)
 	f.onAdd = func() { f.files["people/bora/v1.json"] = []byte("another client's card") }
-	f.bad["people/bora/v2.json"], f.hidden["people/bora/v2.json"] = hub.ErrNotRegular, true
+	f.bad["people/bora/v2.json"] = hub.ErrNotRegular
 	path, err := load(t, f, pin).Propose(ctx, bora, created)
 	if err != nil || path != "people/bora/v3.json" {
 		t.Fatalf("Propose = %q, %v; want v3", path, err)
 	}
-	if v := person(t, load(t, f, pin), "bora").Versions; len(v) != 2 || v[1].N != 3 || v[1].Status != Pending {
+	if v := person(t, load(t, f, pin), "bora").Versions; len(v) != 3 || v[2].N != 3 || v[2].Status != Pending {
 		t.Errorf("bora's versions: %+v", v)
 	}
 	for i := range MaxPersonFiles + 1 {
-		f.files[fmt.Sprintf("people/carol/x%d", i)] = nil
+		f.files[fmt.Sprintf("people/carol/v%d.json", i+1)] = nil
 	}
 	if _, err := load(t, f, pin).Propose(ctx, carol, created); err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Errorf("Propose on a flooded handle = %v", err)
+	}
+}
+
+// TestPrevAndGaps: prev is the SHA-256 of v<n-1>'s real bytes up to
+// hub.MaxFileSize, so an approved rotation above a junk card of 5,000
+// bytes stays current. A number with only a signature on the hub is used:
+// a proposal takes the next one and puts a placeholder at the missing
+// v<n-1>.json, in the same commit, to link to; a v<n>.json git can't read
+// as a file links as empty. A version linked to a missing one stays
+// invalid, as before: a planted owner update can't take a project.
+func TestPrevAndGaps(t *testing.T) {
+	ada, bora, bora2 := newID(t, "ada"), newID(t, "bora"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	junk := []byte(strings.Repeat("x", 5000))
+	f.files["people/bora/v2.json"] = junk
+	files, err := newCard(bora2, hubID, 3, sum(junk), created, false)
+	if err == nil {
+		err = sign(ada, hubID, cardPath("bora", 3), identity.Countersign, files[cardPath("bora", 3)], files)
+	}
+	put(t, f, files, err)
+	if k, ok, _ := load(t, f, pin).Member("bora"); !ok || k != bora2.PublicKey() {
+		t.Errorf("bora's key after a rotation above a 5,000-byte v2 is not the new one")
+	}
+
+	carol, cem := newID(t, "carol"), newID(t, "cem")
+	f.files["people/carol/v1.json.sig"] = []byte("planted")
+	if path, err := load(t, f, pin).Propose(ctx, carol, created); err != nil || path != "people/carol/v2.json" {
+		t.Fatalf("Propose above a planted v1.json.sig = %q, %v; want v2", path, err)
+	}
+	if string(f.files["people/carol/v1.json"]) != string(placeholder) {
+		t.Errorf("people/carol/v1.json = %q, want the placeholder", f.files["people/carol/v1.json"])
+	}
+	f.bad["people/cem/v1.json"] = fs.ErrNotExist // a file entry git can't read as one
+	if path, err := load(t, f, pin).Propose(ctx, cem, created); err != nil || path != "people/cem/v2.json" {
+		t.Fatalf("Propose above an unreadable v1.json = %q, %v; want v2", path, err)
+	}
+	for _, id := range []identity.Identity{carol, cem} {
+		r := load(t, f, pin)
+		files, err := r.Countersign(ada, person(t, r, id.Handle), 2)
+		put(t, f, files, err)
+		if k, ok, _ := load(t, f, pin).Member(id.Handle); !ok || k != id.PublicKey() {
+			t.Errorf("%s's v2, linked as empty to a missing v1, is not current once approved", id.Handle)
+		}
+	}
+
+	pcard(t, f, "core-api", 1, &bora2, &ada, nil)
+	f.files["projects/core-api/v2.json.sig.d/ada.sig"] = []byte("planted")
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora2, ProjectCard{Slug: "core-api", Owners: []string{"bora"}, Allow: Allow{"bora"}}, created); err != nil || path != "projects/core-api/v3.json" {
+		t.Errorf("ProposeProject above a planted v2.json.sig.d = %q, %v; want v3", path, err)
+	}
+	if p := project(t, load(t, f, pin), "core-api"); p.Current == nil || p.Current.N != 3 {
+		t.Errorf("core-api after the update: %+v, want v3 current", p.Current)
+	}
+
+	// Mallory, a co-owner, plants v2.json.sig and an update v3 naming only
+	// herself, linked to the missing v2 as empty. v3 is invalid, and Bora's
+	// update above it is current.
+	mallory := newID(t, "mallory")
+	members(t, f, pin, ada, mallory)
+	pcard(t, f, "web", 1, &bora2, &ada, func(c *ProjectCard) { c.Owners = []string{"bora", "mallory"} })
+	f.files["projects/web/v2.json.sig"] = []byte("planted")
+	pcard(t, f, "web", 3, &mallory, nil, func(c *ProjectCard) { c.Owners = []string{"mallory"} })
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora2, ProjectCard{Slug: "web", Owners: []string{"bora"}, Allow: Allow{"bora"}}, created); err != nil || path != "projects/web/v4.json" {
+		t.Fatalf("ProposeProject = %q, %v; want v4", path, err)
+	}
+	p := project(t, load(t, f, pin), "web")
+	if p.Current == nil || p.Current.N != 4 || !slices.Equal(p.Current.Card.Owners, []string{"bora"}) || p.Versions[1].N != 3 || p.Versions[1].Status != Invalid {
+		t.Errorf("web: current %+v, versions %+v; want v4 by bora current, v3 invalid", p.Current, p.Versions)
 	}
 }

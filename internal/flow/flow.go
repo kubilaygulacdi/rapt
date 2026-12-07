@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -487,7 +488,11 @@ func (f *Flow) Thread(thread string) (dir string, msgs []Msg, err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return f.thread(thread, dirs)
+	p, err := f.load(dirs)
+	if err != nil {
+		return "", nil, err
+	}
+	return p.thread(thread, dirs)
 }
 
 // years returns the year folders a thread can be in, threads/<yyyy>: a
@@ -521,15 +526,17 @@ func (f *Flow) holding(thread string) ([]string, error) {
 }
 
 // folders maps each thread id to the year folders holding it, reading each
-// year folder on its own budget (hub.Git.Subdirs) and never below
-// threads/<year>/<thread>. A year folder too large to read is in invalid,
-// and the rest goes on.
+// year folder on its own budget (hub.Git.SubdirsCounted) and never below
+// threads/<year>/<thread>. Only folders named as thread ids count toward a
+// year's cap, so no number of files or other folders a pusher adds hides a
+// year's threads; those other folders are read and listed invalid as any.
+// A year folder too large to read is in invalid, and the rest goes on.
 func (f *Flow) folders() (byID map[string][]string, invalid []Msg, err error) {
 	years, err := f.years()
 	if err != nil {
 		return nil, nil, err
 	}
-	dirs, tooLarge, err := f.Hub.Subdirs(years)
+	dirs, tooLarge, err := f.Hub.SubdirsCounted(years, func(string) bool { return true }, message.ValidThreadID)
 	byID = map[string][]string{}
 	for _, d := range dirs {
 		if parts := strings.Split(d, "/"); len(parts) == 3 {
@@ -546,11 +553,11 @@ func (f *Flow) folders() (byID map[string][]string, invalid []Msg, err error) {
 // readable: another that can't be read is listed invalid. Home is still
 // the folder whose request the hub added first, readable or not, so no
 // later folder takes the thread over by making the home unreadable.
-func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err error) {
+func (p *pass) thread(thread string, dirs []string) (dir string, msgs []Msg, err error) {
 	byDir, bad := map[string][]Msg{}, map[string]error{}
 	var folders, requests []string
 	for _, d := range dirs {
-		ms, err := f.read(d)
+		ms, err := p.read(d)
 		if err == nil && len(ms) == 0 {
 			continue
 		}
@@ -563,7 +570,7 @@ func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err
 	if len(folders) == 1 {
 		home = folders[0]
 	} else if len(folders) > 1 && len(requests) > 0 {
-		first, err := f.Hub.FirstAdded(requests...)
+		first, err := p.order(requests)
 		if err != nil {
 			return "", nil, err
 		}
@@ -596,16 +603,131 @@ func (f *Flow) thread(thread string, dirs []string) (dir string, msgs []Msg, err
 	return dir, append(msgs, others...), nil
 }
 
-// read checks the message files in dir, every name but a .sig, in (seq,
-// version) order, never name order: %03d stops padding at 1000. Names
-// that are no message path come last. A file is invalid unread if its seq
-// comes after one no name of dir claims, or if a file with its seq and
-// version, or with its id, is one the hub's history added first.
-func (f *Flow) read(dir string) ([]Msg, error) {
-	names, err := f.Hub.Names(dir)
+// pass reads thread folders for one lookup or listing: each folder's names
+// and the bytes of its message files and their signatures come from a
+// few batched git calls (hub.Git.Folders and Blobs), however many files
+// and folders there are, and which of several paths the hub added first
+// from one walk of the history, made only if a pass needs it.
+type pass struct {
+	f       *Flow
+	folders map[string]folder
+	ranks   map[string]int // path: its place in the hub's history; nil until needed
+}
+
+// folder is one thread folder as a pass read it: every name in it,
+// whatever its mode (as hub.Git.Names lists them), and the files read, by
+// name. err: it can't be read.
+type folder struct {
+	names []string
+	files map[string]hub.File
+	err   error
+}
+
+// load reads dirs, thread folders, for a pass.
+func (f *Flow) load(dirs []string) (*pass, error) {
+	p := &pass{f: f, folders: map[string]folder{}}
+	found, tooLarge, err := f.Hub.Folders(dirs, func(hub.Entry) bool { return true })
 	if err != nil {
 		return nil, err
 	}
+	for _, d := range tooLarge {
+		p.folders[d] = folder{err: fmt.Errorf("list hub directory %s: more than %d entries, or over %d bytes: %w", d, hub.MaxEntries(), hub.MaxOutput(), hub.ErrTooLarge)}
+	}
+	byOID := map[string][]string{} // oid: dir/name
+	for _, d := range dirs {
+		ents, ok := found[d]
+		if !ok {
+			continue
+		}
+		fo := folder{files: map[string]hub.File{}}
+		for _, e := range ents {
+			fo.names = append(fo.names, e.Name)
+		}
+		for _, e := range ents {
+			if _, err := message.ParsePath(d + "/" + strings.TrimSuffix(e.Name, ".sig")); err != nil {
+				continue // no message or its signature: never read
+			} else if e.Regular() {
+				byOID[e.OID] = append(byOID[e.OID], d+"/"+e.Name)
+			} else {
+				fo.files[e.Name] = hub.File{Err: hub.ErrNotRegular}
+			}
+		}
+		p.folders[d] = fo
+	}
+	blobs, err := f.Hub.Blobs(slices.Collect(maps.Keys(byOID)), hub.MaxFileSize)
+	if err != nil {
+		return nil, err
+	}
+	for oid, paths := range byOID {
+		for _, full := range paths {
+			p.folders[path.Dir(full)].files[path.Base(full)] = blobs[oid]
+		}
+	}
+	return p, nil
+}
+
+// file is the hub file at full path in a folder of p, as Read returns it.
+func (p *pass) file(full string) ([]byte, error) {
+	fo := p.folders[path.Dir(full)]
+	file, ok := fo.files[path.Base(full)]
+	if !ok {
+		file.Err = fs.ErrNotExist
+	}
+	if file.Err != nil {
+		return nil, fmt.Errorf("read hub file %s: %w", full, file.Err)
+	}
+	return file.Data, nil
+}
+
+// order returns those of paths the hub has, in the order its history added
+// them, oldest first (hub.Git.FirstAdded). The first time a pass needs it,
+// one walk of the history ranks every message path of its folders.
+func (p *pass) order(paths []string) ([]string, error) {
+	if p.ranks == nil {
+		want := map[string]bool{}
+		for d, fo := range p.folders {
+			for _, n := range fo.names {
+				if _, err := message.ParsePath(d + "/" + n); err == nil {
+					want[d+"/"+n] = true
+				}
+			}
+		}
+		for _, q := range paths {
+			want[q] = true
+		}
+		order, err := p.f.Hub.AddedOrder("threads", func(q string) bool { return want[q] })
+		if err != nil {
+			return nil, err
+		}
+		p.ranks = make(map[string]int, len(order))
+		for i, q := range order {
+			p.ranks[q] = i
+		}
+	}
+	var out []string
+	for _, q := range paths {
+		if _, ok := p.ranks[q]; ok && !slices.Contains(out, q) {
+			out = append(out, q)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(p.ranks[a], p.ranks[b]) })
+	return out, nil
+}
+
+// read checks the message files in dir, every name but a .sig, in (seq,
+// version) order, never name order: %03d stops padding at 1000. Names
+// that are no message path come last, listed invalid unread. A file is
+// invalid unread if its seq comes after one no name of dir claims, or if a
+// file with its seq and version, or with its id, is one the hub's history
+// added first.
+func (p *pass) read(dir string) ([]Msg, error) {
+	fo, ok := p.folders[dir]
+	if !ok {
+		return nil, nil
+	} else if fo.err != nil {
+		return nil, fo.err
+	}
+	names := fo.names
 	free, slots := claims(dir, names)
 	var out []Msg
 	raws, idOf, ids := map[string][]byte{}, map[string]string{}, map[string][]string{}
@@ -615,16 +737,18 @@ func (f *Flow) read(dir string) ([]Msg, error) {
 		}
 		m := Msg{Path: dir + "/" + n}
 		l, perr := message.ParsePath(m.Path)
-		won, ferr := first(f.Hub, slots, [2]int{l.Seq, l.Version})
+		won, ferr := first(p, slots, [2]int{l.Seq, l.Version})
 		switch {
 		case ferr != nil:
 			return nil, ferr
-		case perr == nil && l.Seq > free:
+		case perr != nil:
+			m.Err = perr // not even a message's name: never read
+		case l.Seq > free:
 			m.Err = fmt.Errorf("its seq %d comes after seq %d, which no file of the thread holds", l.Seq, free)
-		case perr == nil && won != m.Path:
+		case won != m.Path:
 			m.Err = fmt.Errorf("its seq %d is %s's, which the hub added first", l.Seq, path.Base(won))
 		default:
-			raw, rerr := f.Hub.Read(m.Path)
+			raw, rerr := p.file(m.Path)
 			if m.Err = rerr; rerr == nil {
 				sum := sha256.Sum256(raw)
 				m.Sum, raws[m.Path] = hex.EncodeToString(sum[:]), raw
@@ -647,7 +771,7 @@ func (f *Flow) read(dir string) ([]Msg, error) {
 		return cmp.Or(cmp.Compare(sa, sb), cmp.Compare(va, vb))
 	})
 	for i, m := range out {
-		won, ferr := first(f.Hub, ids, idOf[m.Path])
+		won, ferr := first(p, ids, idOf[m.Path])
 		switch {
 		case ferr != nil:
 			return nil, ferr
@@ -655,22 +779,23 @@ func (f *Flow) read(dir string) ([]Msg, error) {
 		case won != "" && won != m.Path:
 			m.Err = fmt.Errorf("its id %s is %s's, which the hub added first", idOf[m.Path], path.Base(won))
 		default:
-			m.Msg, m.Err = f.check(m.Path, raws[m.Path], out[:i])
+			sig, serr := p.file(m.Path + ".sig")
+			m.Msg, m.Err = p.f.check(m.Path, raws[m.Path], sig, serr, out[:i])
 		}
 		if m.Err != nil {
 			m.Msg = message.Message{}
 		}
 		out[i] = m
 	}
-	return out, err
+	return out, nil
 }
 
 // first is the one of byKey[k] the hub's history added first, "" if none;
 // the answer is kept in byKey.
-func first[K comparable](h *hub.Git, byKey map[K][]string, k K) (string, error) {
+func first[K comparable](p *pass, byKey map[K][]string, k K) (string, error) {
 	ps := byKey[k]
 	if len(ps) > 1 {
-		order, err := h.FirstAdded(ps...)
+		order, err := p.order(ps)
 		if err != nil {
 			return "", err
 		}
@@ -686,8 +811,9 @@ func first[K comparable](h *hub.Git, byKey map[K][]string, k K) (string, error) 
 }
 
 // check checks one message file: a strict parse, the author signature of its
-// sender with their current member key, and allowed.
-func (f *Flow) check(p string, raw []byte, before []Msg) (message.Message, error) {
+// sender with their current member key (sig, or serr if it can't be read),
+// and allowed.
+func (f *Flow) check(p string, raw, sig []byte, serr error, before []Msg) (message.Message, error) {
 	m, err := message.ParseFile(p, raw)
 	if err != nil {
 		return m, err
@@ -696,7 +822,6 @@ func (f *Flow) check(p string, raw []byte, before []Msg) (message.Message, error
 	if err == nil && !ok {
 		err = fmt.Errorf("its sender %s is not a member", m.From)
 	}
-	sig, serr := f.Hub.Read(p + ".sig")
 	if err = cmp.Or(err, serr); err == nil {
 		err = identity.Verify(key, m.From, identity.Target{Hub: f.Hub.ID(), Path: p, Purpose: identity.Author}, raw, sig)
 	}
@@ -797,11 +922,15 @@ func (f *Flow) Status(thread string) (threads []message.Thread, invalid []Msg, e
 		byID, invalid, err = f.folders()
 	}
 	ids := slices.Sorted(maps.Keys(byID))
-	for _, id := range ids {
+	var p *pass
+	for i, id := range ids {
+		if err == nil && i%passThreads == 0 {
+			p, err = f.load(passDirs(byID, ids[i:min(len(ids), i+passThreads)]))
+		}
 		if err != nil {
 			return nil, nil, err
 		}
-		dir, msgs, terr := f.thread(id, byID[id])
+		dir, msgs, terr := p.thread(id, byID[id])
 		var t message.Thread
 		if terr == nil && dir != "" {
 			valid := checked(msgs)
@@ -821,6 +950,19 @@ func (f *Flow) Status(thread string) (threads []message.Thread, invalid []Msg, e
 		}
 	}
 	return threads, invalid, err
+}
+
+// passThreads is how many threads a listing reads in one pass, so it holds
+// only so many threads' files at once.
+const passThreads = 256
+
+// passDirs is the folders of the threads ids.
+func passDirs(byID map[string][]string, ids []string) []string {
+	var dirs []string
+	for _, id := range ids {
+		dirs = append(dirs, byID[id]...)
+	}
+	return dirs
 }
 
 // state is message.NewThread over valid, a thread's valid messages, whose
@@ -864,8 +1006,15 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	for _, e := range entries {
 		seen[string(e.Event)+" "+e.Path+" "+e.ContentSHA256] = true
 	}
-	for _, id := range slices.Sorted(maps.Keys(byID)) {
-		dir, msgs, err := f.thread(id, byID[id])
+	ids := slices.Sorted(maps.Keys(byID))
+	var p *pass
+	for i, id := range ids {
+		if i%passThreads == 0 {
+			if p, err = f.load(passDirs(byID, ids[i:min(len(ids), i+passThreads)])); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		dir, msgs, err := p.thread(id, byID[id])
 		if err != nil {
 			invalid = append(invalid, Msg{Path: fmt.Sprintf("threads/*/%.64s", id), Err: err})
 			continue

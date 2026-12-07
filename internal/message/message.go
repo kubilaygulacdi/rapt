@@ -24,6 +24,10 @@ const SchemaVersion = 1
 // produces. Messages are untrusted input; a real one is a few KiB.
 const MaxSize = 256 << 10
 
+// MaxOwners is the most owners a project card, and so a message's
+// to.owners, lists.
+const MaxOwners = 16
+
 // maxQuestion bounds question numbers, so arithmetic on them cannot overflow.
 const maxQuestion = 9999
 
@@ -155,14 +159,18 @@ func (m Message) Validate() error {
 	}
 	if len(m.To.Owners) == 0 {
 		return errors.New("to.owners is missing")
+	} else if len(m.To.Owners) > MaxOwners {
+		return fmt.Errorf("to.owners lists %d handles, more than %d", len(m.To.Owners), MaxOwners)
 	}
-	for i, o := range m.To.Owners {
+	owners := map[string]bool{}
+	for _, o := range m.To.Owners {
 		if err := field("to.owners", o, validHandle(o)); err != nil {
 			return err
 		}
-		if slices.Contains(m.To.Owners[:i], o) {
+		if owners[o] {
 			return fmt.Errorf("to.owners lists %q twice", o)
 		}
+		owners[o] = true
 	}
 	if m.Created.IsZero() {
 		return errors.New("created is missing")

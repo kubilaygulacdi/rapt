@@ -2,7 +2,9 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,6 +259,16 @@ func TestInitJoin(t *testing.T) {
 		if st, err := os.Stat(path); err != nil || st.Mode()&(fs.ModeDir|fs.ModePerm) != want {
 			t.Errorf("%s: %v, want mode %v", path, st, want)
 		}
+	}
+	if runtime.GOOS != "windows" {
+		// The hub init made holds everyone's threads: nothing in it, the
+		// objects ada and bora pushed included, is open to other users.
+		filepath.WalkDir(remote, func(p string, d fs.DirEntry, err error) error {
+			if st, serr := os.Lstat(p); err != nil || serr != nil || st.Mode().Perm()&0o077 != 0 {
+				t.Errorf("hub repo %s: %v, %v; want no access for others", p, st, cmp.Or(err, serr))
+			}
+			return nil
+		})
 	}
 	if got := gitOut(t, bora.repo, "rev-parse", "--is-bare-repository"); got != "true" {
 		t.Errorf("bora's local repo is not bare")
@@ -625,6 +638,85 @@ func TestSymlinkGitlink(t *testing.T) {
 	}
 	if err := bora.add(ctx, map[string][]byte{"threads/link.md": nil}, "x"); !errors.Is(err, ErrPathTaken) {
 		t.Errorf("Add over a symlink = %v, want ErrPathTaken", err)
+	}
+}
+
+// TestBatchReads: ReadDir reads what keep accepts below a folder, the way
+// Read would (a symlink is ErrNotRegular, a file over max ErrTooLarge, with
+// only its hash), going down only into folders keep accepts; AddedOrder lists
+// paths in the order history added them.
+func TestBatchReads(t *testing.T) {
+	remote, _, bora := newHub(t)
+	push(t, remote, func(w string) {
+		stage(t, w, "100644", "people/bora/v1.json", "card\n")
+		stage(t, w, "100644", "people/bora/v1.json.sig.d/ada.sig", "cs\n")
+		stage(t, w, "100644", "people/bora/v1.json.sig.d/eve.sig", "junk\n")
+		stage(t, w, "120000", "people/bora/v2.json", "../../hub.json")
+		stage(t, w, "100644", "people/bora/v3.json", strings.Repeat("x", 100))
+		stage(t, w, "100644", "people/bora/junk/v9.json", "deep\n")
+	})
+	push(t, remote, func(w string) { stage(t, w, "100644", "people/bora/v1.json.sig", "sig\n") })
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keep := func(rel string, isDir bool) bool {
+		if isDir {
+			return strings.HasSuffix(rel, ".sig.d")
+		}
+		return rel != "junk" && !strings.HasSuffix(rel, "eve.sig")
+	}
+	files, err := bora.ReadDir("people/bora", keep, 50)
+	got := map[string]string{}
+	for p, f := range files {
+		got[p] = string(f.Data)
+		if f.Err != nil {
+			got[p] = f.Err.Error()
+		}
+	}
+	want := map[string]string{
+		"people/bora/v1.json": "card\n", "people/bora/v1.json.sig": "sig\n", "people/bora/v1.json.sig.d/ada.sig": "cs\n",
+		"people/bora/v2.json": "read hub file people/bora/v2.json: not a regular file",
+		"people/bora/v3.json": "read hub file people/bora/v3.json: larger than 50 bytes: too large",
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadDir = %q, %v\nwant %q", got, err, want)
+	}
+	// A file too large to keep still has its hash, for a card's prev.
+	if f, sum := files["people/bora/v3.json"], sha256.Sum256([]byte(strings.Repeat("x", 100))); f.Sum != hex.EncodeToString(sum[:]) || f.Size != 100 {
+		t.Errorf("v3.json over max: sum %q, size %d", f.Sum, f.Size)
+	}
+	order, err := bora.AddedOrder("people", func(p string) bool { return strings.HasPrefix(p, "people/bora/v1.json") })
+	if want := []string{"people/bora/v1.json", "people/bora/v1.json.sig.d/ada.sig", "people/bora/v1.json.sig.d/eve.sig", "people/bora/v1.json.sig"}; err != nil || !slices.Equal(order, want) {
+		t.Errorf("AddedOrder = %q, %v; want %q", order, err, want)
+	}
+}
+
+// TestReadDirJunk: ReadDir holds only what keep accepts, so no number of
+// other names in a folder, nor of names keep turns down, makes it fail:
+// here a folder far over the output cap, with more names keep turns down
+// than the entry cap.
+func TestReadDirJunk(t *testing.T) {
+	remote, _, bora := newHub(t)
+	push(t, remote, func(w string) {
+		blob := gitStdin(t, w, "x\n", "hash-object", "-w", "--stdin")
+		var index strings.Builder
+		for i := range 3000 {
+			fmt.Fprintf(&index, "100644 %s\tpeople/bora/junk-%0100d\n", strings.TrimSpace(blob), i)
+		}
+		for k := range 300 {
+			fmt.Fprintf(&index, "100644 %s\tpeople/bora/v%d.json.sig\n", strings.TrimSpace(blob), 2+k)
+		}
+		gitStdin(t, w, index.String(), "update-index", "--add", "--index-info")
+		stage(t, w, "100644", "people/bora/v1.json", "card\n")
+	})
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func(e, o int) { maxEntries, maxOutput = e, o }(maxEntries, maxOutput)
+	maxEntries, maxOutput = 100, 64<<10
+	files, err := bora.ReadDir("people/bora", func(rel string, isDir bool) bool { return !isDir && rel == "v1.json" }, 50)
+	if err != nil || len(files) != 1 || string(files["people/bora/v1.json"].Data) != "card\n" {
+		t.Errorf("ReadDir with junk = %d files, %v; want v1.json", len(files), err)
 	}
 }
 

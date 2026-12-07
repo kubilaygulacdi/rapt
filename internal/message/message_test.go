@@ -247,7 +247,7 @@ func TestParseRejects(t *testing.T) {
 		{"unknown schema version", swap(t, req, "rapt: 1", "rapt: 2"), "rapt: 2 is not supported"},
 		{"missing schema version", swap(t, req, "rapt: 1\n", ""), "rapt: 0 is not supported"},
 		{"unknown kind", swap(t, req, "kind: request", "kind: question"), `unknown kind "question"`},
-		{"duplicate key", swap(t, req, "kind: request\n", "kind: request\nkind: request\n"), "already defined"},
+		{"duplicate key", swap(t, req, "kind: request\n", "kind: request\nkind: request\n"), `key "kind" appears twice`},
 		// ids
 		{"missing id", swap(t, req, "id: "+id(1, 1)+"\n", ""), "id is missing"},
 		{"lower-case id", swap(t, req, id(1, 1), strings.ToLower(id(1, 1))), "is malformed"},
@@ -266,6 +266,11 @@ func TestParseRejects(t *testing.T) {
 		{"one-letter handle", swap(t, req, "from: ada", "from: a"), `from "a" is malformed`},
 		{"no owners", swap(t, req, "owners: [bora]", "owners: []"), "to.owners is missing"},
 		{"owner twice", swap(t, req, "owners: [bora]", "owners: [bora, bora]"), `lists "bora" twice`},
+		{"too many owners", swap(t, req, "owners: [bora]", "owners: [o00"+strings.Repeat(", o00", 16)+"]"), "more than 16"},
+		// The YAML library compares every pair of keys of a mapping: a file
+		// of many keys is refused, in one pass, before it gets there.
+		{"many keys", swap(t, req, "rapt: 1\n", strings.Repeat("rapt: 1\n", 30000)), `key "rapt" appears twice`},
+		{"many unknown keys", swap(t, req, "rapt: 1\n", "rapt: 1\n"+strings.Repeat("a:\n", 30000)), `line 2 does not start with a known key: "a:"`},
 		{"missing to", swap(t, req, "to: { project: core-api, owners: [bora] }\n", ""), "to.project is missing"},
 		// created
 		{"missing created", swap(t, req, "created: 2026-11-10T14:02:11Z\n", ""), "created is missing"},
@@ -308,7 +313,7 @@ func TestParseRejects(t *testing.T) {
 		// canonical form
 		{"comment", swap(t, req, "seq: 1", "seq: 1 # first"), "not in canonical form (first difference on line 6)"},
 		{"needless quotes", swap(t, req, "from: ada", `from: "ada"`), "not in canonical form"},
-		{"block style", swap(t, req, "to: { project: core-api, owners: [bora] }", "to:\n  project: core-api\n  owners: [bora]"), "not in canonical form"},
+		{"block style", swap(t, req, "to: { project: core-api, owners: [bora] }", "to:\n  project: core-api\n  owners: [bora]"), "line 10 does not start with a known key"},
 		{"field order", swap(t, req, "supersedes: null\nfrom: ada\n", "from: ada\nsupersedes: null\n"), "not in canonical form"},
 		{"anchor", swap(t, req, "from: ada", "from: &h ada"), "not in canonical form"},
 		{"explicit null", swap(t, note, "created: 2026-11-10T16:30:11Z\n", "created: 2026-11-10T16:30:11Z\nref: null\n"), "not in canonical form"},

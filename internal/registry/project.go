@@ -63,9 +63,9 @@ import (
 
 // Caps on a project card's fields.
 const (
-	MaxOwners      = 16  // each owner costs a people lookup
-	MaxDescription = 200 // characters
-	MaxRemote      = 300 // characters
+	MaxOwners      = message.MaxOwners // each owner costs a people lookup
+	MaxDescription = 200               // characters
+	MaxRemote      = 300               // characters
 )
 
 // ProjectCard is one version of a project's card.
@@ -168,41 +168,36 @@ func (r *Registry) loadProject(slug string, assumed int) (Project, error) {
 		return p, nil
 	}
 	var err error
-	p.versions, err = loadVersions(r, "projects/"+slug, func(n int, cur *ProjectVersion) (*ProjectVersion, error) {
-		return r.projectVersion(slug, n, cur, assumed)
+	p.versions, err = loadVersions(r, "projects/"+slug, func(d cardDir, n int, cur *ProjectVersion) (*ProjectVersion, error) {
+		return r.projectVersion(d, slug, n, cur, assumed)
 	})
 	return p, err
 }
 
 // projectVersion reads and judges v<n> of slug's card, given the current
-// version so far.
-func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion, assumed int) (*ProjectVersion, error) {
+// version so far. Only reading its author's people card can fail.
+func (r *Registry) projectVersion(d cardDir, slug string, n int, cur *ProjectVersion, assumed int) (*ProjectVersion, error) {
 	dir := "projects/" + slug
 	v, c := &ProjectVersion{N: n, Path: vpath(dir, n), Status: Invalid}, ProjectCard{}
-	b, why, err := r.readCard(v.Path, &c)
+	b, why := readCard(d, v.Path, &c)
 	switch {
-	case err != nil:
 	case why != "":
 		v.Reason = why
 	case c.Rapt != 1 || c.Slug != slug || c.Version != n || c.Created.IsZero() || c.Created.Location() != time.UTC || !c.fieldsOK():
 		v.Reason = "a field is wrong: rapt, slug, version, created, description, owners, allow or remote"
 	default:
-		v.Reason, err = r.checkPrev(dir, n, c.Prev)
+		v.Reason = checkPrev(d, dir, n, c.Prev)
 	}
-	if err != nil {
-		return nil, err
-	} else if v.Reason != "" {
+	if v.Reason != "" {
 		return v, nil
 	}
 	signers, whose := c.Owners, "one of its own owners"
 	if cur != nil {
 		signers, whose = cur.Card.Owners, fmt.Sprintf("an owner of v%d", cur.N)
 	}
-	sig, _, err := r.read(v.Path + ".sig")
+	sig, _ := d.read(v.Path + ".sig")
 	s, perr := identity.ParseSig(sig)
-	if err != nil {
-		return nil, err
-	} else if perr != nil || !slices.Contains(signers, s.Signer) {
+	if perr != nil || !slices.Contains(signers, s.Signer) {
 		v.Reason = "not signed by " + whose
 		return v, nil
 	}
@@ -219,7 +214,7 @@ func (r *Registry) projectVersion(slug string, n int, cur *ProjectVersion, assum
 	switch {
 	case p.Current != nil && verifies(p.Current.Key):
 		v.Author, v.Key = s.Signer, p.Current.Key
-		return accept(r, v, c, b, cur == nil && n != assumed)
+		return accept(r, d, v, c, b, cur == nil && n != assumed), nil
 	case p.Flooded:
 		v.Reason = fmt.Sprintf("the people card of %s, its author, can't be read", s.Signer)
 	case slices.ContainsFunc(p.Versions, old):
@@ -343,11 +338,10 @@ func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c P
 			}
 		}
 		return p.versions, cur != nil && sameCard(cur.Card, c) || last != nil && sameCard(last.Card, c), err
-	}, func(n int, prev []byte) (map[string][]byte, error) {
+	}, func(n int, prev string) (map[string][]byte, error) {
 		c.Rapt, c.Version, c.Created, c.Prev = 1, n, created, nil
 		if n > 1 {
-			h := sum(prev)
-			c.Prev = &h
+			c.Prev = &prev
 		}
 		b := hub.EncodeJSON(c)
 		files := map[string][]byte{vpath(dir, n): b}

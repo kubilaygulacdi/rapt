@@ -39,10 +39,18 @@ type Transport interface {
 	// submodule) and ErrTooLarge for a larger file: the hub's content, not
 	// a failure to read it.
 	Read(path string) ([]byte, error)
-	// List returns the sorted names of the files and directories in a
-	// directory at the local tip. A missing directory is empty; one too
-	// large to list is an error wrapping ErrTooLarge.
-	List(dir string) ([]string, error)
+	// Subdirs returns the directories in each of dirs at the local tip
+	// whose names keep accepts, as full paths. A missing directory is
+	// empty. Each of dirs is read on its own budget, and other names cost
+	// only the reading: one over the budget is in tooLarge.
+	Subdirs(dirs []string, keep func(name string) bool) (subs, tooLarge []string, err error)
+	// ReadDir returns what Read would for each file below dir, by full
+	// path, whose path relative to dir keep accepts (isDir false), going
+	// down only into the folders it accepts (isDir true), at most max bytes
+	// each. A path keep accepts that isn't a regular file is ErrNotRegular.
+	// Other names cost only the reading, and a missing directory is empty;
+	// more than the transport holds is an error wrapping ErrTooLarge.
+	ReadDir(dir string, keep func(rel string, isDir bool) bool, max int) (map[string]File, error)
 	// Add publishes new files in one commit. It never replaces a file: if a
 	// path exists at the local tip, or at the hub's once a rejected push
 	// makes it fetch, it returns a *PathTakenError and publishes nothing.
