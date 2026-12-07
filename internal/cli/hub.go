@@ -77,7 +77,7 @@ func hubJoinCmd() *command {
 'rapt paths') and check hub.json's signature. rapt shows the hub's admins and
 trusts it only once you confirm the fingerprint of the admin who signed
 hub.json, which that admin gives you by a channel you already trust: with
---admin-fingerprint, or by typing it (at least its last 8 characters) on a
+--admin-fingerprint, or by typing it (at least its last 16 characters) on a
 terminal. Then rapt pins hub.json and its admins and publishes your people
 card, pending until an admin approves it. Unconfirmed, nothing is stored. A
 rapt home is in one hub at a time.`,
@@ -161,7 +161,7 @@ func taken(r *registry.Registry, id identity.Identity) error {
 
 // confirm passes if given, the value of --name, is want, a key
 // fingerprint, or, with no flag and unless flagOnly, if the user types
-// want, or at least its last 8 characters, on a terminal. Either way the
+// want, or at least its last identity.TypedMin characters, on a terminal. Either way the
 // user has to know the fingerprint, which should come from its owner by a
 // channel they already trust; a program driving a terminal can still type,
 // so this is not proof that a person confirmed. who is whose key it is.
@@ -180,9 +180,9 @@ func confirm(env Env, name, given, want, who string, flagOnly bool) error {
 	case flagOnly || env.IsTerminal == nil || !env.IsTerminal():
 		return refused
 	}
-	fmt.Fprintf(env.Stdout, "Type the fingerprint of %s as its owner gave it to you (at least its last 8 characters): ", who)
+	fmt.Fprintf(env.Stdout, "Type the fingerprint of %s as its owner gave it to you (at least its last %d characters): ", who, identity.TypedMin)
 	line, _ := bufio.NewReader(env.Stdin).ReadString('\n')
-	if typed := strings.TrimSpace(line); len(typed) < 8 || !strings.HasSuffix(want, typed) {
+	if typed := strings.TrimSpace(line); len(typed) < identity.TypedMin || !strings.HasSuffix(want, typed) {
 		fmt.Fprintln(env.Stdout)
 		return refused
 	}

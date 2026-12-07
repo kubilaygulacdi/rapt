@@ -38,12 +38,12 @@ var admin = Status{
 	Here:  "/src/core-api",
 	Repos: []Repo{{Slug: "checkout-web", Path: "~/src/checkout-web", State: "approved"}},
 	People: []Person{
-		{Handle: "bora", Name: "Bora Çelik", Fingerprint: "SHA256:bora0123456789", Version: 1},
+		{Handle: "bora", Name: "Bora Çelik", Fingerprint: "SHA256:bora0123456789abcdefghij", Version: 1},
 		{Handle: "cem", Name: "Cem", Fingerprint: "SHA256:cemnewkey99999999", Version: 3, Replaces: true},
 		{Handle: "ada", Name: "Ada Byron", Fingerprint: "SHA256:mine", Version: 2, Own: true},
 	},
 	Projects: []Claim{
-		{Slug: "core-api", Author: "bora", Fingerprint: "SHA256:bora0123456789", Owners: "bora", Allow: "team", Version: 1},
+		{Slug: "core-api", Author: "bora", Fingerprint: "SHA256:bora0123456789abcdefghij", Owners: "bora", Allow: "team", Version: 1},
 		{Slug: "shop", Author: "ada", Fingerprint: "SHA256:mine", Owners: "ada", Allow: "team", Version: 1, Own: true},
 	},
 }
@@ -52,8 +52,8 @@ var admin = Status{
 // their repo in the same run: both wait for the admin, the person first.
 var joiner = Status{
 	Name: "Ada Yılmaz", Nick: "ada", Fingerprint: "SHA256:mine", Team: "team", Admin: true, Claude: "connected",
-	People:   []Person{{Handle: "bora", Name: "Bora Çelik", Fingerprint: "SHA256:bora0123456789", Version: 1}},
-	Projects: []Claim{{Slug: "core-api", Author: "bora", Fingerprint: "SHA256:bora0123456789", Owners: "bora", Allow: "team", Version: 1, AuthorWaits: true}},
+	People:   []Person{{Handle: "bora", Name: "Bora Çelik", Fingerprint: "SHA256:bora0123456789abcdefghij", Version: 1}},
+	Projects: []Claim{{Slug: "core-api", Author: "bora", Fingerprint: "SHA256:bora0123456789abcdefghij", Owners: "bora", Allow: "team", Version: 1, AuthorWaits: true}},
 }
 
 // TestManage: setup run again shows what is set up and its actions; each
@@ -157,7 +157,7 @@ func TestManage(t *testing.T) {
 		name:  "approve a teammate: the check",
 		st:    admin,
 		keys:  []string{"enter"},
-		shows: []string{"Approve bora (Bora Çelik)?", "Ask bora for their fingerprint (rapt shows it on their screen), in person or on a call, and type it here: at least its last 8 characters.", "❯ Fingerprint", "enter approve · esc back"},
+		shows: []string{"Approve bora (Bora Çelik)?", "Ask bora for their fingerprint (rapt shows it on their screen), in person or on a call, and type it here: at least its last 16 characters.", "❯ Fingerprint", "enter approve · esc back"},
 		not:   []string{"SHA256:", "on the hub"},
 	}, {
 		name:  "a new key: asked for, never shown",
@@ -169,7 +169,7 @@ func TestManage(t *testing.T) {
 		name:  "a teammate's project: the fingerprint asked for, never shown",
 		st:    admin,
 		keys:  []string{"down", "down", "down", "enter"},
-		shows: []string{"Approve the project core-api, by bora?", "Ask bora for their fingerprint (rapt shows it on their screen), in person or on a call, and type it here: at least its last 8 characters."},
+		shows: []string{"Approve the project core-api, by bora?", "Ask bora for their fingerprint (rapt shows it on their screen), in person or on a call, and type it here: at least its last 16 characters."},
 		not:   []string{"SHA256:", "on the hub"},
 	}, {
 		name:  "a member whose new key waits: no repo to add",
@@ -187,10 +187,15 @@ func TestManage(t *testing.T) {
 		keys:  []string{"enter", "99999999", "enter"},
 		shows: []string{"That is not bora's fingerprint"},
 	}, {
-		name: "approve a teammate: the last 8 characters",
+		name:  "approve a teammate: 15 characters are too few",
+		st:    admin,
+		keys:  []string{"enter", "56789abcdefghij", "enter"},
+		shows: []string{"That is not bora's fingerprint"},
+	}, {
+		name: "approve a teammate: the last 16 characters",
 		st:   admin,
-		keys: []string{"enter", "23456789", "enter"},
-		acts: []Action{{Kind: "person", Handle: "bora", Fingerprint: "SHA256:bora0123456789", Version: 1}},
+		keys: []string{"enter", "456789abcdefghij", "enter"},
+		acts: []Action{{Kind: "person", Handle: "bora", Fingerprint: "SHA256:bora0123456789abcdefghij", Version: 1}},
 	}, {
 		name:  "a new key: the whole fingerprint",
 		st:    admin,
@@ -210,8 +215,8 @@ func TestManage(t *testing.T) {
 	}, {
 		name: "a teammate's project",
 		st:   admin,
-		keys: []string{"down", "down", "down", "enter", "SHA256:bora0123456789", "enter"},
-		acts: []Action{{Kind: "project", Slug: "core-api", Fingerprint: "SHA256:bora0123456789", Version: 1}},
+		keys: []string{"down", "down", "down", "enter", "SHA256:bora0123456789abcdefghij", "enter"},
+		acts: []Action{{Kind: "project", Slug: "core-api", Fingerprint: "SHA256:bora0123456789abcdefghij", Version: 1}},
 	}, {
 		name: "my own project",
 		st:   admin,
@@ -277,7 +282,7 @@ func TestManageNotices(t *testing.T) {
 	m := New(context.Background(), d)
 	drive(m, tea.WindowSizeMsg{Width: 200, Height: 40})
 	drive(m, m.Init()())
-	press(m, "down", "down", "down", "enter", "SHA256:bora0123456789", "enter")
+	press(m, "down", "down", "down", "enter", "SHA256:bora0123456789abcdefghij", "enter")
 	s := screen(m)
 	for _, w := range []string{"Approved the project core-api.\nApproving v1 also puts v2 in use", "  v2  ! allow: adds team"} {
 		if !hasWords(s, w) {

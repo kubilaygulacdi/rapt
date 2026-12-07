@@ -74,6 +74,11 @@ func (k PublicKey) Fingerprint() string {
 	return fpPrefix + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
+// TypedMin is the fewest trailing characters of a fingerprint a person may
+// type to confirm it: 16 base64 characters fix 94 bits, out of reach of a
+// key ground to match them, where 8 (46 bits) were not.
+const TypedMin = 16
+
 // validFingerprint reports whether s is a canonical fingerprint.
 func validFingerprint(s string) bool {
 	b64, ok := strings.CutPrefix(s, fpPrefix)

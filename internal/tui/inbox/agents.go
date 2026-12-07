@@ -22,6 +22,13 @@ import (
 // While it works, the request's row spins and shows its time, Enter there
 // its live transcript, and [ Stop ] stops it.
 
+// MaxAgents is how many agents of a session run at once: each is a
+// headless Claude run on a snapshot of the repo, paid for by me, and
+// requests that arrive start them by themselves, so a flood of requests
+// must not start a flood of runs. The rest wait on their rows, in the
+// order they came, and start as runs end.
+const MaxAgents = 2
+
 // AgentEvery is how often the sidebar reads its running agents and turns
 // its spinners while one runs; SpinEvery how often it turns them while
 // none runs, so a thread that waits for days costs little.
@@ -36,8 +43,10 @@ type agent struct {
 	thread, project string
 	seq             int       // of the request it answers
 	start, end      time.Time // end: zero until the UI saw the run end
+	ctx             context.Context
 	cancel          context.CancelFunc
 	done            chan struct{}
+	queued          bool // waiting for a run of the MaxAgents to end; no goroutine yet
 
 	mu      sync.Mutex
 	lines   []string // the transcript so far: rapt's lines and the agent's events, printable
@@ -138,8 +147,12 @@ func (a *agent) stop() {
 	a.cancel()
 }
 
-// state is the run's status, "running" until the UI saw it end.
+// state is the run's status: "waiting" while queued, "running" until the
+// UI saw it end.
 func (a *agent) state() string {
+	if a.queued {
+		return "waiting"
+	}
 	if a.end.IsZero() {
 		return "running"
 	}
@@ -184,12 +197,12 @@ func (m *Model) agentOf(r row) *agent {
 	return nil
 }
 
-// Running is how many agents of this session still run. Quitting stops
-// them (Close).
+// Running is how many agents of this session still run, not counting
+// those waiting to start. Quitting stops them (Close).
 func (m *Model) Running() int {
 	n := 0
 	for _, a := range m.agents {
-		if a.end.IsZero() {
+		if a.end.IsZero() && !a.queued {
 			n++
 		}
 	}
@@ -207,20 +220,65 @@ func (m *Model) Quit() tea.Cmd {
 }
 
 // research starts an agent on r, a request to answer, unless one works on
-// its thread already.
+// or waits for its thread already: at once while fewer than MaxAgents
+// run, else once enough of them ended.
 func (m *Model) research(r row) tea.Cmd {
+	m.drop()
 	if slices.ContainsFunc(m.agents, func(a *agent) bool { return a.thread == r.thread && a.end.IsZero() }) || m.deps.Research == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	a := &agent{thread: r.thread, seq: r.seq, start: m.deps.Now(), cancel: cancel, done: make(chan struct{})}
+	a := &agent{thread: r.thread, seq: r.seq, start: m.deps.Now(), ctx: ctx, cancel: cancel, done: make(chan struct{}), queued: true}
 	if t := m.snap.states[r.thread]; len(t.Messages) > 0 {
 		a.project = t.Messages[0].To.Project
 	}
 	m.agents = append(m.agents, a)
+	m.launch()
 	m.keep(r) // its row spins now, among the busy ones
-	go a.run(ctx, m.deps.Research)
 	return m.agentTick()
+}
+
+// launch starts the agents waiting, oldest first, while fewer than
+// MaxAgents run, once those with nothing left to answer are dropped.
+func (m *Model) launch() {
+	m.drop()
+	for _, a := range m.agents {
+		if a.queued && m.Running() < MaxAgents {
+			a.queued, a.start = false, m.deps.Now()
+			go a.run(a.ctx, m.deps.Research)
+		}
+	}
+}
+
+// drop removes the agents waiting whose request no longer waits for an
+// answer: answered meanwhile, or a draft of mine for it there now (in my
+// own Claude, say), or a follow-up after it, so its row is no longer that
+// request's; or handed to my own Claude by Route.
+func (m *Model) drop() {
+	m.agents = slices.DeleteFunc(m.agents, func(a *agent) bool {
+		stale := a.queued && (m.routed[a.thread] == a.seq || !slices.ContainsFunc(m.snap.secs[1], func(r row) bool {
+			return r.kind == 'R' && r.thread == a.thread && r.seq == a.seq
+		}))
+		if stale {
+			a.cancel()
+		}
+		return stale
+	})
+}
+
+// stopAgent stops a: a run is cancelled; one still waiting ends at once,
+// with no run.
+func (m *Model) stopAgent(a *agent) {
+	if !a.queued {
+		a.stop()
+		return
+	}
+	a.queued, a.end = false, m.deps.Now()
+	a.mu.Lock()
+	a.stopped, a.status = true, "stopped: by you"
+	a.mu.Unlock()
+	a.cancel()
+	close(a.done)
 }
 
 // handed is whether Deps.Answer handed thread's answer to my own session.
@@ -303,15 +361,17 @@ func (m *Model) ticked() tea.Cmd {
 	}
 	var sync tea.Cmd
 	if ended {
+		m.launch()
 		sync = m.sync()
 	}
 	return tea.Batch(sync, m.agentTick())
 }
 
-// stopAgents stops every running agent and waits for them to end.
+// stopAgents stops every agent, running or waiting, and waits for them to
+// end.
 func (m *Model) stopAgents() {
 	for _, a := range m.agents {
-		a.stop()
+		m.stopAgent(a)
 	}
 	for _, a := range m.agents {
 		<-a.done

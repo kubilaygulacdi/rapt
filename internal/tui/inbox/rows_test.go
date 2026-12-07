@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,6 +227,83 @@ func TestRowsKeep(t *testing.T) {
 	m.ticked()
 	if th, _ := m.Selected(); th != "T-7" || m.cur != 2 {
 		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 2", th, m.cur)
+	}
+}
+
+// TestAgentCap: at most MaxAgents agents run at once; one more waits on its
+// row, "agent queued", starts when a run ends, and [ Stop ] takes one off
+// the queue without a run. One whose request got a draft meanwhile never
+// starts.
+func TestAgentCap(t *testing.T) {
+	m := sidebar()
+	m.agents = nil
+	var mu sync.Mutex
+	started := map[string]bool{}
+	m.deps.Research = func(ctx context.Context, thread string, _ func(string), _ func(harness.Event)) (message.Message, string, error) {
+		mu.Lock()
+		started[thread] = true
+		mu.Unlock()
+		<-ctx.Done()
+		return message.Message{}, "", ctx.Err()
+	}
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.SetSize(80, 20)
+	reqs := m.snap.secs[1][:3] // T-5, T-6, T-7
+	for _, r := range reqs {
+		m.research(r)
+	}
+	if n := m.Running(); n != MaxAgents {
+		t.Fatalf("Running() = %d after 3 requests, want %d", n, MaxAgents)
+	}
+	agentOf := func(thread string) *agent {
+		i := slices.IndexFunc(m.agents, func(a *agent) bool { return a.thread == thread })
+		return m.agents[i]
+	}
+	if got := m.state(reqs[2]); got.status != "agent queued" || got.full != "Agent queued: at most 2 run at once; it starts when one ends" || got.glyph != busy {
+		t.Errorf("the third request's row: %d %q %q, want it queued", got.glyph, got.status, got.full)
+	}
+
+	first := agentOf("T-5")
+	m.stopAgent(first)
+	<-first.done
+	m.ticked()
+	if n, q := m.Running(), agentOf("T-7"); n != MaxAgents || q.queued {
+		t.Fatalf("after a run ended: Running() = %d, T-7 queued %v; want %d and started", n, q.queued, MaxAgents)
+	}
+
+	t9 := row{kind: 'R', thread: "T-9", seq: 1, project: "core-api"}
+	m.snap.secs[1] = append(m.snap.secs[1], t9)
+	m.research(t9)
+	q := agentOf("T-9")
+	if !q.queued {
+		t.Fatal("a request over the cap started")
+	}
+	m.stopAgent(q)
+	if q.queued || q.end.IsZero() || q.state() != "stopped: by you" {
+		t.Errorf("a queued agent stopped: queued %v, end %v, state %q", q.queued, q.end, q.state())
+	}
+
+	// T-10 waits; its request gets a draft of mine, in my own Claude, then a run ends.
+	t10 := row{kind: 'R', thread: "T-10", seq: 1, project: "core-api"}
+	m.snap.secs[1] = append(m.snap.secs[1], t10)
+	m.research(t10)
+	if !agentOf("T-10").queued {
+		t.Fatal("a request over the cap started")
+	}
+	m.snap.secs[1][len(m.snap.secs[1])-1].kind = 'D'
+	second := agentOf("T-6")
+	m.stopAgent(second)
+	<-second.done
+	m.ticked()
+	if slices.ContainsFunc(m.agents, func(a *agent) bool { return a.thread == "T-10" }) {
+		t.Error("an agent queued for a request that has a draft now is still there")
+	}
+
+	m.stopAgents()
+	mu.Lock()
+	defer mu.Unlock()
+	if started["T-9"] || started["T-10"] {
+		t.Errorf("queued agents ran: %v", started)
 	}
 }
 

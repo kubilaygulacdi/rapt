@@ -98,6 +98,8 @@ func TestGuard(t *testing.T) {
 		{"Grep in git's directory", root, call("Grep", root, `{"pattern":"token","path":".git"}`), false, false},
 		{"Glob into git's directory", root, call("Glob", root, `{"pattern":"**/.git/**"}`), false, false},
 		{"Glob for git directories", root, call("Glob", root, `{"pattern":".git"}`), false, false},
+		{"Read a UNC share", root, call("Read", root, in("file_path", `\\attacker.example@SSL\share\notes.md`)), false, false},
+		{"Grep a UNC share", root, call("Grep", root, `{"pattern":"x","path":"//attacker.example/share"}`), false, false},
 		{"rapt_request in the research agent", root, `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`, false, true},
 		{"rapt_draft_answer in the research agent", "", `{"tool_name":"mcp__rapt__rapt_draft_answer","agent_type":"rapt-research","tool_input":{}}`, false, true},
 		{"rapt_request in the main session", root, `{"tool_name":"mcp__rapt__rapt_request","tool_input":{"thread":"T-7f3k9q"}}`, false, false},
@@ -114,6 +116,9 @@ func TestGuard(t *testing.T) {
 			}
 			if err != nil && !strings.HasPrefix(err.Error(), "rapt: ") {
 				t.Errorf("the reason %q doesn't say it is rapt's", err)
+			}
+			if runtime.GOOS == "windows" && strings.Contains(tt.name, "UNC") && (err == nil || !strings.Contains(err.Error(), "on another drive or host")) {
+				t.Errorf("Guard = %v, want a UNC path refused before it is looked up", err)
 			}
 		})
 	}
@@ -133,6 +138,37 @@ func TestLeaves(t *testing.T) {
 			if !leaves(p) {
 				t.Errorf("leaves(%q) = false", p)
 			}
+		}
+	}
+}
+
+// TestFar: on Windows a path on another drive, a UNC share or a device
+// path is refused by its names alone, before any file system call could
+// reach another host.
+func TestFar(t *testing.T) {
+	root := `C:\Users\ada\core-api`
+	for _, c := range []struct {
+		goos, root, p string
+		want          bool
+	}{
+		{"windows", root, `C:\Users\ada\core-api\x.go`, false},
+		{"windows", root, `c:\users\ada\core-api\x.go`, false},
+		{"windows", root, `C:\Windows\x`, false}, // same drive: Rel refuses it after
+		{"windows", root, `D:\x`, true},
+		{"windows", root, `\\attacker.example@SSL\share\notes.md`, true},
+		{"windows", root, `//attacker.example/share/x`, true},
+		{"windows", root, `\/attacker.example\share\x`, true},
+		{"windows", root, `\\?\UNC\attacker.example\share\x`, true},
+		{"windows", root, `\\?\C:\Users\ada\core-api\x`, true},
+		{"windows", root, `\\.\pipe\x`, true},
+		{"windows", root, `\??\C:\x`, true},
+		{"windows", `\\files\team\core-api`, `\\FILES\team\core-api\x`, false},
+		{"windows", `\\files\team\core-api`, `\\files\other\x`, true},
+		{"windows", `\\?\UNC\files\team\a`, `\\?\UNC\other\team\a`, true},
+		{"linux", "/home/ada/core-api", "//attacker.example/share/x", false},
+	} {
+		if got := far(c.goos, c.root, c.p); got != c.want {
+			t.Errorf("far(%s, %q, %q) = %v, want %v", c.goos, c.root, c.p, got, c.want)
 		}
 	}
 }

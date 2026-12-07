@@ -6,6 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/identity"
 )
 
 // Status is what 'rapt setup' shows once setup is done (the management
@@ -233,8 +235,9 @@ func (m *Model) own() bool {
 }
 
 // approve approves the version picked once the admin typed its
-// fingerprint, as its owner told them: at least its last 8 characters, as
-// 'rapt team approve' takes it typed, or all of it for a new key.
+// fingerprint, as its owner told them: at least its last
+// identity.TypedMin characters, as 'rapt team approve' takes it typed, or
+// all of it for a new key.
 func (m *Model) approve() tea.Cmd {
 	var who, fp, what string
 	a := Action{Kind: m.pick.action}
@@ -256,7 +259,7 @@ func (m *Model) approve() tea.Cmd {
 		case whole && typed != fp:
 			m.note = "Type " + who + "'s whole fingerprint, as they tell you."
 			return nil
-		case len(typed) < 8 || !strings.HasSuffix(fp, typed):
+		case len(typed) < identity.TypedMin || !strings.HasSuffix(fp, typed):
 			m.note = "That is not " + who + "'s fingerprint: check it with them in person or on a call."
 			return nil
 		}
@@ -363,7 +366,7 @@ func (m *Model) approveBody() []string {
 				askFP(p.Handle, "new fingerprint", "the whole of it"))
 		default:
 			b = append(b, bold.Styled(fmt.Sprintf("Approve %s (%s)?", p.Handle, p.Name)),
-				askFP(p.Handle, "fingerprint", "at least its last 8 characters"))
+				askFP(p.Handle, "fingerprint", "at least its last 16 characters"))
 		}
 	default:
 		c := m.status.Projects[m.pick.i]
@@ -376,7 +379,7 @@ func (m *Model) approveBody() []string {
 			break
 		}
 		b = append(b, bold.Styled(fmt.Sprintf("Approve the project %s, by %s?", c.Slug, c.Author)), card,
-			askFP(c.Author, "fingerprint", "at least its last 8 characters"))
+			askFP(c.Author, "fingerprint", "at least its last 16 characters"))
 	}
 	if len(m.field) > 0 {
 		b = append(b, "", m.fieldLine(0, m.field[0], 0))
