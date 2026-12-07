@@ -538,7 +538,7 @@ func TestCheckNested(t *testing.T) {
 	}
 	front := "---\nhooks: {Elicitation: []}\n---\n"
 	put(filepath.Join(root, ".git", "x", ".claude", "skills", "s", "SKILL.md"), front) // git's: not read
-	put(filepath.Join(root, "docs", "README.md"), front)                             // no skill
+	put(filepath.Join(root, "docs", "README.md"), front)                               // no skill
 	if _, hook := s.Check(); hook != "" {
 		t.Fatalf("hook in %s", hook)
 	}
