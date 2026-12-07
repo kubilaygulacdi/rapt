@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -583,12 +584,6 @@ func (g *Git) fetch(ctx context.Context) error {
 	if err := g.checkLayout(ctx, old, tip); err != nil {
 		return err
 	}
-	if err := g.checkSize(ctx, old, tip); err != nil {
-		return err
-	}
-	if err := g.checkCards(ctx, old, tip); err != nil {
-		return err
-	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
 		if err == nil {
@@ -627,86 +622,10 @@ func (g *Git) checkLayout(ctx context.Context, old, tip string) error {
 		"git --git-dir=<repo> push --force <hub URL> %.12s~1:main", c, pathList(p), c))
 }
 
-// maxSync is the most bytes of new objects one fetch adopts. A message is
-// at most 256 KiB and a few KiB as a rule, a card 4 KiB, so this is tens of
-// thousands of messages: a join of a hub with years of a team's threads.
-// Tests lower it.
-var maxSync = 256 << 20
-
-// dropIt is how an admin drops a commit fetch refuses.
-const dropIt = "An admin drops it by setting the hub's main back to the commit before the one that added it, in the hub repo of a rapt home that fetched it ('rapt hub status' shows it): git --git-dir=<repo> push --force <hub URL> <commit>~1:main"
-
-// checkSize refuses a tip whose new objects, since old ("" for none), are
-// more than maxSync bytes in all: nothing on the hub is ever deleted, so
-// every member would keep them for good. A single file or folder too large
-// to read is no reason: reads skip it on their own budget. The objects
-// were downloaded once; the incoming ref keeps them, so a later sync
-// doesn't download them again.
-func (g *Git) checkSize(ctx context.Context, old, tip string) error {
-	args := []string{"rev-list", "--objects", "--no-object-names", tip}
-	if old != "" {
-		args = append(args, "^"+old)
-	}
-	tooMuch := historyError(fmt.Sprintf("the hub's new history adds more than %d bytes; rapt adopts at most that in one sync, so it does not adopt it. %s", maxSync, dropIt))
-	oids, err := g.git(ctx, args...)
-	if errors.Is(err, ErrTooLarge) {
-		return tooMuch
-	} else if err != nil || oids == "" {
-		return err
-	}
-	out, err := g.gitIn(ctx, g.repo, []byte(oids), nil, "cat-file", "--batch-check=%(objectsize)")
-	if err != nil {
-		return err
-	}
-	total := 0
-	for line := range strings.Lines(out) {
-		size, err := strconv.Atoi(strings.TrimSpace(line))
-		if err != nil {
-			return errors.New("check the hub's new history: unexpected cat-file output")
-		}
-		if total += size; total > maxSync {
-			return tooMuch
-		}
-	}
-	return nil
-}
-
 // MaxCardVersions is the most versions a card folder (people/<handle>/,
-// projects/<slug>/) may hold. The registry reads none of a folder with more
-// (it is flooded, and its member or project has no card), and nothing on
-// the hub is ever deleted: fetch refuses a tip that puts one over.
+// projects/<slug>/) may hold: the registry reads none of a folder with more
+// (it is flooded, and its member or project has no card).
 const MaxCardVersions = 256
-
-// checkCards refuses a tip that, since old ("" for none), puts a card folder
-// over MaxCardVersions versions, v<n>.json. Only the folders it adds a
-// version to are counted, with one read of them all.
-func (g *Git) checkCards(ctx context.Context, old, tip string) error {
-	args := []string{"ls-tree", "-r", "-z", "--name-only", tip, "--", "people/", "projects/"}
-	if old != "" {
-		args = []string{"diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", old, tip, "--", "people/", "projects/"}
-	}
-	touched := map[string]bool{}
-	_, err := g.gitTo(ctx, g.repo, nil, []string{"GIT_LITERAL_PATHSPECS=1"}, &capped{max: maxOutput, keep: func(p string) bool {
-		if s := strings.Split(p, "/"); len(s) == 3 && CardVersion(s[2]) > 0 && layoutDir(s[0]+"/"+s[1]) {
-			touched[s[0]+"/"+s[1]] = true
-		}
-		return false
-	}}, args...)
-	if err != nil {
-		return err
-	}
-	dirs := slices.Sorted(maps.Keys(touched))
-	found, tooLarge, err := g.foldersAt(tip, dirs, func(e Entry) bool { return CardVersion(e.Name) > 0 }, nil)
-	if err != nil {
-		return err
-	}
-	for _, d := range dirs {
-		if slices.Contains(tooLarge, d) || len(found[d]) > MaxCardVersions {
-			return historyError(fmt.Sprintf("the hub's new history puts more than %d versions in %s; rapt would read none of them, so it does not adopt it. %s", MaxCardVersions, strconv.Quote(d), dropIt))
-		}
-	}
-	return nil
-}
 
 // CardVersion is n for a card version's name, v<n>.json, n from 1 to 2^20
 // written without leading zeros, else 0.
@@ -1052,17 +971,20 @@ func (g *Git) readTrees(rev string, dirs []string, keep, counts func(Entry) bool
 
 // File is what Read returns for one path: its bytes, or an error wrapping
 // fs.ErrNotExist, ErrNotRegular or ErrTooLarge. Size is the file's size in
-// bytes, also for one too large to read.
+// bytes, also for one too large to read, and Sum the hex SHA-256 of its
+// bytes for any file of at most MaxFileSize, also one too large to keep.
 type File struct {
 	Data []byte
 	Size int
+	Sum  string
 	Err  error
 }
 
 // Blobs reads the blobs oids with one cat-file --batch-check and cat-file
 // --batch reads of at most maxOutput bytes each: one for a few MiB, however
-// many there are. One over max bytes is ErrTooLarge, unread; one that is
-// missing, or no blob, is fs.ErrNotExist.
+// many there are. One over max bytes comes back with ErrTooLarge and no
+// bytes, but its Sum if it is at most MaxFileSize; one that is missing, or
+// no blob, is fs.ErrNotExist.
 func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 	oids = slices.Compact(slices.Sorted(slices.Values(oids)))
 	out := make(map[string]File, len(oids))
@@ -1087,11 +1009,19 @@ func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 		raw, err := g.gitIn(ctx, g.repo, []byte(strings.Join(chunk, "\n")+"\n"), nil, "cat-file", "--batch")
 		for _, oid := range chunk {
 			header, rest, _ := strings.Cut(raw, "\n")
-			if size := sizes[oid]; err == nil && header == oid+" blob "+strconv.Itoa(size) && len(rest) > size {
-				out[oid], raw = File{Data: []byte(rest[:size]), Size: size}, rest[size+1:]
-			} else if err == nil {
+			size := sizes[oid]
+			if err == nil && (header != oid+" blob "+strconv.Itoa(size) || len(rest) <= size) {
 				err = errors.New("read hub files: unexpected cat-file output")
 			}
+			if err != nil {
+				break
+			}
+			b, sum := []byte(rest[:size]), sha256.Sum256([]byte(rest[:size]))
+			f := File{Data: b, Size: size, Sum: hex.EncodeToString(sum[:])}
+			if size > max {
+				f.Data, f.Err = nil, fmt.Errorf("larger than %d bytes: %w", max, ErrTooLarge)
+			}
+			out[oid], raw = f, rest[size+1:]
 		}
 		chunk, used = nil, 0
 		return err
@@ -1102,7 +1032,7 @@ func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 		switch {
 		case kind != "blob" || serr != nil:
 			out[oid] = File{Err: fs.ErrNotExist}
-		case size > max:
+		case size > MaxFileSize:
 			out[oid] = File{Size: size, Err: fmt.Errorf("larger than %d bytes: %w", max, ErrTooLarge)}
 		default:
 			if used+size+128 > maxOutput {
@@ -1166,7 +1096,7 @@ func (g *Git) ReadDir(dir string, keep func(rel string, isDir bool) bool, max in
 	for oid, paths := range byOID {
 		for _, p := range paths {
 			if f := blobs[oid]; f.Err != nil {
-				files[p] = File{Size: f.Size, Err: fmt.Errorf("read hub file %s: %w", p, f.Err)}
+				files[p] = File{Size: f.Size, Sum: f.Sum, Err: fmt.Errorf("read hub file %s: %w", p, f.Err)}
 			} else {
 				files[p] = f
 			}

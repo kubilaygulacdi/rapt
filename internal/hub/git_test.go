@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -640,63 +641,9 @@ func TestSymlinkGitlink(t *testing.T) {
 	}
 }
 
-// TestFetchBounds: a fetch never adopts more than maxSync bytes, nor a card
-// folder over MaxCardVersions versions, which would flood its member or
-// project for good; the tip stays where it was. A file too large to read,
-// or other names in a card folder, are adopted: reads skip them.
-func TestFetchBounds(t *testing.T) {
-	versions := func(dir string, n int) func(t *testing.T, w string) {
-		return func(t *testing.T, w string) {
-			for i := range n {
-				stage(t, w, "100644", fmt.Sprintf("%s/v%d.json", dir, 1000+i), "x\n")
-			}
-		}
-	}
-	for _, tt := range []struct {
-		name    string
-		sync    int // maxSync, 0 for the default
-		stage   func(t *testing.T, w string)
-		refused string
-	}{
-		{"file over MaxFileSize", 0, func(t *testing.T, w string) { // reads skip it
-			stage(t, w, "100644", "junk/big.bin", strings.Repeat("x", MaxFileSize+1))
-		}, ""},
-		{"more than maxSync", 64 << 10, func(t *testing.T, w string) {
-			for i := range 3 {
-				stage(t, w, "100644", fmt.Sprintf("junk/%d.bin", i), strings.Repeat(string(rune('a'+i)), 30<<10))
-			}
-		}, "adds more than 65536 bytes"},
-		{"person flooded", 0, versions("people/bora", MaxCardVersions+1), `versions in "people/bora"`},
-		{"project flooded", 0, versions("projects/core-api", MaxCardVersions+1), `versions in "projects/core-api"`},
-		{"versions up to the cap", 0, versions("people/bora", MaxCardVersions), ""},
-		{"other names", 0, func(t *testing.T, w string) {
-			for i := range MaxCardVersions + 1 {
-				stage(t, w, "100644", fmt.Sprintf("people/bora/x%d", i), "x\n")
-			}
-		}, ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.sync > 0 {
-				defer func(m int) { maxSync = m }(maxSync)
-				maxSync = tt.sync
-			}
-			remote, _, bora := newHub(t)
-			before, _ := bora.tip(ctx)
-			push(t, remote, func(w string) { tt.stage(t, w) })
-			err := bora.Sync(ctx)
-			after, _ := bora.tip(ctx)
-			if tt.refused == "" && err != nil {
-				t.Errorf("Sync = %v, want it adopted", err)
-			} else if tt.refused != "" && (!errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), tt.refused) || after != before) {
-				t.Errorf("Sync = %v, tip moved %v; want ErrHistory with %q", err, after != before, tt.refused)
-			}
-		})
-	}
-}
-
 // TestBatchReads: ReadDir reads what keep accepts below a folder, the way
-// Read would (a symlink is ErrNotRegular, a file over max ErrTooLarge,
-// unread), going down only into folders keep accepts; AddedOrder lists
+// Read would (a symlink is ErrNotRegular, a file over max ErrTooLarge, with
+// only its hash), going down only into folders keep accepts; AddedOrder lists
 // paths in the order history added them.
 func TestBatchReads(t *testing.T) {
 	remote, _, bora := newHub(t)
@@ -733,6 +680,10 @@ func TestBatchReads(t *testing.T) {
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadDir = %q, %v\nwant %q", got, err, want)
+	}
+	// A file too large to keep still has its hash, for a card's prev.
+	if f, sum := files["people/bora/v3.json"], sha256.Sum256([]byte(strings.Repeat("x", 100))); f.Sum != hex.EncodeToString(sum[:]) || f.Size != 100 {
+		t.Errorf("v3.json over max: sum %q, size %d", f.Sum, f.Size)
 	}
 	order, err := bora.AddedOrder("people", func(p string) bool { return strings.HasPrefix(p, "people/bora/v1.json") })
 	if want := []string{"people/bora/v1.json", "people/bora/v1.json.sig.d/ada.sig", "people/bora/v1.json.sig.d/eve.sig", "people/bora/v1.json.sig"}; err != nil || !slices.Equal(order, want) {

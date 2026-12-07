@@ -15,8 +15,8 @@
 //   - for an admin's handle, its key is that admin's pinned key;
 //   - prev links it to the file one version below: null for v1, otherwise
 //     the hex SHA-256 of v<n-1>.json's bytes, whatever that version's
-//     status (v<n-1> must exist; one that isn't a regular file of at most
-//     MaxCardSize counts as empty);
+//     status (one that is missing, or isn't a regular file of at most
+//     hub.MaxFileSize, counts as empty);
 //   - its author signature verifies with the card's own key;
 //   - a pinned admin's countersignature verifies.
 //
@@ -25,7 +25,8 @@
 // older version nor a pending or invalid one ever counts, and junk can't
 // block a later version. Hub content never fails a load: a file that can't
 // be read makes its version invalid, and a handle with more than
-// MaxPersonFiles versions is flooded: nothing is read, and it has no key.
+// MaxPersonFiles versions (names v<n>.json) is flooded: nothing is read,
+// and it has no key, so no flood keeps an old key current.
 // Only names v<n>.json and their signatures are read, with one listing and
 // one batch read per directory: any other name costs only the listing.
 // Only a failure to read the hub is an error.
@@ -97,11 +98,12 @@ type Version = entry[Card]
 
 // versions are the versions in a card directory.
 type versions[C any] struct {
-	Flooded  bool        // more than MaxPersonFiles versions: nothing was read
-	Current  *entry[C]   // the card in use: the last version approved, unless a later one stopped it
-	Settled  int         // the last version approved or stopped; versions up to it are history
-	Versions []*entry[C] // every v<n>.json listed, ascending
-	dir      cardDir     // the files they were judged on
+	Flooded  bool         // more than MaxPersonFiles versions: nothing was read
+	Current  *entry[C]    // the card in use: the last version approved, unless a later one stopped it
+	Settled  int          // the last version approved or stopped; versions up to it are history
+	Versions []*entry[C]  // every v<n>.json listed, ascending
+	dir      cardDir      // the files they were judged on
+	used     map[int]bool // numbers with any name on the hub: v<n>.json, .sig or .sig.d
 }
 
 // Pending returns the pending versions above Settled: the ones an admin
@@ -117,14 +119,13 @@ func (vs versions[C]) Pending() []*entry[C] {
 }
 
 // next is the version a proposal takes: 1 + the end of the unbroken run
-// v1, v2, … on the hub, whatever their status. A junk version beyond a gap,
+// v1, v2, … on the hub, whatever their status, where a number is used if
+// any of its names is there: v<n>.json, its .sig or its .sig.d. A junk version beyond a gap,
 // however high, takes no number from anyone.
 func (vs versions[C]) next() int {
 	n := 1
-	for _, v := range vs.Versions { // ascending
-		if v.N == n {
-			n++
-		}
+	for vs.used[n] {
+		n++
 	}
 	return n
 }
@@ -269,10 +270,13 @@ type cardDir map[string]hub.File
 // flooded: it has more than MaxPersonFiles versions, or more than the
 // transport reads; then nothing is read. Other names cost only the
 // listing.
-func (r *Registry) readCardDir(dir string) (d cardDir, flooded bool, err error) {
-	n := 0
+func (r *Registry) readCardDir(dir string) (d cardDir, used map[int]bool, flooded bool, err error) {
+	n, used := 0, map[int]bool{}
 	files, err := r.t.ReadDir(dir, func(rel string, isDir bool) bool {
 		v, sub, _ := strings.Cut(rel, ".sig.d/")
+		if u := version(strings.TrimSuffix(strings.TrimSuffix(v, ".sig.d"), ".sig")); u > 0 {
+			used[u] = true
+		}
 		switch {
 		case isDir:
 			return version(strings.TrimSuffix(rel, ".sig.d")) > 0 && strings.HasSuffix(rel, ".sig.d") && n <= MaxPersonFiles
@@ -286,9 +290,9 @@ func (r *Registry) readCardDir(dir string) (d cardDir, flooded bool, err error) 
 		return version(strings.TrimSuffix(rel, ".sig")) > 0 && strings.HasSuffix(rel, ".sig") && n <= MaxPersonFiles
 	}, MaxCardSize)
 	if errors.Is(err, hub.ErrTooLarge) || err == nil && n > MaxPersonFiles {
-		return nil, true, nil // hub content: no version counts, and the load goes on
+		return nil, nil, true, nil // hub content: no version counts, and the load goes on
 	}
-	return files, false, err
+	return files, used, false, err
 }
 
 // version is n for a name v<n>.json, else 0.
@@ -319,7 +323,7 @@ func (d cardDir) read(path string) ([]byte, string) {
 func loadVersions[C any](r *Registry, dir string, judge func(d cardDir, n int, below *entry[C]) (*entry[C], error)) (versions[C], error) {
 	var vs versions[C]
 	var err error
-	if vs.dir, vs.Flooded, err = r.readCardDir(dir); err != nil || vs.Flooded {
+	if vs.dir, vs.used, vs.Flooded, err = r.readCardDir(dir); err != nil || vs.Flooded {
 		return vs, err
 	}
 	var ns []int
@@ -390,17 +394,27 @@ func readCard(d cardDir, path string, c any) ([]byte, string) {
 
 // checkPrev says why prev doesn't link v<n> in dir to the file one version
 // below: null for v1, otherwise the hex SHA-256 of v<n-1>.json's bytes,
-// whatever that version's status. "" if it does.
+// whatever that version's status (prevSum). "" if it does.
 func checkPrev(d cardDir, dir string, n int, prev *string) string {
 	if n == 1 && prev != nil {
 		return "v1 must have prev null"
 	} else if n == 1 {
 		return ""
 	}
-	if b, why := d.read(vpath(dir, n-1)); why == "missing" || prev == nil || *prev != sum(b) {
+	if prev == nil || *prev != d.prevSum(vpath(dir, n-1)) {
 		return fmt.Sprintf("prev is not the SHA-256 of v%d", n-1)
 	}
 	return ""
+}
+
+// prevSum is what the version above path links to: the hex SHA-256 of the
+// bytes of the regular file at path, if it is at most hub.MaxFileSize,
+// else that of no bytes (missing, not a regular file, too large).
+func (d cardDir) prevSum(path string) string {
+	if f, ok := d[path]; ok && f.Sum != "" {
+		return f.Sum
+	}
+	return sum(nil)
 }
 
 // accept makes v, card c of bytes b with a valid author signature,
@@ -424,7 +438,7 @@ func accept[C any](r *Registry, d cardDir, v *entry[C], c C, b []byte, needAdmin
 // Genesis returns the files of a new hub's admin card: v1, signed and
 // countersigned by admin. hub init publishes them with hub.json.
 func Genesis(admin identity.Identity, in hub.Info) (map[string][]byte, error) {
-	return newCard(admin, in.ID, 1, nil, in.Created, true)
+	return newCard(admin, in.ID, 1, "", in.Created, true)
 }
 
 // Propose publishes id's card, pending until an admin approves it, as the
@@ -444,23 +458,23 @@ func (r *Registry) Propose(ctx context.Context, id identity.Identity, created ti
 		// new name is a new version, which an admin approves as any.
 		mine := func(v *Version) bool { return v.Key == id.PublicKey() && v.Card.Name == id.Name }
 		return p.versions, p.Current != nil && mine(p.Current) || slices.ContainsFunc(p.Pending(), mine), err
-	}, func(n int, prev []byte) (map[string][]byte, error) {
+	}, func(n int, prev string) (map[string][]byte, error) {
 		return newCard(id, r.hub, n, prev, created, false)
 	})
 }
 
 // propose publishes the files mk makes for version n of the card in dir,
-// given v<n-1>'s bytes: n is versions.next. If n is taken (by another
+// given v<n-1>'s prevSum: n is versions.next. If n is taken (by another
 // client, or by something List doesn't show), it tries the next. state reads the card's versions as they are, and whether there is
 // nothing to publish; then propose publishes nothing and returns "".
 func propose[C any](r *Registry, ctx context.Context, dir string, state func() (versions[C], bool, error),
-	mk func(n int, prev []byte) (map[string][]byte, error)) (string, error) {
+	mk func(n int, prev string) (map[string][]byte, error)) (string, error) {
 	for floor, try := 1, 0; try < 5; try++ {
 		vs, done, err := state()
 		if err != nil {
 			return "", err
 		} else if vs.Flooded {
-			return "", fmt.Errorf("%s has more than %d entries, so rapt reads none of them: ask an admin", dir, MaxPersonFiles)
+			return "", fmt.Errorf("%s has more than %d versions, so rapt reads none of them: ask an admin", dir, MaxPersonFiles)
 		} else if done {
 			return "", nil
 		}
@@ -468,15 +482,9 @@ func propose[C any](r *Registry, ctx context.Context, dir string, state func() (
 		if n > maxVersion {
 			return "", fmt.Errorf("%s has no version numbers left: ask an admin", dir)
 		}
-		var prev []byte
+		prev := ""
 		if n > 1 {
-			var why string
-			// v<n-1> is in the run, so it is there: one taken since, a
-			// race, is read again on the next try.
-			if prev, why = vs.dir.read(vpath(dir, n-1)); why == "missing" {
-				floor = n
-				continue
-			}
+			prev = vs.dir.prevSum(vpath(dir, n-1))
 		}
 		files, err := mk(n, prev)
 		if err == nil {
@@ -511,12 +519,11 @@ func countersign[C any](r *Registry, admin identity.Identity, name string, vs ve
 
 // newCard returns the files publishing version n of id's card: the card
 // and id's author signature, plus, with self, id's own countersignature.
-// prev is v<n-1>'s bytes (ignored for v1).
-func newCard(id identity.Identity, hubID string, n int, prev []byte, created time.Time, self bool) (map[string][]byte, error) {
+// prev is what it links to, prevSum of v<n-1> (ignored for v1).
+func newCard(id identity.Identity, hubID string, n int, prev string, created time.Time, self bool) (map[string][]byte, error) {
 	c := Card{Rapt: 1, Handle: id.Handle, Name: id.Name, PublicKey: id.PublicKey().String(), Version: n, Created: created}
 	if n > 1 {
-		h := sum(prev)
-		c.Prev = &h
+		c.Prev = &prev
 	}
 	path, b := cardPath(id.Handle, n), hub.EncodeJSON(c)
 	files := map[string][]byte{path: b}

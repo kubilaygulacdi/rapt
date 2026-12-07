@@ -108,9 +108,9 @@ func (f *fakeHub) ReadDir(dir string, keep func(string, bool) bool, max int) (ma
 				case names[n]:
 					out[p] = hub.File{Err: hub.ErrNotRegular}
 				case len(f.files[p]) > max:
-					out[p] = hub.File{Size: len(f.files[p]), Err: hub.ErrTooLarge}
+					out[p] = hub.File{Size: len(f.files[p]), Sum: sum(f.files[p]), Err: hub.ErrTooLarge}
 				default:
-					out[p] = hub.File{Data: f.files[p], Size: len(f.files[p])}
+					out[p] = hub.File{Data: f.files[p], Size: len(f.files[p]), Sum: sum(f.files[p])}
 				}
 			}
 		}
@@ -585,5 +585,53 @@ func TestProposeRace(t *testing.T) {
 	}
 	if _, err := load(t, f, pin).Propose(ctx, carol, created); err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Errorf("Propose on a flooded handle = %v", err)
+	}
+}
+
+// TestPrevAndGaps: prev is the SHA-256 of v<n-1>'s real bytes up to
+// hub.MaxFileSize, so an approved rotation above a junk card of 5,000
+// bytes stays current. A number with only a signature on the hub, or a
+// v<n>.json git can't read as a file, is used: a proposal takes the next
+// one, linked to it as empty, and never stops at it.
+func TestPrevAndGaps(t *testing.T) {
+	ada, bora, bora2 := newID(t, "ada"), newID(t, "bora"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	junk := []byte(strings.Repeat("x", 5000))
+	f.files["people/bora/v2.json"] = junk
+	files, err := newCard(bora2, hubID, 3, sum(junk), created, false)
+	if err == nil {
+		err = sign(ada, hubID, cardPath("bora", 3), identity.Countersign, files[cardPath("bora", 3)], files)
+	}
+	put(t, f, files, err)
+	if k, ok, _ := load(t, f, pin).Member("bora"); !ok || k != bora2.PublicKey() {
+		t.Errorf("bora's key after a rotation above a 5,000-byte v2 is not the new one")
+	}
+
+	carol, cem := newID(t, "carol"), newID(t, "cem")
+	f.files["people/carol/v1.json.sig"] = []byte("planted")
+	if path, err := load(t, f, pin).Propose(ctx, carol, created); err != nil || path != "people/carol/v2.json" {
+		t.Fatalf("Propose above a planted v1.json.sig = %q, %v; want v2", path, err)
+	}
+	f.bad["people/cem/v1.json"] = fs.ErrNotExist // a file entry git can't read as one
+	if path, err := load(t, f, pin).Propose(ctx, cem, created); err != nil || path != "people/cem/v2.json" {
+		t.Fatalf("Propose above an unreadable v1.json = %q, %v; want v2", path, err)
+	}
+	for _, id := range []identity.Identity{carol, cem} {
+		r := load(t, f, pin)
+		files, err := r.Countersign(ada, person(t, r, id.Handle), 2)
+		put(t, f, files, err)
+		if k, ok, _ := load(t, f, pin).Member(id.Handle); !ok || k != id.PublicKey() {
+			t.Errorf("%s's v2, linked as empty to a missing v1, is not current once approved", id.Handle)
+		}
+	}
+
+	pcard(t, f, "core-api", 1, &bora2, &ada, nil)
+	f.files["projects/core-api/v2.json.sig.d/ada.sig"] = []byte("planted")
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora2, ProjectCard{Slug: "core-api", Owners: []string{"bora"}, Allow: Allow{"bora"}}, created); err != nil || path != "projects/core-api/v3.json" {
+		t.Errorf("ProposeProject above a planted v2.json.sig.d = %q, %v; want v3", path, err)
+	}
+	if p := project(t, load(t, f, pin), "core-api"); p.Current == nil || p.Current.N != 3 {
+		t.Errorf("core-api after the update: %+v, want v3 current", p.Current)
 	}
 }

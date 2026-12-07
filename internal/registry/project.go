@@ -338,11 +338,10 @@ func (r *Registry) ProposeProject(ctx context.Context, id identity.Identity, c P
 			}
 		}
 		return p.versions, cur != nil && sameCard(cur.Card, c) || last != nil && sameCard(last.Card, c), err
-	}, func(n int, prev []byte) (map[string][]byte, error) {
+	}, func(n int, prev string) (map[string][]byte, error) {
 		c.Rapt, c.Version, c.Created, c.Prev = 1, n, created, nil
 		if n > 1 {
-			h := sum(prev)
-			c.Prev = &h
+			c.Prev = &prev
 		}
 		b := hub.EncodeJSON(c)
 		files := map[string][]byte{vpath(dir, n): b}
