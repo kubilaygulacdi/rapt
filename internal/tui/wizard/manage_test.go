@@ -180,17 +180,17 @@ func TestManage(t *testing.T) {
 		name:  "approve a teammate: no fingerprint, no approval",
 		st:    admin,
 		keys:  []string{"enter", "enter"},
-		shows: []string{"That is not bora's fingerprint: check it with them in person or on a call."},
+		shows: []string{"Type at least the last 16 characters of bora's fingerprint, as they tell you."},
 	}, {
 		name:  "approve a teammate: a wrong one",
 		st:    admin,
-		keys:  []string{"enter", "99999999", "enter"},
-		shows: []string{"That is not bora's fingerprint"},
+		keys:  []string{"enter", "9999999999999999", "enter"},
+		shows: []string{"That is not bora's fingerprint: check it with them in person or on a call."},
 	}, {
 		name:  "approve a teammate: 15 characters are too few",
 		st:    admin,
 		keys:  []string{"enter", "56789abcdefghij", "enter"},
-		shows: []string{"That is not bora's fingerprint"},
+		shows: []string{"Type at least the last 16 characters of bora's fingerprint"},
 	}, {
 		name: "approve a teammate: the last 16 characters",
 		st:   admin,

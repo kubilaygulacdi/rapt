@@ -259,7 +259,10 @@ func (m *Model) approve() tea.Cmd {
 		case whole && typed != fp:
 			m.note = "Type " + who + "'s whole fingerprint, as they tell you."
 			return nil
-		case len(typed) < identity.TypedMin || !strings.HasSuffix(fp, typed):
+		case len(typed) < identity.TypedMin:
+			m.note = fmt.Sprintf("Type at least the last %d characters of %s's fingerprint, as they tell you.", identity.TypedMin, who)
+			return nil
+		case !strings.HasSuffix(fp, typed):
 			m.note = "That is not " + who + "'s fingerprint: check it with them in person or on a call."
 			return nil
 		}
