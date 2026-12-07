@@ -72,6 +72,11 @@ src/refunds/job.go drives every state change.
 Q2, Q3.
 `
 
+// wholeAns is ansBody as a short view shows whole: no text of its own
+// outside its answers, each answer one sentence, so approve and deliver
+// show it short (flow.Unshown).
+const wholeAns = "## Sources used\n\nNone.\n\n## Read first\n\nNone.\n\n## Answers\n\n**A1.** [answered] In advance(), src/refunds/job.go:40.\n**A2.** [not_found] There is no field list yet.\n\n## Still open\n\nQ2.\n"
+
 var (
 	threadRe = regexp.MustCompile(`T-[0-9a-z]{6}`)
 	sentRe   = regexp.MustCompile(`Sent (\S+) \(hub commit`)
@@ -224,7 +229,9 @@ func TestFlow(t *testing.T) {
 // file now on the hub's main, every line of it at column 0 rapt's own (its
 // question, its note on the flagged lines, a flag, its last line), the
 // rest indented or after a gutter; then that file's line count, size and
-// SHA-256. It returns the file.
+// SHA-256. A short view that would leave out lines of it shows instead
+// why, the header and every line of it after the gutter, then its size
+// and SHA-256. It returns the file.
 func sent(t *testing.T, tm *team, out string) string {
 	t.Helper()
 	m := sentRe.FindStringSubmatch(out)
@@ -232,6 +239,13 @@ func sent(t *testing.T, tm *team, out string) string {
 		t.Fatalf("approve stdout:\n%s", out)
 	}
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
+	if full := regexp.MustCompile(`(?m)^The short view leaves out [0-9]+ lines?, so here is the full text\.\nrapt will sign and push exactly these bytes as ` +
+		regexp.QuoteMeta(m[1]) + `; each line follows .*\n`).FindStringIndex(out); full != nil {
+		if !strings.HasPrefix(out[full[1]:], exact([]byte(blob))+fmt.Sprintf("%d bytes, sha256 %x\n", len(blob), sha256.Sum256([]byte(blob)))) {
+			t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)
+		}
+		return blob
+	}
 	end := fmt.Sprintf("--full shows all %d lines, exactly.\n%d bytes, sha256 %x\n", strings.Count(blob, "\n"), len(blob), sha256.Sum256([]byte(blob)))
 	view, _, ok := strings.Cut(out, end)
 	if !ok {

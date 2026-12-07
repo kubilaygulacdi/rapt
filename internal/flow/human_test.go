@@ -336,3 +336,44 @@ func TestSummaryCountsAll(t *testing.T) {
 		}
 	}
 }
+
+// TestUnshown: how many lines of a message's text its short view, w
+// columns wide after rapt's question, leaves out: each line Summary
+// counts, cuts or follows with " …", a question cut at the width, a title
+// the question does not end with whole. None only when it shows them all.
+func TestUnshown(t *testing.T) {
+	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Questions: []int{1}}
+	answer := func(a AgentAnswer) message.Message {
+		return message.Message{Kind: message.KindAnswer, From: "bora", Body: AnswerBody(q, commit, []AgentAnswer{a}, "")}
+	}
+	src := []string{"internal/refunds/state.go:24"}
+	titled := "Ask Bora about core-api — Refund webhook: checkout-web ↔ core-api?"
+	followup := asking(requestBody)
+	followup.Kind = message.KindFollowup
+	cases := []struct {
+		name   string
+		m, ask message.Message
+		head   string
+		w, n   int
+	}{
+		{"a request: its context", asking(requestBody), message.Message{}, titled, 200, 5},
+		{"a question cut at the width", asking(requestBody), message.Message{}, titled, 80, 6},
+		{"a title the question does not show", asking(requestBody), message.Message{}, "Ask Bora about core-api?", 200, 6},
+		{"and the question cut at the width", asking(requestBody), message.Message{}, titled, 60, 7},
+		{"extra rules", asking("# Why\n\n## Questions\n\n**Q1.** Why?\n\n## Rules for the answering agent\n\n- Cite file:line.\n- Do not guess.\n"), message.Message{}, "Ask Bora about core-api — Why?", 200, 2},
+		{"a request it shows whole", asking("# Why\n\n## Questions\n\n**Q1.** Why?\n\n## Rules for the answering agent\n\nNone beyond rapt's mandatory rules.\n"), message.Message{}, "Ask Bora about core-api — Why?", 200, 0},
+		{"a follow-up's own title", followup, message.Message{}, "Follow up with Bora on core-api — Refunds?", 200, 6},
+		{"an answer it shows whole", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance.", Sources: src}), asking("**Q1.** Where?\n"), "", 200, 0},
+		{"a second sentence", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance. Only there.", Sources: src}), asking("**Q1.** Where?\n"), "", 200, 1},
+		{"a first sentence cut", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: strings.Repeat("word ", 40) + "end.", Sources: src}), asking("**Q1.** Where?\n"), "", 200, 1},
+		{"more lines and a detail", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance.\n\nOnly there.\nNowhere else.", Sources: src, Detail: "func Advance()\nreturns error"}), asking("**Q1.** Where?\n"), "", 200, 4},
+		{"other text", message.Message{Kind: message.KindAnswer, From: "bora", Body: "## Answers\n\n**A1.** [answered] Yes.\n\n## Mine\n\nA line of my own.\n"}, asking("**Q1.** Where?\n"), "", 200, 2},
+		{"a note of one line", message.Message{Kind: message.KindNote, From: "bora", Body: "Done, thanks.\n"}, message.Message{}, "", 200, 0},
+		{"a note of three", message.Message{Kind: message.KindNote, From: "bora", Body: "Done.\n\n## More\nthanks\n"}, message.Message{}, "", 200, 2},
+	}
+	for _, c := range cases {
+		if n := Unshown(c.m, Summary(c.m, c.ask, names), c.head, c.w); n != c.n {
+			t.Errorf("%s: %d lines left out, want %d:\n%s", c.name, n, c.n, laid(Summary(c.m, c.ask, names), c.w))
+		}
+	}
+}
