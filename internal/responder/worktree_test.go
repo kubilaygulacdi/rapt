@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -490,5 +491,134 @@ func TestOpenInNoSymlink(t *testing.T) {
 	}
 	if _, err := readDisk(repo, "sub/s.md"); !errors.Is(err, errNested) {
 		t.Errorf("readDisk(sub/s.md) = %v, want errNested", err)
+	}
+}
+
+// readDisk reads the file at p of the folder top as the snapshot does:
+// through openIn, a regular file only.
+func readDisk(top, p string) ([]byte, error) {
+	f, err := openIn(top, p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, errGone
+	}
+	return io.ReadAll(f)
+}
+
+// TestWorktreeSizes: a file's size is compared with its blob's before any
+// byte is: another size is a change. A file over MaxDiskFile is never read
+// nor hashed: the commit's stays, and the transcript says so only when its
+// size changed; the guard refuses it. Past diskTotal bytes taken from the
+// folder, tracked changes first, the commit's versions stay, and one note
+// says how many files were left.
+func TestWorktreeSizes(t *testing.T) {
+	ctx := context.Background()
+	big := strings.Repeat("x", MaxDiskFile+10)
+	repo := newRepo(t, map[string]string{"big.bin": big, "same.bin": big, "a.txt": "aaaa\n", "b.txt": "bbbb\n"})
+	writeFiles(t, repo, map[string]string{
+		"big.bin":  big + "more", // another size
+		"same.bin": strings.Repeat("y", MaxDiskFile+10),
+		"a.txt":    "AAAAAAAA\n", // tracked changes: 9 bytes each
+		"b.txt":    "BBBBBBBB\n",
+		"u1.md":    "untracked, left out for the cap\n",
+	})
+	pol := folderPolicy(t, repo)
+	defer func(n int) { diskTotal = n }(diskTotal)
+	diskTotal = 20 // both tracked changes, not the untracked file
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Commit: pol.Commit, Branch: "main", Env: gitEnv(t)}
+	dir, skipped, changed, release, err := snapshot(ctx, o, pol.Commit, DefaultDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if got := slices.Sorted(maps.Keys(changed)); !reflect.DeepEqual(got, []string{"a.txt", "b.txt"}) {
+		t.Errorf("changed %v, want the tracked changes within the cap", got)
+	}
+	want := []skip{
+		{Kind: "skipped", Path: "big.bin", Why: "larger than 4 MiB on disk: main's committed version was read, if it has one"},
+		{Kind: "note", Why: "the files taken from " + repo + " over main's commit reached 0 MiB: for 1 more, the committed version was read, if there is one"},
+	}
+	if !reflect.DeepEqual(skipped, want) {
+		t.Errorf("skipped\n%+v\nwant\n%+v", skipped, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "same.bin")); string(b) != big {
+		t.Error("same.bin is not the commit's")
+	}
+
+	// The size alone tells: the right blob id with another size differs.
+	writeFiles(t, repo, map[string]string{"c.txt": "cccc\n"})
+	id, _ := blobID(strings.NewReader("cccc\n"), 5, false)
+	if differs(repo, "c.txt", TipEntry{ID: id, Size: 5}, false) || !differs(repo, "c.txt", TipEntry{ID: id, Size: 6}, false) {
+		t.Error("differs does not go by the size first")
+	}
+	f, err := OpenFolder(ctx, repo, "main", pol.Commit, pol, gitEnv(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, p := range []string{"big.bin", "same.bin"} {
+		if why := f.Why(ctx, p); !strings.Contains(why, "larger than 4 MiB") {
+			t.Errorf("Why(%s) = %q", p, why)
+		}
+	}
+}
+
+// TestWorktreeHardLinks: an untracked or changed file with another hard
+// link, which may be a file outside the folder, is skipped, with a
+// transcript line, and the guard refuses it; an unchanged tracked one is
+// the commit's and may be read.
+func TestWorktreeHardLinks(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"kept.txt": "kept\n", "changed.txt": "old\n"})
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	writeFiles(t, filepath.Dir(outside), map[string]string{"outside.txt": "SECRET\n"})
+	if err := os.Link(outside, filepath.Join(repo, "notes.md")); err != nil {
+		t.Skip("no hard links here:", err)
+	}
+	os.Remove(filepath.Join(repo, "changed.txt"))
+	writeFiles(t, filepath.Dir(outside), map[string]string{"changed.txt": "new, linked\n"})
+	if err := os.Link(filepath.Join(filepath.Dir(outside), "changed.txt"), filepath.Join(repo, "changed.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(repo, "kept.txt"), filepath.Join(filepath.Dir(outside), "kept.txt")); err != nil {
+		t.Fatal(err)
+	}
+	pol := folderPolicy(t, repo)
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Commit: pol.Commit, Branch: "main", Env: gitEnv(t)}
+	dir, skipped, changed, release, err := snapshot(ctx, o, pol.Commit, DefaultDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if len(changed) > 0 {
+		t.Errorf("changed %v, want none", changed)
+	}
+	why := "it has another hard link, which may be a file outside the folder: main's committed version was read, if it has one"
+	if want := []skip{{Kind: "skipped", Path: "changed.txt", Why: why}, {Kind: "skipped", Path: "notes.md", Why: why}}; !reflect.DeepEqual(skipped, want) {
+		t.Errorf("skipped\n%+v\nwant\n%+v", skipped, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "changed.txt")); string(b) != "old\n" {
+		t.Errorf("changed.txt = %q, want the commit's", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes.md")); err == nil {
+		t.Error("the snapshot holds notes.md")
+	}
+	f, err := OpenFolder(ctx, repo, "main", pol.Commit, pol, gitEnv(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for p, want := range map[string]string{"notes.md": "hard link", "changed.txt": "hard link", "kept.txt": ""} {
+		if why := f.Why(ctx, p); !strings.Contains(why, want) || (want == "") != (why == "") {
+			t.Errorf("Why(%s) = %q, want %q", p, why, want)
+		}
+	}
+	out, _ := Command(ctx, repo, gitEnv(t), "ls-tree", "-r", "-z", "-l", "--full-tree", pol.Commit).Output()
+	tree := ParseTree(string(out))
+	if why := f.WhySearch(ctx, ".", func(p string) bool { return strings.HasSuffix(p, ".md") }, func(p string) (TipEntry, bool) { e, ok := tree[p]; return e, ok }); !strings.Contains(why, "notes.md") {
+		t.Errorf("WhySearch(.) = %q, want notes.md refused", why)
 	}
 }

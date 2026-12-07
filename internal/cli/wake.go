@@ -330,7 +330,7 @@ func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]re
 		now := time.Now()
 		os.Chtimes(cached, now, now)
 	} else {
-		if ls, err = repoGit(ctx, env, top, "ls-tree", "-r", "-z", "--full-tree", tip); err != nil {
+		if ls, err = repoGit(ctx, env, top, "ls-tree", "-r", "-z", "-l", "--full-tree", tip); err != nil {
 			return nil, err
 		}
 		if cached != "" && os.WriteFile(cached+".new", []byte(treeID+"\n"+ls), 0o600) == nil {
