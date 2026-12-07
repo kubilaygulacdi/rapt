@@ -275,7 +275,7 @@ func TestProjectHubContent(t *testing.T) {
 	pcard(t, f, "docs", 1, &bora, nil, nil)
 	f.bad["projects/docs/v1.json.sig.d/ada.sig"] = hub.ErrTooLarge
 	for i := range MaxPersonFiles + 1 {
-		f.files[fmt.Sprintf("projects/flood/x%d", i)] = nil
+		f.files[fmt.Sprintf("projects/flood/v%d.json", i+1)] = nil
 	}
 	f.bad["projects/huge/"], f.hidden["projects/huge/"] = hub.ErrTooLarge, true
 	f.files["projects/Not-A-Slug/v1.json"] = []byte("{}")
@@ -359,7 +359,7 @@ func flood(t *testing.T, f *fakeHub, dir string) {
 	t.Helper()
 	files := map[string][]byte{}
 	for i := range MaxPersonFiles + 1 {
-		files[fmt.Sprintf("%s/junk%d", dir, i)] = []byte("x")
+		files[fmt.Sprintf("%s/v%d.json", dir, 1000+i)] = []byte("x") // junk names alone flood nothing
 	}
 	put(t, f, files, nil)
 }
@@ -690,5 +690,47 @@ func TestProjectWaitNotPinnedOnMember(t *testing.T) {
 	}
 	if _, err := load(t, f, pin).ProposeProject(ctx, forged, ProjectCard{Slug: "web", Owners: []string{"bora"}}, created); err == nil || !strings.Contains(err.Error(), "bora is not a member of this hub (with this key)") {
 		t.Errorf("a claim proposed by a member's pending key: %v", err)
+	}
+}
+
+// TestJunkNames: names in a card directory that are no card version or its
+// signature count for nothing, however many: they flood no member and no
+// project, and a planted 2.json takes no version number. Files in people/
+// or projects/ are no handle or slug, so they push no one off the listing.
+func TestJunkNames(t *testing.T) {
+	ada, bora := newID(t, "ada"), newID(t, "bora")
+	f, pin := genesis(t, ada)
+	members(t, f, pin, ada, bora)
+	pcard(t, f, "core-api", 1, &bora, &ada, nil)
+	for i := range 3 * MaxPersonFiles {
+		f.files[fmt.Sprintf("people/bora/x%d", i)] = []byte("x")
+		f.files[fmt.Sprintf("projects/core-api/x%d", i)] = []byte("x")
+		f.files[fmt.Sprintf("people/a%03d", i)] = []byte("x")
+	}
+	f.files["people/bora/2.json"] = []byte("x")
+	f.files["projects/core-api/2.json"] = []byte("x")
+	r := load(t, f, pin)
+	if _, ok, err := r.Member("bora"); !ok || err != nil {
+		t.Errorf("bora with junk names in people/bora/: member %v, %v", ok, err)
+	}
+	if ok, why, err := r.CanAsk("ada", "core-api"); !ok || err != nil {
+		t.Errorf("CanAsk core-api with junk names in its directory: %v, %q, %v", ok, why, err)
+	}
+	if ps, more, err := r.People(); err != nil || more != 0 || len(ps) != 2 {
+		t.Errorf("People: %d, %d more, %v; want ada and bora", len(ps), more, err)
+	}
+
+	bora2 := newID(t, "bora")
+	if path, err := r.Propose(ctx, bora2, created); err != nil || path != "people/bora/v2.json" {
+		t.Errorf("Propose with a planted 2.json = %q, %v; want v2", path, err)
+	}
+	if v := person(t, load(t, f, pin), "bora").Pending(); len(v) != 1 || v[0].N != 2 {
+		t.Errorf("bora's pending versions: %+v, want v2", v)
+	}
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora, ProjectCard{Slug: "core-api", Owners: []string{"bora"}, Allow: Allow{"bora"}}, created); err != nil || path != "projects/core-api/v2.json" {
+		t.Errorf("ProposeProject with a planted 2.json = %q, %v; want v2", path, err)
+	}
+	if p := project(t, load(t, f, pin), "core-api"); p.Current == nil || p.Current.N != 2 {
+		t.Errorf("core-api after the update: %+v, want v2 current", p.Current)
 	}
 }

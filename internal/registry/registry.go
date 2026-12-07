@@ -16,7 +16,7 @@
 //   - prev links it to the file one version below: null for v1, otherwise
 //     the hex SHA-256 of v<n-1>.json's bytes, whatever that version's
 //     status (v<n-1> must exist; one that isn't a regular file of at most
-//     hub.MaxFileSize counts as empty);
+//     MaxCardSize counts as empty);
 //   - its author signature verifies with the card's own key;
 //   - a pinned admin's countersignature verifies.
 //
@@ -25,7 +25,9 @@
 // older version nor a pending or invalid one ever counts, and junk can't
 // block a later version. Hub content never fails a load: a file that can't
 // be read makes its version invalid, and a handle with more than
-// MaxPersonFiles entries is flooded: nothing is read, and it has no key.
+// MaxPersonFiles versions is flooded: nothing is read, and it has no key.
+// Only names v<n>.json and their signatures are read, with one listing and
+// one batch read per directory: any other name costs only the listing.
 // Only a failure to read the hub is an error.
 package registry
 
@@ -38,7 +40,6 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,10 +50,10 @@ import (
 
 // Caps, so a hostile hub can't make rapt work for long.
 const (
-	MaxCardSize    = 4 << 10 // bytes in one card; a larger one is invalid
-	MaxPersonFiles = 256     // entries in a card directory (people/<handle>/, projects/<slug>/); more and it is flooded
-	MaxListed      = 256     // handles People (slugs Projects) reads; the rest are counted, not shown
-	maxVersion     = 1 << 20 // larger version numbers are ignored
+	MaxCardSize    = 4 << 10             // bytes in one card or signature; a larger one is unread
+	MaxPersonFiles = hub.MaxCardVersions // versions in a card directory (people/<handle>/, projects/<slug>/); more and it is flooded
+	MaxListed      = 256                 // handles People (slugs Projects) reads; the rest are counted, not shown
+	maxVersion     = 1 << 20             // larger version numbers are ignored
 )
 
 // Card is one version of a person's people card.
@@ -96,10 +97,11 @@ type Version = entry[Card]
 
 // versions are the versions in a card directory.
 type versions[C any] struct {
-	Flooded  bool        // more than MaxPersonFiles entries: nothing was read
+	Flooded  bool        // more than MaxPersonFiles versions: nothing was read
 	Current  *entry[C]   // the card in use: the last version approved, unless a later one stopped it
 	Settled  int         // the last version approved or stopped; versions up to it are history
 	Versions []*entry[C] // every v<n>.json listed, ascending
+	dir      cardDir     // the files they were judged on
 }
 
 // Pending returns the pending versions above Settled: the ones an admin
@@ -204,23 +206,32 @@ func (r *Registry) People() ([]Person, int, error) {
 }
 
 // list returns get of the first MaxListed valid names in dir, sorted, and
-// how many more there are.
+// how many more there are. Other names cost only the reading, so no number
+// of them hides a valid one or fails the list.
 func list[T any](r *Registry, dir string, valid func(string) bool, get func(string) (T, error)) ([]T, int, error) {
-	names, err := r.t.List(dir)
+	n := 0
+	subs, tooLarge, err := r.t.Subdirs([]string{dir}, func(name string) bool {
+		if !valid(name) {
+			return false
+		}
+		n++
+		return n <= MaxListed
+	})
+	if err == nil && len(tooLarge) > 0 {
+		err = fmt.Errorf("list hub directory %s: too large to read: %w", dir, hub.ErrTooLarge)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
-	names = slices.DeleteFunc(names, func(n string) bool { return !valid(n) })
-	more := max(0, len(names)-MaxListed)
 	var out []T
-	for _, n := range names[:len(names)-more] {
-		x, err := get(n)
+	for _, sub := range slices.Sorted(slices.Values(subs)) {
+		x, err := get(strings.TrimPrefix(sub, dir+"/"))
 		if err != nil {
 			return nil, 0, err
 		}
 		out = append(out, x)
 	}
-	return out, more, nil
+	return out, max(0, n-MaxListed), nil
 }
 
 // Members is People with a valid card.
@@ -245,33 +256,81 @@ func (r *Registry) load(handle string) (Person, error) {
 		return p, nil
 	}
 	var err error
-	p.versions, err = loadVersions(r, "people/"+handle, func(n int, _ *Version) (*Version, error) { return r.version(handle, n) })
+	p.versions, err = loadVersions(r, "people/"+handle, func(d cardDir, n int, _ *Version) (*Version, error) { return r.version(d, handle, n), nil })
 	return p, err
 }
 
-// loadVersions reads the card versions in dir, ascending; judge judges v<n>
-// given the current version so far. An approved version becomes current, a
-// stopped one leaves none. A directory with more than MaxPersonFiles
-// entries, or too many to list, is flooded.
-func loadVersions[C any](r *Registry, dir string, judge func(n int, below *entry[C]) (*entry[C], error)) (versions[C], error) {
+// cardDir is a card directory's files as one read found them, by full
+// path: its versions, their author signatures and the pinned admins'
+// countersignatures. Nothing else in it is read.
+type cardDir map[string]hub.File
+
+// readCardDir reads the card directory dir with one hub.Transport.ReadDir.
+// flooded: it has more than MaxPersonFiles versions, or more than the
+// transport reads; then nothing is read. Other names cost only the
+// listing.
+func (r *Registry) readCardDir(dir string) (d cardDir, flooded bool, err error) {
+	n := 0
+	files, err := r.t.ReadDir(dir, func(rel string, isDir bool) bool {
+		v, sub, _ := strings.Cut(rel, ".sig.d/")
+		switch {
+		case isDir:
+			return version(strings.TrimSuffix(rel, ".sig.d")) > 0 && strings.HasSuffix(rel, ".sig.d") && n <= MaxPersonFiles
+		case sub != "":
+			_, admin := r.admins[strings.TrimSuffix(sub, ".sig")]
+			return version(v) > 0 && strings.HasSuffix(sub, ".sig") && admin && n <= MaxPersonFiles
+		case version(rel) > 0:
+			n++
+			return n <= MaxPersonFiles
+		}
+		return version(strings.TrimSuffix(rel, ".sig")) > 0 && strings.HasSuffix(rel, ".sig") && n <= MaxPersonFiles
+	}, MaxCardSize)
+	if errors.Is(err, hub.ErrTooLarge) || err == nil && n > MaxPersonFiles {
+		return nil, true, nil // hub content: no version counts, and the load goes on
+	}
+	return files, false, err
+}
+
+// version is n for a name v<n>.json, else 0.
+func version(name string) int { return hub.CardVersion(name) }
+
+// read returns a file of d. One the hub's content makes unreadable comes
+// back as nil and why: missing, not a regular file, too large.
+func (d cardDir) read(path string) ([]byte, string) {
+	f, ok := d[path]
+	switch {
+	case !ok || errors.Is(f.Err, fs.ErrNotExist):
+		return nil, "missing"
+	case errors.Is(f.Err, hub.ErrNotRegular):
+		return nil, "not a regular file"
+	case errors.Is(f.Err, hub.ErrTooLarge) && f.Size <= hub.MaxFileSize:
+		return nil, fmt.Sprintf("larger than %d bytes", MaxCardSize)
+	case f.Err != nil:
+		return nil, "too large"
+	}
+	return f.Data, ""
+}
+
+// loadVersions reads the card versions in dir, ascending, with one read of
+// the directory; judge judges v<n> given the current version so far. An
+// approved version becomes current, a stopped one leaves none. A directory
+// with more than MaxPersonFiles versions, or too many names to read, is
+// flooded.
+func loadVersions[C any](r *Registry, dir string, judge func(d cardDir, n int, below *entry[C]) (*entry[C], error)) (versions[C], error) {
 	var vs versions[C]
-	names, err := r.t.List(dir)
-	if vs.Flooded = errors.Is(err, hub.ErrTooLarge) || err == nil && len(names) > MaxPersonFiles; vs.Flooded {
-		return vs, nil // hub content: no version counts, and the load goes on
-	} else if err != nil {
+	var err error
+	if vs.dir, vs.Flooded, err = r.readCardDir(dir); err != nil || vs.Flooded {
 		return vs, err
 	}
 	var ns []int
-	for _, name := range names {
-		s, _ := strings.CutPrefix(name, "v")
-		s, ok := strings.CutSuffix(s, ".json")
-		if n, err := strconv.Atoi(s); ok && err == nil && n >= 1 && n <= maxVersion && strconv.Itoa(n) == s {
+	for p := range vs.dir {
+		if n := version(strings.TrimPrefix(p, dir+"/")); n > 0 {
 			ns = append(ns, n)
 		}
 	}
 	slices.Sort(ns)
 	for _, n := range ns {
-		v, err := judge(n, vs.Current)
+		v, err := judge(vs.dir, n, vs.Current)
 		if err != nil {
 			return vs, err
 		}
@@ -287,14 +346,11 @@ func loadVersions[C any](r *Registry, dir string, judge func(n int, below *entry
 }
 
 // version reads and judges v<n> of handle's card.
-func (r *Registry) version(handle string, n int) (*Version, error) {
+func (r *Registry) version(d cardDir, handle string, n int) *Version {
 	dir := "people/" + handle
 	path := vpath(dir, n)
 	v, c := &Version{N: n, Path: path, Status: Invalid}, Card{}
-	b, why, err := r.readCard(path, &c)
-	if err != nil {
-		return nil, err
-	}
+	b, why := readCard(d, path, &c)
 	switch {
 	case why != "":
 		v.Reason = why
@@ -309,91 +365,60 @@ func (r *Registry) version(handle string, n int) (*Version, error) {
 		}
 	}
 	if v.Reason == "" {
-		v.Reason, err = r.checkPrev(dir, n, c.Prev)
+		v.Reason = checkPrev(d, dir, n, c.Prev)
 	}
-	var sig []byte
-	if err == nil && v.Reason == "" {
-		sig, _, err = r.read(path + ".sig")
-	}
-	if err == nil && v.Reason == "" && identity.Verify(v.Key, handle, target(r.hub, path, identity.Author), b, sig) != nil {
+	if sig, _ := d.read(path + ".sig"); v.Reason == "" && identity.Verify(v.Key, handle, target(r.hub, path, identity.Author), b, sig) != nil {
 		v.Reason = "no valid author signature with the card's own key"
 	}
-	if err != nil {
-		return nil, err
-	} else if v.Reason != "" {
-		return v, nil
+	if v.Reason != "" {
+		return v
 	}
 	v.Author = handle
-	return accept(r, v, c, b, true)
+	return accept(r, d, v, c, b, true)
 }
 
 // readCard reads the card at path into c. One the hub's content makes
 // unreadable comes back with why: missing, not a regular file, too large,
 // not canonical.
-func (r *Registry) readCard(path string, c any) ([]byte, string, error) {
-	b, why, err := r.read(path)
-	switch {
-	case err != nil || why != "":
-	case len(b) > MaxCardSize:
-		why = fmt.Sprintf("larger than %d bytes", MaxCardSize)
-	case hub.DecodeCanonical(b, c) != nil:
+func readCard(d cardDir, path string, c any) ([]byte, string) {
+	b, why := d.read(path)
+	if why == "" && hub.DecodeCanonical(b, c) != nil {
 		why = "not a canonical card"
 	}
-	return b, why, err
+	return b, why
 }
 
 // checkPrev says why prev doesn't link v<n> in dir to the file one version
 // below: null for v1, otherwise the hex SHA-256 of v<n-1>.json's bytes,
 // whatever that version's status. "" if it does.
-func (r *Registry) checkPrev(dir string, n int, prev *string) (string, error) {
+func checkPrev(d cardDir, dir string, n int, prev *string) string {
 	if n == 1 && prev != nil {
-		return "v1 must have prev null", nil
+		return "v1 must have prev null"
 	} else if n == 1 {
-		return "", nil
+		return ""
 	}
-	b, why, err := r.read(vpath(dir, n-1))
-	if err == nil && (why == "missing" || prev == nil || *prev != sum(b)) {
-		return fmt.Sprintf("prev is not the SHA-256 of v%d", n-1), nil
+	if b, why := d.read(vpath(dir, n-1)); why == "missing" || prev == nil || *prev != sum(b) {
+		return fmt.Sprintf("prev is not the SHA-256 of v%d", n-1)
 	}
-	return "", err
+	return ""
 }
 
 // accept makes v, card c of bytes b with a valid author signature,
 // approved, or, if it needs an admin and no pinned admin countersigned it,
 // pending.
-func accept[C any](r *Registry, v *entry[C], c C, b []byte, needAdmin bool) (*entry[C], error) {
+func accept[C any](r *Registry, d cardDir, v *entry[C], c C, b []byte, needAdmin bool) *entry[C] {
 	v.Card, v.raw, v.Status, v.Reason = c, b, Approved, ""
 	if !needAdmin {
-		return v, nil
+		return v
 	}
 	for _, a := range slices.Sorted(maps.Keys(r.admins)) {
 		sp, err := identity.SigPath(v.Path, identity.Countersign, a)
-		cs, _, rerr := r.read(sp)
-		if err = errors.Join(err, rerr); err != nil {
-			return nil, err
-		}
-		if identity.Verify(r.admins[a], a, target(r.hub, v.Path, identity.Countersign), b, cs) == nil {
-			return v, nil
+		if cs, _ := d.read(sp); err == nil && identity.Verify(r.admins[a], a, target(r.hub, v.Path, identity.Countersign), b, cs) == nil {
+			return v
 		}
 	}
 	v.Status, v.Reason = Pending, "no admin countersignature"
-	return v, nil
-}
-
-// read reads a hub file. One the hub's content makes unreadable comes back
-// as nil and why: missing, not a regular file, too large. Only a failure
-// to read the hub is an error.
-func (r *Registry) read(path string) ([]byte, string, error) {
-	b, err := r.t.Read(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, "missing", nil
-	case errors.Is(err, hub.ErrNotRegular):
-		return nil, "not a regular file", nil
-	case errors.Is(err, hub.ErrTooLarge):
-		return nil, "too large", nil
-	}
-	return b, "", err
+	return v
 }
 
 // Genesis returns the files of a new hub's admin card: v1, signed and
@@ -445,8 +470,12 @@ func propose[C any](r *Registry, ctx context.Context, dir string, state func() (
 		}
 		var prev []byte
 		if n > 1 {
-			if prev, _, err = r.read(vpath(dir, n-1)); err != nil {
-				return "", err
+			var why string
+			// v<n-1> is in the run, so it is there: one taken since, a
+			// race, is read again on the next try.
+			if prev, why = vs.dir.read(vpath(dir, n-1)); why == "missing" {
+				floor = n
+				continue
 			}
 		}
 		files, err := mk(n, prev)

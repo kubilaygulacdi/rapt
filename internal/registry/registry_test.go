@@ -25,9 +25,9 @@ var (
 )
 
 // fakeHub is a Transport over a map of files. bad paths fail Read with
-// their error, as a hostile hub's directory, symlink or huge file does;
-// they are listed unless hidden (git lists no symlink). Paths under failAt
-// fail Read and List with errIO. onAdd runs once, before the next Add, as
+// their error, as a hostile hub's directory, symlink or huge file does, one
+// with ErrTooLarge over hub.MaxFileSize; they are listed unless hidden.
+// Paths under failAt fail Read and listing with errIO. onAdd runs once, before the next Add, as
 // a client that gets there first.
 type fakeHub struct {
 	files  map[string][]byte
@@ -51,20 +51,72 @@ func (f *fakeHub) Read(p string) ([]byte, error) {
 	return nil, fmt.Errorf("read hub file %s: %w", p, fs.ErrNotExist)
 }
 
-func (f *fakeHub) List(dir string) ([]string, error) {
+// children lists dir's names as git would, sorted: a name is a folder if
+// a path continues below it. Hidden names are left out.
+func (f *fakeHub) children(dir string) (map[string]bool, error) {
 	if f.failAt != "" && strings.HasPrefix(dir+"/", f.failAt) {
 		return nil, errIO
 	} else if err := f.bad[dir+"/"]; err != nil { // a directory too large to list
 		return nil, err
 	}
-	names := map[string]bool{}
+	names := map[string]bool{} // name: is a folder
 	for _, p := range append(slices.Collect(maps.Keys(f.files)), slices.Collect(maps.Keys(f.bad))...) {
-		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && !f.hidden[p] {
-			name, _, _ := strings.Cut(rest, "/")
-			names[name] = true
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && rest != "" && !f.hidden[p] {
+			name, below, _ := strings.Cut(rest, "/")
+			names[name] = names[name] || below != ""
 		}
 	}
-	return slices.Sorted(maps.Keys(names)), nil
+	return names, nil
+}
+
+func (f *fakeHub) Subdirs(dirs []string, keep func(string) bool) (subs, tooLarge []string, err error) {
+	for _, d := range dirs {
+		names, err := f.children(d)
+		if errors.Is(err, hub.ErrTooLarge) {
+			tooLarge = append(tooLarge, d)
+			continue
+		} else if err != nil {
+			return nil, nil, err
+		}
+		for _, n := range slices.Sorted(maps.Keys(names)) {
+			if names[n] && keep(n) {
+				subs = append(subs, d+"/"+n)
+			}
+		}
+	}
+	return subs, tooLarge, nil
+}
+
+func (f *fakeHub) ReadDir(dir string, keep func(string, bool) bool, max int) (map[string]hub.File, error) {
+	out := map[string]hub.File{}
+	for level := []string{dir}; len(level) > 0; {
+		var next []string
+		for _, d := range level {
+			names, err := f.children(d)
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range slices.Sorted(maps.Keys(names)) {
+				p := d + "/" + n
+				rel := strings.TrimPrefix(p, dir+"/")
+				switch {
+				case names[n] && keep(rel, true):
+					next = append(next, p)
+				case !keep(rel, false):
+				case f.bad[p] != nil:
+					out[p] = hub.File{Size: hub.MaxFileSize + 1, Err: fmt.Errorf("read hub file %s: %w", p, f.bad[p])}
+				case names[n]:
+					out[p] = hub.File{Err: hub.ErrNotRegular}
+				case len(f.files[p]) > max:
+					out[p] = hub.File{Size: len(f.files[p]), Err: hub.ErrTooLarge}
+				default:
+					out[p] = hub.File{Data: f.files[p], Size: len(f.files[p])}
+				}
+			}
+		}
+		level = next
+	}
+	return out, nil
 }
 
 func (f *fakeHub) Add(_ context.Context, files map[string][]byte, _ string) error {
@@ -384,7 +436,7 @@ func TestHubContent(t *testing.T) {
 	f.bad["people/a000/v1.json.sig"] = hub.ErrNotRegular
 	f.bad["people/a001/v1.json.sig.d/ada.sig"] = hub.ErrTooLarge
 	for i := range MaxPersonFiles + 1 {
-		f.files[fmt.Sprintf("people/flood/x%d", i)] = nil
+		f.files[fmt.Sprintf("people/flood/v%d.json", i+1)] = nil
 	}
 	f.files["people/Not-A-Handle/v1.json"] = []byte("{}")
 
@@ -514,22 +566,22 @@ func TestSquat(t *testing.T) {
 }
 
 // TestProposeRace: when the next version is taken first, by another client
-// or by a symlink List doesn't show, Propose takes the one after. A
-// flooded handle can't propose.
+// or by a symlink, Propose takes the one after. A flooded handle can't
+// propose.
 func TestProposeRace(t *testing.T) {
 	ada, bora, carol := newID(t, "ada"), newID(t, "bora"), newID(t, "carol")
 	f, pin := genesis(t, ada)
 	f.onAdd = func() { f.files["people/bora/v1.json"] = []byte("another client's card") }
-	f.bad["people/bora/v2.json"], f.hidden["people/bora/v2.json"] = hub.ErrNotRegular, true
+	f.bad["people/bora/v2.json"] = hub.ErrNotRegular
 	path, err := load(t, f, pin).Propose(ctx, bora, created)
 	if err != nil || path != "people/bora/v3.json" {
 		t.Fatalf("Propose = %q, %v; want v3", path, err)
 	}
-	if v := person(t, load(t, f, pin), "bora").Versions; len(v) != 2 || v[1].N != 3 || v[1].Status != Pending {
+	if v := person(t, load(t, f, pin), "bora").Versions; len(v) != 3 || v[2].N != 3 || v[2].Status != Pending {
 		t.Errorf("bora's versions: %+v", v)
 	}
 	for i := range MaxPersonFiles + 1 {
-		f.files[fmt.Sprintf("people/carol/x%d", i)] = nil
+		f.files[fmt.Sprintf("people/carol/v%d.json", i+1)] = nil
 	}
 	if _, err := load(t, f, pin).Propose(ctx, carol, created); err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Errorf("Propose on a flooded handle = %v", err)

@@ -102,6 +102,9 @@ func parse(data []byte) (Message, error) {
 	if !ok || !closed {
 		return Message{}, errors.New(`no front matter between "---" lines`)
 	}
+	if err := shape(front); err != nil {
+		return Message{}, fmt.Errorf("front matter: %w", err)
+	}
 	var w wire
 	if err := decode(front, &w); err != nil {
 		return Message{}, fmt.Errorf("front matter: %w", err)
@@ -155,15 +158,43 @@ func parse(data []byte) (Message, error) {
 	return m, nil
 }
 
-// decode loads YAML front matter into w, rejecting unknown and duplicate keys.
-// A panic in the YAML library becomes an error: the input is untrusted.
+// frontKeys are the keys Render writes, one line each.
+var frontKeys = []string{"rapt", "id", "thread", "kind", "seq", "version", "supersedes", "from", "to",
+	"created", "ref", "questions", "in_reply_to", "answers", "agent", "transcript_sha256"}
+
+// shape checks, in one pass, that front is lines Render could write: at most
+// one per key Render knows, each starting with its key. The YAML library's
+// own duplicate-key check compares every pair of keys, so a file of many
+// keys would cost the reader seconds; this one is linear. A duplicate in a
+// nested mapping is caught later: Render never writes one, so the file is
+// not canonical.
+func shape(front []byte) error {
+	seen, n := map[string]bool{}, 0
+	for line := range bytes.Lines(front) {
+		n++
+		key, _, ok := bytes.Cut(line, []byte(":"))
+		switch k := string(key); {
+		case !ok || !slices.Contains(frontKeys, k):
+			return fmt.Errorf("line %d does not start with a known key: %.40q", n, k)
+		case seen[k]:
+			return fmt.Errorf("key %q appears twice", k)
+		default:
+			seen[k] = true
+		}
+	}
+	return nil
+}
+
+// decode loads YAML front matter into w, rejecting unknown keys; shape
+// rejects duplicate ones. A panic in the YAML library becomes an error: the
+// input is untrusted.
 func decode(front []byte, w *wire) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("YAML decoder panicked: %v", r)
 		}
 	}()
-	return yaml.Load(front, w, yaml.WithKnownFields(), yaml.WithUniqueKeys())
+	return yaml.Load(front, w, yaml.WithKnownFields())
 }
 
 // parseQ parses a question number written as Q<n>, without leading zeros.

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -197,10 +198,10 @@ func TestNormalizeRemote(t *testing.T) {
 	}
 }
 
-// TestProjectReclaimFlow (re-review 1): Mallory floods Cem's people card,
-// which needs no key, and plants v2 naming herself owner, with a .sig that
-// names Cem. That stops the card. Bora's re-claim starts from v1, the last
-// card in use, not from v2; and approve shows Ada what a claim widens.
+// TestProjectReclaimFlow (re-review 1): Cem rotates his key, and Mallory,
+// who has his old one, plants v2 naming herself owner, signed with it. That
+// stops the card. Bora's re-claim starts from v1, the last card in use,
+// not from v2; and approve shows Ada what a claim widens.
 func TestProjectReclaimFlow(t *testing.T) {
 	tm := newTeam(t, "ada", "bora", "cem", "mallory")
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
@@ -218,19 +219,19 @@ func TestProjectReclaimFlow(t *testing.T) {
 	}
 	prev := fmt.Sprintf("%x", sha256.Sum256(v1))
 	b := hub.EncodeJSON(registry.ProjectCard{Rapt: 1, Slug: "core-api", Owners: []string{"bora", "mallory"}, Version: 2, Created: time.Now().UTC().Truncate(time.Second), Prev: &prev})
-	fakeCem, _, err := identity.Create(filepath.Join(t.TempDir(), "identity"), "cem", "Cem")
+	raw, err := hubRead(tm, "ada", hub.InfoFile)
+	info, ierr := hub.ParseInfo(raw)
+	if err = errors.Join(err, ierr); err != nil {
+		t.Fatal(err)
+	}
+	tm.register("cem2", "cem")
+	tm.run("cem2", "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("cem2"), "cem")
+	sig, err := tm.ids["cem"].Sign(identity.Target{Hub: info.ID, Path: "projects/core-api/v2.json", Purpose: identity.Author}, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := fakeCem.Sign(identity.Target{Hub: "0123456789abcdef", Path: "projects/core-api/v2.json", Purpose: identity.Author}, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string][]byte{"projects/core-api/v2.json": b, "projects/core-api/v2.json.sig": sig}
-	for i := range registry.MaxPersonFiles + 1 {
-		files[fmt.Sprintf("people/cem/junk%d", i)] = []byte("x")
-	}
-	tm.push(files, nil)
+	tm.push(map[string][]byte{"projects/core-api/v2.json": b, "projects/core-api/v2.json.sig": sig}, nil)
 	out := tm.run("ada", "", exitOK, "", "", "project", "list")
 	if got := row(t, out, "core-api", "stopped"); strings.Join(got[1:4], " ") != "stopped v2: needs" || strings.Contains(out, "mallory") {
 		t.Errorf("project list after the attack:\n%s", out)

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,6 +258,16 @@ func TestInitJoin(t *testing.T) {
 		if st, err := os.Stat(path); err != nil || st.Mode()&(fs.ModeDir|fs.ModePerm) != want {
 			t.Errorf("%s: %v, want mode %v", path, st, want)
 		}
+	}
+	if runtime.GOOS != "windows" {
+		// The hub init made holds everyone's threads: nothing in it, the
+		// objects ada and bora pushed included, is open to other users.
+		filepath.WalkDir(remote, func(p string, d fs.DirEntry, err error) error {
+			if st, serr := os.Lstat(p); err != nil || serr != nil || st.Mode().Perm()&0o077 != 0 {
+				t.Errorf("hub repo %s: %v, %v; want no access for others", p, st, cmp.Or(err, serr))
+			}
+			return nil
+		})
 	}
 	if got := gitOut(t, bora.repo, "rev-parse", "--is-bare-repository"); got != "true" {
 		t.Errorf("bora's local repo is not bare")
@@ -625,6 +637,106 @@ func TestSymlinkGitlink(t *testing.T) {
 	}
 	if err := bora.add(ctx, map[string][]byte{"threads/link.md": nil}, "x"); !errors.Is(err, ErrPathTaken) {
 		t.Errorf("Add over a symlink = %v, want ErrPathTaken", err)
+	}
+}
+
+// TestFetchBounds: a fetch never adopts more than maxSync bytes, nor a card
+// folder over MaxCardVersions versions, which would flood its member or
+// project for good; the tip stays where it was. A file too large to read,
+// or other names in a card folder, are adopted: reads skip them.
+func TestFetchBounds(t *testing.T) {
+	versions := func(dir string, n int) func(t *testing.T, w string) {
+		return func(t *testing.T, w string) {
+			for i := range n {
+				stage(t, w, "100644", fmt.Sprintf("%s/v%d.json", dir, 1000+i), "x\n")
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		sync    int // maxSync, 0 for the default
+		stage   func(t *testing.T, w string)
+		refused string
+	}{
+		{"file over MaxFileSize", 0, func(t *testing.T, w string) { // reads skip it
+			stage(t, w, "100644", "junk/big.bin", strings.Repeat("x", MaxFileSize+1))
+		}, ""},
+		{"more than maxSync", 64 << 10, func(t *testing.T, w string) {
+			for i := range 3 {
+				stage(t, w, "100644", fmt.Sprintf("junk/%d.bin", i), strings.Repeat(string(rune('a'+i)), 30<<10))
+			}
+		}, "adds more than 65536 bytes"},
+		{"person flooded", 0, versions("people/bora", MaxCardVersions+1), `versions in "people/bora"`},
+		{"project flooded", 0, versions("projects/core-api", MaxCardVersions+1), `versions in "projects/core-api"`},
+		{"versions up to the cap", 0, versions("people/bora", MaxCardVersions), ""},
+		{"other names", 0, func(t *testing.T, w string) {
+			for i := range MaxCardVersions + 1 {
+				stage(t, w, "100644", fmt.Sprintf("people/bora/x%d", i), "x\n")
+			}
+		}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.sync > 0 {
+				defer func(m int) { maxSync = m }(maxSync)
+				maxSync = tt.sync
+			}
+			remote, _, bora := newHub(t)
+			before, _ := bora.tip(ctx)
+			push(t, remote, func(w string) { tt.stage(t, w) })
+			err := bora.Sync(ctx)
+			after, _ := bora.tip(ctx)
+			if tt.refused == "" && err != nil {
+				t.Errorf("Sync = %v, want it adopted", err)
+			} else if tt.refused != "" && (!errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), tt.refused) || after != before) {
+				t.Errorf("Sync = %v, tip moved %v; want ErrHistory with %q", err, after != before, tt.refused)
+			}
+		})
+	}
+}
+
+// TestBatchReads: ReadDir reads what keep accepts below a folder, the way
+// Read would (a symlink is ErrNotRegular, a file over max ErrTooLarge,
+// unread), going down only into folders keep accepts; AddedOrder lists
+// paths in the order history added them.
+func TestBatchReads(t *testing.T) {
+	remote, _, bora := newHub(t)
+	push(t, remote, func(w string) {
+		stage(t, w, "100644", "people/bora/v1.json", "card\n")
+		stage(t, w, "100644", "people/bora/v1.json.sig.d/ada.sig", "cs\n")
+		stage(t, w, "100644", "people/bora/v1.json.sig.d/eve.sig", "junk\n")
+		stage(t, w, "120000", "people/bora/v2.json", "../../hub.json")
+		stage(t, w, "100644", "people/bora/v3.json", strings.Repeat("x", 100))
+		stage(t, w, "100644", "people/bora/junk/v9.json", "deep\n")
+	})
+	push(t, remote, func(w string) { stage(t, w, "100644", "people/bora/v1.json.sig", "sig\n") })
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keep := func(rel string, isDir bool) bool {
+		if isDir {
+			return strings.HasSuffix(rel, ".sig.d")
+		}
+		return rel != "junk" && !strings.HasSuffix(rel, "eve.sig")
+	}
+	files, err := bora.ReadDir("people/bora", keep, 50)
+	got := map[string]string{}
+	for p, f := range files {
+		got[p] = string(f.Data)
+		if f.Err != nil {
+			got[p] = f.Err.Error()
+		}
+	}
+	want := map[string]string{
+		"people/bora/v1.json": "card\n", "people/bora/v1.json.sig": "sig\n", "people/bora/v1.json.sig.d/ada.sig": "cs\n",
+		"people/bora/v2.json": "read hub file people/bora/v2.json: not a regular file",
+		"people/bora/v3.json": "read hub file people/bora/v3.json: larger than 50 bytes: too large",
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadDir = %q, %v\nwant %q", got, err, want)
+	}
+	order, err := bora.AddedOrder("people", func(p string) bool { return strings.HasPrefix(p, "people/bora/v1.json") })
+	if want := []string{"people/bora/v1.json", "people/bora/v1.json.sig.d/ada.sig", "people/bora/v1.json.sig.d/eve.sig", "people/bora/v1.json.sig"}; err != nil || !slices.Equal(order, want) {
+		t.Errorf("AddedOrder = %q, %v; want %q", order, err, want)
 	}
 }
 
