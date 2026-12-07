@@ -375,12 +375,29 @@ func (c Claude) exes() []string {
 	return []string{c.Exe}
 }
 
+// raptDirs are rapt's config and data directories and, where a symlink
+// leads to them (a symlinked ~/.config), where they really are: a rule
+// names a path as it is spelled, so the agent could read key.pem by its
+// real path otherwise.
+func (c Claude) raptDirs() []string {
+	ds := []string{c.Rapt.Config, c.Rapt.Data}
+	for _, d := range ds[:2] {
+		if r := evalOr(d); r != d && !slices.Contains(ds, r) {
+			ds = append(ds, r)
+		}
+	}
+	return ds
+}
+
 // lists are the entries rapt adds, by settings path: deny rules for its
 // directories, the terminals and its binary (permission rules take // for
 // an absolute path), and the sandbox's own lists for them. Windows has no
 // terminal devices and no sandbox: there only the rules for the rest.
 func (c Claude) lists() [][2]any {
-	ps := []string{c.rule(c.Rapt.Config) + "/**", c.rule(c.Rapt.Data) + "/**"}
+	var ps []string
+	for _, d := range c.raptDirs() {
+		ps = append(ps, c.rule(d)+"/**")
+	}
 	switch c.GOOS {
 	case "darwin":
 		ps = append(ps, "//dev/ttys*")
@@ -401,7 +418,7 @@ func (c Claude) lists() [][2]any {
 	if c.windows() {
 		return [][2]any{{"permissions.deny", deny}}
 	}
-	dirs := []string{c.Rapt.Config, c.Rapt.Data}
+	dirs := c.raptDirs()
 	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(append(dirs, c.exes()...), c.Guard...)}}
 }
 
@@ -464,7 +481,11 @@ func (c Claude) paths() error {
 	if c.windows() {
 		chars = "* ? [ ] { }" // rule has made each \ a /
 	}
-	for _, x := range [][2]string{{"config directory", c.Rapt.Config}, {"data directory", c.Rapt.Data}, {"binary", c.Exe}} {
+	dirs := [][2]string{{"config directory", c.Rapt.Config}, {"data directory", c.Rapt.Data}, {"binary", c.Exe}}
+	for _, d := range c.raptDirs()[2:] {
+		dirs = append(dirs, [2]string{"directory", d})
+	}
+	for _, x := range dirs {
 		r := c.rule(x[1])
 		if strings.ContainsAny(r, "*?[]{}\\") {
 			return fmt.Errorf("rapt's %s %s holds a character Claude Code's rules read as a pattern (%s), so they would miss it: use a path without one (RAPT_HOME sets rapt's directories)", x[0], x[1], chars)

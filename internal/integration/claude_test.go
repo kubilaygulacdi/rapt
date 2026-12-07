@@ -1292,3 +1292,30 @@ func TestRewriteNoLinks(t *testing.T) {
 		t.Errorf("key.pem is now %q", got)
 	}
 }
+
+// TestRulesNameRealDirs: where rapt's config directory is reached through a
+// symlink (a ~/.config in a dotfiles folder), the rules and the sandbox's
+// lists name its real path too, which the agent could read key.pem by.
+func TestRulesNameRealDirs(t *testing.T) {
+	c, _ := fakeClaude(t, "user")
+	dots := filepath.Join(filepath.Dir(c.HomeDir), "dotfiles", "config")
+	if err := os.MkdirAll(filepath.Join(dots, "rapt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dots, filepath.Join(c.HomeDir, ".config")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(dots, "rapt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := c.lists()
+	if deny := l[0][1].([]string); !slices.Contains(deny, "Read("+c.rule(real)+"/**)") || !slices.Contains(deny, "Read("+c.rule(c.Rapt.Config)+"/**)") {
+		t.Errorf("deny rules: %q", deny)
+	}
+	for _, x := range l[1:] {
+		if d := x[1].([]string); !slices.Contains(d, real) || !slices.Contains(d, c.Rapt.Config) {
+			t.Errorf("%s: %q", x[0], d)
+		}
+	}
+}
