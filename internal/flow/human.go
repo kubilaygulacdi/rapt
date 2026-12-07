@@ -151,7 +151,7 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	case message.KindRequest, message.KindFollowup:
 		other, rules, titled := 0, 0, title(m) != ""
 		for i, s := range sections(m.Body) {
-			if i > 0 && !slices.Contains(requestHeads, s.head) && !strings.HasPrefix(s.head, "What we need from ") {
+			if i > 0 && !slices.Contains(requestHeads, s.head) && s.head != "What we need from "+m.To.Project {
 				other++ // a heading rapt does not write is text too
 			}
 			for j, l := range s.lines {
@@ -256,8 +256,8 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 
 var (
 	// requestHeads are the sections rapt writes in a request or a
-	// follow-up, with "What we need from <project>".
-	requestHeads = []string{"Context", "What we plan", "Questions", rulesHead, "Answer format", "Why"}
+	// follow-up, with "What we need from <the project asked>".
+	requestHeads = []string{"Context", "What we plan", "What we need", "Questions", rulesHead, "Answer format", "Why"}
 	// answerHeads are the sections rapt writes in an answer (AnswerBody).
 	answerHeads = []string{"Sources used", "Read first", "Answers", "Still open"}
 	// The other lines rapt writes in an answer, outside its answers: its
@@ -267,7 +267,7 @@ var (
 	commitLine  = regexp.MustCompile(`^Each at commit [0-9a-f]{4,64}\.$`)
 	usedLine    = regexp.MustCompile(`^- (\S+) \(A[0-9]+(?:, A[0-9]+)*\)$`)
 	firstLine   = regexp.MustCompile(`^- (\S+), cited by [0-9]+ of the answers$`)
-	openLine    = regexp.MustCompile(`^Q[0-9]+(?:, Q[0-9]+)*$`)
+	openLine    = regexp.MustCompile(`^Q[0-9]+(?:, Q[0-9]+)*\.?$`)
 	// srcItem is one source on a "  Sources:" line: path:line or
 	// path:start-end, at a commit or not, the path with no blank.
 	srcItem = regexp.MustCompile(`^(\S+):[0-9]+(?:-[0-9]+)?(?:@[0-9a-f]{4,64})?$`)
