@@ -177,14 +177,16 @@ func lockTmp(tmp string) (*os.File, error) {
 // conversion touches them, nor a command the repo's config or attributes
 // name: no smudge or clean filter (git-crypt, transcrypt), no line-ending
 // change (Git for Windows' autocrlf), no ident or working-tree-encoding,
-// no export-subst or export-ignore.
+// no export-subst. Files marked export-ignore stay out, as git archive
+// left them out (exportIgnored).
 func archive(ctx context.Context, o Opts, commit string, deny []string, dir string) ([]skip, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tree, err := git(ctx, o, "ls-tree", "-r", "-z", "--full-tree", commit).Output()
+	tree, err := git(ctx, o, "ls-tree", "-r", "-t", "-z", "--full-tree", commit).Output()
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree: %w", err)
 	}
+	ignored := exportIgnored(ctx, o, commit, string(tree))
 	cmd := git(ctx, o, "cat-file", "--batch")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -199,7 +201,7 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	if err != nil {
 		return nil, fmt.Errorf("git cat-file: %w", err)
 	}
-	b := blobs{tree: string(tree), in: in, out: bufio.NewReader(out)}
+	b := blobs{commit: commit, tree: string(tree), ignored: ignored, in: in, out: bufio.NewReader(out)}
 	skipped, xerr := extractFrom(b.next, dir, deny, runtime.GOOS)
 	in.Close()
 	if xerr != nil {
@@ -215,11 +217,51 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	return skipped, xerr
 }
 
+// exportIgnored is the paths, files and directories, of tree (ls-tree -r
+// -t -z of commit) the export-ignore attribute is set on, as git archive
+// left them out: read from the commit's .gitattributes, and the repo's own
+// info/attributes and the user's attributes file, with git check-attr
+// --source (git 2.40); with an older git, none.
+func exportIgnored(ctx context.Context, o Opts, commit, tree string) map[string]bool {
+	var paths strings.Builder
+	for rec := range strings.SplitSeq(tree, "\x00") {
+		if _, name, ok := strings.Cut(rec, "\t"); ok {
+			paths.WriteString(name + "\x00")
+		}
+	}
+	cmd := git(ctx, o, "check-attr", "-z", "--stdin", "--source="+commit, "export-ignore")
+	cmd.Stdin = strings.NewReader(paths.String())
+	out, err := cmd.Output()
+	ignored := map[string]bool{}
+	if err != nil {
+		return ignored
+	}
+	f := strings.Split(string(out), "\x00") // <path> NUL <attribute> NUL <value> NUL
+	for i := 0; i+2 < len(f); i += 3 {
+		if f[i+2] == "set" {
+			ignored[f[i]] = true
+		}
+	}
+	return ignored
+}
+
+// exportIgnored reports whether p, or a directory above it, is
+// export-ignore.
+func (b *blobs) exportIgnored(p string) bool {
+	for ; p != "."; p = path.Dir(p) {
+		if b.ignored[p] {
+			return true
+		}
+	}
+	return false
+}
+
 // blobs reads the regular files ls-tree -r -z listed (tree), each through
 // a cat-file --batch that reads object ids from in and writes the objects
 // to out.
 type blobs struct {
-	tree string
+	commit, tree string
+	ignored      map[string]bool // export-ignore paths: files, and directories whose files all are
 	in   io.Writer
 	out  *bufio.Reader
 	left *io.LimitedReader // the last file's bytes, then its LF
@@ -246,7 +288,10 @@ func (b *blobs) next() (string, io.Reader, error) {
 			return "", nil, fmt.Errorf("read the commit's tree: malformed entry %.100q", rec)
 		}
 		if f[1] != "blob" || f[0] != "100644" && f[0] != "100755" {
-			continue // a symlink (120000) or a submodule (commit)
+			continue // a directory, a symlink (120000) or a submodule (commit)
+		}
+		if b.exportIgnored(name) {
+			continue
 		}
 		if !shaRe.MatchString(f[2]) {
 			return "", nil, fmt.Errorf("read the commit's tree: malformed object id %.100q", f[2])
@@ -256,6 +301,10 @@ func (b *blobs) next() (string, io.Reader, error) {
 		}
 		head, err := b.out.ReadString('\n') // <object> SP blob SP <size> LF
 		h := strings.Fields(head)
+		if err == nil && len(h) == 2 && h[0] == f[2] && h[1] == "missing" { // not here, and no fetch may get it
+			return "", nil, fmt.Errorf("this repo is a partial clone and lacks some files of commit %.12s (%.100q first): "+
+				"fetch them first (git fetch --refetch, or git backfill)", b.commit, name)
+		}
 		if err != nil || len(h) != 3 || h[0] != f[2] || h[1] != "blob" {
 			return "", nil, fmt.Errorf("read %.100q: git cat-file answered %.100q: %v", name, strings.TrimSpace(head), err)
 		}
