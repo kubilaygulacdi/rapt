@@ -590,9 +590,11 @@ func TestProposeRace(t *testing.T) {
 
 // TestPrevAndGaps: prev is the SHA-256 of v<n-1>'s real bytes up to
 // hub.MaxFileSize, so an approved rotation above a junk card of 5,000
-// bytes stays current. A number with only a signature on the hub, or a
-// v<n>.json git can't read as a file, is used: a proposal takes the next
-// one, linked to it as empty, and never stops at it.
+// bytes stays current. A number with only a signature on the hub is used:
+// a proposal takes the next one and puts a placeholder at the missing
+// v<n-1>.json, in the same commit, to link to; a v<n>.json git can't read
+// as a file links as empty. A version linked to a missing one stays
+// invalid, as before: a planted owner update can't take a project.
 func TestPrevAndGaps(t *testing.T) {
 	ada, bora, bora2 := newID(t, "ada"), newID(t, "bora"), newID(t, "bora")
 	f, pin := genesis(t, ada)
@@ -612,6 +614,9 @@ func TestPrevAndGaps(t *testing.T) {
 	f.files["people/carol/v1.json.sig"] = []byte("planted")
 	if path, err := load(t, f, pin).Propose(ctx, carol, created); err != nil || path != "people/carol/v2.json" {
 		t.Fatalf("Propose above a planted v1.json.sig = %q, %v; want v2", path, err)
+	}
+	if string(f.files["people/carol/v1.json"]) != string(placeholder) {
+		t.Errorf("people/carol/v1.json = %q, want the placeholder", f.files["people/carol/v1.json"])
 	}
 	f.bad["people/cem/v1.json"] = fs.ErrNotExist // a file entry git can't read as one
 	if path, err := load(t, f, pin).Propose(ctx, cem, created); err != nil || path != "people/cem/v2.json" {
@@ -633,5 +638,21 @@ func TestPrevAndGaps(t *testing.T) {
 	}
 	if p := project(t, load(t, f, pin), "core-api"); p.Current == nil || p.Current.N != 3 {
 		t.Errorf("core-api after the update: %+v, want v3 current", p.Current)
+	}
+
+	// Mallory, a co-owner, plants v2.json.sig and an update v3 naming only
+	// herself, linked to the missing v2 as empty. v3 is invalid, and Bora's
+	// update above it is current.
+	mallory := newID(t, "mallory")
+	members(t, f, pin, ada, mallory)
+	pcard(t, f, "web", 1, &bora2, &ada, func(c *ProjectCard) { c.Owners = []string{"bora", "mallory"} })
+	f.files["projects/web/v2.json.sig"] = []byte("planted")
+	pcard(t, f, "web", 3, &mallory, nil, func(c *ProjectCard) { c.Owners = []string{"mallory"} })
+	if path, err := load(t, f, pin).ProposeProject(ctx, bora2, ProjectCard{Slug: "web", Owners: []string{"bora"}, Allow: Allow{"bora"}}, created); err != nil || path != "projects/web/v4.json" {
+		t.Fatalf("ProposeProject = %q, %v; want v4", path, err)
+	}
+	p := project(t, load(t, f, pin), "web")
+	if p.Current == nil || p.Current.N != 4 || !slices.Equal(p.Current.Card.Owners, []string{"bora"}) || p.Versions[1].N != 3 || p.Versions[1].Status != Invalid {
+		t.Errorf("web: current %+v, versions %+v; want v4 by bora current, v3 invalid", p.Current, p.Versions)
 	}
 }

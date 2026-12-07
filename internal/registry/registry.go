@@ -15,8 +15,8 @@
 //   - for an admin's handle, its key is that admin's pinned key;
 //   - prev links it to the file one version below: null for v1, otherwise
 //     the hex SHA-256 of v<n-1>.json's bytes, whatever that version's
-//     status (one that is missing, or isn't a regular file of at most
-//     hub.MaxFileSize, counts as empty);
+//     status (v<n-1> must exist; one that isn't a regular file of at
+//     most hub.MaxFileSize counts as empty);
 //   - its author signature verifies with the card's own key;
 //   - a pinned admin's countersignature verifies.
 //
@@ -401,7 +401,7 @@ func checkPrev(d cardDir, dir string, n int, prev *string) string {
 	} else if n == 1 {
 		return ""
 	}
-	if prev == nil || *prev != d.prevSum(vpath(dir, n-1)) {
+	if h, ok := d.prevSum(vpath(dir, n-1)); !ok || prev == nil || *prev != h {
 		return fmt.Sprintf("prev is not the SHA-256 of v%d", n-1)
 	}
 	return ""
@@ -409,13 +409,19 @@ func checkPrev(d cardDir, dir string, n int, prev *string) string {
 
 // prevSum is what the version above path links to: the hex SHA-256 of the
 // bytes of the regular file at path, if it is at most hub.MaxFileSize,
-// else that of no bytes (missing, not a regular file, too large).
-func (d cardDir) prevSum(path string) string {
-	if f, ok := d[path]; ok && f.Sum != "" {
-		return f.Sum
+// else that of no bytes (not a regular file, too large). ok is false if
+// nothing is at path: no version above it is valid.
+func (d cardDir) prevSum(path string) (h string, ok bool) {
+	f, ok := d[path]
+	if ok && f.Sum != "" {
+		return f.Sum, true
 	}
-	return sum(nil)
+	return sum(nil), ok
 }
+
+// placeholder is what a proposal puts at v<n-1>.json when nothing is
+// there, so its own version can link to it: an invalid version.
+var placeholder = []byte("{}\n")
 
 // accept makes v, card c of bytes b with a valid author signature,
 // approved, or, if it needs an admin and no pinned admin countersigned it,
@@ -482,18 +488,31 @@ func propose[C any](r *Registry, ctx context.Context, dir string, state func() (
 		if n > maxVersion {
 			return "", fmt.Errorf("%s has no version numbers left: ask an admin", dir)
 		}
-		prev := ""
+		// v<n-1> may be no file at all, only its .sig or .sig.d: a version
+		// linked to nothing is invalid, so the proposal puts a placeholder
+		// there, in the same commit.
+		prev, below := "", ""
 		if n > 1 {
-			prev = vs.dir.prevSum(vpath(dir, n-1))
+			var ok bool
+			if prev, ok = vs.dir.prevSum(vpath(dir, n-1)); !ok {
+				below, prev = vpath(dir, n-1), sum(placeholder)
+			}
 		}
 		files, err := mk(n, prev)
+		if err == nil && below != "" {
+			files[below] = placeholder
+		}
 		if err == nil {
 			err = r.t.Add(ctx, files, fmt.Sprintf("%s v%d", strings.Replace(dir, "/", ": ", 1), n))
 		}
-		if !errors.Is(err, hub.ErrPathTaken) {
+		var taken *hub.PathTakenError
+		if !errors.As(err, &taken) {
 			return vpath(dir, n), err
 		}
 		floor = n + 1
+		if taken.Path == below {
+			floor = n // v<n-1> came first: read it, and try n again
+		}
 	}
 	return "", errors.New("other clients kept taking the next card version: try again")
 }
