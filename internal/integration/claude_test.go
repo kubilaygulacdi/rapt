@@ -1256,7 +1256,8 @@ func TestInstalled(t *testing.T) {
 }
 
 // TestRewriteNoLinks: info/exclude, which an agent in the repo can replace
-// with a symlink, is never read through one, nor in a symlinked directory:
+// with a symlink or a hard link, is never read through one, nor in a
+// symlinked directory:
 // rapt would copy what it points to (key.pem) into the repo.
 func TestRewriteNoLinks(t *testing.T) {
 	tmp := t.TempDir()
@@ -1270,6 +1271,16 @@ func TestRewriteNoLinks(t *testing.T) {
 	}
 	if err := rewrite(filepath.Join(info, "new"), add); err != nil || readFile(t, filepath.Join(info, "new")) != "/x\n" {
 		t.Fatalf("rewrite of a missing file: %v", err)
+	}
+	hard := filepath.Join(info, "hard")
+	if err := os.Link(secret, hard); err != nil {
+		t.Fatal(err)
+	}
+	if err := rewrite(hard, add); err == nil {
+		t.Error("rewrite read a hard link")
+	}
+	if got := readFile(t, hard); got != "PRIVATE KEY\n" {
+		t.Errorf("the hard link is now %q", got)
 	}
 	link := filepath.Join(info, "linked")
 	if err := os.Symlink(secret, link); err != nil {

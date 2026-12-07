@@ -947,7 +947,8 @@ func (c Claude) exclude(a *Added, p *Plan) {
 
 // rewrite replaces file's bytes with what change makes of them, in its
 // mode (0644 for a new file, as git makes it). It reads only a regular
-// file, never through a symlink, in a directory that is no symlink: an
+// file with no other name (hard link), never through a symlink, in a
+// directory that is no symlink: an
 // agent in the repo can plant one there, and rapt, which can read what the
 // agent may not (key.pem), would copy what it points to into the repo.
 func rewrite(file string, change func([]byte) []byte) error {
@@ -965,6 +966,12 @@ func rewrite(file string, change func([]byte) []byte) error {
 		case !st.Mode().IsRegular():
 			err = fmt.Errorf("%s is not a regular file: rapt leaves it", file)
 		default:
+			// A hard link is another name of a file the agent may not
+			// read (key.pem): rapt would copy it into the repo.
+			if n, lerr := safefs.Links(f); lerr != nil || n > 1 {
+				err = cmp.Or(lerr, fmt.Errorf("%s has other names (hard links): rapt leaves it", file))
+				break
+			}
 			mode = st.Mode().Perm()
 			b, err = io.ReadAll(io.LimitReader(f, 16<<20))
 		}

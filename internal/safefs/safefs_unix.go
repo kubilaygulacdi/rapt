@@ -63,3 +63,16 @@ func CreatePrivate(path string) (*os.File, error) {
 func CheckPrivate(path string, f *os.File) error {
 	return nil
 }
+
+// Links is how many names (hard links) the open file f has.
+func Links(f *os.File) (uint64, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	s, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("stat %s: no link count", f.Name())
+	}
+	return uint64(s.Nlink), nil
+}
