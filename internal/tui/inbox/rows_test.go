@@ -232,7 +232,8 @@ func TestRowsKeep(t *testing.T) {
 
 // TestAgentCap: at most MaxAgents agents run at once; one more waits on its
 // row, "agent queued", starts when a run ends, and [ Stop ] takes one off
-// the queue without a run.
+// the queue without a run. One whose request got a draft meanwhile never
+// starts.
 func TestAgentCap(t *testing.T) {
 	m := sidebar()
 	m.agents = nil
@@ -270,7 +271,9 @@ func TestAgentCap(t *testing.T) {
 		t.Fatalf("after a run ended: Running() = %d, T-7 queued %v; want %d and started", n, q.queued, MaxAgents)
 	}
 
-	m.research(row{kind: 'R', thread: "T-9", seq: 1})
+	t9 := row{kind: 'R', thread: "T-9", seq: 1, project: "core-api"}
+	m.snap.secs[1] = append(m.snap.secs[1], t9)
+	m.research(t9)
 	q := agentOf("T-9")
 	if !q.queued {
 		t.Fatal("a request over the cap started")
@@ -279,11 +282,28 @@ func TestAgentCap(t *testing.T) {
 	if q.queued || q.end.IsZero() || q.state() != "stopped: by you" {
 		t.Errorf("a queued agent stopped: queued %v, end %v, state %q", q.queued, q.end, q.state())
 	}
+
+	// T-10 waits; its request gets a draft of mine, in my own Claude, then a run ends.
+	t10 := row{kind: 'R', thread: "T-10", seq: 1, project: "core-api"}
+	m.snap.secs[1] = append(m.snap.secs[1], t10)
+	m.research(t10)
+	if !agentOf("T-10").queued {
+		t.Fatal("a request over the cap started")
+	}
+	m.snap.secs[1][len(m.snap.secs[1])-1].kind = 'D'
+	second := agentOf("T-6")
+	m.stopAgent(second)
+	<-second.done
+	m.ticked()
+	if slices.ContainsFunc(m.agents, func(a *agent) bool { return a.thread == "T-10" }) {
+		t.Error("an agent queued for a request that has a draft now is still there")
+	}
+
 	m.stopAgents()
 	mu.Lock()
 	defer mu.Unlock()
-	if started["T-9"] {
-		t.Error("a queued agent stopped before its turn ran")
+	if started["T-9"] || started["T-10"] {
+		t.Errorf("queued agents ran: %v", started)
 	}
 }
 

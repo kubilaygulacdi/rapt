@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,7 +60,14 @@ func TestKeyACL(t *testing.T) {
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, open, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "can be opened by") || !strings.Contains(err.Error(), "icacls") {
-		t.Errorf("Load() of a key everyone can read = %v, want a refusal with the fix", err)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "can be opened by") || !strings.Contains(err.Error(), "/inheritance:r") || !strings.Contains(err.Error(), "/remove \"") {
+		t.Errorf("Load() of a key everyone can read = %v, want a refusal with the fix, which removes the entry", err)
+	}
+	// The fix as the error gives it, the accounts by SID.
+	if out, err := exec.Command("icacls", path, "/inheritance:r", "/grant:r", "*"+u.User.Sid.String()+":F", "/remove", "*"+everyone.String()).CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v\n%s", err, out)
+	}
+	if _, err := Load(dir); err != nil {
+		t.Errorf("Load() after the fix = %v", err)
 	}
 }

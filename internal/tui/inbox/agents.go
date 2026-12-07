@@ -223,6 +223,7 @@ func (m *Model) Quit() tea.Cmd {
 // or waits for its thread already: at once while fewer than MaxAgents
 // run, else once enough of them ended.
 func (m *Model) research(r row) tea.Cmd {
+	m.drop()
 	if slices.ContainsFunc(m.agents, func(a *agent) bool { return a.thread == r.thread && a.end.IsZero() }) || m.deps.Research == nil {
 		return nil
 	}
@@ -238,14 +239,31 @@ func (m *Model) research(r row) tea.Cmd {
 }
 
 // launch starts the agents waiting, oldest first, while fewer than
-// MaxAgents run.
+// MaxAgents run, once those with nothing left to answer are dropped.
 func (m *Model) launch() {
+	m.drop()
 	for _, a := range m.agents {
 		if a.queued && m.Running() < MaxAgents {
 			a.queued, a.start = false, m.deps.Now()
 			go a.run(a.ctx, m.deps.Research)
 		}
 	}
+}
+
+// drop removes the agents waiting whose request no longer waits for an
+// answer: answered meanwhile, or a draft of mine for it there now (in my
+// own Claude, say), or a follow-up after it, so its row is no longer that
+// request's; or handed to my own Claude by Route.
+func (m *Model) drop() {
+	m.agents = slices.DeleteFunc(m.agents, func(a *agent) bool {
+		stale := a.queued && (m.routed[a.thread] == a.seq || !slices.ContainsFunc(m.snap.secs[1], func(r row) bool {
+			return r.kind == 'R' && r.thread == a.thread && r.seq == a.seq
+		}))
+		if stale {
+			a.cancel()
+		}
+		return stale
+	})
 }
 
 // stopAgent stops a: a run is cancelled; one still waiting ends at once,

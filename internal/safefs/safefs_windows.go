@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -77,7 +79,9 @@ func CreatePrivate(path string) (*os.File, error) {
 // CheckPrivate refuses f, the open file path, unless the user owns it (or
 // the Administrators group or the system, as Windows makes an elevated
 // process's files) and its ACL lets no other account in: an entry for
-// anyone else but those two, who can read every file anyway, is refused.
+// anyone else but those two, who can read every file anyway, is refused,
+// with the icacls command that makes it private. Account names are looked
+// up only then.
 func CheckPrivate(path string, f *os.File) error {
 	me, err := user()
 	if err != nil {
@@ -98,11 +102,11 @@ func CheckPrivate(path string, f *os.File) error {
 	if !trusted(owner) {
 		return fmt.Errorf("%s is not owned by you but by %s", path, account(owner))
 	}
-	fix := `it must be private to you; run: icacls "` + path + `" /inheritance:r /grant:r "` + account(me) + `:F"`
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
-		return fmt.Errorf("%s has no ACL, so everyone on this computer can open it: %s", path, fix)
+		return fmt.Errorf("%s has no ACL, so everyone on this computer can open it: %s", path, fix(path, me, nil))
 	}
+	var others []*windows.SID
 	for i := range uint32(dacl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
@@ -112,13 +116,34 @@ func CheckPrivate(path string, f *os.File) error {
 		case ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0:
 			continue
 		case ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE:
-			return fmt.Errorf("%s has an ACL entry rapt can't check: %s", path, fix)
+			return fmt.Errorf("%s has an ACL entry rapt can't check: %s; if rapt still refuses it, move it away and set up a new key", path, fix(path, me, nil))
 		}
-		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !trusted(sid) {
-			return fmt.Errorf("%s can be opened by %s too: %s", path, account(sid), fix)
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !trusted(sid) && !slices.ContainsFunc(others, sid.Equals) {
+			others = append(others, sid)
 		}
 	}
+	if len(others) > 0 {
+		names := make([]string, len(others))
+		for i, sid := range others {
+			names[i] = account(sid)
+		}
+		return fmt.Errorf("%s can be opened by %s too: %s", path, strings.Join(names, ", "), fix(path, me, others))
+	}
 	return nil
+}
+
+// fix is the advice for a file path that is not private to me: the icacls
+// command that drops its inherited entries, leaves me full control and
+// removes the explicit entries of the accounts in others.
+func fix(path string, me *windows.SID, others []*windows.SID) string {
+	cmd := `icacls "` + path + `" /inheritance:r /grant:r "` + account(me) + `:F"`
+	if len(others) > 0 {
+		cmd += " /remove"
+		for _, sid := range others {
+			cmd += ` "` + account(sid) + `"`
+		}
+	}
+	return "it must be private to you; run: " + cmd
 }
 
 // user is the SID of the account rapt runs as.
@@ -130,13 +155,13 @@ func user() (*windows.SID, error) {
 	return u.User.Sid, nil
 }
 
-// account is the name of the account or group sid is, DOMAIN\name, or the
-// SID itself if it has none.
+// account is the name of the account or group sid is, DOMAIN\name, or,
+// if it has none, the SID as icacls takes one: *S-1-….
 func account(sid *windows.SID) string {
 	name, domain, _, err := sid.LookupAccount("")
 	switch {
 	case err != nil:
-		return sid.String()
+		return "*" + sid.String()
 	case domain == "":
 		return name
 	}
