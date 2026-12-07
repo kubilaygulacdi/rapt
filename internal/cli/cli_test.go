@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -90,5 +91,16 @@ func check(t *testing.T, name, got, want string) {
 	}
 	if !strings.Contains(got, want) {
 		t.Errorf("%s = %q, want it to contain %q", name, got, want)
+	}
+}
+
+// TestFailPrintable: an error is printed with its control and format
+// characters marked, so text a remote or the hub put in it cannot act on
+// the terminal.
+func TestFailPrintable(t *testing.T) {
+	var out bytes.Buffer
+	code := (&command{name: "x"}).fail(Env{Stderr: &out}, errors.New("join: \x1b]52;c;cmFwdA==\x07 and \u202e\nnext line"))
+	if want := "x: join: <U+001B>]52;c;cmFwdA==<U+0007> and <U+202E>\nnext line\n"; code != exitError || out.String() != want {
+		t.Errorf("fail = %d, %q, want %q", code, out.String(), want)
 	}
 }

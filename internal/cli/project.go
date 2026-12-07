@@ -27,7 +27,7 @@ import (
 
 func registerProjectCmd() *command {
 	var slug string
-	var desc, allow, owners optional
+	var desc, allow, owners, origin optional
 	return &command{
 		name:  "project",
 		short: "Register the git repo you are in as a project on the hub",
@@ -42,12 +42,14 @@ approve'. Run again in the repo to change the card: as an owner, your new
 version needs no approval. Flags you leave out keep the values of the last
 card in use (or of your pending claim); a project with versions on the hub
 but no card in use needs --owners and --allow. The remote is read from the
-repo's origin and published for display only, without any user or token.`,
+repo's origin and published for display only, without any user or token;
+with --expect-origin, only if it is that one, as a person was shown it.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&slug, "slug", "", "the project's slug; defaults to the repo directory's name")
 			fs.Var(&desc, "description", "one line saying what the project is")
 			fs.Var(&allow, "allow", "who may ask it: team, or handles as h1,h2")
 			fs.Var(&owners, "owners", "the owners' handles, as h1,h2; you by default")
+			fs.Var(&origin, "expect-origin", "register only if the card publishes this origin, as a person was shown it (\"\" for none)")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
@@ -120,7 +122,10 @@ repo's origin and published for display only, without any user or token.`,
 			}
 			member = member && k == id.PublicKey()
 			remote, _ := repoGit(ctx, env, top, "remote", "get-url", "origin")
-			c.Remote = normalizeRemote(remote)
+			c.Remote = normalizeRemote(strings.TrimSpace(remote))
+			if origin.set && c.Remote != origin.s {
+				return errors.New("the repo's origin URL changed since it was shown: nothing was registered")
+			}
 			path, err := r.ProposeProject(ctx, id, c, time.Now().UTC().Truncate(time.Second))
 			if err != nil {
 				return err
@@ -430,8 +435,10 @@ func below(dir, top string) bool {
 
 // scpRe is git's scp form, [user@]host:path. A user holding : or @, or a
 // path holding @, is ambiguous: where the host starts is a guess, and what
-// comes before it may be a token.
-var scpRe = regexp.MustCompile(`^(?:[^@:/]+@)?([A-Za-z0-9.-]+):([^@]+)$`)
+// comes before it may be a token. A one-character host is a drive letter
+// (C:/Users/…), a local path to Git for Windows, and a backslash is
+// Windows' path separator: neither is a remote.
+var scpRe = regexp.MustCompile(`^(?:[^@:/\\]+@)?([A-Za-z0-9.-]{2,}):([^@\\]+)$`)
 
 // normalizeRemote is a git remote as a project card shows it: no user,
 // password or token (a URL's userinfo runs to the last @ before the host;

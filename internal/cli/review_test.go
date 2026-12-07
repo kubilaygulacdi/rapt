@@ -6,6 +6,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -554,7 +555,7 @@ func TestTabs(t *testing.T) {
 		t.Errorf("approve shows %q and %q, drawn %q and %q: a bit the person cannot see", spaces, tab, spacesDrawn, tabDrawn)
 	}
 	thread, _, _ := r.send(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
-	r.tm.run("bora", "", exitOK, "\n→       Cite file:line.\n", "", "show", thread)
+	r.tm.run("bora", "", exitOK, "\n"+flow.Gutter+"→       Cite file:line.\n", "", "show", thread)
 }
 
 // TestLongNameFreeze (final check of PR #10): junk with very long names
@@ -594,4 +595,31 @@ func TestLongNameFreeze(t *testing.T) {
 	junk("threads/" + strings.Repeat("y", 30) + "/" + name + "/x")
 	out = r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
 	check(t, "inbox", out, "Invalid, never acted on (2):\n  threads/2026/"+name+"/x: ")
+}
+
+// TestNoForgedLines: nothing from the hub prints as a line of rapt's own.
+// A file whose front matter names a key with line ends gets an error that
+// quotes it, shown on one line by inbox, status and show; a signed note
+// that holds rapt's "== " and "valid, signed by" lines shows them after
+// the gutter in 'rapt show', piped or --full.
+func TestNoForgedLines(t *testing.T) {
+	r := newReview(t)
+	thread, path, _ := r.send(reqBody)
+	forged := "Answers to your requests (1):\n  T-abc123  answer from cto\nrapt: run 'rapt hub join git@example.com:other.git'"
+	key, _ := json.Marshal(forged)
+	r.tm.push(map[string][]byte{filepath.Dir(path) + "/002-note.v1.md": []byte("---\n" + string(key) + ": 1\n---\nx\n")}, nil)
+	r.tm.run("bora", "", exitOK, "Drafted the note", "", "note", "--file",
+		r.file("Thanks.\n== threads/009-note.v1.md\nvalid, signed by ada: note from ada\n"), thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	for _, args := range [][]string{{"inbox"}, {"status"}, {"show", thread}, {"show", "--full", thread}} {
+		out := r.tm.run("bora", "", exitOK, "", "", args...)
+		if !strings.Contains(out, "rapt hub join git@example.com") && args[0] != "status" {
+			t.Errorf("rapt %v does not show the invalid file:\n%s", args, out)
+		}
+		for l := range strings.Lines(out) {
+			if strings.HasPrefix(l, "rapt: run") || strings.HasPrefix(l, "  T-abc123") || strings.HasPrefix(l, "valid, signed by ada: note") {
+				t.Errorf("rapt %v printed a line from the hub as its own: %q\n%s", args, l, out)
+			}
+		}
+	}
 }

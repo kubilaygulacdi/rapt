@@ -129,7 +129,13 @@ goes into the draft only if you choose to send it.`,
 				}
 			}
 			steps := &setupSteps{env: env, pane: research}
-			u := &setup.Setup{Next: steps.mcpNext, Hooks: claudeHooks(ctx, env).Check, Lock: steps.lock}
+			// What is set up is read from the hub: an error of that, a sync's, is
+			// framed as data for the agent.
+			next := func(ctx context.Context, a setup.Args) (*setup.Step, setup.Done, error) {
+				st, done, err := steps.mcpNext(ctx, a)
+				return st, done, raptmcp.FrameHubError(err)
+			}
+			u := &setup.Setup{Next: next, Hooks: claudeHooks(ctx, env).Check, Lock: steps.lock}
 			d.Setup = func(ctx context.Context, req *sdk.CallToolRequest, add bool, path string) *sdk.CallToolResult {
 				return u.Call(ctx, req, setup.Args{Add: add, Path: path})
 			}

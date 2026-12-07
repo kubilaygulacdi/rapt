@@ -24,6 +24,14 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
+// researchFlow is openFlow, its error framed as data (mcp.FrameHubError):
+// syncing the hub can fill it with what a pusher or the hub's git server
+// wrote, and the research tools hand it to an agent.
+func researchFlow(ctx context.Context, env Env) (*flow.Flow, error) {
+	f, err := openFlow(ctx, env)
+	return f, raptmcp.FrameHubError(err)
+}
+
 // incoming is rapt_request's request: the message of thread an answer of
 // mine would reply to (flow.Asked: I own its project), only if that project
 // is the one mapped to the repo the agent works in, with the tip of its
@@ -41,10 +49,11 @@ func incoming(ctx context.Context, env Env, thread string) (raptmcp.Incoming, *f
 	}
 	var f *flow.Flow
 	if err == nil {
-		f, err = openFlow(ctx, env)
+		f, err = researchFlow(ctx, env)
 	}
 	if err == nil {
 		in.Msg, err = f.Asked(thread)
+		err = raptmcp.FrameHubError(err) // it reads the hub
 	}
 	if err == nil && in.Msg.To.Project != ref.Project {
 		err = fmt.Errorf("thread %s asks %s, not %s, the project of the repository you work in", thread, in.Msg.To.Project, ref.Project)
@@ -71,7 +80,7 @@ func incoming(ctx context.Context, env Env, thread string) (raptmcp.Incoming, *f
 		return in, nil, l, err
 	}
 	if in.Earlier, err = f.Earlier(thread); err != nil {
-		return in, nil, l, err
+		return in, nil, l, raptmcp.FrameHubError(err)
 	}
 	in.Branch, in.Rules, in.Deny = l.Branch, pol.Rules, slices.Concat(responder.DefaultDeny, pol.Deny)
 	return in, f, l, nil
@@ -139,7 +148,7 @@ func myDraft(f *flow.Flow, thread string) (message.Message, error) {
 // draftLeft is each answer of my draft answer in thread a person could
 // still write, with the asker's question.
 func draftLeft(ctx context.Context, env Env, thread string) ([]raptmcp.Left, error) {
-	f, err := openFlow(ctx, env)
+	f, err := researchFlow(ctx, env)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +231,7 @@ func settle(f *flow.Flow, m message.Message, n int) error {
 // dialog showed, and answers, the message it answered, it writes only in
 // that draft, still answering that message.
 func answerLeft(ctx context.Context, env Env, thread string, n int, text string, dontKnow bool, draft, answers string) (message.Message, []int, error) {
-	f, err := openFlow(ctx, env)
+	f, err := researchFlow(ctx, env)
 	if err != nil {
 		return message.Message{}, nil, err
 	}
@@ -425,7 +434,7 @@ func writeProposals(f *flow.Flow, m message.Message, ps proposals) error {
 // proposal never came is the person's to type, never a loop back to the
 // agent. It writes nothing in the draft.
 func askProposal(ctx context.Context, env Env, thread string, n int) error {
-	f, err := openFlow(ctx, env)
+	f, err := researchFlow(ctx, env)
 	if err != nil {
 		return err
 	}
@@ -509,7 +518,7 @@ func saveProposal(ctx context.Context, env Env, thread string, a flow.AgentAnswe
 // flow.Block), under the thread's approve lock: the person chose to send
 // it. It returns the draft and what is still left in it.
 func useProposal(ctx context.Context, env Env, thread string, n int) (message.Message, []int, error) {
-	f, err := openFlow(ctx, env)
+	f, err := researchFlow(ctx, env)
 	if err != nil {
 		return message.Message{}, nil, err
 	}

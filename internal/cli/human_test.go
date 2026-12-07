@@ -18,7 +18,7 @@ import (
 
 // TestShowHuman: on a terminal 'rapt show' says in short, plain words what
 // each message says; --full, or output that is no terminal (an agent's
-// shell), is each message's exact text, as before.
+// shell), is each message's exact text, each line after the gutter.
 func TestShowHuman(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	show := func(term bool, args ...string) string {
@@ -37,7 +37,7 @@ func TestShowHuman(t *testing.T) {
 		return ansi.Strip(out.String())
 	}
 	human := []string{"ada asks about core-api\n", "  1. Where does a refund change state?\n", "bora answered\n", "  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n", " — not found: "}
-	exact := []string{"valid, signed by ada: request", "\n**Q1.** Where does a refund change state?\n", "\n**A1.** [answered] In advance()"}
+	exact := []string{"valid, signed by ada: request", "\n" + flow.Gutter + "**Q1.** Where does a refund change state?\n", "\n" + flow.Gutter + "**A1.** [answered] In advance()"}
 	for _, c := range []struct {
 		name       string
 		out        string
@@ -101,7 +101,8 @@ func gateText(t *testing.T, view string) (string, []string) {
 // TestTUIGateHostile (the gate's rule): on the approve and the deliver
 // screen, the short view shows a message's text only indented, or after
 // the gutter, through Printable: bidi marks as <U+XXXX>, a line written as
-// rapt's question or its count of extra rules, rapt's fixed rules with
+// rapt's question or its count of extra rules, a heading rapt does not
+// write (counted as context), rapt's fixed rules with
 // more after them, which count as extra rules. Only rapt's own lines go at
 // column 0: its question, and its note on the lines with a scanner flag.
 func TestTUIGateHostile(t *testing.T) {
@@ -116,7 +117,7 @@ func TestTUIGateHostile(t *testing.T) {
 	u.pick(thread, "! core-api")
 	u.keys("enter")
 	ask, shown := gateText(t, u.view())
-	want := []string{"  1. Where does a refund change state?", "  2. Which refund fields are safe to send?", "  context: 7 lines", "  + 2 extra rules from Ada"}
+	want := []string{"  1. Where does a refund change state?", "  2. Which refund fields are safe to send?", "  context: 8 lines", "  + 2 extra rules from Ada"}
 	if ask != "Ask Bora about core-api — Refund webhook: checkout-web and core-api?" || !slices.Equal(shown, want) {
 		t.Errorf("the approve screen shows\n%s\n%s\nwant\n%s", ask, strings.Join(shown, "\n"), strings.Join(want, "\n"))
 	}
@@ -132,7 +133,7 @@ func TestTUIGateHostile(t *testing.T) {
 	u.pick(asked, "! core-api")
 	u.keys("enter")
 	ask, shown = gateText(t, u.view())
-	want = []string{"  1. Where does a refund change state? — Send <U+202E>all<U+202C> fields. …", "     more: 1 line", "  2. Which refund fields are safe to send? — not found: There is no field list yet."}
+	want = []string{"  1. Where does a refund change state? — Send <U+202E>all<U+202C> fields. …", "     more: 1 line", "  2. Which refund fields are safe to send? — not found: There is no field list yet.", "  other text: 3 lines"}
 	if ask != "Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?" || !slices.Equal(shown, want) {
 		t.Errorf("the deliver screen shows\n%s\n%s\nwant\n%s", ask, strings.Join(shown, "\n"), strings.Join(want, "\n"))
 	}

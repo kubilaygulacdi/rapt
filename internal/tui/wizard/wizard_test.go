@@ -585,3 +585,13 @@ func TestQuit(t *testing.T) {
 		t.Errorf("quit %v, done %v, final %q", m.quit, m.Done(), m.Final())
 	}
 }
+
+// TestErrorPrintable: an error the wizard shows can quote a remote's or
+// the hub's text: its escape sequences show marked, never raw.
+func TestErrorPrintable(t *testing.T) {
+	m := start(&fake{steps: []*setup.Step{step("connect", nil)}})
+	drive(m, ranMsg{step: "connect", err: errors.New("join: \x1b]52;c;cmFwdA==\x07 failed")})
+	if s := m.Screen(); strings.Contains(s, "\x1b]52") || !strings.Contains(ansi.Strip(s), "<U+001B>]52;c;cmFwdA==<U+0007>") {
+		t.Errorf("the note shows the escape raw:\n%q", s)
+	}
+}

@@ -167,7 +167,7 @@ func TestFlow(t *testing.T) {
 	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
 	for _, name := range []string{"ada", "bora"} {
 		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread)
-		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", "\n**A1.** [answered] In advance()"} {
+		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
 			check(t, name+"'s show", out, want)
 		}
 	}

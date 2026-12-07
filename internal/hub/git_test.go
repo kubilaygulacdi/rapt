@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -451,7 +452,7 @@ func TestLayoutFileSigned(t *testing.T) {
 		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n\nsigned\n", "hash-object", "-t", "commit", "-w", "--stdin"))
 	gitOut(t, dir, "push", "-q", "origin", signed+":refs/heads/main")
 	err := bora.Sync(ctx)
-	if want := "hub commit " + signed[:12] + " puts a file at threads/2026"; !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
+	if want := "hub commit " + signed[:12] + ` puts a file at "threads/2026"`; !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
 		t.Errorf("Sync = %v, want %q", err, want)
 	}
 }
@@ -677,7 +678,7 @@ func TestLayoutFile(t *testing.T) {
 				}
 				return
 			}
-			want := "hub commit " + bad + " puts a file at " + tt.path + ", where rapt needs a folder"
+			want := "hub commit " + bad + " puts a file at " + strconv.Quote(tt.path) + ", where rapt needs a folder"
 			if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), bad+"~1:main") {
 				t.Errorf("Sync = %v, want ErrHistory with %q", err, want)
 			}
@@ -702,7 +703,8 @@ func TestLayoutFile(t *testing.T) {
 // TestLayoutFileRange: in a sync of several commits, the error names the
 // first commit that puts a file where a folder must be, not an earlier one
 // that made the folder or that a path read as a pathspec would match, and
-// shows the path without control characters. Main reset to the commit
+// shows the path quoted, control and format characters escaped. Main reset
+// to the commit
 // before it, the commits ahead of it are adopted.
 func TestLayoutFileRange(t *testing.T) {
 	file := func(p string) func(t *testing.T, dir string) {
@@ -724,7 +726,7 @@ func TestLayoutFileRange(t *testing.T) {
 			file("notes/b.md"),
 		}, 1, "threads/2026"},
 		{"pathspec magic", []func(*testing.T, string){file("notes/z.sig.d.md"), file(":(exclude)z.sig.d")}, 1, ":(exclude)z.sig.d"},
-		{"control characters", []func(*testing.T, string){file("notes/b.md"), file("x\x1b]0;owned\x07\nnext.sig.d")}, 1, "x]0;ownednext.sig.d"},
+		{"control characters", []func(*testing.T, string){file("notes/b.md"), file("x\x1b]0;owned\x07\u200e\nnext.sig.d")}, 1, "x\x1b]0;owned\x07\u200e\nnext.sig.d"},
 		{"two bad paths", []func(*testing.T, string){file("notes/b.md"), file("projects/core-api"), file("people/bora")}, 1, "projects/core-api"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -744,7 +746,7 @@ func TestLayoutFileRange(t *testing.T) {
 			}
 			gitOut(t, dir, "push", "-q", "origin", "HEAD:main")
 			err := bora.Sync(ctx)
-			want := "hub commit " + shas[tt.bad] + " puts a file at " + tt.shown + ", where rapt needs a folder"
+			want := "hub commit " + shas[tt.bad] + " puts a file at " + strconv.Quote(tt.shown) + ", where rapt needs a folder"
 			if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), shas[tt.bad]+"~1:main") {
 				t.Errorf("Sync = %v\nwant ErrHistory with %q", err, want)
 			}
@@ -815,7 +817,7 @@ func TestAppendOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			change(t, remote)
-			want := "hub history changed an existing file: threads/a.md"
+			want := `hub history changed an existing file: "threads/a.md"`
 			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
 				if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
 					t.Errorf("after a %s: %v, want %q", name, err, want)
@@ -959,7 +961,7 @@ func TestCommitGuard(t *testing.T) {
 		t.Errorf("Read of a name listed twice = %v", err)
 	}
 	err := bora.add(ctx, map[string][]byte{"threads/c.md": []byte("c\n")}, "c")
-	if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), "would change x.md") {
+	if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), `would change "x.md"`) {
 		t.Errorf("Add on a malformed tip = %v, want a refusal naming x.md", err)
 	}
 	checkHistory(t, remote, 2) // nothing pushed

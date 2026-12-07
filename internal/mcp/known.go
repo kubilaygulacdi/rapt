@@ -40,7 +40,7 @@ func (d Deps) known(ctx context.Context, _ *sdk.CallToolRequest, a knownArgs) (*
 		return nil, nil, fmt.Errorf("project %.50q is not a project slug: rapt_directory lists them", a.Project)
 	}
 	a.Topic = strings.TrimSpace(a.Topic)
-	f, err := d.Open(ctx)
+	f, err := d.open(ctx)
 	if err == nil {
 		p, perr := f.Reg.Project(a.Project)
 		if err = perr; err == nil && p.Current == nil {

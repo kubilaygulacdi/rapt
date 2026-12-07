@@ -102,7 +102,7 @@ func ruleCases() []ruleCase {
 			serviceAccount("service_account", `"private_key_id": "`+rep("0f", 20)+`",`)},
 		{"private-key",
 			"-----BEGIN OPENSSH " + "PRIVATE KEY-----\n" + rep("QUJD", 16) + "\n-----END OPENSSH PRIVATE KEY-----",
-			"-----BEGIN PUBLIC KEY----- is fine to share; the private key is not\n" + rep("QUJD", 16) + "\n-----END PUBLIC KEY-----"},
+			"-----BEGIN PUBLIC KEY----- is fine to share; the private key is not\n" + rep("MIIB", 16) + "\n-----END PUBLIC KEY-----"},
 		{"aws-access-key", "aws_access_key_id = " + awsKeyID, "aws_access_key_id = " + awsKeyID[:19]},
 		{"aws-secret-key", "aws_secret_access_key = " + rep("wJa9/Kq+Zx", 4),
 			"aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"},
@@ -136,6 +136,14 @@ func ruleCases() []ruleCase {
 		{"secret-assignment", "password: hunter" + "22", "password_file: /run/secrets/db-password-2"},
 		{"secret-assignment", serviceAccount("authorized_user", `"private_key": "`+rep("MIIEv", 10)+`"`), `"private_key": "<redacted>"`},
 		{"high-entropy", "blob: " + base64.RawStdEncoding.EncodeToString(digest[:]), "blob: " + hex.EncodeToString(digest[:])},
+		{"encoded-text", "detail: " + base64.StdEncoding.EncodeToString([]byte("db.password=hunter22 and more")), "detail: " + base64.StdEncoding.EncodeToString([]byte("pw=hunter22"))},
+		{"encoded-text", "detail: " + hex.EncodeToString([]byte("db.password=hunter22")), "commit " + hex.EncodeToString(digest[:20])},
+		{"secret-assignment", "DB_PASSWORD=Pa(ss)w0rd!x9", "\t\tPassword: cfg.Password,"},
+		{"secret-assignment", "password: CorrectHorseBattery", "token: refreshed every hour."},
+		{"secret-assignment", "db.password=?xK9/pq2Lm", "password: *db_password"},
+		{"secret-assignment", "PASSWORD=ab;cd1234XYZ", "password: str = get_password()"},
+		{"secret-assignment", "  spring.datasource.password = s3cr3t,Pw0rd # prod", "export PGPASSWORD=$DB_PASSWORD # from the vault"},
+		{"secret-assignment", "docker login -p Pa(ss)w0rd!x9 registry.example.com", "docker login -p $(cat pw.txt) registry.example.com"},
 		{"high-entropy", "client secret " + "pi_" + "3QbJ4hLkdIwHu7ix28a3tqPa" + "_secret_" + "Xk9Rw2Lp7Vn4Qz8Ty6Mb", "payment " + "pi_" + "3QbJ4hLkdIwHu7ix28a3tqPa"},
 		{"email", "ping bora" + "@" + "checkout-web.dev", "ping bora@checkout-web.example"},
 		{"phone", "call +90 532 " + "123 45 67", "call +90 532 123"},
@@ -233,8 +241,8 @@ func TestFlagsNeverHoldTheValue(t *testing.T) {
 }
 
 // TestHighEntropyTuning shows the threshold on random data: random keys are
-// flagged, while SHAs, ULIDs, UUIDs, camelCase names and base64 of words
-// never are.
+// flagged, while SHAs, ULIDs, UUIDs and camelCase names never are, and
+// base64 of words only as encoded text.
 func TestHighEntropyTuning(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	random := func(alphabet string, n int) string {
@@ -274,12 +282,21 @@ func TestHighEntropyTuning(t *testing.T) {
 			strings.ToUpper(hex.EncodeToString(b)),                                  // upper-case hex
 			random("0123456789ABCDEFGHJKMNPQRSTVWXYZ", 26),                          // a ULID
 			fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16]), // a UUID
-			base64.StdEncoding.EncodeToString([]byte(strings.Join(sentence, " "))),  // base64 of words
 			strings.Join(camel, "") + strconv.Itoa(r.IntN(100)),                     // a long Go or TS name
 		} {
 			if got := Scan("v " + s); len(got) > 0 {
 				t.Errorf("Scan(%q) = %+v, want no flags", s, got)
 			}
+		}
+		// Base64 of words is not a random key, but text hidden in an
+		// encoding: flagged as that once long enough to carry a secret.
+		enc := base64.StdEncoding.EncodeToString([]byte(strings.Join(sentence, " ")))
+		want := []string(nil)
+		if len(strings.TrimRight(enc, "=")) >= 24 {
+			want = []string{"encoded-text"}
+		}
+		if got := ruleIDs(Scan("v " + enc)); !slices.Equal(got, want) {
+			t.Errorf("Scan(%q) = %v, want %v", enc, got, want)
 		}
 	}
 }
@@ -295,9 +312,19 @@ func TestFalsePositiveCorpus(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, f := range Scan(string(b)) {
+			if f.Rule == "encoded-text" && encodedFixtures[filepath.Base(name)+":"+strconv.Itoa(f.Line)] {
+				continue
+			}
 			t.Errorf("%s:%d:%d: %s %s %s", name, f.Line, f.Col, f.Kind, f.Rule, f.Excerpt)
 		}
 	}
+}
+
+// encodedFixtures are the corpus lines that hold base64 of text, which is
+// flagged on purpose: text in an encoding is how a secret would be carried
+// past the person reading.
+var encodedFixtures = map[string]bool{
+	"refunds_test.go.txt:37": true, "refunds_test.go.txt:38": true, "refunds_test.go.txt:39": true, "worker.py.txt:11": true,
 }
 
 // benchMessage is 256 KiB of corpus text with a secret and an email in

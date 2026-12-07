@@ -25,6 +25,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
+	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
@@ -572,21 +573,28 @@ func joinLine(s string) (fp, url string, err error) {
 // Accept registers the repo the form names, and, for the hub's admin alone
 // on the slug, approves it; the admin's form states that rule; any other
 // approving stays in their terminal. A form's message is
-// two short lines, as Claude Code shows a message's first lines only; the
-// rest is in its first field's description.
+// three short lines, as Claude Code shows a message's first 3 lines only,
+// each cut at the terminal's width; the rest is in its first field's
+// description. The second says what Accept does, and the third is the
+// origin URL the card publishes (originOf), alone, so no part of it is cut
+// (mcpNext refuses one longer than maxShownRemote): an agent in the repo
+// can set it, so the card publishes exactly the one shown, or nothing is
+// registered (register's origin); and in Claude Code it adds only a new
+// project, never one of the person's already.
 func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admin, term bool) *setup.Step {
 	slug := cmp.Or(toSlug(filepath.Base(top)), filepath.Base(top))
-	second := "Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
-	publish := "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials; an admin approves it first."
+	remote := s.originOf(ctx, top)
+	second := "Accept publishes its card to your hub, with this origin URL:"
+	publish := "Accept publishes a project card to your hub: this name, your description and the origin URL above, without credentials; an admin approves it first. Teammates' agents can then ask it; nothing else leaves this machine until you approve an answer."
 	if admin && !term {
 		// The rule, not a guess: the person may type another name, and
 		// the hub may change, before Accept; register checks it then.
-		second = "You're the hub's admin: if no one else has claimed this name, Accept also approves it."
-		publish = "Accept publishes a project card to your hub: this name, your description and the repo's origin URL, without credentials, and, if no one else has claimed this name, approves it, your own. Teammates' agents can ask it; nothing leaves this machine until you approve an answer."
+		second = "Accept publishes it, and approves it if the name is free. Origin:"
+		publish = "Accept publishes a project card to your hub: this name, your description and the origin URL above, without credentials, and, if no one else has claimed this name, approves it, your own. Teammates' agents can then ask it; nothing else leaves this machine until you approve an answer."
 	}
 	return &setup.Step{
 		Name:    "project",
-		Message: fmt.Sprintf("Add %q to rapt?\n", tilde(s.env, top)) + second, // the first line whole: what Accept adds
+		Message: fmt.Sprintf("Add %q to rapt?\n%s\n%s", tilde(s.env, top), second, cmp.Or(remote, "(none)")), // whole: what Accept adds and sends
 		Manual:  "rapt setup",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"slug": map[string]any{"type": "string", "title": "Project name", "default": slug,
@@ -594,7 +602,7 @@ func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admi
 			"description": map[string]any{"type": "string", "title": "One line on what it is"},
 			"allow":       map[string]any{"type": "string", "title": "Who may ask it", "description": "team, or nicks as ada,bora", "default": "team"},
 		}},
-		Facts: map[string]string{"repo": top, "slug": slug, "admin": map[bool]string{true: "yes"}[admin]},
+		Facts: map[string]string{"repo": top, "slug": slug, "remote": remote, "admin": map[bool]string{true: "yes"}[admin]},
 		Do: func(ctx context.Context, in map[string]any) (string, error) {
 			if setup.Text(in, "choice") == "no" { // the terminal's Not now
 				s.mu.Lock()
@@ -602,9 +610,57 @@ func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admi
 				s.mu.Unlock()
 				return "", nil
 			}
-			return s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"))
+			if term {
+				return s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"), &remote)
+			}
+			// In Claude Code, an error that comes from the hub (a sync, a
+			// push and its git server's remote: lines) goes to the agent
+			// framed as data.
+			want := cmp.Or(setup.Text(in, "slug"), filepath.Base(top))
+			if mine, err := s.mine(ctx, want); err != nil {
+				return "", raptmcp.FrameHubError(err)
+			} else if mine {
+				return "", fmt.Errorf("%s is a project of your human's already; this form adds a new one only, and 'rapt register project' in that repo, in their own terminal, changes it", want)
+			}
+			out, err := s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"), &remote)
+			return out, raptmcp.FrameHubError(err)
 		},
 	}
+}
+
+// originOf is the origin URL a card of the repo at top publishes, as
+// 'rapt register project' takes it: "" for none.
+func (s *setupSteps) originOf(ctx context.Context, top string) string {
+	remote, _ := repoGit(ctx, s.env, top, "remote", "get-url", "origin")
+	return normalizeRemote(strings.TrimSpace(remote))
+}
+
+// mine reports whether slug is a project of mine: mapped to a repo here,
+// owned by me on its card in use, or with a version of mine waiting. An
+// unreadable mapping counts as mine; a hub it can't open is an error.
+func (s *setupSteps) mine(ctx context.Context, slug string) (bool, error) {
+	if p, err := config.Resolve(s.env.Getenv); err == nil {
+		if projects, err := responder.LoadProjects(p); err != nil || projects[slug] != (responder.LocalProject{}) {
+			return true, nil
+		}
+	}
+	f, err := openFlow(ctx, s.env)
+	if err != nil {
+		return false, err
+	}
+	p, err := f.Reg.Project(slug)
+	if err != nil {
+		return false, nil
+	}
+	if p.Current != nil && slices.Contains(p.Current.Card.Owners, f.Me.Handle) {
+		return true, nil
+	}
+	for _, v := range append(p.Pending(), p.Waiting()...) {
+		if v.Key == f.Me.PublicKey() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // sameDir reports whether a and b are one directory.
@@ -624,10 +680,14 @@ func sameDir(a, b string) bool {
 // once if the slug is theirs alone: no card in use and no pending or
 // waiting version by anyone else, before and after this one. Else, in the
 // terminal (term), they approve it with 'rapt project approve'; from Claude
-// Code, in 'rapt setup'.
-func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, term bool, slug, desc, allow string) (string, error) {
+// Code, in 'rapt setup'. origin, if set, is the origin a form showed: the
+// card publishes exactly that, or nothing is registered (--expect-origin).
+func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, term bool, slug, desc, allow string, origin *string) (string, error) {
 	slug = cmp.Or(slug, filepath.Base(top))
 	args := []string{"register", "project", "--allow", cmp.Or(allow, "team"), "--slug", slug}
+	if origin != nil {
+		args = append(args, "--expect-origin", *origin)
+	}
 	if desc != "" {
 		args = append(args, "--description", desc)
 	}

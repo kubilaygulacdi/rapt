@@ -3,8 +3,8 @@ package message
 import "testing"
 
 // TestHidden: the one rule for what a terminal does not show as written.
-// A style selector is shown only once, right after a symbol, punctuation
-// mark or digit.
+// A style selector is shown only once, right after a rune Unicode defines
+// an emoji style for.
 func TestHidden(t *testing.T) {
 	for _, tt := range []struct {
 		in   string
@@ -12,8 +12,18 @@ func TestHidden(t *testing.T) {
 	}{
 		{"plain text, tabs\tand lines\n", false},
 		{"é ü 中文 ↔ ✓", false},
-		{"⚠️ ✔️ ❤️ ‼️ ©️ #️⃣ 1️⃣", false},
-		{"text style ⚠︎", false},
+		{"⚠️ ✔️ ❤️ ‼️ ©️ ↔️ ☺️ 🖥️", false},
+		{"text style ⚠︎ ✔︎ ©︎", false},
+		{"after a period .\ufe0e", true},
+		{"after a comma ,\ufe0f", true},
+		{"after a paren )\ufe0f", true},
+		{"after a digit 1\ufe0f", true},
+		{"keycap 1\ufe0f\u20e3", true},
+		{"keycap #\ufe0f\u20e3", true},
+		{"after punctuation outside ASCII …\ufe0f", true},
+		{"after an arrow without an emoji style →\ufe0f", true},
+		{"after a dash —\ufe0e", true},
+		{"keycap without a selector 1\u20e3", false},
 		{"️ at the start", true},
 		{"after a letter a️", true},
 		{"after a space ️", true},
@@ -31,6 +41,7 @@ func TestHidden(t *testing.T) {
 		{"filler ㅤ", true},
 		{"braille blank ⠀", true},
 		{"khitan filler \U00016fe4", true},
+		{"null notehead \U0001d159", true},
 	} {
 		if got := HasHidden(tt.in); got != tt.want {
 			t.Errorf("HasHidden(%q) = %v, want %v", tt.in, got, tt.want)

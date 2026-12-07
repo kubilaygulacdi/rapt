@@ -501,7 +501,7 @@ func (d Deps) draftStatus(ctx context.Context, _ *sdk.CallToolRequest, a threadA
 		return text(fmt.Sprintf("rapt: a draft answer to %s waits in rapt for your human's OK; nothing was sent.", a.Thread)), nil, nil
 	}
 	if d.Open != nil {
-		f, err := d.Open(ctx)
+		f, err := d.open(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
