@@ -262,9 +262,9 @@ func (b *blobs) exportIgnored(p string) bool {
 type blobs struct {
 	commit, tree string
 	ignored      map[string]bool // export-ignore paths: files, and directories whose files all are
-	in   io.Writer
-	out  *bufio.Reader
-	left *io.LimitedReader // the last file's bytes, then its LF
+	in           io.Writer
+	out          *bufio.Reader
+	left         *io.LimitedReader // the last file's bytes, then its LF
 }
 
 // next is the next regular file: its path and its bytes, valid until the
