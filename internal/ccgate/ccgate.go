@@ -40,13 +40,16 @@ const Experiment = "claude-gate"
 // Gate asks the person in a Claude Code dialog. Open syncs the hub and
 // returns my flow; Hooks are where Claude Code reads what could answer a
 // dialog for the person. Session is why the Claude Code session this
-// process serves can't have the gate, "" if it can, and the first file
-// that could name an Elicitation hook when that session started, which
-// Claude Code then read for good.
+// process serves can't have the gate, "" if it can, and what could
+// answer the dialog when that session started (Settings.Find), which
+// Claude Code then read for good. Show, if set, has rapt ui's inbox open
+// my draft in thread by itself: rapt calls it when a hook keeps the dialog
+// closed.
 type Gate struct {
 	Open    func(context.Context) (*flow.Flow, error)
 	Hooks   Settings
-	Session func() (why, hook string)
+	Session func() (why string, hook Hook)
+	Show    func(thread string)
 	// Write writes text, what the person typed in rapt's dialog, as
 	// answer n of my draft answer in thread, if it is still the draft
 	// with message id draft that answers the message answers, and returns
@@ -124,7 +127,7 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 		}
 		return text(saved+"nothing was sent. %s left to your human: rapt_draft_status says how the main session asks them.", strings.Join(qs, ", "))
 	}
-	why := g.check(req)
+	why := g.check(req, m.Thread)
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
@@ -158,7 +161,7 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	}
 	// The verdict again, not the bytes: another Claude Code session on the
 	// machine rewrites files rapt reads (its plugin lists) without a hook.
-	why := g.check(req)
+	why := g.check(req, s.thread)
 	r, _ := req.Params.InputResponses["send"].(*sdk.ElicitResult)
 	if r != nil && r.Action != "accept" {
 		r = nil
@@ -234,16 +237,18 @@ func (g *Gate) approve(ctx context.Context, f *flow.Flow, s shown, o flow.Outgoi
 }
 
 // check is why no dialog may stand for the approve screen now, "" if one
-// may.
-func (g *Gate) check(req *sdk.CallToolRequest) (why string) {
+// may. When a hook is why, rapt ui's inbox opens my draft in thread
+// (Show), unless thread is "": a draft answer with answers left to the
+// person.
+func (g *Gate) check(req *sdk.CallToolRequest, thread string) (why string) {
 	var c *sdk.ElicitationCapabilities
 	if req.Session != nil {
 		if p := req.Session.InitializeParams(); p != nil && p.Capabilities != nil {
 			c = p.Capabilities.Elicitation
 		}
 	}
-	_, hook := g.Hooks.Check()
-	why, first := "rapt can't tell this is a rapt ui pane's claude", ""
+	_, hook := g.Hooks.Find()
+	why, first := "rapt can't tell this is a rapt ui pane's claude", Hook{}
 	if g.Session != nil {
 		why, first = g.Session()
 	}
@@ -252,12 +257,39 @@ func (g *Gate) check(req *sdk.CallToolRequest) (why string) {
 		return why
 	case c == nil || c.Form == nil && c.URL != nil:
 		return "this client shows no form dialog"
-	case first != "":
-		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
-	case hook != "":
-		return "a hook file could answer it: see 'rapt integration status'"
+	case first.File == "" && hook.File == "":
+		return ""
 	}
-	return ""
+	if g.Show != nil && thread != "" {
+		g.Show(thread)
+	}
+	switch {
+	case first.Mod:
+		return first.mod(thread != "")
+	case first.File != "":
+		return "a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude"
+	case hook.Mod:
+		return hook.mod(thread != "")
+	}
+	return "a hook file could answer it: see 'rapt integration status'"
+}
+
+// mod is why h, a plugin's hook module, keeps the dialog closed, and what
+// the person can do, in a line for the agent: approve in rapt, where it
+// opens, or else use rapt.
+func (h Hook) mod(opens bool) string {
+	p, what := "a plugin", "whose mod rapt can't read"
+	if h.Plugin != "" {
+		p = "the plugin " + h.Plugin
+	}
+	if h.What != "" {
+		what = "whose mod handles " + h.What
+	}
+	do := "they use rapt instead"
+	if opens {
+		do = "they approve in rapt, where it opens by itself"
+	}
+	return p + ", " + what + ", could answer it in your human's place; " + do + ", or remove that plugin and restart claude"
 }
 
 // same is my draft s showed, unless it changed since: other bytes, or gone.
@@ -338,7 +370,7 @@ var noFields = map[string]any{"type": "object", "properties": map[string]any{}}
 // writes it (Write) and, once none is left, shows the send dialog.
 func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string, n int) *sdk.CallToolResult {
 	inbox := fmt.Sprintf("Your human can answer Q%d in rapt's Inbox, where the draft waits.", n)
-	if why := g.check(req); why != "" {
+	if why := g.check(req, ""); why != "" {
 		return text("rapt: nothing was written (rapt's dialog couldn't open here: %s). %s", why, inbox)
 	}
 	f, err := g.open(ctx)
@@ -362,7 +394,7 @@ func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string
 // typed writes what the person typed in the dialog s, Type's, and shows
 // the send dialog once no answer is left to them.
 func (g *Gate) typed(ctx context.Context, req *sdk.CallToolRequest, s shown) *sdk.CallToolResult {
-	if why := g.check(req); why != "" {
+	if why := g.check(req, ""); why != "" {
 		return text("rapt: nothing was written (%s). Your human can answer Q%d in rapt's Inbox, where the draft waits.", why, s.n)
 	}
 	r, _ := req.Params.InputResponses["answer"].(*sdk.ElicitResult)

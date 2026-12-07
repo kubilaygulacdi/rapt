@@ -227,7 +227,8 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			g.note = g.form.add(msg.Content)
 		}
 	case opened:
-		m.opening, m.gate = false, msg.g
+		auto := m.auto
+		m.opening, m.auto, m.gate = false, false, msg.g
 		if msg.g != nil && m.cancel { // never takes over: its lock goes too
 			m.closeGate("Not opened: you left the inbox while it opened. Open it again here.", nil)
 			return m.sync()
@@ -236,6 +237,9 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return m.sync()
 		} else if msg.edit {
 			return m.edit(msg.g)
+		} else if auto { // the keys typed ahead are dropped first
+			msg.g.mode, msg.g.hushed = 'h', true
+			return m.settle(msg.g)
 		}
 	case drained:
 		switch {

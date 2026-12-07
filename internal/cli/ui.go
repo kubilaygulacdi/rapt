@@ -142,6 +142,7 @@ rapt-research, kept inside the project.
 			}
 			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
+			d.Opens = func() []string { return wake.Opens(sh.dir) } // drafts a hook kept the dialog from
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,

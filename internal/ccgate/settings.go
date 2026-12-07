@@ -22,10 +22,29 @@ import (
 // directory it runs in and its repo's top; Managed, the managed settings'
 // directory ("" for none); Moved, a variable set in claude's environment
 // that moves where it finds plugins, which Check doesn't follow ("" for
-// none).
+// none). Mods, if set, reads what a plugin's hook modules handle; nil:
+// every plugin that names one counts.
 type Settings struct {
 	Homes, Roots   []string
 	Managed, Moved string
+	Mods           *Mods
+}
+
+// Hook is what Find found that could answer rapt's dialog: File, the
+// first file that could name an Elicitation hook, "" if none could; Mod,
+// whether it is a plugin's hooks file that names a hook module that could
+// (Mods), with Plugin, that plugin's name ("" if it has no plain one), and
+// What, the event pattern the module hooks that could ("" if rapt can't
+// tell).
+type Hook struct {
+	File, Plugin, What string
+	Mod                bool
+}
+
+// Check is Find, with the hook's file alone.
+func (s Settings) Check() (seen, hook string) {
+	seen, h := s.Find()
+	return seen, h.File
 }
 
 // PluginVars are the variables that move where Claude Code finds plugins.
@@ -35,11 +54,12 @@ var PluginVars = []string{"CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SE
 // a hook.
 const maxFile = 8 << 20
 
-// Check reads every file of s that could hold a hook and returns their
+// Find reads every file of s that could hold a hook and returns their
 // fingerprint (names, sizes, times and contents) and the first that could
-// name an Elicitation hook, "" if none could. It reads, in each home and
-// root's .claude, and in each .claude of a directory a settings file adds
-// (permissions.additionalDirectories): settings.json, settings.local.json
+// name an Elicitation hook (Hook.File "" if none could). It reads, in each
+// home and root's .claude, and in each .claude of a directory a settings
+// file adds (permissions.additionalDirectories): settings.json,
+// settings.local.json
 // and every .md under agents, skills and commands; in each home's plugins,
 // installed_plugins.json and known_marketplaces.json, and what Claude Code
 // (2.1.332) reads hooks from: in each plugin installed (installPath),
@@ -50,10 +70,12 @@ const maxFile = 8 << 20
 // entry's "hooks" names; and the managed settings. Directories are followed
 // through symlinks, each once. A .json file could name one if any of its
 // strings, decoded, holds "elicitation" in any case, if it names hook
-// modules (a "modules" key that isn't empty: code Check can't read), or if
-// it doesn't parse; a .md file if its front matter (mdHook) could. An index
-// counts if it doesn't parse, names a relative path, or is missing while
-// plugins exists and a plugin could load without it: plugins/cache holds
+// modules (a "modules" key that isn't empty: code Check can't read) that
+// could hook one (in a plugin's file, with s.Mods: Mods.check; a module
+// it reads only once no other file counts), or if it doesn't parse; a .md
+// file if its front matter (mdHook) could. An index counts if it doesn't
+// parse, names a relative path, or is missing while plugins exists and a
+// plugin could load without it: plugins/cache holds
 // anything, or, for known_marketplaces.json, a plugin is installed (a
 // fresh Claude Code has plugins but neither, and no cache); s.Moved
 // counts as "$" and its name. What Claude Code could load at its start
@@ -65,7 +87,8 @@ const maxFile = 8 << 20
 // .last-complete-round mark, its .marketplaces.json, manifest and
 // .meta.json files (read as JSON) and plugins (read as installed ones). A home's remote-settings.json (claude.ai's)
 // is read as a settings file.
-func (s Settings) Check() (seen, hook string) {
+func (s Settings) Find() (seen string, found Hook) {
+	var hook string
 	h := sha256.New()
 	done := map[string]bool{}
 	var more, installed, markets, entryHooks []string // additionalDirectories, installPath, installLocation, a marketplace entry's hooks
@@ -77,6 +100,9 @@ func (s Settings) Check() (seen, hook string) {
 	var extra []market          // a settings file's extraKnownMarketplaces
 	ids := map[string]bool{}    // the plugins installed
 	known := map[string][]any{} // the marketplaces known: their sources
+	in := ""                    // the plugin whose files look reads, "" for none
+	var roots []string          // the plugins whose files name hook modules, in order
+	mods := map[string][]module{}
 	if s.Moved != "" {
 		hook = "$" + s.Moved
 	}
@@ -158,7 +184,18 @@ func (s Settings) Check() (seen, hook string) {
 				if k == "additionalDirectories" {
 					more = append(more, strs(v)...)
 				}
-				modules = modules || k == "modules" && !empty(v)
+				if k == "modules" && !empty(v) {
+					if ns, ok := allStrs(v); ok && in != "" && s.Mods != nil {
+						if mods[in] == nil {
+							roots = append(roots, in)
+						}
+						for _, n := range ns {
+							mods[in] = append(mods[in], module{p, n})
+						}
+					} else {
+						modules = true
+					}
+				}
 				if settings && (k == "enabledPlugins" || k == "extraKnownMarketplaces") {
 					m, ok := v.(map[string]any)
 					modules = modules || !ok && !empty(v)
@@ -191,6 +228,9 @@ func (s Settings) Check() (seen, hook string) {
 	}
 	md := func(p string) bool { return strings.HasSuffix(p, ".md") }
 	plugin := func(r string) { // a plugin's root
+		was := in
+		in = r
+		defer func() { in = was }()
 		look(filepath.Join(r, ".claude-plugin", "plugin.json"), jsonFile)
 		look(filepath.Join(r, "plugin.json"), jsonFile)
 		look(filepath.Join(r, "hooks", "hooks.json"), jsonFile)
@@ -303,11 +343,13 @@ func (s Settings) Check() (seen, hook string) {
 		if !filepath.IsAbs(r) {
 			continue
 		}
+		in = r
 		for _, n := range entryHooks {
 			if !filepath.IsAbs(n) {
 				look(filepath.Join(r, n), jsonFile)
 			}
 		}
+		in = ""
 		plugin(r)
 	}
 	walked := map[string]bool{}
@@ -339,7 +381,17 @@ func (s Settings) Check() (seen, hook string) {
 			project(filepath.Join(d, ".claude"))
 		}
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)), hook
+	seen = fmt.Sprintf("%x", h.Sum(nil))
+	if hook != "" {
+		return seen, Hook{File: hook}
+	}
+	// Only now, as running validate takes time: a plugin's hook modules.
+	for _, r := range roots {
+		if v := s.Mods.check(r, mods[r]); v.Hook {
+			return seen, Hook{File: mods[r][0].file, Plugin: pluginName(r), What: v.What, Mod: true}
+		}
+	}
+	return seen, Hook{}
 }
 
 // maxDirs is how many directories Check reads below its roots for a
@@ -551,6 +603,19 @@ func jsSpace(r rune) bool {
 // \e \<space> \" \/ \\ \N \_ \L \P. A \ anywhere else, read in pairs, is
 // one of those or a literal \ of another scalar, so the pairs hold.
 const plainEscapes = "0abt\tnvfre \"/\\N_LP"
+
+// allStrs is v's strings, ok only if v is a string or a list of strings
+// alone.
+func allStrs(v any) (ss []string, ok bool) {
+	ss = strs(v)
+	switch v := v.(type) {
+	case string:
+		return ss, true
+	case []any:
+		return ss, len(ss) == len(v)
+	}
+	return nil, false
+}
 
 // strs is v's strings: v itself, or those of a list.
 func strs(v any) []string {

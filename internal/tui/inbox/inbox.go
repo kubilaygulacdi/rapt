@@ -65,6 +65,12 @@ import (
 // needs me to act in rapt, off the UI goroutine, once per thread and seq:
 // my draft waits for my OK, an answer for the deliver screen, a request
 // whose agent stopped without a draft. Nil: no session is told.
+//
+// Opens, which rapt ui sets, takes the threads of my drafts whose dialog
+// in Claude Code a hook kept closed (wake.Opens): the inbox opens each
+// one's approve screen by itself, once no gate screen is open or opening,
+// as if I pressed Enter on its row, with the keys typed ahead dropped.
+// Nil: none opens by itself.
 type Deps struct {
 	Open     func(context.Context) (*flow.Flow, error)
 	Peek     func(context.Context) (string, error)
@@ -80,6 +86,7 @@ type Deps struct {
 	Seen     func() (seen map[string]int, ok bool)
 	Saw      func(map[string]int)
 	Attend   func(context.Context, Attention)
+	Opens    func() []string
 }
 
 // Attention is what Deps.Attend tells: thread and seq, what I must do
@@ -203,6 +210,8 @@ type Model struct {
 	syncing  bool
 	syncErr  string         // why the last sync failed
 	opening  bool           // a gate screen is being opened
+	auto     bool           // by itself (Deps.Opens), not by a key
+	pending  []pend         // the drafts to open by itself, in order
 	gate     *gate          // the open gate screen, or nil
 	cur      int            // the selected row
 	scroll   int            // of the thread view
@@ -238,6 +247,13 @@ type Model struct {
 	notice string
 }
 
+// pend is a draft to open by itself (Deps.Opens): its thread, and when
+// rapt learned of it.
+type pend struct {
+	thread string
+	at     time.Time
+}
+
 // New returns the inbox; Init starts its first sync.
 func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
@@ -267,8 +283,9 @@ func (m *Model) Gated() bool { return m.gate != nil }
 // Focus says whether the model has the input, as in the workspace's
 // sidebar slot (app.Sidebar).
 // Losing it while a gate screen opens cancels that screen.
+// One that opens by itself (Deps.Opens) takes the focus once it shows.
 func (m *Model) Focus(on bool) {
-	m.focused, m.cancel = on, m.cancel || m.opening && !on
+	m.focused, m.cancel = on, m.cancel || m.opening && !on && !m.auto
 }
 
 // Wide reports whether the inbox shows a panel beside its rows, an open
@@ -296,6 +313,7 @@ func (m *Model) tick() tea.Cmd {
 type snapMsg struct {
 	snapshot
 	poll, same bool
+	opens      []string // Deps.Opens
 }
 
 // sync reads the hub in the background now, as after my own send.
@@ -314,24 +332,28 @@ func (m *Model) load(poll bool) tea.Cmd {
 	m.syncing = true
 	ctx, d, last, skip := m.ctx, m.deps, m.snap.ver, poll && m.synced
 	return func() tea.Msg {
+		var opens []string
+		if d.Opens != nil { // first: its drafts are saved by now, so read below
+			opens = d.Opens()
+		}
 		var ver string
 		if d.Peek != nil {
 			v, err := d.Peek(ctx)
 			switch {
 			case err != nil && poll:
-				return snapMsg{snapshot{err: err}, poll, false}
+				return snapMsg{snapshot{err: err}, poll, false, opens}
 			case err == nil && skip && v == last:
-				return snapMsg{snapshot{at: d.Now()}, poll, true}
+				return snapMsg{snapshot{at: d.Now()}, poll, true, opens}
 			}
 			ver = v
 		}
 		f, err := d.Open(ctx)
 		if err != nil {
-			return snapMsg{snapshot{err: err}, poll, false}
+			return snapMsg{snapshot{err: err}, poll, false, opens}
 		}
 		s := read(f, d.Now())
 		s.ver = ver
-		return snapMsg{s, poll, false}
+		return snapMsg{s, poll, false, opens}
 	}
 }
 
@@ -749,7 +771,7 @@ func (m *Model) move(d int) {
 }
 
 func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
-	defer func() { cmd = tea.Batch(cmd, m.alert()) }()
+	defer func() { cmd = tea.Batch(cmd, m.alert(), m.openPending()) }()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
@@ -757,6 +779,11 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.load(true)
 	case snapMsg:
 		m.syncing = false
+		for _, t := range msg.opens {
+			if !slices.ContainsFunc(m.pending, func(p pend) bool { return p.thread == t }) {
+				m.pending = append(m.pending, pend{t, m.deps.Now()})
+			}
+		}
 		if m.again {
 			m.again, cmd = false, m.sync()
 		}

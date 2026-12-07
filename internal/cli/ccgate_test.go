@@ -97,7 +97,7 @@ func gateEnv(t *testing.T, tm *team, name, claude, hook string) map[string]strin
 	if !ok {
 		t.Fatal("no start time for the test's parent")
 	}
-	b, _ := json.Marshal(gateRecord{hook, start})
+	b, _ := json.Marshal(gateRecord{Hook: hook, Start: start})
 	writeRepo(t, shim, map[string]string{".lock": "", "gate/on": "", "gate/" + strconv.Itoa(os.Getppid()): string(b)})
 	for _, d := range []string{filepath.Join(home, "data"), filepath.Join(home, "data", "shim"), shim, filepath.Join(shim, "gate")} {
 		if err := os.Chmod(d, 0o700); err != nil {
