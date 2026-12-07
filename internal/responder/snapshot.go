@@ -141,7 +141,7 @@ func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string
 // snapshot was made. Run writes each as a transcript line, before the
 // agent's events; it never carries the file's contents.
 type skip struct {
-	Kind string `json:"kind"` // "skipped" or "note"
+	Kind string `json:"kind"`           // "skipped" or "note"
 	Path string `json:"path,omitempty"` // slash-separated, relative to the repository root; none for a note
 	Why  string `json:"why"`
 }
