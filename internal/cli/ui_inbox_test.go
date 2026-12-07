@@ -339,6 +339,8 @@ func TestUIApprove(t *testing.T) {
 	u.until("! core-api · Refund")
 	u.keys("ctrl+p", "i", "enter")
 	u.until("[ Full text ] shows all ")
+	u.keys("a") // the short view leaves lines out: a opens the full text
+	u.until("Each line follows")
 	u.keys("end", "a")
 	shown := u.until("Send " + thread + " to core-api? [ y ] [ n ]")
 	u.keys("y")
@@ -388,6 +390,8 @@ func TestUIInboxSmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "C-p", "i")
 	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("approve screen:\n%s", wait("[ Full text ] shows all "))
+	run("send-keys", "-t", "rapt", "a") // the short view leaves lines out: a opens the full text
+	wait("Each line follows")
 	run("send-keys", "-t", "rapt", "End", "a")
 	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
 	run("send-keys", "-t", "rapt", "y")

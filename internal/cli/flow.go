@@ -351,19 +351,28 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 // flow.Printable (a no-op on a draft Prepare passed); each scanner flag on
 // a line of its own after the line it is on, with no gutter; through
 // $PAGER if set; then their size and SHA-256, and prompt. With deliver it
-// delivers m, an answer.
+// delivers m, an answer. A short view that would leave out lines of m's
+// text (flow.Unshown) is not shown: the exact bytes are, after a line that
+// says why.
 func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header string, data []byte, m message.Message, deliver, full bool, prompt string, flags ...scan.Flag) error {
 	var b bytes.Buffer
 	lines, brief := flow.Exact(data), !full && flow.Matches(m, data)
-	var asked message.Message
+	var ask string
+	var sum []flow.Line
 	if brief {
-		var req message.Message
-		req, asked = f.About(m)
+		req, asked := f.About(m)
+		ask, sum = flow.Ask(m, req, deliver, f.Name), flow.Summary(m, asked, f.Name)
+		if n := flow.Unshown(m, sum, ask, width(term)); n > 0 {
+			brief = false
+			fmt.Fprintln(&b, untold(n))
+		}
+	}
+	if brief {
 		var ns []int
 		for _, fl := range flags {
 			ns = append(ns, fl.Line)
 		}
-		fmt.Fprintln(&b, flow.Ask(m, req, deliver, f.Name))
+		fmt.Fprintln(&b, ask)
 		if lines = flow.Flagged(data, ns); len(lines) > 0 {
 			fmt.Fprintln(&b, "Each line with a scanner flag, in full:")
 		}
@@ -383,7 +392,7 @@ func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header
 		}
 	}
 	if brief {
-		for _, l := range flow.Lay(flow.Summary(m, asked, f.Name), width(term)) {
+		for _, l := range flow.Lay(sum, width(term)) {
 			fmt.Fprintln(&b, l)
 		}
 		fmt.Fprintf(&b, "--full shows all %d lines, exactly.\n", len(flow.Exact(data)))
@@ -398,6 +407,15 @@ func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header
 		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\n%s", len(data), sha256.Sum256(data), prompt)
 	}
 	return err
+}
+
+// untold says why the exact bytes show: the short view would leave out n
+// lines of the message.
+func untold(n int) string {
+	if n == 1 {
+		return "The short view leaves out 1 line, so here is the full text."
+	}
+	return fmt.Sprintf("The short view leaves out %d lines, so here is the full text.", n)
 }
 
 // editDraft has the user edit m's file in $EDITOR, on a 0600 copy in the

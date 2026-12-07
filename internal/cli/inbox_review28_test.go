@@ -46,6 +46,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 	sent := func() bool { return strings.Contains(hubFiles(t, r.tm), "threads/") }
 	u.pick(thread, "! core-api")
 	u.keys("enter")
+	u.read()
 
 	u.send(answer) // stray
 	line()
@@ -75,6 +76,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 	u.keys("esc", "q") // its answer is lost
 	u.pick(thread, "! core-api")
 	u.keys("enter")
+	u.read()
 	line()
 	u.send(wait(clock)) // its line gone: lost
 	if u.keys("y"); sent() {
@@ -99,6 +101,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 		t.Helper()
 		u.pick(thread, "! core-api")
 		u.keys("enter")
+		u.read()
 		_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 		_, after := u.m.Update(drain())
 		_, query := u.m.Update(after())
@@ -156,6 +159,9 @@ func TestReview28QueryAfterLine(t *testing.T) {
 	wait("! core-api")
 	_, _ = keys.Write([]byte("\r"))
 	wait("[ Full text ] shows all ")
+	_, _ = keys.Write([]byte("f"))
+	wait("Each line follows")
+	_, _ = keys.Write([]byte("f")) // all of it fits: read to its end
 	mark := len(out.String())
 	_, _ = keys.Write([]byte("a"))
 	wait(ansi.RequestPrimaryDeviceAttributes)

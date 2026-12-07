@@ -179,12 +179,13 @@ func TestTUIGateFullText(t *testing.T) {
 		"\n  2. Which refund fields are safe to send? — not found: There is no field list yet.\n", "\n[ Full text ] shows all 33 lines, exactly.\n")
 }
 
-// TestShowKeepsFlagged: approve's short view shows each line with a
+// TestShowKeepsFlagged: deliver's short view shows each line with a
 // scanner flag in full, first, each flag after it, a line of rapt's front
-// matter too.
+// matter too. A request's always leaves out its context: approve shows it
+// in full, saying why.
 func TestShowKeepsFlagged(t *testing.T) {
-	tm, _, blob, _ := reviewThread(t)
-	b := []byte(blob)
+	tm, _, blob, core := reviewThread(t)
+	b := answerBy(t, tm, "bora", blob, 3, message.Ref{Project: "core-api", Commit: strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))}, wholeAns)
 	m, err := message.Parse(b)
 	env := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["ada"]}[k] },
 		Environ: func() []string {
@@ -195,10 +196,19 @@ func TestShowKeepsFlagged(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := show(context.Background(), env, fakeTTY{strings.NewReader(""), &out}, f, "head", b, m, false, false, "prompt", scan.Flag{Line: 3, Rule: "r1"}); err != nil {
+	if err := show(context.Background(), env, fakeTTY{strings.NewReader(""), &out}, f, "head", b, m, true, false, "prompt", scan.Flag{Line: 3, Rule: "r1"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out.String(), "Ask Bora about core-api — Refund webhook: checkout-web and core-api?\nEach line with a scanner flag, in full:\n"+flow.Gutter+"id: "+m.ID+"\n  ⚑  r1 at line 3 ") {
+	if !strings.HasPrefix(out.String(), "Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?\nEach line with a scanner flag, in full:\n"+flow.Gutter+"id: "+m.ID+"\n  ⚑  r1 at line 3 ") {
 		t.Errorf("the flagged line is not first, its flag after it:\n%s", out.String())
+	}
+	req := []byte(blob)
+	rm, _ := message.Parse(req)
+	out.Reset()
+	if err := show(context.Background(), env, fakeTTY{strings.NewReader(""), &out}, f, "head", req, rm, false, false, "prompt", scan.Flag{Line: 3, Rule: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "The short view leaves out 5 lines, so here is the full text.\nhead; each line follows "; !strings.HasPrefix(out.String(), want) || !strings.Contains(out.String(), flow.Gutter+"id: "+rm.ID+"\n  ⚑  r1 at line 3 ") {
+		t.Errorf("a request's short view leaves out its context, yet approve did not show it in full:\n%s", out.String())
 	}
 }

@@ -140,7 +140,7 @@ func (u *tui) send(msgs ...tea.Msg) {
 
 // keys presses each key: a named one ("enter", "space", "down") or a rune.
 func (u *tui) keys(keys ...string) {
-	named := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "space": tea.KeySpace, "down": tea.KeyDown, "up": tea.KeyUp, "pgdown": tea.KeyPgDown}
+	named := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "space": tea.KeySpace, "down": tea.KeyDown, "up": tea.KeyUp, "pgdown": tea.KeyPgDown, "end": tea.KeyEnd}
 	for _, k := range keys {
 		if c, ok := named[k]; ok {
 			u.send(tea.KeyPressMsg{Code: c})
@@ -149,6 +149,11 @@ func (u *tui) keys(keys ...string) {
 		}
 	}
 }
+
+// read opens the gate's full text, reads it to its end and shows the short
+// view again: what a short view that leaves out lines of the message asks
+// before a or d count.
+func (u *tui) read() { u.keys("f", "end", "f") }
 
 // typed types s, a key press per rune.
 func (u *tui) typed(s string) {
@@ -273,6 +278,7 @@ func TestTUIApprove(t *testing.T) {
 	u.m.SetSize(160, 400)
 	u.keys("space")
 	u.want("1 of 1 scanner flags acknowledged", "⚑ [x] pii email")
+	u.read()
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 
 	// A y typed while the drain runs, or before the terminal answered the
@@ -296,7 +302,9 @@ func TestTUIApprove(t *testing.T) {
 	u.want("reads your confirmation only on the terminal it runs in the foreground of")
 	u.noTTY = false
 	u.pick(thread, "! core-api")
-	u.keys("enter", "space", "a")
+	u.keys("enter", "space")
+	u.read()
+	u.keys("a")
 
 	// Enter, Esc and n stop the confirm line: nothing is sent, the screen
 	// and the draft stay.
@@ -467,6 +475,8 @@ func TestTUISmoke(t *testing.T) {
 	t.Logf("approve screen:\n%s", wait("⚑ [ ] pii email"))
 	run("send-keys", "-t", "rapt", "Space")
 	wait("⚑ [x] pii email")
+	run("send-keys", "-t", "rapt", "End", "a") // the short view leaves lines out: a opens the full text
+	wait("Read the full text to its end, then press a again.")
 	run("send-keys", "-t", "rapt", "End", "a")
 	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
 	run("send-keys", "-t", "rapt", "y")
@@ -505,5 +515,50 @@ func TestTUITeam(t *testing.T) {
 		if th, _ := u.m.Selected(); th == "" {
 			t.Errorf("%s: the selection left the threads:\n%s", who, u.view())
 		}
+	}
+}
+
+// TestTUIFullAfterEdit: on the approve screen of a draft whose short view
+// leaves out lines, a opens the full text; once it was read, a shows the
+// confirm line. Edited, the draft is new to the screen: it asks for the
+// full text again, counting the lines the short view now leaves out.
+func TestTUIFullAfterEdit(t *testing.T) {
+	r := newReview(t)
+	thread := r.ask(reqBody)
+	u := newTUIWith(t, r.tm, "ada", nil, func(d *inbox.Deps) {
+		d.Exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
+		d.Edit = func(_ context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
+			b, err := message.Render(m)
+			if err != nil {
+				return m, err
+			}
+			return f.Edit(m, []byte(strings.Replace(string(b), "## What we plan\n", "One more line of context.\n\n## What we plan\n", 1)))
+		}
+	})
+	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
+	u.pick(thread, "! core-api")
+	u.keys("enter")
+	u.want("Open the full text first: 5 lines aren't in this view", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+	if u.keys("a"); u.drains != 0 {
+		t.Fatal("a drained before the full text showed")
+	}
+	u.want("Each line follows", "[ Send ] [ Short view ] [ Back ] [ ? keys ]")
+	u.not(ask, "Open the full text first")
+	u.keys("f")
+	u.not("Open the full text first")
+	u.keys("a")
+	u.want(ask)
+	u.keys("n", "e") // edited: a new draft to read
+	u.want("Open the full text first: 6 lines aren't in this view")
+	if u.keys("a"); u.drains != 1 {
+		t.Fatalf("%d drains: a confirmed the edited draft before its full text showed", u.drains)
+	}
+	u.want("Each line follows")
+	u.keys("a")
+	u.want(ask)
+	u.keys("y")
+	u.want("Sent threads/")
+	if blob := hubFiles(t, r.tm); !strings.Contains(blob, thread) {
+		t.Errorf("not sent:\n%s", blob)
 	}
 }

@@ -21,6 +21,11 @@ type Line struct {
 	Lead string // before the text; a wrapped line goes on under the text
 	Text string
 	Cut  bool // a summary: cut to one screen line, never wrapped
+	// Own says Text is the message's own text, not rapt's words; Hidden is
+	// how many lines of the message's text the line stands for and does not
+	// show whole: counted, cut short, or followed by " …" (Unshown).
+	Own    bool
+	Hidden int
 }
 
 var (
@@ -146,6 +151,12 @@ func unsaid(text, w string) string {
 // name, printable.
 func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	add := func(lead, text string, cut bool) { out = append(out, Line{Lead: lead, Text: text, Cut: cut}) }
+	// own adds text of the message's own, hidden lines of it not shown
+	// whole; hide counts n lines of it on the last line added.
+	own := func(lead, text string, cut bool, hidden int) {
+		out = append(out, Line{Lead: lead, Text: text, Cut: cut, Own: true, Hidden: hidden})
+	}
+	hide := func(n int) { out[len(out)-1].Hidden = n }
 	more := map[bool]string{true: " …"}
 	switch m.Kind {
 	case message.KindRequest, message.KindFollowup:
@@ -157,7 +168,7 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			for j, l := range s.lines {
 				switch q := qText.FindStringSubmatch(l); {
 				case q != nil:
-					add("  "+q[1]+". ", clean(q[2]), true)
+					own("  "+q[1]+". ", clean(q[2]), true, 0)
 				case s.head == rulesHead:
 					if len(s.lines) > 1 || l != noRules {
 						rules++
@@ -169,9 +180,11 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		}
 		if other > 0 {
 			add("  ", "context: "+count(other, "line"), true)
+			hide(other)
 		}
 		if rules > 0 {
 			add("  ", "+ "+count(rules, "extra rule")+" from "+name(m.From), true)
+			hide(rules)
 		}
 	case message.KindAnswer:
 		qs := map[string]string{}
@@ -207,9 +220,10 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			if w, ok := status[a[2]]; ok && a[2] != "by_human" {
 				said = unsaid(said, w) // "not found: (not found) …" says it once
 			}
-			first, rest := sentence(said)
+			first, after := sentence(said)
 			text := short(first, shortA)
-			rest = (rest || b.more > 0) && text == clean(first)
+			cut := text != clean(first)
+			rest := (after || b.more > 0) && !cut
 			if w, ok := status[a[2]]; ok {
 				if a[2] == "by_human" {
 					w += name(m.From)
@@ -220,13 +234,15 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 				q, _ = sentence(q)
 				text = short(q, shortQ) + " — " + text
 			}
-			add("  "+a[1]+". ", text+more[rest], false)
+			own("  "+a[1]+". ", text+more[rest], false, map[bool]int{true: 1}[cut || after])
 			pad := strings.Repeat(" ", len(a[1])+4)
 			if b.more > 0 {
 				add(pad, "more: "+count(b.more, "line"), true)
+				hide(b.more)
 			}
 			if b.detail {
 				add(pad, "detail: "+count(b.lines, "line")+", "+size(b.size), true)
+				hide(b.lines)
 			}
 		}
 		other := 0
@@ -237,6 +253,7 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		}
 		if other > 0 {
 			add("  ", "other text: "+count(other, "line"), true)
+			hide(other)
 		}
 		if len(files) > 0 { // each name whole: a path is text its author chose
 			add("  ", "sources: "+clean(strings.Join(files, ", ")), false)
@@ -249,10 +266,34 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			}
 		}
 		if len(lines) > 0 {
-			add("  ", clean(lines[0])+more[len(lines) > 1], false)
+			own("  ", clean(lines[0])+more[len(lines) > 1], false, len(lines)-1)
 		}
 	}
 	return out
+}
+
+// Unshown is how many lines of m's text, a valid message, a short view of
+// it does not show whole: sum, m's Summary, laid out w columns wide by Lay,
+// after ask, rapt's question (Ask), on one line w columns wide. Each line
+// sum counts (context, extra rules, more, detail, other text), cuts short
+// or follows with " …" counts, and so does a question of m's cut at the
+// width, and a request's or a follow-up's title unless ask ends with it
+// whole. None: the short view shows every line of m's text, the exact
+// bytes' front matter aside, rapt's own; else the person sees the exact
+// bytes before they approve or deliver them (docs/design.md §5).
+func Unshown(m message.Message, sum []Line, ask string, w int) (n int) {
+	for _, l := range sum {
+		n += l.Hidden
+		if l.Own && l.Cut && ansi.StringWidth(l.Lead+l.Text) > w {
+			n++
+		}
+	}
+	t := title(m)
+	if t != "" && (m.Kind == message.KindRequest || m.Kind == message.KindFollowup) &&
+		(!strings.HasSuffix(ask, " — "+clean(t)+"?") || ansi.StringWidth(ask) > w) {
+		n++
+	}
+	return n
 }
 
 var (

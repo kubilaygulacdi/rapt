@@ -28,8 +28,11 @@ import (
 // full as they are. Their size and SHA-256 stay on screen. Only y on the
 // confirm line sends or delivers them, and only once the last line of the
 // view shown has been on screen, every scanner flag is acknowledged, and
-// the terminal has answered the query sent with that line (fence). A Cmd
-// never changes a gate: what it returns replaces it.
+// the terminal has answered the query sent with that line (fence). When
+// the short view leaves out lines of the message (flow.Unshown), they
+// confirm only once the exact bytes' last line has been on screen too: a
+// changed draft is a new gate, which shows them again. A Cmd never changes
+// a gate: what it returns replaces it.
 type gate struct {
 	deliver bool
 	f       *flow.Flow
@@ -409,6 +412,13 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		if unacked >= 0 {
 			g.note = "Acknowledge every flag first: tab to it and press space, or A for all."
 			return nil
+		} else if g.untold(m.w) > 0 { // the full text instead, from its top
+			g.full, g.top, g.note = true, 0, ""
+			full, _ := g.lines(m.w)
+			if g.window(len(full), m.h-footer); !g.seen[1] {
+				g.note = "Read the full text to its end, then press " + key + " again."
+			}
+			return nil
 		} else if !g.seen[g.which()] {
 			g.top, g.note = len(lines), "Read to the end first: this is the last screen. Press "+key+" again."
 			g.window(len(lines), m.h-footer)
@@ -428,6 +438,30 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 func (g *gate) window(n, body int) {
 	g.top = max(min(g.top, n-body), 0)
 	g.seen[g.which()] = g.seen[g.which()] || g.top+body >= n
+}
+
+// untold is how many lines of its message g's short view, w columns wide,
+// leaves out (flow.Unshown) while the exact bytes' last line has not been
+// on screen, and it shows the short view: its send key then opens the
+// exact bytes instead. 0 once they have, and for bytes that are not their
+// message's file, which the short view shows as they are.
+func (g *gate) untold(w int) int {
+	m := g.out.Msg
+	if g.deliver {
+		m = g.ans.Msg
+	}
+	if g.full || g.seen[1] || !flow.Matches(m, g.data) {
+		return 0
+	}
+	return flow.Unshown(m, g.sum, g.ask, w)
+}
+
+// why is why g's send key opens the full text, n lines left out: one line.
+func why(n int) string {
+	if n == 1 {
+		return "Open the full text first: 1 line isn't in this view"
+	}
+	return fmt.Sprintf("Open the full text first: %d lines aren't in this view", n)
 }
 
 // which is the view g shows: 0 the short view, 1 the exact bytes.
@@ -668,11 +702,20 @@ func (g *gate) view(w, h int, answered bool) string {
 	if g.deliver {
 		status = "untrusted data from " + g.ans.Msg.From
 	}
+	b, untold := g.bar(answered, w).String(), g.untold(w)
+	last := bold.Styled(b)
+	if untold > 0 && g.mode == 0 { // the send button dimmed, and why, first, unless a note says more
+		if g.note == "" {
+			status = why(untold) + " · " + status
+		}
+		send := g.bar(answered, w)[0].text
+		last = faint.Styled(send) + bold.Styled(strings.TrimPrefix(b, send))
+	}
 	if g.note != "" {
 		status += " · " + one(g.note)
 	}
 	out := make([]string, 0, h)
-	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, bold.Styled(g.bar(answered, w).String())) {
+	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, last) {
 		out = append(out, fit(l, w))
 	}
 	return strings.Join(out, "\n")
