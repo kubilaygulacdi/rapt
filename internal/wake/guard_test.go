@@ -16,7 +16,7 @@ func TestGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{filepath.Join(root, "internal", "refunds", "refund.go"), filepath.Join(out, "secret.txt"), filepath.Join(home, "data", "key.pem")} {
+	for _, f := range []string{filepath.Join(root, "internal", "refunds", "refund.go"), filepath.Join(root, "config", "app.yml"), filepath.Join(out, "secret.txt"), filepath.Join(home, "data", "key.pem")} {
 		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -34,11 +34,25 @@ func TestGuard(t *testing.T) {
 	}
 	rapt := []string{filepath.Join(home, "config"), filepath.Join(home, "data")}
 	// What the responder's snapshot would leave out: config/ here.
-	denied := func(p string) string {
-		if rel, err := filepath.Rel(resolve(root), p); err == nil && (rel == "config" || strings.HasPrefix(rel, "config"+string(filepath.Separator))) {
+	deniedPath := func(p string) bool {
+		rel, err := filepath.Rel(resolve(root), p)
+		return err == nil && (rel == "config" || strings.HasPrefix(rel, "config"+string(filepath.Separator)))
+	}
+	denied := func(p string, searched func(string) bool) string {
+		if deniedPath(p) {
 			return "denied"
 		}
-		return ""
+		why := ""
+		if searched != nil { // what a Grep of directory p reads
+			filepath.WalkDir(p, func(f string, d os.DirEntry, err error) error {
+				rel, _ := filepath.Rel(p, f)
+				if err == nil && !d.IsDir() && searched(filepath.ToSlash(rel)) && deniedPath(f) {
+					why = "holds " + rel
+				}
+				return nil
+			})
+		}
+		return why
 	}
 	call := func(tool, cwd, input string) string {
 		return `{"tool_name":"` + tool + `","cwd":` + quote(cwd) + `,"tool_input":` + input + `}`
@@ -93,6 +107,16 @@ func TestGuard(t *testing.T) {
 		{"Grep lines in cwd", root, call("Grep", root, `{"pattern":"x","output_mode":"content"}`), false, false},
 		{"Grep lines in a file", root, call("Grep", root, `{"pattern":"x","path":`+quote(filepath.Join("internal", "refunds", "refund.go"))+`,"output_mode":"content"}`), false, true},
 		{"Grep counts in a dir", root, call("Grep", root, `{"pattern":"x","path":"internal","output_mode":"count"}`), false, true},
+		{"Grep counts in a dir that holds a denied file", root, call("Grep", root, `{"pattern":"x","output_mode":"count"}`), false, false},
+		{"Grep files in a dir that holds a denied file", root, call("Grep", root, `{"pattern":"^db_password: a","path":"."}`), false, false},
+		{"Grep there, a glob that keeps it out", root, call("Grep", root, `{"pattern":"x","glob":"*.go"}`), false, true},
+		{"Grep there, braces that keep it out", root, call("Grep", root, `{"pattern":"x","glob":"*.{go,md}"}`), false, true},
+		{"Grep there, a glob that keeps it", root, call("Grep", root, `{"pattern":"x","glob":"*.yml"}`), false, false},
+		{"Grep there, braces that keep it", root, call("Grep", root, `{"pattern":"x","glob":"*.{go,YML}"}`), false, false},
+		{"Grep there, globs, one keeps it", root, call("Grep", root, `{"pattern":"x","glob":"*.go *.yml"}`), false, false},
+		{"Grep there, a glob that names its dir", root, call("Grep", root, `{"pattern":"x","glob":"conf*"}`), false, false},
+		{"Grep there, a glob of a path", root, call("Grep", root, `{"pattern":"x","glob":"internal/*.go"}`), false, false},
+		{"Grep there, only a negated glob", root, call("Grep", root, `{"pattern":"x","glob":"!*.go"}`), false, false},
 		{"Read git's config", root, call("Read", root, in("file_path", filepath.Join(root, ".git", "config"))), false, false},
 		{"Read git's config, relative", root, call("Read", root, in("file_path", filepath.Join(".git", "config"))), false, false},
 		{"Grep in git's directory", root, call("Grep", root, `{"pattern":"token","path":".git"}`), false, false},

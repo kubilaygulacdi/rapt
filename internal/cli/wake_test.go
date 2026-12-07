@@ -160,6 +160,36 @@ func TestWakeGuardPolicy(t *testing.T) {
 			t.Errorf("Read %s: %q, want the reason %q", rel, errOut, why)
 		}
 	}
+	// A Grep of a directory reads every file below it: each must be one
+	// the agent may read, untracked and denied ones included.
+	grep := func(path, glob string) string {
+		in := map[string]string{"pattern": "a", "output_mode": "count", "path": path}
+		if glob != "" {
+			in["glob"] = glob
+		}
+		b, _ := json.Marshal(map[string]any{"tool_name": "Grep", "cwd": core, "tool_input": in})
+		return string(b)
+	}
+	for _, c := range []struct {
+		path, glob, why string
+	}{
+		{"src", "", ""},
+		{".", "", "may Grep a directory only when"},
+		{".", "*.yml", "the project's .rapt/deny"},
+		{".", "*.go", ""},
+		{".", "*.txt", "not in the mapped branch's tip"},
+		{".", "*.sql", ""}, // ignored: Grep skips it
+	} {
+		code, _, errOut := raptHook(tm, "bora", env, grep(c.path, c.glob), "wake", "--guard")
+		if code != map[bool]int{true: 0, false: 2}[c.why == ""] || !strings.Contains(errOut, c.why) {
+			t.Errorf("Grep %s %q: %d %q, want %q", c.path, c.glob, code, errOut, c.why)
+		}
+	}
+	writeRepo(t, core, map[string]string{"src/scratch.go": "package x\n"})
+	if code, _, errOut := raptHook(tm, "bora", env, grep("src", ""), "wake", "--guard"); code != 2 || !strings.Contains(errOut, "src/scratch.go") {
+		t.Errorf("Grep src with an untracked file: %d %q", code, errOut)
+	}
+	os.Remove(filepath.Join(core, "src", "scratch.go"))
 	gate := `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`
 	if code, _, errOut := raptHook(tm, "bora", env, gate, "wake", "--guard"); code != 0 {
 		t.Errorf("rapt_request in rapt-research: %d %q", code, errOut)
@@ -185,7 +215,7 @@ func TestWakeGuardPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := denied(filepath.Join(upper, filepath.FromSlash(c.rel))) != ""; got != c.denied {
+		if got := denied(filepath.Join(upper, filepath.FromSlash(c.rel)), nil) != ""; got != c.denied {
 			t.Errorf("%s: %s under %s denied %v, want %v", c.goos, c.rel, upper, got, c.denied)
 		}
 	}

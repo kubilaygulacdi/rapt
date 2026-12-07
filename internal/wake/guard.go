@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Tools are rapt's MCP tools that read an incoming request and save a draft
@@ -26,9 +28,12 @@ var Tools = []string{"mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}
 // snapshot leaves out), each path taken against the call's cwd and with its symlinks
 // resolved. A glob or pattern may not leave the directory it searches nor
 // hold a .. anywhere, and Grep shows lines only of one file it may read.
-// Any other tool, and input it can't read, it refuses. The error is what
-// the agent is told.
-func Guard(in io.Reader, root string, rapt []string, denied func(path string) (why string)) error {
+// A Grep of a directory, which reads every file below it (its counts and
+// the files it names tell what they hold), needs denied to allow each one
+// its glob keeps: denied gets the directory and searched (Searched), else
+// a path and nil. Any other tool, and input it can't read, it refuses. The
+// error is what the agent is told.
+func Guard(in io.Reader, root string, rapt []string, denied func(path string, searched func(rel string) bool) (why string)) error {
 	var h struct {
 		Tool  string `json:"tool_name"`
 		Agent string `json:"agent_type"`
@@ -102,13 +107,98 @@ func Guard(in io.Reader, root string, rapt []string, denied func(path string) (w
 	if slices.ContainsFunc(rapt, func(d string) bool { return d != "" && inside(p, resolve(d)) }) {
 		return fmt.Errorf("rapt: the research agent never reads rapt's own files: %.200q is refused", path)
 	}
-	if why := denied(p); why != "" {
+	if why := denied(p, nil); why != "" {
 		return fmt.Errorf("rapt: the research agent may not read %.200q: %s", path, why)
 	}
-	if st, err := os.Stat(p); h.Tool == "Grep" && t.Mode == "content" && (err != nil || !st.Mode().IsRegular()) {
+	st, err := os.Stat(p)
+	if h.Tool == "Grep" && t.Mode == "content" && (err != nil || !st.Mode().IsRegular()) {
 		return errors.New("rapt: Grep shows lines only within one file for the research agent: use output_mode files_with_matches, then Read the files")
 	}
+	if h.Tool == "Grep" && err == nil && st.IsDir() {
+		if why := denied(p, Searched(t.Glob)); why != "" {
+			return fmt.Errorf("rapt: the research agent may Grep a directory only when it may read every file Grep reads there, and %.200q %s: "+
+				"Grep a directory below it, or one file, or narrow it with glob (as *.go)", path, why)
+		}
+	}
 	return nil
+}
+
+// Searched is which files below the directory it searches a Grep with
+// glob reads, by their slash-separated path relative to that directory:
+// all of them, unless glob keeps fewer for sure. As Claude Code passes it
+// to ripgrep, glob is globs split at white space and at commas outside
+// braces; one that starts with ! drops files, which this ignores (it only
+// reads fewer). The rest keep a file when one matches its name or a
+// directory's on the way, in any case. Only globs of a name, of letters,
+// digits and . _ - * ? with one level of braces, are read so; any other
+// keeps every file.
+func Searched(glob string) func(rel string) bool {
+	all := func(string) bool { return true }
+	var keep []string
+	for _, tok := range strings.Fields(glob) {
+		var parts []string
+		depth, start := 0, 0
+		for i, c := range tok {
+			switch {
+			case c == '{':
+				depth++
+			case c == '}':
+				depth = max(0, depth-1)
+			case c == ',' && depth == 0:
+				parts, start = append(parts, tok[start:i]), i+1
+			}
+		}
+		for _, g := range append(parts, tok[start:]) {
+			if g == "" || strings.HasPrefix(g, "!") {
+				continue
+			}
+			alts, ok := braces(g)
+			if !ok {
+				return all
+			}
+			keep = append(keep, alts...)
+		}
+	}
+	if len(keep) == 0 {
+		return all
+	}
+	return func(rel string) bool {
+		for _, n := range strings.Split(strings.ToLower(rel), "/") {
+			for _, g := range keep {
+				if ok, _ := path.Match(g, n); ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
+// braces is the names glob g stands for, lower case: one level of braces
+// expanded. ok is false for anything but a glob of a name of letters,
+// digits and . _ - * ?.
+func braces(g string) (alts []string, ok bool) {
+	pre, rest, has := strings.Cut(g, "{")
+	in, post, closed := strings.Cut(rest, "}")
+	if has && (!closed || strings.ContainsAny(post, "{}")) {
+		return nil, false
+	}
+	alts = []string{pre}
+	if has {
+		alts = nil
+		for a := range strings.SplitSeq(in, ",") {
+			alts = append(alts, pre+a+post)
+		}
+	}
+	for i, a := range alts {
+		if a == "" || strings.ContainsFunc(a, func(r rune) bool {
+			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-*?", r))
+		}) {
+			return nil, false
+		}
+		alts[i] = strings.ToLower(a)
+	}
+	return alts, true
 }
 
 // leaves reports whether a pattern could name something outside the
