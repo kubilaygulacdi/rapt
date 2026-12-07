@@ -167,3 +167,12 @@ func account(sid *windows.SID) string {
 	}
 	return domain + `\` + name
 }
+
+// Links is how many names (hard links) the open file f has.
+func Links(f *os.File) (uint64, error) {
+	var d windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &d); err != nil {
+		return 0, fmt.Errorf("stat %s: %w", f.Name(), err)
+	}
+	return uint64(d.NumberOfLinks), nil
+}

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -173,6 +174,96 @@ func TestSnapshotCommittedBytes(t *testing.T) {
 			t.Errorf("%s = %q, want the committed %q", name, b, data)
 		}
 	}
+}
+
+// TestSnapshotNoFilters: a filter the repo's config and attributes name
+// (as git-crypt's smudge, which decrypts) never runs: the snapshot holds the
+// committed bytes. export-ignore leaves files out, as git archive did, a
+// file or a whole directory.
+func TestSnapshotNoFilters(t *testing.T) {
+	files := map[string]string{".gitattributes": "*.yml filter=crypt ident\nhidden.txt export-ignore\nfixtures export-ignore\n",
+		"config/prod.yml": "ciphertext $Id$\n", "kept.txt": "kept\n"}
+	ignored := map[string]string{"hidden.txt": "x\n", "fixtures/a/b.txt": "x\n"}
+	repo := newRepo(t, maps.Collect(func(yield func(string, string) bool) {
+		for k, v := range files {
+			yield(k, v)
+		}
+		for k, v := range ignored {
+			yield(k, v)
+		}
+	}))
+	marker := filepath.Join(t.TempDir(), "ran")
+	gitOut(t, repo, "", "config", "filter.crypt.smudge", "git hash-object --stdin && echo >"+shellQuote(marker))
+	gitOut(t, repo, "", "config", "filter.crypt.required", "true")
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
+	commit, err := resolve(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _, release, err := snapshot(context.Background(), o, commit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for name, data := range files {
+		if b, _ := os.ReadFile(filepath.Join(dir, name)); string(b) != data {
+			t.Errorf("%s = %q, want the committed %q", name, b, data)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the smudge filter ran")
+	}
+	for name := range ignored {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s, export-ignore, is in the snapshot", name)
+		}
+	}
+}
+
+// TestSnapshotExportIgnoreFallback: where git can't read attributes from
+// a commit (older than 2.40), the root .gitattributes' export-ignore
+// patterns still leave files out, and the transcript notes it.
+func TestSnapshotExportIgnoreFallback(t *testing.T) {
+	old := attrSource
+	attrSource = "--no-such-flag="
+	t.Cleanup(func() { attrSource = old })
+	repo := newRepo(t, map[string]string{".gitattributes": "# ours\nfixtures export-ignore\n*.log export-ignore diff\nkeep.txt -export-ignore\n",
+		"fixtures/a/b.txt": "x\n", "x/y.log": "x\n", "keep.txt": "k\n", "src/main.go": "package main\n"})
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
+	commit, err := resolve(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, skipped, release, err := snapshot(context.Background(), o, commit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if files := listFiles(t, dir); !reflect.DeepEqual(files, []string{".gitattributes", "keep.txt", "src", "src/main.go"}) {
+		t.Errorf("snapshot holds %q", files)
+	}
+	if len(skipped) != 1 || skipped[0].Kind != "note" || skipped[0].Why != exportNote || skipped[0].Path != "" {
+		t.Errorf("transcript lines: %+v", skipped)
+	}
+}
+
+// TestSnapshotPartialClone: a file the repo lacks (a partial clone, which
+// no fetch may complete here) fails the snapshot, saying what to do.
+func TestSnapshotPartialClone(t *testing.T) {
+	repo := newRepo(t, map[string]string{"ok.txt": "x\n"})
+	missing := strings.Repeat("1", 40)
+	tree := strings.TrimSpace(gitOut(t, repo, "100644 blob "+missing+"\tbig.bin\n", "mktree", "--missing"))
+	commit := strings.TrimSpace(gitOut(t, repo, "", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", "-m", "x", tree))
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
+	_, _, _, err := snapshot(context.Background(), o, commit, nil)
+	if err == nil || !strings.Contains(err.Error(), "partial clone") || !strings.Contains(err.Error(), "git fetch --refetch, or git backfill") {
+		t.Fatalf("snapshot = %v", err)
+	}
+}
+
+// shellQuote quotes s for sh.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(filepath.ToSlash(s), "'", `'\''`) + "'"
 }
 
 // TestRunNotesSkipped: a file the snapshot skipped is a transcript line,

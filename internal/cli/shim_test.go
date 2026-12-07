@@ -87,13 +87,15 @@ func TestShim(t *testing.T) {
 	if err := os.WriteFile(rapt, []byte("#!/bin/sh\necho \"$*\" > "+shQuote(got)+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	g, err := newGateShim(runtime.GOOS, data, os.Getuid(), rapt, filepath.Join(real, "claude"), flags, true)
+	repo := filepath.Join(tmp, "repo")
+	g, err := newGateShim(runtime.GOOS, data, os.Getuid(), rapt, filepath.Join(real, "claude"), flags, []string{repo, filepath.Join(repo, "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, err = exec.Command(filepath.Join(g.dir, "claude"), "-p", "two words").CombinedOutput()
 	started, _ := os.ReadFile(got)
-	if _, on := os.Stat(filepath.Join(g.dir, "gate", "on")); err != nil || string(out) != want || string(started) != "claude-start -- -p two words\n" || on != nil {
+	if on, _ := os.ReadFile(filepath.Join(g.dir, "gate", "on")); err != nil || string(out) != want || string(started) != "claude-start -- -p two words\n" ||
+		string(on) != repo+"\n"+filepath.Join(repo, "web")+"\n" {
 		t.Errorf("the gate shim ran %q (%v) after %q; gate/on: %v", out, err, started, on)
 	}
 	g.remove()

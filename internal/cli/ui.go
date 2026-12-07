@@ -104,7 +104,7 @@ rapt-research, kept inside the project.
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
-			settings, warn, gate := "", "", false
+			settings, warn, gate := "", "", []string(nil)
 			c, err := claudeAt(ctx, env, "project", cwd)
 			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
@@ -114,9 +114,9 @@ rapt-research, kept inside the project.
 				// rapt's key, and Claude Code's permission prompt guards
 				// the approve screen and the dialog alike.
 				warn = uiWarning(c)
-				gate = gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment))
-				if gate { // the agent can't write a skill or agent with a hook there
-					c.Guard = slices.Compact([]string{filepath.Join(c.Root, ".claude"), filepath.Join(c.Cwd, ".claude")})
+				if gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
+					gate = slices.Compact([]string{c.Root, c.Cwd})
+					c.Guard = gateGuard(runtime.GOOS, c.Root, gate)
 				}
 				settings = c.Session()
 			}
@@ -164,6 +164,34 @@ rapt-research, kept inside the project.
 	}
 }
 
+// gateGuard is what a claude-gate pane's agent may not write, so it can't
+// add a skill or agent with a hook that answers rapt's dialog: the .claude
+// of each of dirs (the directories a pane's claude gets the gate in), every
+// .claude below root, and, as a pattern, any .claude below root that is
+// not there yet. On Linux the sandbox (bubblewrap) denies only paths that
+// exist, and skips the pattern: there the .claude of dirs is created first
+// (0700, if missing), and only the file tools' deny rule holds the
+// pattern.
+func gateGuard(goos, root string, dirs []string) []string {
+	var g []string
+	for _, d := range dirs {
+		p := filepath.Join(d, ".claude")
+		if goos == "linux" {
+			_ = os.Mkdir(p, 0o700)
+		}
+		g = append(g, p)
+	}
+	nested, _ := ccgate.Nested(root)
+	more := append(nested, filepath.Join(root, "**", ".claude"))
+	slices.Sort(more)
+	for _, p := range more {
+		if !slices.Contains(g, p) {
+			g = append(g, p)
+		}
+	}
+	return g
+}
+
 // uiWarning is the one line 'rapt ui' shows once, at start, when rapt's
 // deny rules don't fully hold for its Claude panes; "" when they do.
 // Claude Code's sandbox, running, weakened or missing, gets no line here:
@@ -199,7 +227,46 @@ func paneClaude(goos string, c integration.Claude, cwd, path string, getenv func
 	case w != "":
 		return "", fmt.Sprintf("claude at %s is %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, w)
 	}
+	// The shim execs real as it is spelled, so each symlink on the way to
+	// the binary, and each directory of one, must be out of the agent's
+	// reach too: the agent could swap a link it can write.
+	for _, l := range linkChain(real) {
+		for d := filepath.Dir(l); ; d = filepath.Dir(d) {
+			if w := c.Writable(d); w != "" {
+				return "", fmt.Sprintf("claude at %s leads through %s, %s, where the agent could replace it: rapt's panes don't run it with rapt's tools", real, l, w)
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+	}
 	return real, ""
+}
+
+// linkChain is p and each path the symlinks from it lead to, in turn, up
+// to the first that is no symlink (at most 40).
+func linkChain(p string) []string {
+	chain := []string{p}
+	for range 40 {
+		st, err := os.Lstat(p)
+		if err != nil || st.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		to, err := os.Readlink(p)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(to) {
+			dir := filepath.Dir(p)
+			if r, err := filepath.EvalSymlinks(dir); err == nil {
+				dir = r
+			}
+			to = filepath.Join(dir, to)
+		}
+		p = filepath.Clean(to)
+		chain = append(chain, p)
+	}
+	return chain
 }
 
 // interpreters run a script named claude: Claude Code from npm, or an

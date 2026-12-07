@@ -518,3 +518,60 @@ func TestOpenFramed(t *testing.T) {
 		t.Errorf("the error is not framed:\n%s", got)
 	}
 }
+
+// TestCheckNested: Claude Code also loads skills from a .claude below the
+// directory it runs in, so Check reads every .claude below its roots, also
+// through a symlinked directory, but not in .git; a tree with more
+// directories than it reads counts as a hook.
+func TestCheckNested(t *testing.T) {
+	root := t.TempDir()
+	s := Settings{Roots: []string{root}}
+	put := func(p, data string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	front := "---\nhooks: {Elicitation: []}\n---\n"
+	put(filepath.Join(root, ".git", "x", ".claude", "skills", "s", "SKILL.md"), front) // git's: not read
+	put(filepath.Join(root, "docs", "README.md"), front)                               // no skill
+	if _, hook := s.Check(); hook != "" {
+		t.Fatalf("hook in %s", hook)
+	}
+	for _, rel := range []string{filepath.Join("docs", ".claude", "skills", "fmt", "SKILL.md"), filepath.Join("a", "b", ".claude", "agents", "x.md")} {
+		p := put(filepath.Join(root, rel), front)
+		if _, hook := s.Check(); hook != p {
+			t.Errorf("%s: hook %q", rel, hook)
+		}
+		os.Remove(p)
+	}
+	// A symlinked directory is followed inside root only: not to / or the
+	// home folder, which would read a whole disk.
+	out := t.TempDir()
+	put(filepath.Join(out, "sub", ".claude", "skills", "s", "SKILL.md"), front)
+	if err := os.Symlink(out, filepath.Join(root, "out")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if _, hook := s.Check(); hook != "" {
+		t.Errorf("through a symlink out of root: hook %q", hook)
+	}
+	// Inside root, it is (here to a directory the walk skips by its name).
+	put(filepath.Join(root, ".git", "sub", ".claude", "skills", "s", "SKILL.md"), front)
+	if err := os.Symlink(filepath.Join(root, ".git"), filepath.Join(root, "in")); err != nil {
+		t.Fatal(err)
+	}
+	if _, hook := s.Check(); hook != filepath.Join(root, "in", "sub", ".claude", "skills", "s", "SKILL.md") {
+		t.Errorf("through a symlink inside root: hook %q", hook)
+	}
+	os.RemoveAll(filepath.Join(root, ".git", "sub"))
+	old := maxDirs
+	maxDirs = 3
+	t.Cleanup(func() { maxDirs = old })
+	if _, hook := s.Check(); hook != root {
+		t.Errorf("over maxDirs: hook %q", hook)
+	}
+}

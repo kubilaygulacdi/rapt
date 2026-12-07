@@ -323,3 +323,22 @@ func TestApproveOwnKey(t *testing.T) {
 	}
 	tm.run("ada", "", exitOK, "checkout-web v1 is by you (your own key): no fingerprint to check.\nApproved checkout-web v1.", "", "project", "approve", "checkout-web")
 }
+
+// TestRepoGitRunsNoMonitor: a file system monitor the repo's own config
+// names, which an agent in the repo may be able to write, never runs when
+// rapt reads the index.
+func TestRepoGitRunsNoMonitor(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.fsmonitor", "echo >'" + filepath.ToSlash(marker) + "'; exit 1"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if _, err := repoGit(context.Background(), Env{}, dir, "ls-files"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the repo's core.fsmonitor ran")
+	}
+}

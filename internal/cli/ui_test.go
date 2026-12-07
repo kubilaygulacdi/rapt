@@ -302,6 +302,45 @@ func TestPaneClaude(t *testing.T) {
 			}
 		})
 	}
+	// A symlink the agent could swap, on the way to a binary out of its
+	// reach: the shim execs the link, so it is refused too.
+	bin := fakeClaude(t, filepath.Join(home, ".local", "share", "claude"), "claude")
+	for name, link := range map[string]string{
+		"a link in the repo":         filepath.Join(repo, ".venv", "bin", "claude"),
+		"a link in a temp directory": filepath.Join(temp, "bin", "claude"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(bin, link); err != nil {
+			t.Skip("no symlinks here:", err)
+		}
+		if real, why := paneClaude("linux", c, repo, filepath.Dir(link)+":/usr/bin", getenv); real != "" || !strings.Contains(why, "could replace it") {
+			t.Errorf("%s: %q, %q", name, real, why)
+		}
+	}
+	// A link outside, to one in the repo that leads out again.
+	inner := filepath.Join(repo, "tools", "claude")
+	outer := filepath.Join(home, "bin2", "claude")
+	for _, d := range []string{filepath.Dir(inner), filepath.Dir(outer)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Symlink(bin, inner) != nil || os.Symlink(inner, outer) != nil {
+		t.Fatal("symlink")
+	}
+	if real, why := paneClaude("linux", c, repo, filepath.Dir(outer)+":/usr/bin", getenv); real != "" || !strings.Contains(why, inner) {
+		t.Errorf("a chain through the repo: %q, %q", real, why)
+	}
+	// Installed: a link in ~/.local/bin to the versions directory.
+	local := filepath.Join(home, "lb", "claude")
+	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil || os.Symlink(bin, local) != nil {
+		t.Fatal("symlink")
+	}
+	if real, why := paneClaude("linux", c, repo, filepath.Dir(local)+":/usr/bin", getenv); real != local || why != "" {
+		t.Errorf("an installed link: %q, %q", real, why)
+	}
 	// W7: no claude at all says so too, as does npm's claude.cmd on Windows.
 	if real, why := paneClaude("linux", c, repo, filepath.Join(tmp, "none"), getenv); real != "" || !strings.HasPrefix(why, "no claude on PATH") {
 		t.Errorf("without claude: %q, %q", real, why)
@@ -334,4 +373,26 @@ func TestClipboard(t *testing.T) {
 		t.Errorf("the tool got %q (%v)", b, err)
 	}
 	clipboard(env(filepath.Join(dir, "none")))("text")
+}
+
+// TestGateGuard: a claude-gate pane's agent may write no .claude where the
+// gate holds: the start directories' (created first on Linux, where the
+// sandbox denies only what exists), each one below the repo's top, and any
+// below it not there yet.
+func TestGateGuard(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		root := t.TempDir()
+		web := filepath.Join(root, "web")
+		writeTestFile(t, filepath.Join(root, "docs", ".claude", "skills", "x", "SKILL.md"), "")
+		writeTestFile(t, filepath.Join(web, "main.go"), "")
+		got := gateGuard(goos, root, []string{root, web})
+		want := []string{filepath.Join(root, ".claude"), filepath.Join(web, ".claude"), filepath.Join(root, "**", ".claude"), filepath.Join(root, "docs", ".claude")}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", goos, got, want)
+		}
+		_, err := os.Stat(filepath.Join(web, ".claude"))
+		if made := err == nil; made != (goos == "linux") {
+			t.Errorf("%s: web/.claude made %v", goos, made)
+		}
+	}
 }
