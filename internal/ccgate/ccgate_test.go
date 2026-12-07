@@ -549,15 +549,25 @@ func TestCheckNested(t *testing.T) {
 		}
 		os.Remove(p)
 	}
+	// A symlinked directory is followed inside root only: not to / or the
+	// home folder, which would read a whole disk.
 	out := t.TempDir()
-	p := put(filepath.Join(out, "sub", ".claude", "skills", "s", "SKILL.md"), front)
-	if err := os.Symlink(out, filepath.Join(root, "linked")); err != nil {
+	put(filepath.Join(out, "sub", ".claude", "skills", "s", "SKILL.md"), front)
+	if err := os.Symlink(out, filepath.Join(root, "out")); err != nil {
 		t.Skip("no symlinks here:", err)
 	}
-	if _, hook := s.Check(); hook != filepath.Join(root, "linked", "sub", ".claude", "skills", "s", "SKILL.md") {
-		t.Errorf("through a symlink: hook %q, want it as %s", hook, p)
+	if _, hook := s.Check(); hook != "" {
+		t.Errorf("through a symlink out of root: hook %q", hook)
 	}
-	os.Remove(p)
+	// Inside root, it is (here to a directory the walk skips by its name).
+	put(filepath.Join(root, ".git", "sub", ".claude", "skills", "s", "SKILL.md"), front)
+	if err := os.Symlink(filepath.Join(root, ".git"), filepath.Join(root, "in")); err != nil {
+		t.Fatal(err)
+	}
+	if _, hook := s.Check(); hook != filepath.Join(root, "in", "sub", ".claude", "skills", "s", "SKILL.md") {
+		t.Errorf("through a symlink inside root: hook %q", hook)
+	}
+	os.RemoveAll(filepath.Join(root, ".git", "sub"))
 	old := maxDirs
 	maxDirs = 3
 	t.Cleanup(func() { maxDirs = old })

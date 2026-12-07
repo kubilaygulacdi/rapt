@@ -348,8 +348,8 @@ var maxDirs = 100_000
 
 // Nested is every .claude directory below root, its own included, and
 // over, true if root holds more than maxDirs directories, which it doesn't
-// read. It follows symlinked directories, each once, and doesn't enter a
-// .git.
+// read. It follows a symlinked directory once, only to a directory inside
+// root, and doesn't enter a .git.
 func Nested(root string) (dirs []string, over bool) {
 	return nested(root, map[string]bool{})
 }
@@ -358,6 +358,10 @@ func Nested(root string) (dirs []string, over bool) {
 // skips and adds to.
 func nested(root string, done map[string]bool) (dirs []string, over bool) {
 	n := len(done)
+	top, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, false
+	}
 	var in func(dir string, depth int)
 	in = func(dir string, depth int) {
 		real, err := filepath.EvalSymlinks(dir)
@@ -374,8 +378,11 @@ func nested(root string, done map[string]bool) (dirs []string, over bool) {
 				continue
 			}
 			p := filepath.Join(dir, e.Name())
-			if e.Type()&fs.ModeSymlink != 0 {
-				if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			if e.Type()&fs.ModeSymlink != 0 { // followed only inside root: not to / or the home folder
+				r, err := filepath.EvalSymlinks(p)
+				st, serr := os.Stat(r)
+				rel, rerr := filepath.Rel(top, r)
+				if err != nil || serr != nil || !st.IsDir() || rerr != nil || !filepath.IsLocal(rel) && rel != "." {
 					continue
 				}
 			} else if !e.IsDir() {
