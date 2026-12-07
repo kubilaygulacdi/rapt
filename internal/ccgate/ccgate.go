@@ -29,6 +29,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
@@ -127,7 +128,7 @@ func (g *Gate) Ask(ctx context.Context, req *sdk.CallToolRequest, m message.Mess
 	if why != "" {
 		return text(saved+waits, cant+why, box(m))
 	}
-	f, err := g.Open(ctx)
+	f, err := g.open(ctx)
 	if err != nil {
 		return text(saved+waits, cant+err.Error(), box(m))
 	}
@@ -191,9 +192,16 @@ func (g *Gate) Resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallTo
 	return g.approve(ctx, f, s, o, err, waits)
 }
 
+// open is g.Open, its error, which syncing the hub can fill with the hub's
+// or its git server's text, framed as data (mcp.FrameHubError).
+func (g *Gate) open(ctx context.Context) (*flow.Flow, error) {
+	f, err := g.Open(ctx)
+	return f, raptmcp.FrameHubError(err)
+}
+
 // lock opens my flow and takes the approve lock of thread.
 func (g *Gate) lock(ctx context.Context, thread string) (*flow.Flow, func(), error) {
-	f, err := g.Open(ctx)
+	f, err := g.open(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -215,6 +223,7 @@ func (g *Gate) approve(ctx context.Context, f *flow.Flow, s shown, o flow.Outgoi
 		return text("rapt: "+s.thread+": "+fallback, err, s.box)
 	}
 	sent, commit, err := f.Approve(ctx, o, o.Msg.Thread)
+	err = raptmcp.FrameHubError(err) // a push's error can hold the git server's remote: lines
 	switch {
 	case sent && err != nil:
 		return text("rapt: your human sent it (%s, hub commit %s), but %v", o.Path, cmp.Or(commit, "unknown"), err)
@@ -332,7 +341,7 @@ func (g *Gate) Type(ctx context.Context, req *sdk.CallToolRequest, thread string
 	if why := g.check(req); why != "" {
 		return text("rapt: nothing was written (rapt's dialog couldn't open here: %s). %s", why, inbox)
 	}
-	f, err := g.Open(ctx)
+	f, err := g.open(ctx)
 	var m message.Message
 	if err == nil {
 		m, err = answerDraft(f, thread)
@@ -378,7 +387,7 @@ func (g *Gate) typed(ctx context.Context, req *sdk.CallToolRequest, s shown) *sd
 		}
 		return plain("rapt: your human's answer to Q%d is in the draft answer %s; nothing was sent. Still left to your human: %s. Ask them as rapt_draft_status said.", s.n, s.thread, strings.Join(qs, ", "))
 	}
-	f, err := g.Open(ctx)
+	f, err := g.open(ctx)
 	if err != nil {
 		return text("rapt: "+s.thread+": "+waits, err, s.box)
 	}

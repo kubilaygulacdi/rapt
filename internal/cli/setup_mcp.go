@@ -263,7 +263,7 @@ func evalPath(p string) string {
 	return filepath.Clean(p)
 }
 
-// maxShownRemote is the longest origin URL rapt_add_repo's form shows on
-// its second line, which Claude Code cuts at the terminal's width: a
-// longer one is added in the terminal.
-const maxShownRemote = 100
+// maxShownRemote is the longest origin URL rapt_add_repo's form shows, on
+// a line of its own, which Claude Code cuts at the terminal's width: it
+// fits an 80-column terminal whole. A longer one is added in the terminal.
+const maxShownRemote = 72

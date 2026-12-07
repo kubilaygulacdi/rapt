@@ -572,30 +572,28 @@ func joinLine(s string) (fp, url string, err error) {
 // Accept registers the repo the form names, and, for the hub's admin alone
 // on the slug, approves it; the admin's form states that rule; any other
 // approving stays in their terminal. A form's message is
-// two short lines, as Claude Code shows a message's first lines only; the
-// rest is in its first field's description. The second line says what
-// Accept publishes: the origin URL the card carries (originOf), which an
-// agent in the repo can set, so Accept registers only while it is still
-// the one shown; and in Claude Code it adds only a new project, never one
-// of the person's already.
+// three short lines, as Claude Code shows a message's first 3 lines only,
+// each cut at the terminal's width; the rest is in its first field's
+// description. The second says what Accept does, and the third is the
+// origin URL the card publishes (originOf), alone, so no part of it is cut
+// (mcpNext refuses one longer than maxShownRemote): an agent in the repo
+// can set it, so the card publishes exactly the one shown, or nothing is
+// registered (register's origin); and in Claude Code it adds only a new
+// project, never one of the person's already.
 func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admin, term bool) *setup.Step {
 	slug := cmp.Or(toSlug(filepath.Base(top)), filepath.Base(top))
 	remote := s.originOf(ctx, top)
-	origin := "with no origin URL"
-	if remote != "" {
-		origin = "with origin " + remote
-	}
-	second := "Accept publishes its card to your hub, " + origin + "."
+	second := "Accept publishes its card to your hub, with this origin URL:"
 	publish := "Accept publishes a project card to your hub: this name, your description and the origin URL above, without credentials; an admin approves it first. Teammates' agents can then ask it; nothing else leaves this machine until you approve an answer."
 	if admin && !term {
 		// The rule, not a guess: the person may type another name, and
 		// the hub may change, before Accept; register checks it then.
-		second = "Accept publishes its card to your hub, " + origin + ", and, as you're the hub's admin, approves it if no one else has claimed this name."
+		second = "Accept publishes its card, and approves it if the name is unclaimed. Origin URL:"
 		publish = "Accept publishes a project card to your hub: this name, your description and the origin URL above, without credentials, and, if no one else has claimed this name, approves it, your own. Teammates' agents can then ask it; nothing else leaves this machine until you approve an answer."
 	}
 	return &setup.Step{
 		Name:    "project",
-		Message: fmt.Sprintf("Add %q to rapt?\n", tilde(s.env, top)) + second, // whole: what Accept adds and sends
+		Message: fmt.Sprintf("Add %q to rapt?\n%s\n%s", tilde(s.env, top), second, cmp.Or(remote, "(none)")), // whole: what Accept adds and sends
 		Manual:  "rapt setup",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"slug": map[string]any{"type": "string", "title": "Project name", "default": slug,
@@ -611,14 +609,11 @@ func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admi
 				s.mu.Unlock()
 				return "", nil
 			}
-			if now := s.originOf(ctx, top); now != remote {
-				return "", errors.New("the repo's origin URL changed since the form showed it")
-			}
 			want := cmp.Or(setup.Text(in, "slug"), filepath.Base(top))
 			if !term && s.mine(ctx, want) {
 				return "", fmt.Errorf("%s is a project of your human's already; this form adds a new one only, and 'rapt register project' in that repo, in their own terminal, changes it", want)
 			}
-			return s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"))
+			return s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"), &remote)
 		},
 	}
 }
@@ -675,10 +670,14 @@ func sameDir(a, b string) bool {
 // once if the slug is theirs alone: no card in use and no pending or
 // waiting version by anyone else, before and after this one. Else, in the
 // terminal (term), they approve it with 'rapt project approve'; from Claude
-// Code, in 'rapt setup'.
-func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, term bool, slug, desc, allow string) (string, error) {
+// Code, in 'rapt setup'. origin, if set, is the origin a form showed: the
+// card publishes exactly that, or nothing is registered (--expect-origin).
+func (s *setupSteps) register(ctx context.Context, top, nick, fp string, admin, term bool, slug, desc, allow string, origin *string) (string, error) {
 	slug = cmp.Or(slug, filepath.Base(top))
 	args := []string{"register", "project", "--allow", cmp.Or(allow, "team"), "--slug", slug}
+	if origin != nil {
+		args = append(args, "--expect-origin", *origin)
+	}
 	if desc != "" {
 		args = append(args, "--description", desc)
 	}

@@ -84,7 +84,7 @@ func TestGateLongAnswer(t *testing.T) {
 		t.Fatalf("the flagged line is not first, in full, its flag after it (%v):\n%s", g.flags, strings.Join(lines, "\n"))
 	}
 	rest := lines[len(want)+len(g.flags):]
-	if want := []string{"  1. Where does a refund change state? — In refunds.Advance. …", "     more: 2 lines", "  sources: 1 file", fmt.Sprintf("[ Full text ] shows all %d lines, exactly.", n)}; !slices.Equal(rest, want) {
+	if want := []string{"  1. Where does a refund change state? — In refunds.Advance. …", "     more: 2 lines", "  sources: internal/refunds/state.go", fmt.Sprintf("[ Full text ] shows all %d lines, exactly.", n)}; !slices.Equal(rest, want) {
 		t.Errorf("the summary:\n%s\nwant\n%s", strings.Join(rest, "\n"), strings.Join(want, "\n"))
 	}
 	g.full = true

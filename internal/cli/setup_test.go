@@ -108,9 +108,10 @@ func TestSetup(t *testing.T) {
 			t.Errorf("no word on how to tell the person, in %q", out)
 		}
 		for _, f := range h.shown {
-			// Two short lines; no choice Claude Code shows collapsed.
-			if strings.Count(f.Message, "\n") > 1 {
-				t.Errorf("a form's message of more than two lines: %q", f.Message)
+			// Three short lines, as many as Claude Code shows; no choice
+			// Claude Code shows collapsed.
+			if strings.Count(f.Message, "\n") > 2 {
+				t.Errorf("a form's message of more than three lines: %q", f.Message)
 			}
 			if b, _ := json.Marshal(f.RequestedSchema); strings.Contains(string(b), "oneOf") || strings.Contains(string(b), "enum") || strings.Contains(string(b), "boolean") {
 				t.Errorf("a form with a choice: %s", b)
@@ -161,7 +162,7 @@ func TestSetup(t *testing.T) {
 	// as the form says.
 	call(cs, h, answer(map[string]any{"description": "The shop's checkout"}), "rapt_add_repo", nil,
 		"rapt: registered and approved checkout-web, your own project.")
-	if m := h.shown[0].Message; m != `Add "~/code/checkout-web" to rapt?`+"\nAccept publishes its card to your hub, with no origin URL, and, as you're the hub's admin, approves it if no one else has claimed this name." || shown(h, "slug", "default") != "checkout-web" || shown(h, "allow", "default") != "team" ||
+	if m := h.shown[0].Message; m != `Add "~/code/checkout-web" to rapt?`+"\nAccept publishes its card, and approves it if the name is unclaimed. Origin URL:\n(none)" || shown(h, "slug", "default") != "checkout-web" || shown(h, "allow", "default") != "team" ||
 		!strings.Contains(shown(h, "slug", "description").(string), "Accept publishes a project card to your hub") || !strings.Contains(shown(h, "slug", "description").(string), "and, if no one else has claimed this name, approves it, your own") {
 		t.Errorf("the form: %q, %v", m, h.shown[0].RequestedSchema)
 	}
@@ -185,12 +186,18 @@ func TestSetup(t *testing.T) {
 		gitDo(t, shop, "remote", "set-url", "origin", "https://example.com/c2VjcmV0.git")
 		return answer(map[string]any{})(p)
 	}
-	call(cs, h, swap, "rapt_add_repo", map[string]any{"path": "~/code/shop"}, "the repo's origin URL changed since the form showed it")
-	if m := h.shown[0].Message; !strings.Contains(m, "\nAccept publishes its card to your hub, with origin https://example.com/team/shop, and") {
-		t.Errorf("the form does not name the origin: %q", m)
+	call(cs, h, swap, "rapt_add_repo", map[string]any{"path": "~/code/shop"}, "the repo's origin URL changed since it was shown: nothing was registered")
+	if m := h.shown[0].Message; !strings.HasSuffix(m, "Origin URL:\nhttps://example.com/team/shop") {
+		t.Errorf("the form does not name the origin on a line of its own: %q", m)
 	}
-	gitDo(t, shop, "remote", "set-url", "origin", "https://example.com/"+strings.Repeat("x", 100))
-	call(cs, h, nil, "rapt_add_repo", map[string]any{"path": "~/code/shop"}, "the repo's origin URL is longer than 100 characters")
+	// The card publishes the origin register checked, once: never one read
+	// again after the check.
+	if code, _, errOut := runIn(t, ada["RAPT_HOME"], shop, nil, "register", "project", "--expect-origin", "https://example.com/team/shop"); code != exitError ||
+		!strings.Contains(errOut, "the repo's origin URL changed since it was shown") {
+		t.Errorf("register with another origin than expected: %d %q", code, errOut)
+	}
+	gitDo(t, shop, "remote", "set-url", "origin", "https://example.com/"+strings.Repeat("x", 60))
+	call(cs, h, nil, "rapt_add_repo", map[string]any{"path": "~/code/shop"}, "the repo's origin URL is longer than 72 characters")
 	gitDo(t, shop, "remote", "set-url", "origin", "https://example.com/team/shop.git")
 	if err := os.MkdirAll(filepath.Join(ada["HOME"], "notes"), 0o700); err != nil {
 		t.Fatal(err)
@@ -224,7 +231,7 @@ func TestSetup(t *testing.T) {
 	// From his home folder, no repo of his session's: he names one.
 	call(cb, hb, nil, "rapt_add_repo", nil, "the folder this session works in is no git repo of yours")
 	call(cb, hb, answer(map[string]any{"allow": "ada"}), "rapt_add_repo", map[string]any{"path": "~/code/core-api/"}, "rapt: registered core-api; an admin approves you first, then it.")
-	if m := hb.shown[0].Message; !strings.HasPrefix(m, `Add "~/code/core-api" to rapt?`) {
+	if m := hb.shown[0].Message; m != `Add "~/code/core-api" to rapt?`+"\nAccept publishes its card to your hub, with this origin URL:\n(none)" {
 		t.Errorf("Bora's form: %q", m)
 	}
 	if b, _ := os.ReadFile(filepath.Join(bora["RAPT_HOME"], "config", "projects.json")); !bytes.Contains(b, []byte(boraRepo)) {
@@ -272,7 +279,7 @@ func TestSetup(t *testing.T) {
 	gitDo(t, filepath.Join(ada["HOME"], "code"), "init", "-q", "-b", "main", filepath.Join(ada["HOME"], "code", "ledger"))
 	call(cs, h, answer(map[string]any{"slug": "ledger"}), "rapt_add_repo", map[string]any{"path": "~/code/ledger"},
 		"rapt: registered ledger; as the hub's admin, your human approves it in 'rapt setup' in their own terminal.")
-	if m := h.shown[0].Message; !strings.HasSuffix(m, "\nAccept publishes its card to your hub, with no origin URL, and, as you're the hub's admin, approves it if no one else has claimed this name.") {
+	if m := h.shown[0].Message; !strings.HasSuffix(m, "\nAccept publishes its card, and approves it if the name is unclaimed. Origin URL:\n(none)") {
 		t.Errorf("the admin's form for a name someone else claims: %q, want the rule", m)
 	}
 	code, out, _ := runIn(t, ada["RAPT_HOME"], "", nil, "project", "list")

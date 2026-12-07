@@ -139,8 +139,8 @@ func unsaid(text, w string) string {
 // question in short, its status unless answered, and its first sentence,
 // how many lines of it are not shown, and the lines and size of its
 // detail for the asking agent, if it has one; then how many lines that
-// rapt does not write are in no answer, in any section, and how many
-// files its sources cite. A note or a close: its first line, " …" if any
+// rapt does not write are in no answer, in any section, and the files its
+// sources cite, each named whole, wrapped, never cut. A note or a close: its first line, " …" if any
 // other line, a heading too, follows. " …" ends what has more. asked is the
 // message m answers, for its questions; name gives a handle's display
 // name, printable.
@@ -237,8 +237,8 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		if other > 0 {
 			add("  ", "other text: "+count(other, "line"), true)
 		}
-		if len(files) > 0 {
-			add("  ", "sources: "+count(len(files), "file"), true)
+		if len(files) > 0 { // each name whole: a path is text its author chose
+			add("  ", "sources: "+clean(strings.Join(files, ", ")), false)
 		}
 	default:
 		var lines []string

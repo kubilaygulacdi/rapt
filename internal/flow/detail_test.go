@@ -31,7 +31,7 @@ func TestDetailFlagged(t *testing.T) {
 		}
 	}
 	sum := flow.Summary(message.Message{Kind: message.KindAnswer, Body: body}, q, func(h string) string { return h })
-	if got := strings.Join(flow.Lay(sum, 200), "\n"); got != "  1. It posts JSON.\n     detail: 4 lines, 120 bytes\n  sources: 1 file" {
+	if got := strings.Join(flow.Lay(sum, 200), "\n"); got != "  1. It posts JSON.\n     detail: 4 lines, 120 bytes\n  sources: src/hook.go" {
 		t.Errorf("Summary = %q", got)
 	}
 }
