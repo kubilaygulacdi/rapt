@@ -7,6 +7,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 )
 
 // The screens are frames with a title in their top edge: on a step, the
@@ -125,9 +127,9 @@ func (m *Model) layout(rows []string, keys string) string {
 	case m.busy != "":
 		tail = append(tail, m.indent(dim.Render(m.busy), w)...)
 	case m.note != "" && m.good:
-		tail = append(tail, m.indent(green.Styled(m.note), w)...)
+		tail = append(tail, m.indent(green.Styled(flow.Printable(m.note)), w)...)
 	case m.note != "":
-		tail = append(tail, m.indent(noteStyle(m.note), w)...)
+		tail = append(tail, m.indent(noteStyle(flow.Printable(m.note)), w)...)
 	}
 	if !strings.Contains(keys, "quit") {
 		keys += " · ctrl+c quit"

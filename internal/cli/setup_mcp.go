@@ -90,6 +90,9 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		if err != nil {
 			return nil, setup.Done{}, fmt.Errorf("the repo's .git: %w", err)
 		}
+		if len(s.originOf(ctx, top)) > maxShownRemote { // Claude Code cuts a form's line at the terminal's width
+			return nil, setup.Done{Text: fmt.Sprintf("rapt: nothing was changed: the repo's origin URL is longer than %d characters, too long for rapt's form, so your human adds it in 'rapt setup' in their own terminal.", maxShownRemote)}, nil
+		}
 		step := s.projectStep(ctx, top, st.Fingerprint, id.Handle, st.Admin, false)
 		step.Same = func(ctx context.Context) error { return s.sameRepo(ctx, top, was, gitWas) }
 		return step, setup.Done{}, nil
@@ -259,3 +262,8 @@ func evalPath(p string) string {
 	}
 	return filepath.Clean(p)
 }
+
+// maxShownRemote is the longest origin URL rapt_add_repo's form shows on
+// its second line, which Claude Code cuts at the terminal's width: a
+// longer one is added in the terminal.
+const maxShownRemote = 100

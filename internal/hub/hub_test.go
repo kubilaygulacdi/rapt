@@ -96,6 +96,14 @@ func TestParseInfo(t *testing.T) {
 		if _, err := ParseInfo([]byte(s)); err == nil {
 			t.Errorf("ParseInfo(%s) = nil, want an error", name)
 		}
+	} // A handle the check refuses never reaches the error raw, even listed
+	// twice: an escape in it would act on the joining person's terminal.
+	osc := with(func(in *Info) {
+		in.Admins[0].Handle = "\x1b]52;c;cmFwdA==\x07"
+		in.Admins = append(in.Admins, in.Admins[0])
+	})
+	if _, err := ParseInfo([]byte(osc)); err == nil || strings.ContainsAny(err.Error(), "\x1b\x07") {
+		t.Errorf("ParseInfo(escape handle twice) = %q, want an error with no control character", err)
 	}
 }
 

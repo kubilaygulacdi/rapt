@@ -430,8 +430,10 @@ func below(dir, top string) bool {
 
 // scpRe is git's scp form, [user@]host:path. A user holding : or @, or a
 // path holding @, is ambiguous: where the host starts is a guess, and what
-// comes before it may be a token.
-var scpRe = regexp.MustCompile(`^(?:[^@:/]+@)?([A-Za-z0-9.-]+):([^@]+)$`)
+// comes before it may be a token. A one-character host is a drive letter
+// (C:/Users/…), a local path to Git for Windows, and a backslash is
+// Windows' path separator: neither is a remote.
+var scpRe = regexp.MustCompile(`^(?:[^@:/\\]+@)?([A-Za-z0-9.-]{2,}):([^@\\]+)$`)
 
 // normalizeRemote is a git remote as a project card shows it: no user,
 // password or token (a URL's userinfo runs to the last @ before the host;

@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 )
 
@@ -565,7 +566,7 @@ func (m *Model) Final() string {
 	case m.manage && m.fail == "":
 		return ""
 	case m.fail != "":
-		return red.Styled(m.fail) + "\n"
+		return red.Styled(flow.Printable(m.fail)) + "\n" // an error can quote a remote's text
 	}
 	return "Stopped. What is set up stays set up: run 'rapt setup' again to go on.\n"
 }

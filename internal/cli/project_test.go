@@ -185,6 +185,11 @@ func TestNormalizeRemote(t *testing.T) {
 		"host.example:team/repo@tok":                   "",
 		"https://a@tok@host.example/team/x":            "https://host.example/team/x",
 		"https://u:p@host.example/a/b.git?x=1":         "https://host.example/a/b",
+		"C:/Users/ada/work/core-api":                   "",
+		`C:\Users\ada\work\core-api`:                   "",
+		"c:repo":                                       "",
+		`\\server\share\core-api`:                      "",
+		`host.example:team\core-api`:                   "",
 	} {
 		if got := normalizeRemote(in); got != want {
 			t.Errorf("normalizeRemote(%q) = %q, want %q", in, got, want)
