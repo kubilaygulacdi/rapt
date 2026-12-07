@@ -2,6 +2,7 @@ package responder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -226,6 +227,7 @@ func TestFolder(t *testing.T) {
 		"secret.cfg": "filter", "node_modules/x.js": "git ignores it", "x.log": "git ignores it", ".env": ".rapt/deny keep it",
 		"build/other.txt": "git ignores it", "build/private.json": ".rapt/deny keep it", "vendor/lib/lib.go": "submodule or a repository",
 		"vendor/lib": "submodule or a repository", "docs/big.md": "larger than", "gone.txt": "not in the project's folder", ".git/config": "git's own",
+		"exported/x.md": "export-ignore",
 	}
 	for _, p := range allowed {
 		if why := f.Why(ctx, p); why != "" {
@@ -239,7 +241,7 @@ func TestFolder(t *testing.T) {
 	}
 	all := func(string) bool { return true }
 	only := func(ext string) func(string) bool { return func(p string) bool { return strings.HasSuffix(p, ext) } }
-	tip := func(string) (string, bool) { return "100644", true }
+	tip := func(string) (TipEntry, bool) { return TipEntry{Mode: "100644"}, true }
 	for _, c := range []struct {
 		dir      string
 		searched func(string) bool
@@ -250,6 +252,7 @@ func TestFolder(t *testing.T) {
 		{".", only(".cfg"), "filter"},
 		{".", only(".go"), "holds \"vendor/lib/lib.go\", which it is in a submodule or a repository"},
 		{".", only("big.md"), "larger than"},
+		{"exported", all, "export-ignore"},
 		{"node_modules", all, "ignored by git"},
 		{"notes", all, "ignored by git"},
 	} {
@@ -284,14 +287,9 @@ func TestFolder(t *testing.T) {
 			t.Errorf("off the branch: Why(%s) = %q, want %q", p, why, want)
 		}
 	}
-	tree := map[string]string{}
 	out, _ := Command(ctx, repo, gitEnv(t), "ls-tree", "-r", "-z", "--full-tree", pol.Commit).Output()
-	for e := range strings.SplitSeq(string(out), "\x00") {
-		if meta, name, ok := strings.Cut(e, "\t"); ok {
-			tree[name], _, _ = strings.Cut(meta, " ")
-		}
-	}
-	inTip := func(p string) (string, bool) { m, ok := tree[p]; return m, ok }
+	tree := ParseTree(string(out))
+	inTip := func(p string) (TipEntry, bool) { e, ok := tree[p]; return e, ok }
 	for _, c := range []struct {
 		dir      string
 		searched func(string) bool
@@ -323,5 +321,174 @@ func TestCommandWritesNothing(t *testing.T) {
 	}
 	if st2, _ := os.Stat(idx); !st2.ModTime().Equal(st.ModTime()) {
 		t.Error("git status through Command rewrote the index")
+	}
+}
+
+// git runs git in repo for a test, failing it on an error.
+func gitT(t *testing.T, repo string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"}, args...)...)
+	cmd.Env = gitEnv(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// TestWorktreeRunsNoFilter: reading the folder never runs a clean filter
+// or a filter process the repo's config names, which git would run, as the
+// person, to compare a changed file with the commit: not for a snapshot,
+// nor for the guard on or off the branch.
+func TestWorktreeRunsNoFilter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the filter is a shell command")
+	}
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{".gitattributes": "*.txt filter=x\n", "a.txt": "a\n", "b.go": "package b\n"})
+	marker := filepath.Join(t.TempDir(), "ran")
+	gitT(t, repo, "config", "filter.x.clean", "sh -c 'touch "+marker+"; cat'")
+	gitT(t, repo, "config", "filter.x.process", "sh -c 'touch "+marker+"'")
+	gitT(t, repo, "config", "filter.x.required", "true")
+	// Changed, its size kept, and racily clean (its mtime the index's): to
+	// compare it with the commit, git would clean it.
+	writeFiles(t, repo, map[string]string{"a.txt": "b\n", "b.go": "package b\n\n// changed\n"})
+	same := time.Now().Truncate(time.Second)
+	for _, p := range []string{"a.txt", ".git/index"} {
+		os.Chtimes(filepath.Join(repo, p), same, same)
+	}
+	// The case is real: git diff-index, as rapt ran it before, runs it.
+	Command(ctx, repo, gitEnv(t), "diff-index", "HEAD").Run()
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("git diff-index ran no filter here (%v): the test checks nothing", err)
+	}
+	os.Remove(marker)
+	for _, p := range []string{"a.txt", ".git/index"} {
+		os.Chtimes(filepath.Join(repo, p), same, same)
+	}
+	pol := folderPolicy(t, repo)
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Commit: pol.Commit, Branch: "main", Env: gitEnv(t)}
+	_, _, changed, release, err := snapshot(ctx, o, pol.Commit, DefaultDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if !changed["b.go"] || changed["a.txt"] {
+		t.Errorf("changed %v: want b.go, and a.txt, filtered, at the commit", changed)
+	}
+	f, err := OpenFolder(ctx, repo, "main", pol.Commit, pol, gitEnv(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Why(ctx, "a.txt")
+	f.WhySearch(ctx, ".", func(string) bool { return true }, func(string) (TipEntry, bool) { return TipEntry{}, false })
+	f.Close()
+	// On another branch, switched to without git touching the folder.
+	gitT(t, repo, "update-ref", "refs/heads/other", "HEAD")
+	gitT(t, repo, "symbolic-ref", "HEAD", "refs/heads/other")
+	off, err := OpenFolder(ctx, repo, "main", pol.Commit, pol, gitEnv(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := off.Why(ctx, "b.go"); !strings.Contains(why, "differs on disk") {
+		t.Errorf("off the branch, b.go: %q", why)
+	}
+	off.Close()
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a filter the repo's config names ran")
+	}
+}
+
+// TestFilterNeverUnset: a filter set anywhere stays set: info/attributes
+// or the user's attributes file saying "* -filter" changes nothing, and a
+// filter set through a macro, in a .gitattributes below the top, in the
+// folder's own .gitattributes or in info/attributes counts.
+func TestFilterNeverUnset(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{
+		".gitattributes":      "secret.cfg filter=crypt\n[attr]vault filter=git-crypt diff=git-crypt\nkeys/* vault\n",
+		"secret.cfg":          "ENCRYPTED\n",
+		"keys/a.key.txt":      "ENCRYPTED\n",
+		"deep/.gitattributes": "*.bin filter=lfs\n",
+		"deep/x/y.bin":        "pointer\n",
+		"plain.txt":           "x\n",
+	})
+	home := t.TempDir()
+	attrs := filepath.Join(home, "attributes")
+	writeFiles(t, home, map[string]string{"attributes": "* -filter\n"})
+	gitT(t, repo, "config", "core.attributesFile", attrs)
+	writeFiles(t, repo, map[string]string{
+		".git/info/attributes": "* -filter\n!filter\nnotes.md filter=lfs\n",
+		"secret.cfg":           "PLAINTEXT\n",
+		"keys/a.key.txt":       "PLAINTEXT\n",
+		"deep/x/y.bin":         "big binary\n",
+		"new/.gitattributes":   "*.cfg filter=crypt\n", // untracked, on disk only
+		"new/n.cfg":            "PLAINTEXT\n",
+		"notes.md":             "smudged\n",
+		"plain.txt":            "changed\n",
+	})
+	pol := folderPolicy(t, repo)
+	o := Opts{Repo: repo, Commit: pol.Commit, Env: gitEnv(t)}
+	ps := []string{"secret.cfg", "keys/a.key.txt", "deep/x/y.bin", "new/n.cfg", "notes.md", "plain.txt"}
+	got, err := filtered(ctx, o, pol.Commit, ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"secret.cfg": true, "keys/a.key.txt": true, "deep/x/y.bin": true, "new/n.cfg": true, "notes.md": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("filtered %v, want %v", got, want)
+	}
+	o.Paths, o.Branch = config.Paths{Data: t.TempDir()}, "main"
+	dir, _, changed, release, err := snapshot(ctx, o, pol.Commit, DefaultDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if b, _ := os.ReadFile(filepath.Join(dir, "secret.cfg")); string(b) != "ENCRYPTED\n" {
+		t.Errorf("secret.cfg = %q, want the committed blob", b)
+	}
+	if got := slices.Sorted(maps.Keys(changed)); !reflect.DeepEqual(got, []string{"new/.gitattributes", "plain.txt"}) {
+		t.Errorf("changed %v", got)
+	}
+	f, err := OpenFolder(ctx, repo, "main", pol.Commit, pol, gitEnv(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, p := range []string{"secret.cfg", "keys/a.key.txt", "new/n.cfg", "notes.md"} {
+		if why := f.Why(ctx, p); !strings.Contains(why, "filter") {
+			t.Errorf("Why(%s) = %q, want the filter", p, why)
+		}
+	}
+}
+
+// TestOpenInNoSymlink: a directory swapped for a symlink after the folder
+// was listed doesn't lead the read elsewhere, inside the folder or out of
+// it, and a repository inside is told apart.
+func TestOpenInNoSymlink(t *testing.T) {
+	repo := newRepo(t, map[string]string{"notes/plan.md": "# plan\n", "a.txt": "a\n"})
+	writeFiles(t, repo, map[string]string{"secret/k.md": "key\n", "sub/.git/HEAD": "x\n", "sub/s.md": "s\n"})
+	if b, err := readDisk(repo, "notes/plan.md"); err != nil || string(b) != "# plan\n" {
+		t.Fatalf("readDisk(notes/plan.md) = %q, %v", b, err)
+	}
+	// notes/ swapped for a link to .git, to secret/, or out of the folder.
+	os.RemoveAll(filepath.Join(repo, "notes"))
+	for _, target := range []string{".git", "secret", filepath.Join(repo, ".git")} {
+		os.Remove(filepath.Join(repo, "notes"))
+		if err := os.Symlink(target, filepath.Join(repo, "notes")); err != nil {
+			t.Log("no symlinks here:", err) // Windows without the privilege
+			break
+		}
+		for _, p := range []string{"notes/config", "notes/k.md", "notes/HEAD"} {
+			if b, err := readDisk(repo, p); err == nil {
+				t.Errorf("readDisk(%s) through notes -> %s = %q", p, target, b)
+			}
+		}
+	}
+	if err := os.Symlink("a.txt", filepath.Join(repo, "link.md")); err == nil {
+		if _, err := readDisk(repo, "link.md"); !errors.Is(err, errGone) {
+			t.Errorf("readDisk(link.md) = %v, want errGone", err)
+		}
+	}
+	if _, err := readDisk(repo, "sub/s.md"); !errors.Is(err, errNested) {
+		t.Errorf("readDisk(sub/s.md) = %v, want errNested", err)
 	}
 }

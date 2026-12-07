@@ -1,21 +1,26 @@
 package responder
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
-
-	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // MaxDiskFile is the largest file the answering side reads from a
@@ -37,7 +42,11 @@ const MaxDiskFile = 4 << 20
 // name a filter (git-crypt, transcrypt, LFS…), whose bytes on disk are not
 // the committed ones: those are read from the commit, never from disk.
 // Nothing here writes into F: every git command runs with
-// --no-optional-locks (Command) and the work tree pinned to F.
+// --no-optional-locks (Command) and the work tree pinned to F. No git
+// command reads a file of F either, which would run the clean filter the
+// repo's config names: git lists names and reads its own objects; rapt
+// reads F's files itself, never through a symlink (openIn), and tells a
+// changed one by its bytes.
 
 // readableIgnored reports whether p, an ignored file, may be read anyway:
 // a Markdown file, or one include names.
@@ -75,37 +84,60 @@ func OffBranch(repo, where, branch string) string {
 	return fmt.Sprintf("%s is on %s: only %s's committed files were read", repo, where, branch)
 }
 
-// change is a path of the working folder that may differ from the commit.
-type change struct {
-	path    string
-	tracked bool // in the commit or the index: else untracked or ignored
+// TipEntry is a file of a commit's tree, as ls-tree lists it.
+type TipEntry struct {
+	Mode string // 100644, 100755, 120000 (a symlink), 160000 (a gitlink)
+	ID   string // its blob's object id
 }
 
-// changes lists the paths of o.Repo's working folder that may differ from
-// commit: tracked ones git sees changed or deleted (diff-index, which
-// compares the commit with the files on disk), and, unless trackedOnly,
-// untracked ones git doesn't ignore and ignored ones readableIgnored
-// takes. Gitlinks and nested repositories are passed over.
-func changes(ctx context.Context, o Opts, commit string, trackedOnly bool) ([]change, error) {
-	out, err := wt(ctx, o, "diff-index", "-z", "--no-renames", "--ignore-submodules=all", commit).Output()
+// tipFiles is the files of commit, path → entry, read from git's objects
+// (ls-tree), never from the folder.
+func tipFiles(ctx context.Context, o Opts, commit string) (map[string]TipEntry, error) {
+	out, err := git(ctx, o, "ls-tree", "-r", "-z", "--full-tree", commit).Output()
 	if err != nil {
-		return nil, fmt.Errorf("git diff-index: %w", err)
+		return nil, fmt.Errorf("git ls-tree: %w", err)
 	}
-	var cs []change
-	f := strings.Split(string(out), "\x00") // :<mode> <mode> <object> <object> <status> NUL <path> NUL
-	for i := 0; i+1 < len(f); i += 2 {
-		meta := strings.Fields(strings.TrimPrefix(f[i], ":"))
-		if len(meta) != 5 || !strings.HasPrefix(f[i], ":") {
-			return nil, fmt.Errorf("git diff-index: malformed entry %.100q", f[i])
+	return ParseTree(string(out)), nil
+}
+
+// ParseTree is the entries of ls-tree -r -z output, path → entry.
+func ParseTree(ls string) map[string]TipEntry {
+	tree := map[string]TipEntry{}
+	for rec := range strings.SplitSeq(ls, "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t") // <mode> SP <type> SP <object> TAB <path>
+		if f := strings.Fields(meta); ok && len(f) == 3 {
+			tree[name] = TipEntry{Mode: f[0], ID: f[2]}
 		}
-		if meta[0] != "160000" && meta[1] != "160000" {
-			cs = append(cs, change{path: f[i+1], tracked: true})
+	}
+	return tree
+}
+
+// candidates lists the paths of o.Repo's folder that may differ from the
+// commit whose files are tip, by their names alone: every file of tip and
+// of the index (ls-files -s, which reads the index, never the folder), but
+// gitlinks; the untracked files git doesn't ignore; and the ignored ones
+// readableIgnored takes. No git command here reads a file of the folder:
+// one that compared them would run the clean filter the repo's config
+// names, as the person, for a file whose stat data changed. Which of them
+// differ, rapt tells by their bytes (overlay, differs).
+func candidates(ctx context.Context, o Opts, tip map[string]TipEntry) ([]string, error) {
+	seen := map[string]bool{}
+	for p, e := range tip {
+		if e.Mode != "160000" {
+			seen[p] = true
+		}
+	}
+	out, err := wt(ctx, o, "ls-files", "-z", "-s").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files: %w", err)
+	}
+	for rec := range strings.SplitSeq(string(out), "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t") // <mode> SP <object> SP <stage> TAB <path>
+		if f := strings.Fields(meta); ok && len(f) == 3 && f[0] != "160000" {
+			seen[name] = true
 		}
 	}
 	for _, ignored := range []bool{false, true} {
-		if trackedOnly {
-			break
-		}
 		args := []string{"ls-files", "-z", "--others", "--exclude-standard"}
 		if ignored {
 			args = append(args, "--ignored")
@@ -116,19 +148,59 @@ func changes(ctx context.Context, o Opts, commit string, trackedOnly bool) ([]ch
 		}
 		for p := range strings.SplitSeq(string(out), "\x00") {
 			if p != "" && !strings.HasSuffix(p, "/") && (!ignored || readableIgnored(p, o.Include)) { // p/ is a nested repository
-				cs = append(cs, change{path: p})
+				seen[p] = true
 			}
 		}
 	}
-	return cs, nil
+	return slices.Sorted(maps.Keys(seen)), nil
 }
 
-// filtered is the paths of ps that git attributes name a filter for,
-// in the commit's attributes (with the repo's info/attributes and the
-// user's) or in the working folder's: either may be the one that says the
-// bytes on disk are not the committed ones. Where git can't read
-// attributes from a commit (before 2.40), the commit's root .gitattributes
-// is read instead.
+// sha256Repo reports whether the repo whose commit id is commit names its
+// objects by SHA-256 rather than SHA-1.
+func sha256Repo(commit string) bool { return len(commit) == 64 }
+
+// blobID is the id git gives a blob of size bytes read from r: the hash
+// of "blob <size>" NUL and the bytes, SHA-1 or SHA-256. No filter or
+// conversion: the bytes as they are.
+func blobID(r io.Reader, size int64, sha256Hash bool) (string, error) {
+	h := sha1.New()
+	if sha256Hash {
+		h = sha256.New()
+	}
+	fmt.Fprintf(h, "blob %d\x00", size)
+	if n, err := io.Copy(h, r); err != nil || n != size {
+		return "", cmp.Or(err, errGone)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// differs reports whether the file at the slash-separated path p of the
+// folder top is not, on disk, the blob id: gone, no regular file, or
+// other bytes. sha256Hash says how the repo names objects.
+func differs(top, p, id string, sha256Hash bool) bool {
+	f, err := openIn(top, p)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return true
+	}
+	got, err := blobID(f, st.Size(), sha256Hash)
+	return err != nil || got != id
+}
+
+// filtered is the paths of ps whose bytes on disk may not be the
+// committed ones: those any attributes git could read names a filter for
+// (git-crypt, transcrypt, LFS…), the filter's driver configured or not. A
+// filter is only ever added, never taken away: rapt reads the
+// .gitattributes of commit and of the folder in each directory on each
+// path's way, the repo's info/attributes and the user's attributes file
+// itself (filterRules), each line that sets filter, or a macro that does,
+// counting, and no "-filter" or "!filter" anywhere unsetting it, so
+// neither info/attributes nor core.attributesFile can switch one off. What
+// git check-attr says, from the folder and from commit, is added too.
 func filtered(ctx context.Context, o Opts, commit string, ps []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(ps) == 0 {
@@ -153,15 +225,177 @@ func filtered(ctx context.Context, o Opts, commit string, ps []string) (map[stri
 	if err := read("filter"); err != nil {
 		return nil, fmt.Errorf("git check-attr: %w", err)
 	}
-	if read(attrSource+commit, "filter") != nil {
-		globs := rootAttr(ctx, o, commit, "filter")
-		for _, p := range ps {
-			if denied(p, globs) {
-				out[p] = true
-			}
+	read(attrSource+commit, "filter") // before git 2.40 it can't: filterRules reads the commit's files itself
+	rules, err := filterRules(ctx, o, commit, ps)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range ps {
+		if denied(p, rules) {
+			out[p] = true
 		}
 	}
 	return out, nil
+}
+
+// maxAttrFile is the most of an attributes file rapt reads, in bytes; one
+// larger takes every path below its directory as filtered.
+const maxAttrFile = 1 << 20
+
+// filterRules is the globs, matched as deny globs are (so wider than
+// git's own matching, never narrower), of the paths some attributes file
+// names a filter for: the .gitattributes of each directory above a path
+// of ps in commit and in the folder, the repo's info/attributes and the
+// user's attributes file (core.attributesFile, else git's default). Each
+// glob is taken where its file is; a file rapt can't read whole, or a
+// pattern it can't match, takes all below it.
+func filterRules(ctx context.Context, o Opts, commit string, ps []string) ([]string, error) {
+	dirs := map[string]bool{"": true}
+	for _, p := range ps {
+		for d := path.Dir(p); d != "."; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	type file struct{ dir, text string }
+	var files []file
+	var all []string // the directories whose rules take everything below
+	// The commit's, in one cat-file: <commit>:<dir>/.gitattributes each.
+	names := slices.Sorted(maps.Keys(dirs))
+	var q strings.Builder
+	for _, d := range names {
+		q.WriteString(commit + ":" + path.Join(d, ".gitattributes") + "\n")
+	}
+	cmd := git(ctx, o, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(q.String())
+	b, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("read the commit's .gitattributes: %w", err)
+	}
+	r := bufio.NewReader(bytes.NewReader(b))
+	for _, d := range names {
+		head, err := r.ReadString('\n') // <object> SP <type> SP <size> LF, or <name> SP missing LF
+		h := strings.Fields(head)
+		if err != nil || len(h) < 2 {
+			return nil, errors.New("read the commit's .gitattributes: git cat-file's output is malformed")
+		}
+		if h[len(h)-1] == "missing" {
+			continue
+		}
+		size, err := strconv.Atoi(h[len(h)-1])
+		if len(h) != 3 || err != nil || size < 0 {
+			return nil, fmt.Errorf("read the commit's .gitattributes: git cat-file answered %.100q", strings.TrimSpace(head))
+		}
+		data := make([]byte, size+1) // and its LF
+		if _, err := io.ReadFull(r, data); err != nil {
+			return nil, fmt.Errorf("read the commit's .gitattributes: %w", err)
+		}
+		if h[1] != "blob" || size > maxAttrFile {
+			all = append(all, d) // a .gitattributes that is no file, or too large to read: all of it
+			continue
+		}
+		files = append(files, file{d, string(data[:size])})
+	}
+	// The folder's, never through a symlink.
+	for _, d := range names {
+		f, err := openIn(o.Repo, path.Join(d, ".gitattributes"))
+		if err != nil {
+			continue // none there, or in a repository inside, whose files are never read
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, maxAttrFile+1))
+		f.Close()
+		if rerr != nil || len(data) > maxAttrFile {
+			all = append(all, d)
+			continue
+		}
+		files = append(files, file{d, string(data)})
+	}
+	// The repo's and the user's, which apply from the top.
+	for _, p := range attrFiles(ctx, o) {
+		data, err := os.ReadFile(p)
+		if err == nil && len(data) > maxAttrFile {
+			all = append(all, "")
+		} else if err == nil {
+			files = append(files, file{"", string(data)})
+		}
+	}
+	// Macros first, from every file: [attr]name with filter among its
+	// attributes, or another such macro.
+	macros := map[string]bool{"filter": true}
+	for range 8 { // a macro may name one defined later
+		for _, f := range files {
+			for line := range strings.Lines(f.text) {
+				fs := strings.Fields(line)
+				if len(fs) > 1 && strings.HasPrefix(fs[0], "[attr]") && slices.ContainsFunc(fs[1:], func(a string) bool { return sets(a, macros) }) {
+					macros[strings.TrimPrefix(fs[0], "[attr]")] = true
+				}
+			}
+		}
+	}
+	var globs []string
+	for _, d := range all {
+		globs = append(globs, cmp.Or(d, "**"))
+	}
+	for _, f := range files {
+		for line := range strings.Lines(f.text) {
+			fs := strings.Fields(line)
+			if len(fs) < 2 || strings.HasPrefix(fs[0], "#") || strings.HasPrefix(fs[0], "[attr]") || !slices.ContainsFunc(fs[1:], func(a string) bool { return sets(a, macros) }) {
+				continue
+			}
+			pat := strings.TrimPrefix(strings.Trim(fs[0], `"`), "!") // a quoted pattern, or an odd one: taken as plainly as can be
+			anchored := strings.Contains(strings.TrimSuffix(pat, "/"), "/")
+			g := strings.TrimPrefix(pat, "/")
+			switch {
+			case f.dir != "" && anchored:
+				g = f.dir + "/" + g
+			case f.dir != "":
+				g = f.dir + "/**/" + g
+			}
+			if strings.Trim(g, "/") == "" || checkGlobs([]string{g}) != nil {
+				g = cmp.Or(f.dir, "**") // a pattern rapt can't match: everything below its file
+			}
+			globs = append(globs, g)
+		}
+	}
+	return globs, nil
+}
+
+// sets reports whether the attribute token a sets one of names: "name" or
+// "name=<value>", not "-name" or "!name".
+func sets(a string, names map[string]bool) bool {
+	n, _, _ := strings.Cut(a, "=")
+	return names[n]
+}
+
+// attrFiles is the paths of the repo's info/attributes and the user's
+// attributes file: core.attributesFile, else $XDG_CONFIG_HOME/git/attributes
+// or ~/.config/git/attributes, from o.Env.
+func attrFiles(ctx context.Context, o Opts) []string {
+	var ps []string
+	if out, err := git(ctx, o, "rev-parse", "--git-path", "info/attributes").Output(); err == nil {
+		p := filepath.FromSlash(strings.TrimSpace(string(out)))
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(o.Repo, p)
+		}
+		ps = append(ps, p)
+	}
+	if out, err := git(ctx, o, "config", "--type=path", "--get", "core.attributesFile").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return append(ps, strings.TrimSpace(string(out)))
+	}
+	get := func(k string) string {
+		for _, kv := range o.Env {
+			if v, ok := strings.CutPrefix(kv, k+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	if x := get("XDG_CONFIG_HOME"); x != "" {
+		return append(ps, filepath.Join(x, "git", "attributes"))
+	}
+	if h := get("HOME"); h != "" {
+		ps = append(ps, filepath.Join(h, ".config", "git", "attributes"))
+	}
+	return ps
 }
 
 // nested reports whether the slash-separated path p of the folder root is
@@ -183,31 +417,33 @@ func nested(root *os.Root, p string) bool {
 	return false
 }
 
-// errGone is readDisk's error for a path that is no regular file on disk:
-// missing, a symlink, a directory or a device.
+// errGone is openIn's and readDisk's error for a path that is no regular
+// file on disk: missing, a symlink or a path through one, a directory or
+// a device.
 var errGone = errors.New("no regular file")
+
+// errNested is openIn's error for a path below a directory, other than the
+// folder's top, that holds a .git entry: a submodule's or a nested
+// repository's files.
+var errNested = errors.New("in a repository inside the folder")
 
 // errLarge is readDisk's error for a file larger than MaxDiskFile.
 var errLarge = fmt.Errorf("larger than %d MiB on disk", MaxDiskFile>>20)
 
-// readDisk reads the regular file at the slash-separated path p of root,
-// never through a symlink.
-func readDisk(root *os.Root, p string) ([]byte, error) {
-	name := filepath.FromSlash(p)
-	st, err := root.Lstat(name)
+// readDisk reads the regular file at the slash-separated path p of the
+// folder top, never through a symlink (openIn).
+func readDisk(top, p string) ([]byte, error) {
+	f, err := openIn(top, p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, errGone
 	}
 	if st.Size() > MaxDiskFile {
 		return nil, errLarge
-	}
-	f, err := root.OpenFile(name, os.O_RDONLY|safefs.NoFollow, 0)
-	if err != nil {
-		return nil, errGone
-	}
-	defer f.Close()
-	if fst, err := f.Stat(); err != nil || !os.SameFile(st, fst) {
-		return nil, errGone
 	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxDiskFile+1))
 	if err != nil {
@@ -225,14 +461,18 @@ func readDisk(root *os.Root, p string) ([]byte, error) {
 // A file the folder no longer holds as a regular file is removed. Paths
 // export-ignore takes out of the commit stay out.
 func overlay(ctx context.Context, o Opts, commit string, deny []string, dir string) (map[string]bool, []skip, error) {
-	cs, err := changes(ctx, o, commit, false)
+	tip, err := tipFiles(ctx, o, commit)
+	if err != nil {
+		return nil, nil, err
+	}
+	cs, err := candidates(ctx, o, tip)
 	if err != nil {
 		return nil, nil, err
 	}
 	var ps []string
-	for _, c := range cs {
-		if fs.ValidPath(c.path) && !slices.ContainsFunc(strings.Split(c.path, "/"), gitName) && !denied(c.path, deny) {
-			ps = append(ps, c.path)
+	for _, p := range cs {
+		if fs.ValidPath(p) && !slices.ContainsFunc(strings.Split(p, "/"), gitName) && !denied(p, deny) {
+			ps = append(ps, p)
 		}
 	}
 	filters, err := filtered(ctx, o, commit, ps)
@@ -241,11 +481,6 @@ func overlay(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	}
 	ignored, globs, _ := exportIgnored(ctx, o, commit, lsTreeOf(ps))
 	exported := blobs{ignored: ignored, globs: globs}
-	root, err := os.OpenRoot(o.Repo)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open %s: %w", o.Repo, err)
-	}
-	defer root.Close()
 	snap, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open snapshot: %w", err)
@@ -257,13 +492,17 @@ func overlay(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	var writes [][]byte
 	var wpaths []string
 	for _, p := range ps {
-		if filters[p] || exported.exportIgnored(p) || nested(root, p) {
+		if filters[p] || exported.exportIgnored(p) {
 			continue // the commit's bytes, if any: never the ones on disk
 		}
-		b, err := readDisk(root, p)
-		switch {
+		b, err := readDisk(o.Repo, p)
+		switch e, inTip := tip[p]; {
+		case errors.Is(err, errNested):
+			continue // the commit's, if any: a repository inside is never read
 		case errors.Is(err, errGone):
 			removeFile(dir, p)
+		case errors.Is(err, errLarge) && inTip && !differs(o.Repo, p, e.ID, sha256Repo(commit)):
+			continue // the commit's, unchanged
 		case errors.Is(err, errLarge):
 			skipped = append(skipped, skip{Kind: "skipped", Path: p, Why: errLarge.Error() + ": " + o.Branch + "'s committed version was read, if it has one"})
 		case err != nil:
@@ -340,9 +579,8 @@ type Folder struct {
 	o        Opts
 	deny     []string
 	root     *os.Root
-	OnBranch bool            // the folder is on o.Branch: its working folder is read over o.Commit
-	Where    string          // else the branch it is on, or "a detached HEAD"
-	changed  map[string]bool // with OnBranch false, the tracked files that differ on disk from o.Commit
+	OnBranch bool   // the folder is on o.Branch: its working folder is read over o.Commit
+	Where    string // else the branch it is on, or "a detached HEAD"
 }
 
 // OpenFolder opens repo, a project's folder mapped to branch, whose tip is
@@ -351,18 +589,6 @@ type Folder struct {
 func OpenFolder(ctx context.Context, repo, branch, commit string, pol Policy, env []string) (*Folder, error) {
 	f := &Folder{o: Opts{Repo: repo, Branch: branch, Commit: commit, Include: pol.Include, Env: env}, deny: slices.Concat(DefaultDeny, pol.Deny)}
 	f.OnBranch, f.Where = OnBranch(ctx, repo, branch, env)
-	if !f.OnBranch {
-		cs, err := changes(ctx, f.o, commit, true)
-		if err != nil {
-			return nil, err
-		}
-		f.changed = map[string]bool{}
-		for _, c := range cs {
-			if c.tracked {
-				f.changed[c.path] = true
-			}
-		}
-	}
 	root, err := os.OpenRoot(repo)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", repo, err)
@@ -380,6 +606,7 @@ const (
 	whyFilter   = "its git attributes name a filter (git-crypt, LFS…), so its bytes on disk are not the committed ones"
 	whyNested   = "it is in a submodule or a repository inside the project"
 	whyIgnored  = "git ignores it, and it is neither a .md file nor named in the tip's .rapt/include"
+	whyExport   = "the tip's attributes mark it export-ignore, and rapt's answering agents never read those"
 	whyNotThere = "it is not in the project's folder"
 )
 
@@ -395,6 +622,31 @@ func (f *Folder) inTip(ctx context.Context, rel string) bool {
 	return git(ctx, f.o, "cat-file", "-e", f.o.Commit+":"+rel).Run() == nil
 }
 
+// tipEntry is rel's entry in the tip, ok false if the tip holds no file
+// there.
+func (f *Folder) tipEntry(ctx context.Context, rel string) (TipEntry, bool) {
+	out, err := git(ctx, f.o, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", f.o.Commit, "--", rel).Output()
+	e, ok := ParseTree(string(out))[rel]
+	return e, err == nil && ok
+}
+
+// exported is the paths of ps the tip's attributes mark export-ignore,
+// which the snapshot leaves out.
+func (f *Folder) exported(ctx context.Context, ps []string) map[string]bool {
+	out := map[string]bool{}
+	if len(ps) == 0 {
+		return out
+	}
+	ignored, globs, _ := exportIgnored(ctx, f.o, f.o.Commit, lsTreeOf(ps))
+	b := blobs{ignored: ignored, globs: globs}
+	for _, p := range ps {
+		if b.exportIgnored(p) {
+			out[p] = true
+		}
+	}
+	return out
+}
+
 // Why says why the answering side may not read rel, a file or a
 // directory of the folder, slash-separated ("." for the folder itself),
 // "" if it may. A directory is checked for itself: what a Grep of it
@@ -408,14 +660,16 @@ func (f *Folder) Why(ctx context.Context, rel string) string {
 		return "the research agent never reads git's own files"
 	case denied(rel, f.deny):
 		return whyDenied
+	case f.exported(ctx, []string{rel})[rel]:
+		return whyExport
 	}
 	st, err := f.root.Lstat(filepath.FromSlash(rel))
 	file := err == nil && st.Mode().IsRegular()
 	if !f.OnBranch {
-		switch {
+		switch e, ok := f.tipEntry(ctx, rel); {
 		case !f.inTip(ctx, rel):
 			return f.offBranch("it is not in the tip of " + f.o.Branch)
-		case file && f.changed[rel]:
+		case file && (!ok || differs(f.o.Repo, rel, e.ID, sha256Repo(f.o.Commit))):
 			return f.offBranch("it differs on disk from the tip of " + f.o.Branch)
 		}
 	} else {
@@ -454,9 +708,9 @@ func (f *Folder) listed(ctx context.Context, rel string) bool {
 // searched keeps (by their path relative to rel), "" if it may. Grep
 // reads what git lists there, tracked or untracked and not ignored: it
 // skips ignored files as git does, so a directory git ignores, whose files
-// it would read all, is refused. tip gives a file's mode in the tip, ok
+// it would read all, is refused. tip gives a file's entry in the tip, ok
 // false if the tip has none.
-func (f *Folder) WhySearch(ctx context.Context, rel string, searched func(string) bool, tip func(string) (mode string, ok bool)) string {
+func (f *Folder) WhySearch(ctx context.Context, rel string, searched func(string) bool, tip func(string) (TipEntry, bool)) string {
 	spec := []string{"--"}
 	if rel == "." || rel == "" {
 		rel = ""
@@ -486,12 +740,15 @@ func (f *Folder) WhySearch(ctx context.Context, rel string, searched func(string
 			return fmt.Sprintf("holds %.200q, which %s", p, whyDenied)
 		}
 		if !f.OnBranch {
-			switch mode, ok := tip(p); {
+			st, err := f.root.Lstat(filepath.FromSlash(p))
+			switch e, ok := tip(p); {
 			case !ok:
 				return fmt.Sprintf("holds %.200q, which is not in the mapped branch's tip (untracked or changed since), and %s", p, OffBranch(f.o.Repo, f.Where, f.o.Branch))
-			case mode == "160000":
+			case e.Mode == "160000":
 				return fmt.Sprintf("holds the submodule %.200q, whose files are not in the mapped branch's tip", p)
-			case f.changed[p]:
+			case err != nil || st.Mode()&fs.ModeSymlink != 0: // gone, or a symlink Grep doesn't follow
+				continue
+			case differs(f.o.Repo, p, e.ID, sha256Repo(f.o.Commit)):
 				return fmt.Sprintf("holds %.200q, which differs on disk from the mapped branch's tip, and %s", p, OffBranch(f.o.Repo, f.Where, f.o.Branch))
 			}
 			read = append(read, p)
@@ -514,9 +771,13 @@ func (f *Folder) WhySearch(ctx context.Context, rel string, searched func(string
 	if err != nil {
 		return "rapt could not read the files' git attributes there"
 	}
+	ex := f.exported(ctx, read)
 	for _, p := range read {
 		if fl[p] {
 			return fmt.Sprintf("holds %.200q: %s", p, whyFilter)
+		}
+		if ex[p] {
+			return fmt.Sprintf("holds %.200q: %s", p, whyExport)
 		}
 	}
 	return ""

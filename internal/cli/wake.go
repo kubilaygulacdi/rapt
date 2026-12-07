@@ -284,17 +284,17 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 			return ""
 		}
 		for i, f := range folders {
-			var tree map[string]string // read once, when first needed
-			tip := func(file string) (string, bool) {
+			var tree map[string]responder.TipEntry // read once, when first needed
+			tip := func(file string) (responder.TipEntry, bool) {
 				if tree == nil {
 					if t, err := tipTree(ctx, env, p.Data, top, tips[i]); err == nil {
 						tree = t
 					} else {
-						tree = map[string]string{}
+						tree = map[string]responder.TipEntry{}
 					}
 				}
-				mode, ok := tree[file]
-				return mode, ok
+				e, ok := tree[file]
+				return e, ok
 			}
 			if why := f.WhySearch(ctx, rel, searched, tip); why != "" {
 				return why
@@ -307,12 +307,12 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 // keptTrees is how many tips' file lists tipTree keeps.
 const keptTrees = 8
 
-// tipTree is the files of commit tip in the repo at top, path → mode, as
+// tipTree is the files of commit tip in the repo at top, path → entry, as
 // ls-tree -r lists them. A commit's tree never changes, so the list is
 // kept in <data>/cache/trees/<tip> for the guard's next calls, the
 // keptTrees newest only, after the tree's id, which a later call checks
 // against the tip's before it trusts the list.
-func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]string, error) {
+func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]responder.TipEntry, error) {
 	dir := filepath.Join(data, "cache", "trees")
 	cached := ""
 	if os.MkdirAll(dir, 0o700) == nil && safefs.CheckDir(dir, os.Getuid(), 0o077, false) == nil && tipRe.MatchString(tip) {
@@ -351,13 +351,7 @@ func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]st
 			}
 		}
 	}
-	tree := map[string]string{}
-	for e := range strings.SplitSeq(ls, "\x00") {
-		if meta, name, ok := strings.Cut(e, "\t"); ok {
-			tree[name], _, _ = strings.Cut(meta, " ")
-		}
-	}
-	return tree, nil
+	return responder.ParseTree(ls), nil
 }
 
 // tipRe is a full commit id.
