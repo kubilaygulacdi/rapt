@@ -121,7 +121,7 @@ rapt-research, kept inside the project.
 				settings = c.Session()
 			}
 			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
-			warn = strings.Join(slices.DeleteFunc([]string{warn, why}, func(s string) bool { return s == "" }), " · ")
+			warn = strings.Join(slices.DeleteFunc([]string{warn, why, rerunSetup(ctx, env, cwd)}, func(s string) bool { return s == "" }), " · ")
 			flags := claudeFlags(exe, settings)
 			sh, err := newGateShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags, gate)
 			if err != nil {
@@ -191,6 +191,16 @@ func gateGuard(goos, root string, dirs []string) []string {
 		}
 	}
 	return g
+}
+
+// rerunSetup is integration.RerunSetup while the user-scope install still
+// holds the sandbox an earlier rapt turned on for every session, for a
+// person who doesn't run 'rapt setup' again; "" otherwise.
+func rerunSetup(ctx context.Context, env Env, dir string) string {
+	if u, err := claudeAt(ctx, env, "user", dir); err == nil && u.Unboxes() {
+		return integration.RerunSetup
+	}
+	return ""
 }
 
 // uiWarning is the one line 'rapt ui' shows once, at start, when rapt's

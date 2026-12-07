@@ -123,22 +123,24 @@ func TestWakeGuardCmd(t *testing.T) {
 }
 
 // TestWakeGuardPolicy: in a project mapped here, the research agent reads
-// only what a responder's snapshot of its mapped branch's tip holds: a path
-// in that tip's tree, not under .git, not named by rapt's globs or by the
-// tip's .rapt/deny (an uncommitted edit of it changes nothing), and, for
-// several projects of one repo, by none of theirs. A policy the guard
-// can't read refuses all.
+// only what a responder's snapshot holds: the tip of its mapped branch,
+// with, while the folder is on that branch, what the folder holds over it
+// (local changes, untracked files, ignored .md files), not under .git, not
+// named by rapt's globs or by the tip's .rapt/deny (an uncommitted edit of
+// it changes nothing), and, for several projects of one repo, what each of
+// them may read: one whose folder is on another branch, only files of its
+// tip unchanged on disk. A policy the guard can't read refuses all.
 func TestWakeGuardPolicy(t *testing.T) {
 	tm, core, _, _ := agentTeam(t)
 	gitDo(t, core, "checkout", "-q", "main")
-	writeRepo(t, core, map[string]string{".rapt/deny": "config/\n", ".gitignore": "*.sql\n", "config/app.yml": "a: 1\n", "docs/api.md": "x\n"})
+	writeRepo(t, core, map[string]string{".rapt/deny": "config/\n", ".gitignore": "*.sql\nplan.md\n", "config/app.yml": "a: 1\n", "docs/api.md": "x\n"})
 	gitDo(t, core, "add", ".")
 	gitDo(t, core, "commit", "-q", "-m", "policy")
 	gitDo(t, core, "checkout", "-q", "-b", "other")
 	writeRepo(t, core, map[string]string{".rapt/deny": "docs/\n"})
 	gitDo(t, core, "commit", "-q", "-am", "another policy")
 	gitDo(t, core, "checkout", "-q", "main")
-	writeRepo(t, core, map[string]string{".rapt/deny": "# loosened, not committed\n", "dump.sql": "insert\n", "notes.txt": "draft\n"})
+	writeRepo(t, core, map[string]string{".rapt/deny": "# loosened, not committed\n", "dump.sql": "insert\n", "notes.txt": "draft\n", "plan.md": "# ignored, read\n"})
 	// A second project of the same repo, answered from branch other.
 	if err := responder.SaveProject(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")}, "core-api-v2", responder.LocalProject{Path: core, Branch: "other"}); err != nil {
 		t.Fatal(err)
@@ -148,17 +150,36 @@ func TestWakeGuardPolicy(t *testing.T) {
 		return string(b)
 	}
 	env := map[string]string{"CLAUDE_PROJECT_DIR": core}
-	for rel, want := range map[string]int{"src/refunds/job.go": 0, ".rapt/deny": 0, "config/app.yml": 2, "Config/App.yml": 2, "docs/api.md": 2,
-		"dump.sql": 2, "notes.txt": 2, ".git/config": 2, ".git/HEAD": 2} {
+	// .rapt/deny, changed on disk, and notes.txt, untracked, are in what
+	// core-api reads, on main, but not in what core-api-v2 reads: other's tip.
+	for rel, want := range map[string]int{"src/refunds/job.go": 0, ".rapt/deny": 2, "config/app.yml": 2, "Config/App.yml": 2, "docs/api.md": 2,
+		"dump.sql": 2, "notes.txt": 2, "plan.md": 2, ".git/config": 2, ".git/HEAD": 2} {
 		if code, _, errOut := raptHook(tm, "bora", env, read(rel), "wake", "--guard"); code != want {
 			t.Errorf("Read %s: %d %q, want %d", rel, code, errOut, want)
 		}
 	}
 	// Each refusal says its own reason.
-	for rel, why := range map[string]string{"dump.sql": "not in the mapped branch's tip, as untracked and ignored files are not", "config/app.yml": "the project's .rapt/deny"} {
+	for rel, why := range map[string]string{
+		"dump.sql":       "git ignores it, and it is neither a .md file nor named in the tip's .rapt/include",
+		"config/app.yml": "the project's .rapt/deny",
+		"notes.txt":      "it is not in the tip of other, and " + core + " is on main: only other's committed files were read",
+		".rapt/deny":     "it differs on disk from the tip of other",
+	} {
 		if _, _, errOut := raptHook(tm, "bora", env, read(rel), "wake", "--guard"); !strings.Contains(errOut, why) || rel == "dump.sql" && strings.Contains(errOut, ".rapt/deny") {
 			t.Errorf("Read %s: %q, want the reason %q", rel, errOut, why)
 		}
+	}
+	// With core-api alone, on main: its folder over its tip.
+	if err := responder.SaveProject(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")}, "core-api-v2", responder.LocalProject{Path: core, Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]int{".rapt/deny": 0, "notes.txt": 0, "plan.md": 0, "dump.sql": 2, "config/app.yml": 2} {
+		if code, _, errOut := raptHook(tm, "bora", env, read(rel), "wake", "--guard"); code != want {
+			t.Errorf("on main: Read %s: %d %q, want %d", rel, code, errOut, want)
+		}
+	}
+	if err := responder.SaveProject(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")}, "core-api-v2", responder.LocalProject{Path: core, Branch: "other"}); err != nil {
+		t.Fatal(err)
 	}
 	// A Grep of a directory reads every file below it: each must be one
 	// the agent may read, untracked and denied ones included.
@@ -177,7 +198,7 @@ func TestWakeGuardPolicy(t *testing.T) {
 		{".", "", "may Grep a directory only when"},
 		{".", "*.yml", "the project's .rapt/deny"},
 		{".", "*.go", ""},
-		{".", "*.txt", "not in the mapped branch's tip"},
+		{".", "*.txt", "not in the mapped branch's tip"}, // notes.txt: untracked, not in other's tip
 		{".", "*.sql", ""}, // ignored: Grep skips it
 	} {
 		code, _, errOut := raptHook(tm, "bora", env, grep(c.path, c.glob), "wake", "--guard")
@@ -185,10 +206,11 @@ func TestWakeGuardPolicy(t *testing.T) {
 			t.Errorf("Grep %s %q: %d %q, want %q", c.path, c.glob, code, errOut, c.why)
 		}
 	}
-	// Each tip's file list is kept for the guard's next calls.
+	// The tip's file list of a project whose folder is on another branch
+	// is kept for the guard's next calls; one on its branch needs none.
 	trees, _ := filepath.Glob(filepath.Join(tm.homes["bora"], "data", "cache", "trees", "*"))
-	if len(trees) != 2 {
-		t.Errorf("kept file lists: %q, want one per tip", trees)
+	if len(trees) != 1 {
+		t.Errorf("kept file lists: %q, want other's tip's only", trees)
 	}
 	// One that doesn't hold its tip's tree id isn't trusted: one that
 	// lists src/scratch.go, untracked, as in the tip.

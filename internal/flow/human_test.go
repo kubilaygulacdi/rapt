@@ -364,6 +364,7 @@ func TestUnshown(t *testing.T) {
 		{"a request it shows whole", asking("# Why\n\n## Questions\n\n**Q1.** Why?\n\n## Rules for the answering agent\n\nNone beyond rapt's mandatory rules.\n"), message.Message{}, "Ask Bora about core-api — Why?", 200, 0},
 		{"a follow-up's own title", followup, message.Message{}, "Follow up with Bora on core-api — Refunds?", 200, 6},
 		{"an answer it shows whole", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance.", Sources: src}), asking("**Q1.** Where?\n"), "", 200, 0},
+		{"an uncommitted source it shows whole", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance.", Sources: []string{src[0] + message.Uncommitted}}), asking("**Q1.** Where?\n"), "", 200, 0},
 		{"a second sentence", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance. Only there.", Sources: src}), asking("**Q1.** Where?\n"), "", 200, 1},
 		{"a first sentence cut", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: strings.Repeat("word ", 40) + "end.", Sources: src}), asking("**Q1.** Where?\n"), "", 200, 1},
 		{"more lines and a detail", answer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In refunds.Advance.\n\nOnly there.\nNowhere else.", Sources: src, Detail: "func Advance()\nreturns error"}), asking("**Q1.** Where?\n"), "", 200, 4},

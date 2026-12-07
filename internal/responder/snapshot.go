@@ -72,11 +72,12 @@ var hardened = []string{
 }
 
 // Command returns a git command on the repo at dir, with env, for reading
-// it only: with the hardened settings, and without the variables that would
-// point git at another repository.
+// it only: with the hardened settings, without the optional locks that let
+// a reading command refresh the index (--no-optional-locks), and without
+// the variables that would point git at another repository.
 func Command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", slices.Concat([]string{"-C", dir}, hardened, args)...)
-	cmd.Env = append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}, slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+	cmd := exec.CommandContext(ctx, "git", slices.Concat([]string{"-C", dir, "--no-optional-locks"}, hardened, args)...)
+	cmd.Env = append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}, slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		return envvar.Host.HasPrefix(kv, "GIT_") // git_dir is GIT_DIR on Windows
 	})...)
 	return cmd
@@ -101,44 +102,58 @@ const staleAfter = time.Hour
 
 // snapshot writes the files of commit, minus the denied ones, into a new
 // private directory under <data>/tmp and returns its real path, the files
-// it skipped, and release, which removes it. That is what git archive
-// gives: committed files only, no .git, the committed bytes. Only regular
-// files are written, with their directories: symlinks, which could point
-// out of the snapshot, and submodules are left out, and so is a directory
-// whose files are all denied or skipped. A file is skipped, never written
-// under another name, when this file system can't hold its name (see
-// extract). Until release, the run holds the snapshot lock; see lockTmp.
-func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string, []skip, func(), error) {
+// it skipped, the files it took from the working folder that differ from
+// commit (slash-separated), and release, which removes it. Of commit it
+// holds what git archive gives: committed files only, no .git, the
+// committed bytes. Only regular files are written, with their
+// directories: symlinks, which could point out of the snapshot, and
+// submodules are left out, and so is a directory whose files are all
+// denied or skipped. A file is skipped, never written under another name,
+// when this file system can't hold its name (see extract). With o.Branch,
+// whose tip commit is, and o.Repo's checkout on it, what the working
+// folder holds goes over commit's files (overlay); on another branch, a
+// note says only commit's files were read. Until release, the run holds
+// the snapshot lock; see lockTmp.
+func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string, []skip, map[string]bool, func(), error) {
 	tmp := filepath.Join(o.Paths.Data, "tmp")
 	if err := privateDir(tmp); err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	tmp, err := filepath.EvalSymlinks(tmp) // the agent reports real paths
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	lock, err := lockTmp(tmp)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
-	var skipped []skip
+	var skipped, more []skip
+	var changed map[string]bool
 	dir, err := os.MkdirTemp(tmp, "snapshot-")
 	if err != nil {
 		err = fmt.Errorf("create snapshot: %w", err)
 	} else if skipped, err = archive(ctx, o, commit, deny, dir); err != nil {
 		err = fmt.Errorf("snapshot %.12s: %w", commit, err)
+	} else if o.Branch != "" {
+		if on, where := OnBranch(ctx, o.Repo, o.Branch, o.Env); !on {
+			skipped = append([]skip{{Kind: "note", Why: OffBranch(o.Repo, where, o.Branch)}}, skipped...)
+		} else if changed, more, err = overlay(ctx, o, commit, deny, dir); err != nil {
+			err = fmt.Errorf("snapshot %s's working folder: %w", o.Repo, err)
+		}
+		skipped = append(skipped, more...)
 	}
 	release := func() { os.RemoveAll(dir); lock.Close() }
 	if err != nil {
 		release()
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
-	return dir, skipped, release, nil
+	return dir, skipped, changed, release, nil
 }
 
-// skip is a committed file the snapshot left out because this file system
-// can't hold its name, or (Kind "note", no Path) a note on how the
-// snapshot was made. Run writes each as a transcript line, before the
+// skip is a file the snapshot left out because this file system can't
+// hold its name, or a file of the working folder it took from the commit
+// for its size, or (Kind "note", no Path) a note on how the snapshot was
+// made. Run writes each as a transcript line, before the
 // agent's events; it never carries the file's contents.
 type skip struct {
 	Kind string `json:"kind"`           // "skipped" or "note"
@@ -240,7 +255,7 @@ func exportIgnored(ctx context.Context, o Opts, commit, tree string) (ignored ma
 	out, err := cmd.Output()
 	ignored = map[string]bool{}
 	if err != nil {
-		return ignored, rootExportIgnore(ctx, o, commit), true
+		return ignored, rootAttr(ctx, o, commit, "export-ignore"), true
 	}
 	f := strings.Split(string(out), "\x00") // <path> NUL <attribute> NUL <value> NUL
 	for i := 0; i+2 < len(f); i += 3 {
@@ -255,10 +270,10 @@ func exportIgnored(ctx context.Context, o Opts, commit, tree string) (ignored ma
 // tests make it one git refuses, as an older git does.
 var attrSource = "--source="
 
-// rootExportIgnore is the patterns the root .gitattributes of commit sets
-// export-ignore on, matched as deny globs are (a directory takes what is
-// below it): none if it has none or can't be read.
-func rootExportIgnore(ctx context.Context, o Opts, commit string) []string {
+// rootAttr is the patterns the root .gitattributes of commit sets attr on
+// (attr or attr=<value>), matched as deny globs are (a directory takes
+// what is below it): none if it has none or can't be read.
+func rootAttr(ctx context.Context, o Opts, commit, attr string) []string {
 	text, err := policyFile(ctx, o, commit, ".gitattributes", 1<<20)
 	if err != nil {
 		return nil
@@ -266,7 +281,9 @@ func rootExportIgnore(ctx context.Context, o Opts, commit string) []string {
 	var globs []string
 	for line := range strings.Lines(text) {
 		f := strings.Fields(line)
-		if len(f) > 1 && !strings.HasPrefix(f[0], "#") && !strings.HasPrefix(f[0], `"`) && slices.Contains(f[1:], "export-ignore") {
+		if len(f) > 1 && !strings.HasPrefix(f[0], "#") && !strings.HasPrefix(f[0], `"`) && slices.ContainsFunc(f[1:], func(a string) bool {
+			return a == attr || strings.HasPrefix(a, attr+"=")
+		}) {
 			globs = append(globs, f[0])
 		}
 	}
@@ -603,13 +620,13 @@ func bracket(seg string) (string, error) {
 	return b.String(), nil
 }
 
-// checkGlobs rejects a deny glob that is empty or malformed.
+// checkGlobs rejects a deny or include glob that is empty or malformed.
 func checkGlobs(globs []string) error {
 	for _, g := range globs {
 		for seg := range strings.SplitSeq(strings.Trim(g, "/"), "/") {
 			pat, err := bracket(seg)
 			if _, merr := path.Match(pat, ""); err != nil || merr != nil || seg == "" {
-				return fmt.Errorf("deny glob %q is malformed", g)
+				return fmt.Errorf("glob %q is malformed", g)
 			}
 		}
 	}

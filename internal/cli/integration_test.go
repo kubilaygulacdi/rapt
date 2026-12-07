@@ -106,10 +106,13 @@ esac`,
 			t.Errorf("the dry run does not say %q", want)
 		}
 	}
-	if strings.Contains(out, "failIfUnavailable") || strings.Contains(out, "Enforced on this system") {
-		t.Errorf("install without --strict sets failIfUnavailable, or prints status's picture:\n%s", out)
+	if strings.Contains(out, "\"sandbox\"") || strings.Contains(out, "failIfUnavailable") || strings.Contains(out, "Enforced on this system") {
+		t.Errorf("a user install sets the sandbox, or prints status's picture:\n%s", out)
 	}
-	rapt("", exitOK, `+     "failIfUnavailable": true`, "", "install", "--scope", "user", "claude", "--dry-run", "--strict")
+	rapt("", exitError, "", "--strict is for --scope project only: rapt never turns on Claude Code's sandbox for every session (rapt ui's panes have it). Nothing was changed.", "install", "--scope", "user", "claude", "--dry-run", "--strict")
+	if runtime.GOOS != "windows" {
+		rapt("", exitOK, `+     "failIfUnavailable": true`, "", "install", "claude", "--dry-run", "--strict")
+	}
 	rapt("", exitOK, "This was a dry run: nothing was changed.", "", "install", "claude", "--scope", "user", "--dry-run", "--replace")
 	rapt("", exitUsage, "", "flag provided but not defined: -nope", "install", "claude", "--nope")
 	unchanged()
@@ -138,11 +141,14 @@ esac`,
 		t.Errorf("status where the sandbox works:\n%s", out)
 	}
 	rapt("", exitOK, "Claude Code, user scope:\n  ok  MCP server  registered as "+exe+" mcp\n", "", "status", "claude", "--scope", "user")
+	if strings.Contains(out, "  sandbox ") || !strings.Contains(out, "Outside rapt ui's panes rapt doesn't turn on Claude Code's sandbox") {
+		t.Errorf("status of a user install:\n%s", out)
+	}
 	saved, _ := os.ReadFile(settings)
-	if err := os.WriteFile(settings, bytes.Replace(saved, []byte(`"sandbox": {`), []byte(`"sandbox": {"excludedCommands": ["docker *"],`), 1), 0o644); err != nil {
+	if err := os.WriteFile(settings, bytes.Replace(saved, []byte(`"theme": "dark",`), []byte(`"theme": "dark", "sandbox": {"excludedCommands": ["docker *"]},`), 1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rapt("", exitOK, "  ok  sandbox     on and starts, denying reading and writing rapt's config and data directories\n                  warning: "+settings+` sets sandbox.excludedCommands to ["docker *"], which runs those commands outside the sandbox`+"\n", "", "status", "--scope", "user")
+	rapt("", exitOK, "  ok  rapt ui     each Claude pane gets rapt's rules with --settings, and the sandbox starts\n                  warning: "+settings+` sets sandbox.excludedCommands to ["docker *"], which runs those commands outside the sandbox`+"\n", "", "status", "--scope", "user")
 	if err := os.WriteFile(settings, saved, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +282,7 @@ func TestManagedDir(t *testing.T) {
 }
 
 // TestReportWindows (W16): after an install on Windows, the checks say
-// nothing of the sandbox; status does.
+// nothing of the sandbox; status's picture does.
 func TestReportWindows(t *testing.T) {
 	dir := t.TempDir()
 	c := integration.Claude{Scope: "user", GOOS: "windows", Home: filepath.Join(dir, ".claude"), State: filepath.Join(dir, ".claude.json"),
@@ -288,7 +294,7 @@ func TestReportWindows(t *testing.T) {
 	}
 	out.Reset()
 	report(Env{Stdout: &out}, c, true)
-	if !strings.Contains(out.String(), "no  sandbox     Claude Code has no sandbox on native Windows") {
+	if strings.Contains(out.String(), "  sandbox ") || !strings.Contains(out.String(), "Claude Code has no sandbox on native Windows") {
 		t.Errorf("status on Windows:\n%s", out.String())
 	}
 }

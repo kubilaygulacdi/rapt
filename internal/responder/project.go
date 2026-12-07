@@ -25,12 +25,20 @@ import (
 //   - deny: deny globs on top of DefaultDeny, one per line, in .gitignore
 //     syntax; blank lines and lines starting with # are skipped. A "!"
 //     line is refused: a project can deny more, never less.
+//   - include: globs, in the syntax of deny, of the files of the project's
+//     working folder that git ignores which the answering side reads
+//     anyway, on top of Markdown ones (worktree.go); deny wins over it. A
+//     "!" line is refused.
 //   - rules.md: extra rules for the answering agent, plain text, appended
 //     after rapt's mandatory rules and marked as the project's.
+//
+// All are read from the commit, never from the working folder, which an
+// agent working in it can write.
 type Policy struct {
-	Commit string   // the full id of the commit both were read from: pass it as Opts.Commit
-	Deny   []string // for Opts.Deny
-	Rules  string   // for Opts.Rules
+	Commit  string   // the full id of the commit all were read from: pass it as Opts.Commit
+	Deny    []string // for Opts.Deny
+	Include []string // for Opts.Include
+	Rules   string   // for Opts.Rules
 }
 
 // Caps on the policy files, in bytes.
@@ -40,10 +48,10 @@ const (
 )
 
 // LoadPolicy reads the policy of repo at commit (HEAD if ""), from git, so
-// it is the one the snapshot of that commit holds. The caller passes the
-// tip of the project's mapped branch (BranchTip), never a commit a
-// requester names: an older commit could carry a weaker policy. A missing file adds
-// nothing. One that is not a regular file (a symlink or a submodule), is
+// it is the one the snapshot of that commit holds, never the working
+// folder's. The caller passes the tip of the project's mapped branch
+// (BranchTip), never a commit a requester names: an older commit could
+// carry a weaker policy. A missing file adds nothing. One that is not a regular file (a symlink or a submodule), is
 // larger than its cap, or holds control characters, bidi or zero-width
 // marks fails the load, as does a malformed glob: a policy is never
 // silently dropped. env is git's environment.
@@ -55,19 +63,32 @@ func LoadPolicy(ctx context.Context, repo, commit string, env []string) (Policy,
 		return Policy{}, err
 	}
 	deny, err := policyFile(ctx, o, p.Commit, ".rapt/deny", MaxDenyFile)
+	var include string
+	if err == nil {
+		include, err = policyFile(ctx, o, p.Commit, ".rapt/include", MaxDenyFile)
+	}
 	if err == nil {
 		p.Rules, err = policyFile(ctx, o, p.Commit, ".rapt/rules.md", MaxRules)
 	}
-	for line := range strings.Lines(deny) {
-		switch g := strings.TrimSpace(line); {
-		case g == "" || strings.HasPrefix(g, "#"):
-		case strings.HasPrefix(g, "!"):
-			err = errors.Join(err, fmt.Errorf(".rapt/deny: %.80q: a project can deny more paths, never fewer", g))
-		default:
-			p.Deny = append(p.Deny, g)
+	globs := func(name, text, bang string) []string {
+		var gs []string
+		for line := range strings.Lines(text) {
+			switch g := strings.TrimSpace(line); {
+			case g == "" || strings.HasPrefix(g, "#"):
+			case strings.HasPrefix(g, "!"):
+				err = errors.Join(err, fmt.Errorf("%s: %.80q: %s", name, g, bang))
+			default:
+				gs = append(gs, g)
+			}
 		}
+		if cerr := checkGlobs(gs); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("%s: %w", name, cerr))
+		}
+		return gs
 	}
-	if err = errors.Join(err, checkGlobs(p.Deny)); err != nil {
+	p.Deny = globs(".rapt/deny", deny, "a project can deny more paths, never fewer")
+	p.Include = globs(".rapt/include", include, `a "!" line is not read: deny paths in .rapt/deny`)
+	if err != nil {
 		return Policy{}, fmt.Errorf("project policy at %.12s: %w", p.Commit, err)
 	}
 	return p, nil

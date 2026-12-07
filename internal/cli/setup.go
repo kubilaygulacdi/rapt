@@ -302,14 +302,20 @@ func (s *setupSteps) lock() (func(), error) {
 
 // isConnected is rapt's install into Claude Code at user scope, whether
 // it, or the one for this repo, has nothing left to add, and when that one
-// last added rapt's rules.
+// last added rapt's rules. A user install that still holds the sandbox an
+// earlier rapt turned on for every session is not connected, whatever
+// this repo's: the update takes it out.
 func isConnected(ctx context.Context, env Env) (integration.Claude, time.Time, bool, error) {
 	c, err := claudeAt(ctx, env, "user", "")
 	if err != nil {
 		return c, time.Time{}, false, err
 	}
-	if p, err := c.Install(); err == nil && p.Empty() {
+	p, err := c.Install()
+	if err == nil && p.Empty() {
 		return c, c.RulesAt(), true, nil
+	}
+	if err == nil && p.Notice != "" {
+		return c, time.Time{}, false, nil
 	}
 	if pc, err := claudeAt(ctx, env, "project", ""); err == nil {
 		if p, err := pc.Install(); err == nil && p.Empty() {
@@ -329,6 +335,7 @@ func (s *setupSteps) connectStep(c integration.Claude) (*setup.Step, setup.Done,
 		facts["update"] = "yes"
 		if p, err := c.Install(); err == nil { // an error shows when the person picks Update
 			facts["changes"] = p.Changes()
+			facts["notice"] = p.Notice
 		}
 	}
 	s.mu.Lock()
@@ -358,6 +365,9 @@ func (s *setupSteps) connectStep(c integration.Claude) (*setup.Step, setup.Done,
 				s.mu.Lock()
 				s.updated = true
 				s.mu.Unlock()
+				if p.Notice != "" {
+					return "rapt: updated in Claude Code; " + p.Notice + ".", nil
+				}
 				return "rapt: updated in Claude Code, for every session on this machine.", nil
 			}
 			return "rapt: connected to Claude Code, for every session on this machine.", nil

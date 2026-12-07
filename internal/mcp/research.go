@@ -21,6 +21,13 @@ type Incoming struct {
 	Commit string          // its tip, which the answer's sources are checked against
 	Rules  string          // the project's own rules: .rapt/rules.md at Commit
 	Deny   []string        // what rapt's answering agents never read: rapt's globs and .rapt/deny
+	// Include is the ignored files the answering side reads anyway, on top
+	// of Markdown ones: .rapt/include at Commit.
+	Include []string
+	// Folder is whether the project's folder is on Branch, so its working
+	// folder is read over Commit; else Where is the branch it is on.
+	Folder bool
+	Where  string
 	// Earlier is what the project answered the same asker before
 	// (flow.Flow.Earlier), "" if nothing.
 	Earlier string
@@ -137,8 +144,19 @@ func (d Deps) request(ctx context.Context, _ *sdk.CallToolRequest, a threadArgs)
 		first = answerOne
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "A %s to your project %s in thread %s, seq %d, from %s. Its questions: %s.\nAnswer from branch %s at commit %s: rapt checks every source against it.\n\nHow to answer, by rapt's rules:\n%s%s- Never read or cite: %s.\n\n",
-		q.Kind, q.To.Project, q.Thread, q.Seq, q.From, strings.Join(qs, ", "), in.Branch, in.Commit, first, howTo, strings.Join(in.Deny, ", "))
+	from := fmt.Sprintf("Answer from branch %s at commit %s: rapt checks every source against it.", in.Branch, in.Commit)
+	if in.Folder {
+		var also string
+		if len(in.Include) > 0 {
+			also = " and those .rapt/include names (" + strings.Join(in.Include, ", ") + ")"
+		}
+		from = fmt.Sprintf("Answer from branch %s at commit %s and what this folder holds over it: uncommitted changes, untracked files, and ignored *.md files%s. "+
+			"rapt checks every source against that and marks a source on a file that differs from the commit as uncommitted.", in.Branch, in.Commit, also)
+	} else if in.Where != "" {
+		from = fmt.Sprintf("Answer from branch %s at commit %s: rapt checks every source against it. This folder is on %s, so only %s's committed files may be read: rapt refuses the files that differ from that commit.", in.Branch, in.Commit, in.Where, in.Branch)
+	}
+	fmt.Fprintf(&b, "A %s to your project %s in thread %s, seq %d, from %s. Its questions: %s.\n%s\n\nHow to answer, by rapt's rules:\n%s%s- Never read or cite: %s.\n\n",
+		q.Kind, q.To.Project, q.Thread, q.Seq, q.From, strings.Join(qs, ", "), from, first, howTo, strings.Join(in.Deny, ", "))
 	nonce := rand.Text()
 	frame(&b, requestPreface, nonce, q.Body)
 	if in.Rules != "" {
