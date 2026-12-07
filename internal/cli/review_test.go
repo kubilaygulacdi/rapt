@@ -624,6 +624,7 @@ func TestNoForgedLines(t *testing.T) {
 		}
 	}
 }
+
 // TestJunkCostsNoGit: the git commands an inbox, a status or a thread's
 // lookup runs don't grow with what a pusher adds: 300 names in the thread's
 // folder that are no message, and its id in 200 more year folders, each

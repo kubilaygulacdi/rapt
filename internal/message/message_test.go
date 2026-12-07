@@ -270,7 +270,7 @@ func TestParseRejects(t *testing.T) {
 		// The YAML library compares every pair of keys of a mapping: a file
 		// of many keys is refused, in one pass, before it gets there.
 		{"many keys", swap(t, req, "rapt: 1\n", strings.Repeat("rapt: 1\n", 30000)), `key "rapt" appears twice`},
-		{"many unknown keys", swap(t, req, "rapt: 1\n", "rapt: 1\n"+strings.Repeat("a:\n", 30000)), `line 2 does not start with a known key: "a"`},
+		{"many unknown keys", swap(t, req, "rapt: 1\n", "rapt: 1\n"+strings.Repeat("a:\n", 30000)), `line 2 does not start with a known key: "a:"`},
 		{"missing to", swap(t, req, "to: { project: core-api, owners: [bora] }\n", ""), "to.project is missing"},
 		// created
 		{"missing created", swap(t, req, "created: 2026-11-10T14:02:11Z\n", ""), "created is missing"},

@@ -182,7 +182,7 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		}
 		var files []string
 		cited := map[string]bool{} // files, as a set: an answer may cite tens of thousands
-		var loose [][2]string // the lines in no answer, not empty, with their section
+		var loose [][2]string      // the lines in no answer, not empty, with their section
 		lines, head := strings.Split(m.Body, "\n"), ""
 		for i := 0; i < len(lines); i++ {
 			l := lines[i]

@@ -175,7 +175,7 @@ func shape(front []byte) error {
 		key, _, ok := bytes.Cut(line, []byte(":"))
 		switch k := string(key); {
 		case !ok || !slices.Contains(frontKeys, k):
-			return fmt.Errorf("line %d does not start with a known key: %.40q", n, k)
+			return fmt.Errorf("line %d does not start with a known key: %.200q", n, bytes.TrimSuffix(line, []byte("\n")))
 		case seen[k]:
 			return fmt.Errorf("key %q appears twice", k)
 		default:
