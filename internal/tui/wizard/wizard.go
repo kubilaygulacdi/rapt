@@ -661,13 +661,16 @@ func (m *Model) body(b *[]string) (key, keys string) {
 	switch st.Name {
 	case "connect":
 		if st.Facts["update"] == "yes" {
-			add(bold.Styled("Update rapt in Claude Code?"), "This rapt changes "+cmpOr(st.Facts["changes"], "its files")+", for every Claude Code session on this machine.", "",
-				m.item(0, "Update"), m.item(1, "Not now"))
+			add(bold.Styled("Update rapt in Claude Code?"), "This rapt changes "+cmpOr(st.Facts["changes"], "its files")+", for every Claude Code session on this machine.")
+			if n := st.Facts["notice"]; n != "" {
+				add(n + ".")
+			}
+			add("", m.item(0, "Update"), m.item(1, "Not now"))
 			return key, "↑↓ choose · enter select"
 		}
 		what := "Every Claude Code session on this machine gets rapt's tools and /rapt, and rules that keep agents out of rapt's files."
 		if st.Facts["sandbox"] == "yes" {
-			what += " It also turns on Claude Code's command sandbox."
+			what += " Claude Code's command sandbox is turned on in rapt's own panes only."
 		}
 		add(bold.Styled("Connect rapt to Claude Code?"), what, "", m.item(0, "Connect"), m.item(1, "Not now"))
 		return key, "↑↓ choose · enter select"

@@ -20,7 +20,7 @@ func TestInstallNativeWindows(t *testing.T) {
 	}
 	apply(t, plan(t, c, true, `"Read(`+r+`/**)"`))
 	checks, _ := c.Status()
-	if !checks[0].OK || !checks[1].OK || checks[2].OK || !checks[3].OK || !checks[4].OK {
+	if len(checks) != 4 || !checks[0].OK || !checks[1].OK || !checks[2].OK || !checks[3].OK {
 		t.Errorf("status after install: %+v", checks)
 	}
 

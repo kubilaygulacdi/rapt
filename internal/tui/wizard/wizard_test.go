@@ -169,7 +169,7 @@ func TestWizard(t *testing.T) {
 		name:  "connect",
 		steps: []*setup.Step{step("connect", map[string]string{"sandbox": "yes"})},
 		keys:  nil,
-		shows: []string{"● Claude Code", "Claude Code ─", "Connect rapt to Claude Code?", "rules that keep agents out of rapt's files", "command sandbox", "❯ Connect", "  Not now", "↑↓ choose · enter select · ctrl+c quit"},
+		shows: []string{"● Claude Code", "Claude Code ─", "Connect rapt to Claude Code?", "rules that keep agents out of rapt's files", "command sandbox is turned on in rapt's own panes only", "❯ Connect", "  Not now", "↑↓ choose · enter select · ctrl+c quit"},
 	}, {
 		name:  "connect: yes",
 		steps: []*setup.Step{step("connect", nil)},
@@ -184,6 +184,10 @@ func TestWizard(t *testing.T) {
 		name:  "connect: an update, rapt there already",
 		steps: []*setup.Step{step("connect", map[string]string{"sandbox": "yes", "update": "yes", "changes": "its rules in Claude Code's settings and its /rapt skill"})},
 		shows: []string{"● Claude Code", "Update rapt in Claude Code?", "This rapt changes its rules in Claude Code's settings and its /rapt skill, for every Claude Code session on this machine.", "❯ Update", "  Not now"},
+	}, {
+		name:  "connect: an update that takes the sandbox out of every session",
+		steps: []*setup.Step{step("connect", map[string]string{"update": "yes", "changes": "its rules in Claude Code's settings", "notice": "rapt no longer turns on Claude Code's sandbox for every session; it is on in rapt's panes only"})},
+		shows: []string{"Update rapt in Claude Code?", "rapt no longer turns on Claude Code's sandbox for every session; it is on in rapt's panes only.", "❯ Update"},
 	}, {
 		name:  "connect: update",
 		steps: []*setup.Step{step("connect", map[string]string{"update": "yes"})},

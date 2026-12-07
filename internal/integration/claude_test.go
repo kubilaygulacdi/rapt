@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -140,7 +141,30 @@ func apply(t *testing.T, p Plan) {
 // status is c's checks and whether the sandbox, as installed, holds.
 func status(c *Claude) ([]Check, bool) {
 	checks, _ := c.Status()
-	return checks, checks[2].OK
+	return checks, row(checks, "sandbox").OK
+}
+
+// mustStatus is c's checks.
+func mustStatus(c *Claude) []Check {
+	checks, _ := c.Status()
+	return checks
+}
+
+// row is the check of checks named name; zero if there is none.
+func row(checks []Check, name string) Check {
+	if i := slices.IndexFunc(checks, func(k Check) bool { return k.Name == name }); i >= 0 {
+		return checks[i]
+	}
+	return Check{}
+}
+
+// names are the names of checks, in order.
+func names(checks []Check) []string {
+	var n []string
+	for _, k := range checks {
+		n = append(n, k.Name)
+	}
+	return n
 }
 
 // refused checks that install refuses with want and changes nothing.
@@ -155,24 +179,26 @@ func refused(t *testing.T, c *Claude, ran *[]string, want string) {
 	}
 }
 
-// TestInstallUser: install merges rapt's entries into the user's settings
-// and leaves theirs, keeps a backup in rapt's config directory, writes the
-// skill and registers the server; again, it changes nothing; uninstall
-// gives the file back byte for byte and removes the skill and the server.
+// TestInstallUser: install merges rapt's deny rules into the user's
+// settings and leaves theirs, the sandbox's among them, and adds no
+// sandbox setting: that is rapt ui's panes' only; it keeps a backup in
+// rapt's config directory, writes the skill and registers the server;
+// again, it changes nothing; uninstall gives the file back byte for byte
+// and removes the skill and the server.
 func TestInstallUser(t *testing.T) {
 	c, ran := fakeClaude(t, "user")
 	file := filepath.Join(c.Home, "settings.json")
 	writeFile(t, file, mine)
 	cfg, data := c.Rapt.Config, c.Rapt.Data
 	p := plan(t, c, true, file+" (a backup goes to "+filepath.Join(cfg, "backups", "settings.json-"), `-       "Read(./.env)"`, `+       "Read(./.env)",`,
-		`+       "Read(/`+cfg+`/**)",`, `+       "Edit(//dev/pts/**)",`, `+       "Edit(/`+c.Exe+`)"`, `+         "~/.aws",`, `+         "`+data+`"`,
-		`+     "enabled": true,`, `+     "allowUnsandboxedCommands": false`,
+		`+       "Read(/`+cfg+`/**)",`, `+       "Edit(//dev/pts/**)",`, `+       "Edit(/`+c.Exe+`)"`,
 		"Note: --scope user changes every Claude Code session you start, in any directory.",
 		"Write the skill "+filepath.Join(c.Home, "skills", "rapt", "SKILL.md"), "Register rapt's MCP server: claude mcp add --scope user rapt -- "+c.Exe+" mcp",
 		"Record what rapt added in "+filepath.Join(cfg, "claude-integration.json"), "Make "+data+" (0700)")
 	t.Logf("install plan:\n%s", p.Text)
-	if strings.Contains(p.Text, "failIfUnavailable") || strings.Contains(p.Text, "reduced protection") {
-		t.Errorf("without --strict and with a working sandbox, the plan says:\n%s", p.Text)
+	if strings.Contains(p.Text, "failIfUnavailable") || strings.Contains(p.Text, "reduced protection") || strings.Contains(p.Text, "enabled") ||
+		strings.Contains(p.Text, "Unsandboxed") || strings.Contains(p.Text, "+         \"") || strings.Contains(p.Text, Unboxed) || p.Notice != "" {
+		t.Errorf("a user install speaks of the sandbox or changes it:\n%s", p.Text)
 	}
 	if readFile(t, file) != mine || readFile(t, c.record()) != "" || len(*ran) > 0 {
 		t.Fatal("planning changed something")
@@ -184,7 +210,7 @@ func TestInstallUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig, _ := parse([]byte(mine))
-	for _, k := range []string{"theme", "env", "permissions.allow"} {
+	for _, k := range []string{"theme", "env", "permissions.allow", "sandbox"} {
 		if string(lookup(o, k)) != string(lookup(orig, k)) {
 			t.Errorf("%s changed: %s, was %s", k, lookup(o, k), lookup(orig, k))
 		}
@@ -196,17 +222,19 @@ func TestInstallUser(t *testing.T) {
 	for path, want := range map[string][]string{
 		"permissions.deny": append([]string{"Read(./.env)", "Read(/" + cfg + "/**)", "Edit(/" + cfg + "/**)", "Read(/" + data + "/**)", "Edit(/" + data + "/**)",
 			"Read(//dev/pts/**)", "Edit(//dev/pts/**)"}, edits...),
-		"sandbox.filesystem.denyRead":  {"~/.aws", cfg, data},
-		"sandbox.filesystem.denyWrite": append([]string{cfg, data}, c.exes()...),
+		"sandbox.filesystem.denyRead": {"~/.aws"},
 	} {
 		if got, _ := strs(lookup(o, path)); !slices.Equal(got, want) {
 			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
-	for path, want := range map[string]string{"sandbox.enabled": "true", "sandbox.allowUnsandboxedCommands": "false", "sandbox.failIfUnavailable": ""} {
-		if got := string(lookup(o, path)); got != want {
-			t.Errorf("%s = %s, want %s", path, got, want)
+	for _, path := range []string{"sandbox.enabled", "sandbox.allowUnsandboxedCommands", "sandbox.failIfUnavailable", "sandbox.filesystem.denyWrite", "sandbox.filesystem.disabled"} {
+		if got := lookup(o, path); got != nil {
+			t.Errorf("a user install sets %s to %s", path, got)
 		}
+	}
+	if a, _ := c.added(); len(a.Set) > 0 || len(a.Lists) != 1 {
+		t.Errorf("the record: %+v", a)
 	}
 	baks, _ := filepath.Glob(filepath.Join(cfg, "backups", "settings.json-*"))
 	if next, _ := filepath.Glob(file + "*"); len(baks) != 1 || readFile(t, baks[0]) != mine || len(next) != 1 {
@@ -229,7 +257,7 @@ func TestInstallUser(t *testing.T) {
 			t.Errorf("status %s: %s", k.Name, k.Detail)
 		}
 	}
-	if !sandboxed || len(checks) != 5 {
+	if sandboxed || !slices.Equal(names(checks), []string{"MCP server", "deny rules", "skill", "rapt ui"}) {
 		t.Errorf("status: %v, sandboxed %v", checks, sandboxed)
 	}
 
@@ -257,18 +285,25 @@ func TestInstallUser(t *testing.T) {
 }
 
 // TestInstallKeepsTheirs: a rule the user had is neither added again nor
-// removed, a value they set stays, and what rapt can't merge into is refused.
+// removed, their sandbox settings stay as they are, and what rapt can't
+// merge into is refused.
 func TestInstallKeepsTheirs(t *testing.T) {
 	c, _ := fakeClaude(t, "user")
 	file := filepath.Join(c.Home, "settings.json")
 	theirs := "{\n  \"permissions\": {\n    \"deny\": [\n      \"Read(/" + c.Rapt.Config + "/**)\"\n    ]\n  },\n  \"sandbox\": {\n    \"enabled\": false\n  }\n}\n"
 	writeFile(t, file, theirs)
-	apply(t, plan(t, c, true, "Note: sandbox.enabled is false in "+file+"; rapt leaves it as it is."))
-	o, _ := parse([]byte(readFile(t, file)))
-	if l, _ := strs(lookup(o, "permissions.deny")); len(l) != len(c.lists()[0][1].([]string)) || string(lookup(o, "sandbox.enabled")) != "false" {
-		t.Errorf("deny %q, sandbox.enabled %s", l, lookup(o, "sandbox.enabled"))
+	if p := plan(t, c, true); strings.Contains(p.Text, "Note: sandbox") || strings.Contains(p.Text, "+     \"") || strings.Contains(p.Text, "-     \"") {
+		t.Errorf("the plan speaks of the sandbox:\n%s", p.Text)
+	} else {
+		apply(t, p)
 	}
-	if checks, sandboxed := status(c); sandboxed || !strings.Contains(checks[2].Detail, file+" sets sandbox.enabled to false") {
+	o, _ := parse([]byte(readFile(t, file)))
+	if l, _ := strs(lookup(o, "permissions.deny")); len(l) != len(c.lists()[0][1].([]string)) || string(lookup(o, "sandbox")) != `{
+    "enabled": false
+  }` {
+		t.Errorf("deny %q, sandbox %s", l, lookup(o, "sandbox"))
+	}
+	if checks, _ := status(c); row(checks, "sandbox").Name != "" || !row(checks, "rapt ui").OK {
 		t.Errorf("status: %+v", checks)
 	}
 	apply(t, plan(t, c, false))
@@ -280,7 +315,6 @@ func TestInstallKeepsTheirs(t *testing.T) {
 	for name, c2 := range map[string]struct{ settings, skill, want string }{
 		"unparseable": {"{\n  \"theme\": \"dark\",\n}\n", "", "settings.json is not valid JSON"},
 		"deny string": {"{\"permissions\": {\"deny\": \"Read(x)\"}}\n", "", "permissions: it is not a list of strings"},
-		"sandbox off": {"{\"sandbox\": false}\n", "", "sandbox: it is not a JSON object"},
 		"their skill": {"{}\n", "---\nname: rapt\n---\nMine.\n", "is there and is not rapt's: move it away first"},
 	} {
 		c, ran := fakeClaude(t, "user")
@@ -293,8 +327,9 @@ func TestInstallKeepsTheirs(t *testing.T) {
 }
 
 // TestInstallProject: --scope project writes only the repo's local
-// settings and skill, and registers the server at claude's local scope
-// from the repo; status reads the repo's shared settings too.
+// settings, with rapt's deny rules and no sandbox setting, and skill, and
+// registers the server at claude's local scope from the repo; status reads
+// the repo's shared settings too, for the rapt ui row.
 func TestInstallProject(t *testing.T) {
 	c, ran := fakeClaude(t, "project")
 	apply(t, plan(t, c, true, filepath.Join(c.Root, ".claude", "settings.local.json")+" (a backup goes to ", "\n+ {",
@@ -305,12 +340,16 @@ func TestInstallProject(t *testing.T) {
 	if _, err := os.Stat(c.Home); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a project install touched %s: %v", c.Home, err)
 	}
-	if checks, sandboxed := status(c); !sandboxed || !checks[0].OK || !checks[1].OK || !checks[3].OK {
+	if o, _ := parse([]byte(readFile(t, c.Settings()))); lookup(o, "sandbox") != nil || lookup(o, "permissions.deny") == nil {
+		t.Errorf("a project install's settings:\n%s", readFile(t, c.Settings()))
+	}
+	checks, _ := status(c)
+	if !slices.Equal(names(checks), []string{"MCP server", "deny rules", "skill", "rapt ui"}) || slices.ContainsFunc(checks, func(k Check) bool { return !k.OK }) {
 		t.Errorf("status: %+v", checks)
 	}
-	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), "{\"sandbox\": {\"enabled\": false}}\n")
-	if checks, sandboxed := status(c); sandboxed || !strings.Contains(checks[2].Detail, "settings.json sets sandbox.enabled to false") {
-		t.Errorf("status with the repo's sandbox off: %+v", checks)
+	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), "{\"sandbox\": {\"filesystem\": {\"allowRead\": [\"~/.config/rapt\"]}}}\n")
+	if checks, _ := status(c); row(checks, "rapt ui").OK || !strings.Contains(row(checks, "rapt ui").Detail, "re-opens reading inside rapt's directories") {
+		t.Errorf("status with the repo re-opening rapt's directory: %+v", checks)
 	}
 }
 
@@ -319,8 +358,7 @@ func TestStatus(t *testing.T) {
 	c, _ := fakeClaude(t, "user")
 	checks, _ := c.Status()
 	rules := 6 + len(c.exes()) // its directories and the terminals, read and edit; the binary, also by its real path (macOS: /private/var)
-	for i, want := range []string{"rapt is not registered at user scope", fmt.Sprintf("0 of rapt's %d in %s", rules, filepath.Join(c.Home, "settings.json")),
-		"off: no settings file turns it on; sandbox.filesystem.denyRead lacks rapt's config or data directory; sandbox.filesystem.denyWrite lacks", "SKILL.md is missing"} {
+	for i, want := range []string{"rapt is not registered at user scope", fmt.Sprintf("0 of rapt's %d in %s", rules, filepath.Join(c.Home, "settings.json")), "SKILL.md is missing"} {
 		if checks[i].OK || !strings.Contains(checks[i].Detail, want) {
 			t.Errorf("check %d: %+v, want %q", i, checks[i], want)
 		}
@@ -328,8 +366,8 @@ func TestStatus(t *testing.T) {
 	apply(t, plan(t, c, true))
 	c.Look = func(f string) error { return map[string]error{"socat": errors.New("not found")}[f] }
 	writeFile(t, c.State, `{"mcpServers": {"rapt": {"command": "/gone/rapt", "args": ["mcp"]}}}`)
-	checks, sandboxed := status(c)
-	if sandboxed || !strings.Contains(checks[2].Detail, "it can't run here: socat not on PATH; Claude Code's sandbox needs bubblewrap and socat") ||
+	checks, _ = c.Status()
+	if ui := row(checks, "rapt ui"); ui.OK || !strings.Contains(ui.Detail, "it can't run here: socat not on PATH; Claude Code's sandbox needs bubblewrap and socat") ||
 		checks[0].Detail != "registered as /gone/rapt mcp; that binary is missing; this rapt is "+c.Exe {
 		t.Errorf("status: %+v", checks)
 	}
@@ -338,12 +376,15 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-// sandboxedUser is a user install whose settings turn the sandbox on with
-// rapt's lists, and a repo at c.Root.
-func sandboxedUser(t *testing.T) *Claude {
+// sandboxedProject is a project install with --strict, whose settings
+// turn the sandbox on with rapt's lists; c is no longer Strict, so status
+// finds it by its record.
+func sandboxedProject(t *testing.T) *Claude {
 	t.Helper()
-	c, _ := fakeClaude(t, "user")
+	c, _ := fakeClaude(t, "project")
+	c.Strict = true
 	apply(t, plan(t, c, true))
+	c.Strict = false
 	if _, ok := status(c); !ok {
 		t.Fatal("setup: status should be ok after install")
 	}
@@ -360,34 +401,35 @@ func TestReviewStatusMissesRepoUndo(t *testing.T) {
 		"top-level duplicate":        {"repo", `{"model": "x", "model": "x", "sandbox": {"enabled": false}}`, `can't be read or parsed (key "model" is there twice)`},
 		"allowRead re-opens the key": {"repo", `{"sandbox": {"filesystem": {"allowRead": ["~/.config/rapt/key.pem"]}}}`, `sets sandbox.filesystem.allowRead to ["~/.config/rapt/key.pem"], which re-opens reading inside rapt's directories`},
 		"excludedCommands":           {"repo", `{"sandbox": {"excludedCommands": ["python3 *"]}}`, `sets sandbox.excludedCommands to ["python3 *"], which runs those commands outside the sandbox`},
-		"filesystem disabled":        {"user", "", `sets sandbox.filesystem.disabled to true, which turns filesystem isolation off`},
+		"filesystem disabled":        {"user", `{"sandbox": {"filesystem": {"disabled": true}}}`, `sets sandbox.filesystem.disabled to true, which turns filesystem isolation off`},
 		"unsandboxed retry":          {"local", `{"sandbox": {"allowUnsandboxedCommands": true}}`, `sets sandbox.allowUnsandboxedCommands to true, which lets a command retry outside the sandbox`},
 		"the working directory":      {"cwd", `{"sandbox": {"enabled": false}}`, filepath.Join("sub", ".claude", "settings.json") + " sets sandbox.enabled to false"},
 		"managed settings":           {"managed", `{"sandbox": {"enabled": false}}`, "managed-settings.json sets sandbox.enabled to false"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := sandboxedUser(t)
+			c := sandboxedProject(t)
 			c.Cwd, c.Managed = filepath.Join(c.Root, "sub"), filepath.Join(t.TempDir(), "etc")
-			f := map[string]string{"repo": filepath.Join(c.Root, ".claude", "settings.json"), "local": filepath.Join(c.Root, ".claude", "settings.local.json"),
+			f := map[string]string{"repo": filepath.Join(c.Root, ".claude", "settings.json"), "user": filepath.Join(c.Home, "settings.json"),
 				"cwd": filepath.Join(c.Cwd, ".claude", "settings.json"), "managed": filepath.Join(c.Managed, "managed-settings.json")}[x.file]
-			if x.file == "user" {
+			if x.file == "local" {
 				o, _ := parse([]byte(readFile(t, c.Settings())))
-				edit(o, "sandbox.filesystem.disabled", func(json.RawMessage) (json.RawMessage, error) { return marshal(true), nil })
+				edit(o, "sandbox.allowUnsandboxedCommands", func(json.RawMessage) (json.RawMessage, error) { return marshal(true), nil })
 				x.settings, f = string(format(o, nil)), c.Settings()
 			}
 			writeFile(t, f, x.settings)
-			if checks, ok := status(c); ok || !strings.Contains(checks[2].Detail, x.want) {
-				t.Errorf("status with %s:\n%s\nsays %+v, want sandbox not ok, with %q", f, x.settings, checks[2], x.want)
+			if checks, ok := status(c); ok || !strings.Contains(row(checks, "sandbox").Detail, x.want) {
+				t.Errorf("status with %s:\n%s\nsays %+v, want sandbox not ok, with %q", f, x.settings, row(checks, "sandbox"), x.want)
 			}
 		})
 	}
 }
 
 // TestReviewSandboxFailOpen (review of PR #24, then integration-004): the
-// sandbox is used where it works and never required. Install sets
-// sandbox.failIfUnavailable only with --strict; where the sandbox can't run,
-// install still goes ahead with one line saying so, and status says why,
-// with the optional fix for this system.
+// sandbox is used where it works and never required. Only a project
+// install with --strict sets the sandbox, with sandbox.failIfUnavailable;
+// --strict at user scope is refused. Where the sandbox can't run, install
+// still goes ahead, and status says why, with the optional fix for this
+// system.
 func TestReviewSandboxFailOpen(t *testing.T) {
 	userns := func() error {
 		return fmt.Errorf("'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied; %w", ErrUserns)
@@ -397,21 +439,31 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		return string(lookup(o, "sandbox.failIfUnavailable"))
 	}
 	t.Run("only with strict", func(t *testing.T) {
-		c, _ := fakeClaude(t, "user")
+		c, _ := fakeClaude(t, "project")
 		apply(t, plan(t, c, true))
-		if fail(c) != "" {
-			t.Errorf("install without --strict sets sandbox.failIfUnavailable:\n%s", readFile(t, c.Settings()))
+		if o, _ := parse([]byte(readFile(t, c.Settings()))); lookup(o, "sandbox") != nil {
+			t.Errorf("a project install without --strict sets the sandbox:\n%s", readFile(t, c.Settings()))
 		}
 		c.Strict = true
-		apply(t, plan(t, c, true, "Note: with --strict (sandbox.failIfUnavailable), Claude Code refuses to start"))
-		if fail(c) != "true" {
-			t.Errorf("install --strict leaves sandbox.failIfUnavailable unset:\n%s", readFile(t, c.Settings()))
+		apply(t, plan(t, c, true, "Note: --strict turns on Claude Code's sandbox in the sessions "+c.Settings()+" covers, with sandbox.failIfUnavailable: there Claude Code refuses to start"))
+		o, _ := parse([]byte(readFile(t, c.Settings())))
+		if fail(c) != "true" || string(lookup(o, "sandbox.enabled")) != "true" || string(lookup(o, "sandbox.allowUnsandboxedCommands")) != "false" {
+			t.Errorf("install --strict:\n%s", readFile(t, c.Settings()))
 		}
-		c.Strict = false
+		if l, _ := strs(lookup(o, "sandbox.filesystem.denyRead")); !slices.Equal(l, []string{c.Rapt.Config, c.Rapt.Data}) {
+			t.Errorf("install --strict: denyRead %q", l)
+		}
+		c.Strict = false // the record keeps it
+		if p := plan(t, c, true); !p.Empty() {
+			t.Errorf("again without --strict, install plans:\n%s", p.Text)
+		}
 		apply(t, plan(t, c, false))
 		if readFile(t, c.Settings()) != "{}\n" {
 			t.Errorf("uninstall leaves %s", readFile(t, c.Settings()))
 		}
+		u, ran := fakeClaude(t, "user")
+		u.Strict = true
+		refused(t, u, ran, noStrictUser)
 	})
 	t.Run("the probe fails", func(t *testing.T) {
 		c, _ := fakeClaude(t, "user")
@@ -422,7 +474,7 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		}
 		apply(t, p)
 		checks, ready := c.Status()
-		if checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "it can't run here: 'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied") || !errors.Is(ready, ErrUserns) {
+		if ui := row(checks, "rapt ui"); ui.OK || !strings.Contains(ui.Detail, "it can't run here: 'bwrap --ro-bind / / --dev /dev true' fails: bwrap: setting up uid map: Permission denied") || !errors.Is(ready, ErrUserns) {
 			t.Errorf("status: %+v, %v", checks, ready)
 		}
 		pic := c.Picture(checks, ready)
@@ -434,16 +486,23 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		}
 		c.Strict = true
 		plan(t, c, false) // nothing recorded yet for strict; a strict install shows the fix
-		c2, _ := fakeClaude(t, "user")
+		c2, _ := fakeClaude(t, "project")
 		c2.Probe, c2.Strict = userns, true
 		plan(t, c2, true, "Warning: the sandbox can't start on this machine", "Claude Code will refuse to start in this scope until it can.", "\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n")
 	})
 	t.Run("the sandbox works", func(t *testing.T) {
-		c := sandboxedUser(t)
+		c := zzInstalled(t, "user")
 		checks, ready := c.Status()
 		if pic := c.Picture(checks, ready); ready != nil || strings.Contains(pic, "Optional") || strings.Contains(pic, "reduced protection") ||
-			!strings.Contains(pic, "  - The sandbox, in each rapt ui pane and in the sessions the user-scope install\n    covers: it holds every Bash command") {
+			!strings.Contains(pic, "  - The sandbox, in each rapt ui pane: it holds every Bash command") ||
+			!strings.Contains(pic, "Not enforced:\n  - Outside rapt ui's panes rapt doesn't turn on Claude Code's sandbox: there a\n    script the agent runs") {
 			t.Errorf("status where the sandbox works (%v):\n%s", ready, pic)
+		}
+		c = sandboxedProject(t)
+		checks, ready = c.Status()
+		if pic := c.Picture(checks, ready); !strings.Contains(pic, "  - The sandbox, in each rapt ui pane and in the sessions the project-scope\n    install covers: it holds") ||
+			strings.Contains(pic, "Outside rapt ui's panes") {
+			t.Errorf("status of a --strict project where the sandbox works (%v):\n%s", ready, pic)
 		}
 	})
 	t.Run("status on this host", func(t *testing.T) {
@@ -454,17 +513,17 @@ func TestReviewSandboxFailOpen(t *testing.T) {
 		if err == nil {
 			t.Skip("bwrap starts here")
 		}
-		c := sandboxedUser(t)
+		c := zzInstalled(t, "user")
 		c.Probe = func() error { return Probe(context.Background(), "linux") }
 		checks, ready := c.Status()
-		if checks[2].OK || !strings.Contains(checks[2].Detail, strings.TrimSpace(string(out))) {
-			t.Errorf("bwrap can't start here (%s), yet status says:\n%+v", strings.TrimSpace(string(out)), checks[2])
+		if ui := row(checks, "rapt ui"); ui.OK || !strings.Contains(ui.Detail, strings.TrimSpace(string(out))) {
+			t.Errorf("bwrap can't start here (%s), yet status says:\n%+v", strings.TrimSpace(string(out)), ui)
 		}
 		b, _ := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 		if restricted := strings.TrimSpace(string(b)) == "1"; restricted != errors.Is(ready, ErrUserns) {
 			t.Errorf("the restriction is on: %v; the probe says %v", restricted, ready)
 		}
-		t.Logf("status here: %s", checks[2].Detail)
+		t.Logf("status here: %s", row(checks, "rapt ui").Detail)
 	})
 }
 
@@ -564,8 +623,8 @@ func TestSessionStatus(t *testing.T) {
 			if got := strings.Join(why, "; "); ready != nil || x.want == "" && got != "" || !strings.Contains(got, x.want) {
 				t.Errorf("a rapt ui pane with %s settings %s: %q (%v), want %q", x.file, x.settings, got, ready, x.want)
 			}
-			if checks, _ := c.Status(); checks[4].OK != (x.want == "") {
-				t.Errorf("status's rapt ui check: %+v", checks[4])
+			if checks, _ := c.Status(); row(checks, "rapt ui").OK != (x.want == "") {
+				t.Errorf("status's rapt ui check: %+v", row(checks, "rapt ui"))
 			}
 		})
 	}
@@ -636,7 +695,7 @@ func TestReviewExeAgentWritable(t *testing.T) {
 	pc.Exe = filepath.Join(pc.HomeDir, ".local", "bin", "rapt")
 	writeFile(t, pc.Exe, "")
 	refused(t, pc, pran, "under "+pc.HomeDir+", where Claude Code may run")
-	c := sandboxedUser(t)
+	c := sandboxedProject(t)
 	o, _ := parse([]byte(readFile(t, c.Settings())))
 	if l, _ := strs(lookup(o, "permissions.deny")); !slices.Contains(l, "Edit(/"+c.Exe+")") {
 		t.Errorf("no rule keeps the agent from editing %s: %q", c.Exe, l)
@@ -644,7 +703,10 @@ func TestReviewExeAgentWritable(t *testing.T) {
 	if l, _ := strs(lookup(o, "sandbox.filesystem.denyWrite")); !slices.Contains(l, c.Exe) {
 		t.Errorf("the sandbox may write %s: %q", c.Exe, l)
 	}
-	writeFile(t, c.State, `{"mcpServers": {"rapt": {"command": "`+filepath.Join(c.Root, "rapt")+`", "args": ["mcp"]}}}`)
+	if !strings.Contains(c.Session(), `"denyWrite":[`) || !strings.Contains(c.Session(), c.Exe) {
+		t.Errorf("a rapt ui pane's sandbox may write %s: %s", c.Exe, c.Session())
+	}
+	writeFile(t, c.State, `{"projects": {"`+c.Root+`": {"mcpServers": {"rapt": {"command": "`+filepath.Join(c.Root, "rapt")+`", "args": ["mcp"]}}}}}`)
 	writeFile(t, filepath.Join(c.Root, "rapt"), "")
 	if checks, _ := c.Status(); checks[0].OK || !strings.Contains(checks[0].Detail, "where Claude Code may run, so the agent could replace it") {
 		t.Errorf("status of a server the agent can write: %+v", checks[0])
@@ -838,25 +900,24 @@ func TestInstallKeepsChangedServer(t *testing.T) {
 
 // TestStatusWarning (TL decision): a user-level sandbox.excludedCommands is
 // a warning line in status, not a sandbox that fails; a repo's still fails
-// it as installed.
+// it as a --strict project installed it.
 func TestStatusWarning(t *testing.T) {
-	c := sandboxedUser(t)
-	o, _ := parse([]byte(readFile(t, c.Settings())))
-	edit(o, "sandbox.excludedCommands", func(json.RawMessage) (json.RawMessage, error) { return marshal([]string{"docker *"}), nil })
-	writeFile(t, c.Settings(), string(format(o, nil)))
-	want := c.Settings() + ` sets sandbox.excludedCommands to ["docker *"], which runs those commands outside the sandbox`
+	c := sandboxedProject(t)
+	user := filepath.Join(c.Home, "settings.json")
+	writeFile(t, user, `{"sandbox": {"excludedCommands": ["docker *"]}}`)
+	want := user + ` sets sandbox.excludedCommands to ["docker *"], which runs those commands outside the sandbox`
 	checks, _ := c.Status()
-	for _, i := range []int{2, 4} {
-		if !checks[i].OK || !slices.Equal(checks[i].Warn, []string{want}) {
-			t.Errorf("%s with the user's excludedCommands: %+v, want ok with the warning %q", checks[i].Name, checks[i], want)
+	for _, k := range []Check{row(checks, "sandbox"), row(checks, "rapt ui")} {
+		if !k.OK || !slices.Equal(k.Warn, []string{want}) {
+			t.Errorf("%s with the user's excludedCommands: %+v, want ok with the warning %q", k.Name, k, want)
 		}
 	}
 	if why, warn, _ := c.Sandbox(true); len(why) > 0 || len(warn) != 1 {
 		t.Errorf("a rapt ui pane: %q, warnings %q", why, warn)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox": {"excludedCommands": ["python3 *"]}}`)
-	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `settings.json sets sandbox.excludedCommands to ["python3 *"]`) || !checks[4].OK {
-		t.Errorf("a repo's excludedCommands: %+v / %+v", checks[2], checks[4])
+	if checks, _ := c.Status(); row(checks, "sandbox").OK || !strings.Contains(row(checks, "sandbox").Detail, `settings.json sets sandbox.excludedCommands to ["python3 *"]`) || !row(checks, "rapt ui").OK {
+		t.Errorf("a repo's excludedCommands: %+v / %+v", row(checks, "sandbox"), row(checks, "rapt ui"))
 	}
 }
 
@@ -881,8 +942,8 @@ func TestZZGlob(t *testing.T) {
 	if ready != nil || !strings.Contains(strings.Join(why, "; "), "holds a character Claude Code's rules read as a pattern") {
 		t.Errorf("rapt ui pane with rules %s: %q (%v), want the pattern check to fail it", c.Session(), why, ready)
 	}
-	if checks, _ := c.Status(); checks[4].OK {
-		t.Errorf("status's rapt ui check: %+v", checks[4])
+	if checks, _ := c.Status(); row(checks, "rapt ui").OK {
+		t.Errorf("status's rapt ui check: %+v", row(checks, "rapt ui"))
 	}
 }
 
@@ -897,8 +958,8 @@ func TestZZManagedRulesOnly(t *testing.T) {
 	writeFile(t, filepath.Join(c.Managed, "managed-settings.json"), `{"allowManagedPermissionRulesOnly": true}`)
 	checks, ready := c.Status()
 	want := "managed-settings.json sets allowManagedPermissionRulesOnly: Claude Code takes permission rules only from managed settings, so rapt's deny rules don't apply"
-	if checks[1].OK || checks[4].OK || !strings.Contains(checks[1].Detail, want) || !strings.Contains(checks[4].Detail, want) {
-		t.Errorf("managed settings drop rapt's deny rules, yet: %+v / %+v", checks[1], checks[4])
+	if ui := row(checks, "rapt ui"); checks[1].OK || ui.OK || !strings.Contains(checks[1].Detail, want) || !strings.Contains(ui.Detail, want) {
+		t.Errorf("managed settings drop rapt's deny rules, yet: %+v / %+v", checks[1], ui)
 	}
 	if pic := c.Picture(checks, ready); strings.Contains(pic, "Claude Code's deny rules,") ||
 		!strings.Contains(strings.Join(strings.Fields(pic), " "), "it can't read a macOS configuration profile (plist, MDM), a Windows registry policy, or server-managed settings") {
@@ -976,8 +1037,8 @@ func TestZZAllowReadRealPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["`+filepath.Join(real, "rapt", "key.pem")+`"]}}}`)
-	if checks, _ := c.Status(); checks[2].OK || checks[4].OK || !strings.Contains(checks[2].Detail, "re-opens reading inside rapt's directories") {
-		t.Errorf("allowRead of the real key path passes: %+v / %+v", checks[2], checks[4])
+	if ui := row(mustStatus(c), "rapt ui"); ui.OK || !strings.Contains(ui.Detail, "re-opens reading inside rapt's directories") {
+		t.Errorf("allowRead of the real key path passes: %+v", ui)
 	}
 
 	// The entry's side: a link of the user's own that leads into rapt's
@@ -987,8 +1048,8 @@ func TestZZAllowReadRealPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["~/peek"]}}}`)
-	if checks, _ := c.Status(); checks[2].OK || !strings.Contains(checks[2].Detail, `allowRead to ["~/peek"], which re-opens reading inside rapt's directories`) {
-		t.Errorf("allowRead through a link to rapt's directory passes: %+v", checks[2])
+	if ui := row(mustStatus(c), "rapt ui"); ui.OK || !strings.Contains(ui.Detail, `allowRead to ["~/peek"], which re-opens reading inside rapt's directories`) {
+		t.Errorf("allowRead through a link to rapt's directory passes: %+v", ui)
 	}
 
 	// A file not made yet, through a link to a directory in rapt's: only
@@ -1003,8 +1064,8 @@ func TestZZAllowReadRealPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(c.Root, ".claude", "settings.json"), `{"sandbox":{"filesystem":{"allowRead":["~/peek/key.pem"]}}}`)
-	if checks, _ := c.Status(); checks[2].OK {
-		t.Errorf("allowRead of a new file through a link into rapt's directory passes: %+v", checks[2])
+	if ui := row(mustStatus(c), "rapt ui"); ui.OK {
+		t.Errorf("allowRead of a new file through a link into rapt's directory passes: %+v", ui)
 	}
 }
 
@@ -1328,5 +1389,150 @@ func TestRulesNameRealDirs(t *testing.T) {
 		if d := x[1].([]string); !slices.Contains(d, real) || !slices.Contains(d, c.Rapt.Config) {
 			t.Errorf("%s: %q", x[0], d)
 		}
+	}
+}
+
+// oldInstall makes c's settings and record as an install made before rapt
+// kept the sandbox to its panes left them: rapt's deny rules, its sandbox
+// lists, sandbox.enabled and allowUnsandboxedCommands, and, with strict,
+// failIfUnavailable, each recorded as rapt's.
+func oldInstall(t *testing.T, c *Claude, strict bool) {
+	t.Helper()
+	apply(t, plan(t, c, true))
+	o, err := parse([]byte(readFile(t, c.Settings())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := map[string]Added{}
+	if err := json.Unmarshal([]byte(readFile(t, c.record())), &rec); err != nil {
+		t.Fatal(err)
+	}
+	a := rec[c.Settings()]
+	for _, l := range c.lists()[1:] {
+		path, want := l[0].(string), l[1].([]string)
+		edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {
+			have, _ := strs(raw)
+			return marshal(append(have, want...)), nil
+		})
+		a.Lists[path] = want
+	}
+	for _, s := range scalars {
+		if path := s[0].(string); path != "sandbox.failIfUnavailable" || strict {
+			edit(o, path, func(json.RawMessage) (json.RawMessage, error) { return marshal(s[1]), nil })
+			a.Set = append(a.Set, path)
+		}
+	}
+	rec[c.Settings()] = a
+	writeFile(t, c.Settings(), string(format(o, nil)))
+	writeFile(t, c.record(), string(marshal(rec)))
+}
+
+// TestUnbox: an install an earlier rapt made, which turned the sandbox on
+// for every session, loses what rapt added to the sandbox settings on the
+// next install, with one line saying so; a value the person changed or
+// set themselves stays. Then install has nothing left to do, and uninstall
+// still gives the person's file back.
+func TestUnbox(t *testing.T) {
+	for _, scope := range []string{"user", "project"} {
+		t.Run(scope, func(t *testing.T) {
+			c, _ := fakeClaude(t, scope)
+			writeFile(t, c.Settings(), mine)
+			apply(t, plan(t, c, true))
+			now := readFile(t, c.Settings()) // what this rapt's install leaves
+			apply(t, plan(t, c, false))
+			for _, strict := range []bool{false, true} {
+				if strict && scope == "project" {
+					continue // a --strict project keeps it: TestUnboxStrictProject
+				}
+				oldInstall(t, c, strict)
+				if !strings.Contains(readFile(t, c.Settings()), `"enabled": true`) {
+					t.Fatalf("setup: %s", readFile(t, c.Settings()))
+				}
+				p := plan(t, c, true, "Note: "+Unboxed+".", `-     "enabled": true,`, `-         "`+c.Rapt.Data+`"`)
+				if p.Notice != Unboxed || !strings.Contains(p.Changes(), "its rules in Claude Code's settings") {
+					t.Errorf("notice %q, changes %q", p.Notice, p.Changes())
+				}
+				apply(t, p)
+				if got := readFile(t, c.Settings()); got != now {
+					t.Errorf("strict %v: after the update the settings are\n%s\nwant\n%s", strict, got, now)
+				}
+				if a, _ := c.added(); len(a.Set) > 0 || len(a.Lists) != 1 {
+					t.Errorf("the record still holds sandbox settings: %+v", a)
+				}
+				if p := plan(t, c, true); !p.Empty() || p.Notice != "" {
+					t.Errorf("again, install plans:\n%s", p.Text)
+				}
+				apply(t, plan(t, c, false))
+				if got := readFile(t, c.Settings()); got != mine {
+					t.Errorf("after uninstall:\n%s\nwant\n%s", got, mine)
+				}
+			}
+		})
+	}
+
+	t.Run("theirs stays", func(t *testing.T) {
+		c, _ := fakeClaude(t, "user")
+		oldInstall(t, c, false)
+		o, _ := parse([]byte(readFile(t, c.Settings())))
+		edit(o, "sandbox.enabled", func(json.RawMessage) (json.RawMessage, error) { return marshal(false), nil })
+		edit(o, "sandbox.filesystem.denyRead", func(raw json.RawMessage) (json.RawMessage, error) {
+			l, _ := strs(raw)
+			return marshal(append(l, "~/.ssh")), nil
+		})
+		edit(o, "sandbox.network.allowedDomains", func(json.RawMessage) (json.RawMessage, error) { return marshal([]string{"example.com"}), nil })
+		writeFile(t, c.Settings(), string(format(o, nil)))
+		apply(t, plan(t, c, true, "Note: "+Unboxed+"."))
+		o, _ = parse([]byte(readFile(t, c.Settings())))
+		want := `{"filesystem":{"denyRead":["~/.ssh"]},"enabled":false,"network":{"allowedDomains":["example.com"]}}`
+		var got bytes.Buffer
+		json.Compact(&got, lookup(o, "sandbox"))
+		if got.String() != want {
+			t.Errorf("sandbox after the update: %s, want %s", got.String(), want)
+		}
+		if p := plan(t, c, true); !p.Empty() {
+			t.Errorf("again, install plans:\n%s", p.Text)
+		}
+	})
+
+	t.Run("only the record", func(t *testing.T) {
+		// The person took every sandbox value out or changed it: the
+		// settings stay as they are, and the record forgets them.
+		c, _ := fakeClaude(t, "user")
+		apply(t, plan(t, c, true))
+		before := readFile(t, c.Settings())
+		oldInstall(t, c, false)
+		writeFile(t, c.Settings(), before)
+		p := plan(t, c, true, "Note: "+Unboxed+".", "Record what rapt added in "+c.record())
+		apply(t, p)
+		if a, _ := c.added(); len(a.Set) > 0 || len(a.Lists) != 1 || readFile(t, c.Settings()) != before {
+			t.Errorf("record %+v, settings\n%s", a, readFile(t, c.Settings()))
+		}
+		if p := plan(t, c, true); !p.Empty() {
+			t.Errorf("again, install plans:\n%s", p.Text)
+		}
+	})
+
+	t.Run("bare leaves them", func(t *testing.T) {
+		c, _ := fakeClaude(t, "user")
+		oldInstall(t, c, false)
+		before := readFile(t, c.Settings())
+		c.Bare = true
+		if p := plan(t, c, true); !p.Empty() || readFile(t, c.Settings()) != before {
+			t.Errorf("a bare install plans:\n%s", p.Text)
+		}
+	})
+}
+
+// TestUnboxStrictProject: a project an earlier rapt installed with --strict
+// asked for the sandbox there: install keeps it, without --strict too.
+func TestUnboxStrictProject(t *testing.T) {
+	c, _ := fakeClaude(t, "project")
+	oldInstall(t, c, true)
+	before := readFile(t, c.Settings())
+	if p := plan(t, c, true); !p.Empty() || p.Notice != "" {
+		t.Errorf("install plans:\n%s", p.Text)
+	}
+	if readFile(t, c.Settings()) != before || row(mustStatus(c), "sandbox").Name == "" {
+		t.Errorf("status of a --strict project: %+v", mustStatus(c))
 	}
 }

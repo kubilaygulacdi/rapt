@@ -1,11 +1,14 @@
 // Package integration sets rapt up in the coding agent's harness, Claude
-// Code (docs/design.md §2.3, §5): it gives a rapt ui pane rapt's rules for
-// that session, and install registers 'rapt mcp', installs the skill and
-// writes the same rules into a settings file, so the agent can't read or
-// write rapt's config and data directories, its binary or other terminals.
-// The sandbox is used where it works and never required. Install merges
-// only its own entries, records them in rapt's config directory, and so
-// removes exactly them on uninstall.
+// Code (docs/design.md §2.3, §5): it gives a rapt ui pane rapt's rules and
+// Claude Code's sandbox for that session, and install registers 'rapt mcp',
+// installs the skill and writes rapt's deny rules into a settings file, so
+// the agent can't read or write rapt's config and data directories, its
+// binary or other terminals. Install never turns the sandbox on for other
+// sessions (only a project's --strict asks for it there), and takes out
+// the sandbox settings an earlier rapt added. The sandbox is used where it
+// works and never required. Install merges only its own entries, records
+// them in rapt's config directory, and so removes exactly them on
+// uninstall.
 package integration
 
 import (
@@ -47,7 +50,7 @@ type Claude struct {
 	OSRelease string                                                      // /etc/os-release, which picks the fix for this system
 	Temp      []string                                                    // temp directories, which the agent's sandbox may write
 	Replace   bool                                                        // replace a rapt MCP server rapt did not register
-	Strict    bool                                                        // set sandbox.failIfUnavailable: no Claude Code without the sandbox
+	Strict    bool                                                        // project scope only: the sandbox in the repo's settings, with sandbox.failIfUnavailable: no Claude Code there without it
 	Bare      bool                                                        // only the skill and the MCP server, no settings: 'rapt setup', whose /rapt asks before the rest
 	Guard     []string                                                    // directories the agent may not write either: a claude-gate pane's .claude
 	Run       func(ctx context.Context, dir string, args ...string) error // runs claude
@@ -119,6 +122,14 @@ func (c Claude) windows() bool { return c.GOOS == "windows" }
 // noStrict refuses --strict on Windows, where Claude Code would then never
 // start.
 const noStrict = "--strict can't be used on Windows: Claude Code has no sandbox here, so with sandbox.failIfUnavailable it would refuse to start (https://code.claude.com/docs/en/sandboxing). Nothing was changed."
+
+// noStrictUser refuses --strict at user scope: rapt never turns Claude
+// Code's sandbox on for every session.
+const noStrictUser = "--strict is for --scope project only: rapt never turns on Claude Code's sandbox for every session (rapt ui's panes have it). Nothing was changed."
+
+// Unboxed is the one line said when install takes out the sandbox settings
+// an earlier rapt added.
+const Unboxed = "rapt no longer turns on Claude Code's sandbox for every session; it is on in rapt's panes only"
 
 // apparmorFix is Claude Code's AppArmor profile for /usr/bin/bwrap
 // (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile for
@@ -255,6 +266,9 @@ func (c Claude) Picture(checks []Check, ready error) string {
 		b.WriteString(windowsGaps)
 	case ready == nil:
 		b.WriteString("Not enforced:\n")
+		if !ok("sandbox") {
+			b.WriteString(bullet("Outside rapt ui's panes rapt doesn't turn on Claude Code's sandbox: there a script the agent runs (python, node, grep -r) can read key.pem and rapt's data, and only the deny rules and Claude Code's own permission prompt guard them."))
+		}
 	default:
 		b.WriteString(`Not enforced on this system (reduced protection):
   - The sandbox can't run here, so Bash commands run unsandboxed: a script the
@@ -314,6 +328,7 @@ type Added struct {
 	Exclude     []string            `json:"exclude,omitempty"`
 	ExcludeFile string              `json:"exclude_file,omitempty"`
 	RulesAt     time.Time           `json:"rules_at,omitzero"` // when install last added the rules: a Claude session started before may lack them
+	forgot      bool                // install forgot some of these (unbox): the record must be written
 }
 
 // Installed reports whether rapt installed itself at c's scope before,
@@ -321,22 +336,34 @@ type Added struct {
 // then updates it. Nothing else counts: an MCP server named rapt that rapt
 // did not register is someone else's.
 func (c Claude) Installed() bool {
-	rec := map[string]Added{}
-	if b, err := os.ReadFile(c.record()); err != nil || json.Unmarshal(b, &rec) != nil {
-		return false
-	}
-	_, ok := rec[c.Settings()]
+	_, ok := c.added()
 	return ok
 }
 
 // RulesAt is when install last added rapt's rules at c's scope, as its
 // record says; zero if never.
 func (c Claude) RulesAt() time.Time {
+	a, _ := c.added()
+	return a.RulesAt
+}
+
+// added is what rapt's record says install added at c's scope, and
+// whether it says anything.
+func (c Claude) added() (Added, bool) {
 	rec := map[string]Added{}
 	if b, err := os.ReadFile(c.record()); err != nil || json.Unmarshal(b, &rec) != nil {
-		return time.Time{}
+		return Added{}, false
 	}
-	return rec[c.Settings()].RulesAt
+	a, ok := rec[c.Settings()]
+	return a, ok
+}
+
+// boxed reports whether an install at c's scope, with a its record, puts
+// Claude Code's sandbox into its settings file: only a project's, with
+// Strict or after an install with Strict (its record holds
+// sandbox.failIfUnavailable). Elsewhere only rapt ui's panes get it.
+func (c Claude) boxed(a Added) bool {
+	return !c.user() && !c.windows() && (c.Strict || slices.Contains(a.Set, "sandbox.failIfUnavailable"))
 }
 
 func (c Claude) user() bool { return c.Scope == "user" }
@@ -389,10 +416,11 @@ func (c Claude) raptDirs() []string {
 	return ds
 }
 
-// lists are the entries rapt adds, by settings path: deny rules for its
+// lists are rapt's entries, by settings path: deny rules for its
 // directories, the terminals and its binary (permission rules take // for
-// an absolute path), and the sandbox's own lists for them. Windows has no
-// terminal devices and no sandbox: there only the rules for the rest.
+// an absolute path), and the sandbox's own lists for them, which only a
+// rapt ui pane and a boxed install get. Windows has no terminal devices
+// and no sandbox: there only the rules for the rest.
 func (c Claude) lists() [][2]any {
 	var ps []string
 	for _, d := range c.raptDirs() {
@@ -422,9 +450,10 @@ func (c Claude) lists() [][2]any {
 	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(append(dirs, c.exes()...), c.Guard...)}}
 }
 
-// scalars are what rapt sets where a settings file has no value: the
-// sandbox on, without its unsandboxed retry, and, only when Strict,
-// refusing to start rather than run commands unsandboxed.
+// scalars are what rapt sets for the sandbox where a settings file has no
+// value (a rapt ui pane's, or a boxed install's): the sandbox on, without
+// its unsandboxed retry, and, only when Strict, refusing to start rather
+// than run commands unsandboxed.
 var scalars = [][2]any{{"sandbox.enabled", true}, {"sandbox.allowUnsandboxedCommands", false}, {"sandbox.failIfUnavailable", true}}
 
 func (c Claude) sets(path string) bool {
@@ -798,24 +827,36 @@ func (c Claude) settings() []setting {
 
 // Install plans rapt's install at c's scope: what the settings file, the
 // skill, the MCP registration and, in a project, git's exclude file lack.
-// It refuses what check refuses, a settings file it can't parse (but in
-// Bare, which writes nothing in it), a skill named rapt that is not rapt's,
-// and, without Replace, a rapt MCP server rapt did not register. Where the sandbox can't run it says so and goes
-// on, unless Strict. Bare plans only the skill and the MCP server (and,
-// in a project, git's exclude file).
+// The settings file gets rapt's deny rules only, and the sandbox only in a
+// boxed install; the sandbox settings an earlier rapt added elsewhere go
+// (unbox), with the line Unboxed. It refuses what check refuses, Strict at
+// user scope or on Windows, a settings file it can't parse (but in Bare,
+// which writes nothing in it), a skill named rapt that is not rapt's, and,
+// without Replace, a rapt MCP server rapt did not register. Where the
+// sandbox can't run it says so and goes on, unless Strict. Bare plans only
+// the skill and the MCP server (and, in a project, git's exclude file).
 func (c Claude) Install() (Plan, error) {
 	if c.Strict && c.windows() {
 		return Plan{}, errors.New(noStrict)
+	}
+	if c.Strict && c.user() {
+		return Plan{}, errors.New(noStrictUser)
 	}
 	if err := c.check(); err != nil {
 		return Plan{}, err
 	}
 	ready := c.Ready()
-	lists, sets := c.lists(), scalars
-	if c.Bare {
-		lists, sets = nil, nil
-	}
 	return c.plan(func(o *object, a *Added, p *Plan) error {
+		lists, sets := c.lists()[:1], [][2]any(nil)
+		switch {
+		case c.Bare:
+			lists = nil
+		case c.boxed(*a):
+			lists, sets = c.lists(), scalars
+		case unbox(o, a):
+			p.Text += "Note: " + Unboxed + ".\n"
+			p.Notice = Unboxed
+		}
 		if !c.Bare {
 			a.RulesAt = time.Now().UTC() // kept only if this install changes something
 		}
@@ -856,7 +897,7 @@ func (c Claude) Install() (Plan, error) {
 			p.Text += "Note: --scope user changes every Claude Code session you start, in any directory.\n"
 		}
 		if c.Strict && !c.Bare { // only --strict, which asks for the sandbox, speaks of it
-			p.Text += "Note: with --strict (sandbox.failIfUnavailable), Claude Code refuses to start, in every session " + c.Settings() + " covers, where the sandbox can't start.\n"
+			p.Text += "Note: --strict turns on Claude Code's sandbox in the sessions " + c.Settings() + " covers, with sandbox.failIfUnavailable: there Claude Code refuses to start where the sandbox can't.\n"
 			if ready != nil {
 				p.Text += fmt.Sprintf("Warning: the sandbox can't start on this machine (%v). Once this is written, Claude Code will refuse to start in this scope until it can.\n%s", ready, c.Fix(ready))
 			}
@@ -993,26 +1034,13 @@ func (c Claude) Uninstall() (Plan, error) {
 	}
 	return c.plan(func(o *object, a *Added, p *Plan) error {
 		for path, gone := range a.Lists {
-			if err := edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {
-				have, err := strs(raw)
-				have = slices.DeleteFunc(have, func(e string) bool { return slices.Contains(gone, e) })
-				if len(have) == 0 {
-					return nil, err
-				}
-				return marshal(have), err
-			}); err != nil {
+			if err := unlist(o, path, gone); err != nil {
 				return err
 			}
 		}
 		for _, s := range scalars {
-			path, v := s[0].(string), marshal(s[1])
-			if slices.Contains(a.Set, path) {
-				edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {
-					if bytes.Equal(raw, v) {
-						return nil, nil
-					}
-					return raw, nil
-				})
+			if slices.Contains(a.Set, s[0].(string)) {
+				unset(o, s[0].(string), s[1])
 			}
 		}
 		if cur, err := os.ReadFile(a.Skill); err == nil && bytes.Equal(cur, c.skillFile()) {
@@ -1062,6 +1090,55 @@ func (c Claude) Uninstall() (Plan, error) {
 	}, false)
 }
 
+// unlist takes gone, the entries rapt added, out of the list at path in o;
+// a list it leaves empty goes.
+func unlist(o *object, path string, gone []string) error {
+	return edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {
+		have, err := strs(raw)
+		have = slices.DeleteFunc(have, func(e string) bool { return slices.Contains(gone, e) })
+		if len(have) == 0 {
+			return nil, err
+		}
+		return marshal(have), err
+	})
+}
+
+// unset takes the value at path out of o if it is still v, rapt's.
+func unset(o *object, path string, v any) {
+	edit(o, path, func(raw json.RawMessage) (json.RawMessage, error) {
+		if bytes.Equal(raw, marshal(v)) {
+			return nil, nil
+		}
+		return raw, nil
+	})
+}
+
+// unbox takes out of o the sandbox settings a, rapt's record, says an
+// install before rapt kept the sandbox to its panes added: the entries of
+// its lists, and each value that is still rapt's (one the person changed,
+// as enabled false, stays). It forgets them all in a, and reports whether
+// there were any. A list that is no longer a list of strings stays as it
+// is.
+func unbox(o *object, a *Added) bool {
+	had := false
+	for _, path := range slices.Sorted(maps.Keys(a.Lists)) {
+		if strings.HasPrefix(path, "sandbox.") {
+			_ = unlist(o, path, a.Lists[path]) // on an error o is as it was
+			delete(a.Lists, path)
+			had = true
+		}
+	}
+	for _, s := range scalars {
+		if i := slices.Index(a.Set, s[0].(string)); i >= 0 {
+			unset(o, s[0].(string), s[1])
+			a.Set = slices.Delete(a.Set, i, i+1)
+			had = true
+		}
+	}
+	a.forgot = a.forgot || had
+	return had
+}
+
 // plan reads the record and the settings file, refusing one it can't
 // parse, and lets change edit them. Install writes the record first, so a
 // failure leaves nothing rapt added unrecorded; uninstall writes it last.
@@ -1102,7 +1179,7 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 	save := func(context.Context) error { return write(c.record(), marshal(rec), 0o600) }
 	neu := format(o, old)
 	changed := !bytes.Equal(before, neu)
-	if install && (changed || !rest.Empty()) {
+	if install && (changed || !rest.Empty() || a.forgot) {
 		p.steps = append(p.steps, save)
 	}
 	if changed {
@@ -1114,7 +1191,7 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 				return c.unlinked(file, func() error { return backup(file, bak, old, neu) })
 			})
 	}
-	p.Text, p.steps = p.Text+rest.Text, append(p.steps, rest.steps...)
+	p.Text, p.Notice, p.steps = p.Text+rest.Text, rest.Notice, append(p.steps, rest.steps...)
 	for _, w := range rest.what {
 		p.changes(w)
 	}
@@ -1123,7 +1200,7 @@ func (c Claude) plan(change func(*object, *Added, *Plan) error, install bool) (P
 		p.Text += "Record what rapt added in " + c.record() + ", for uninstall.\n"
 		for _, d := range []string{c.Rapt.Config, c.Rapt.Data} {
 			if _, err := os.Stat(d); errors.Is(err, fs.ErrNotExist) && !c.windows() && !c.Bare { // no sandbox there, no rules in Bare
-				p.step("Make "+d+" (0700): the sandbox denies only paths that exist.", func(context.Context) error { return os.MkdirAll(d, 0o700) })
+				p.step("Make "+d+" (0700): the sandbox in rapt's panes denies only paths that exist.", func(context.Context) error { return os.MkdirAll(d, 0o700) })
 			}
 		}
 	case !install && had:
@@ -1308,8 +1385,9 @@ func (c Claude) Sandbox(session bool) (why, warn []string, ready error) {
 }
 
 // Status checks rapt's install at c's scope (the MCP server, the deny
-// rules, the sandbox as installed, the skill) and a rapt ui pane's
-// sandbox, and returns ready, Ready's error.
+// rules, the sandbox only where the install has it: a project's with
+// --strict, the skill) and a rapt ui pane's sandbox, and returns ready,
+// Ready's error.
 func (c Claude) Status() (checks []Check, ready error) {
 	add := func(name string, ok bool, f string, args ...any) {
 		checks = append(checks, Check{Name: name, Detail: fmt.Sprintf(f, args...), OK: ok})
@@ -1350,12 +1428,11 @@ func (c Claude) Status() (checks []Check, ready error) {
 		add("deny rules", n == len(rules), "%d of rapt's %d in %s", n, len(rules), file)
 	}
 	ready = c.Ready()
-	why, warn := c.weak(false, ready)
-	if c.windows() {
-		why, warn = []string{ready.Error() + ": Bash and PowerShell commands run unsandboxed"}, nil
+	if a, _ := c.added(); c.boxed(a) { // elsewhere the sandbox is rapt ui's panes' only
+		why, warn := c.weak(false, ready)
+		add("sandbox", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing rapt's config and data directories"))
+		checks[len(checks)-1].Warn = warn
 	}
-	add("sandbox", len(why) == 0, "%s", cmp.Or(strings.Join(why, "; "), "on and starts, denying reading and writing rapt's config and data directories"))
-	checks[len(checks)-1].Warn = warn
 	cur, err := os.ReadFile(c.skill())
 	ok := err == nil && bytes.Equal(cur, c.skillFile())
 	if ok {
@@ -1363,7 +1440,7 @@ func (c Claude) Status() (checks []Check, ready error) {
 	} else {
 		add("skill", ok, "%s is missing or is not this rapt's skill", c.skill())
 	}
-	why, warn = c.weak(true, ready)
+	why, warn := c.weak(true, ready)
 	fine := "each Claude pane gets rapt's rules with --settings, and the sandbox starts"
 	if c.windows() {
 		fine = "each Claude pane gets rapt's deny rules with --settings; Windows has no sandbox"

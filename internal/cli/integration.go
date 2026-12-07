@@ -27,14 +27,17 @@ func integrationCmd() *command {
 		short: "Set rapt up in Claude Code: its MCP server, the skill, and rules that keep the agent out of rapt's files",
 		long: `Set rapt up in Claude Code. 'install claude' registers this binary's MCP
 server ('rapt mcp'), installs the skill ('rapt --skill') and merges into
-Claude Code's settings deny rules and sandbox settings, so the coding agent
-can't read or write rapt's config and data directories ('rapt paths'),
-which hold your signing key, or other terminals. On Windows, where Claude
-Code has no sandbox, it writes only the deny rules for the directories and
-the binary. It shows the change as a diff and asks you to type yes; it never
-touches other settings, keeps a backup, and records what it added, which
-'uninstall claude' removes. 'status' says what is in place, and what Claude
-Code does not enforce.`,
+Claude Code's settings deny rules, so the coding agent's file tools can't
+read or write rapt's config and data directories ('rapt paths'), which hold
+your signing key, its binary or other terminals (on Windows, which has no
+terminal devices, the directories and the binary). It never turns on
+Claude Code's sandbox there: rapt ui's panes get it, for that session only.
+It shows the change as a diff and asks you to type yes; it never touches
+other settings, keeps a backup, and records what it added, which
+'uninstall claude' removes. An install an earlier rapt made, which turned
+the sandbox on, loses the sandbox settings rapt added where they still
+hold rapt's values. 'status' says what is in place, and what Claude Code
+does not enforce.`,
 	}
 	c.add(changeCmd("install"), changeCmd("uninstall"), integrationStatusCmd())
 	return c
@@ -49,7 +52,7 @@ func changeCmd(verb string) *command {
 		fs.BoolVar(&dry, "dry-run", dry, "show the changes and change nothing")
 		if verb == "install" {
 			fs.BoolVar(&replace, "replace", replace, "replace an MCP server named rapt that rapt did not register; uninstall puts it back")
-			fs.BoolVar(&strict, "strict", strict, "make Claude Code refuse to start where its sandbox can't (sandbox.failIfUnavailable); not on Windows, which has none")
+			fs.BoolVar(&strict, "strict", strict, "--scope project only: also turn on Claude Code's sandbox in this repo's sessions, with rapt's rules, and make Claude Code refuse to start there where it can't (sandbox.failIfUnavailable); not on Windows, which has none")
 		}
 	}
 	return &command{
@@ -66,10 +69,12 @@ Windows, or $CLAUDE_CONFIG_DIR). On Windows Claude Code reads
 .claude/settings.local.json in the folder it starts in, so a project install
 runs in the repo's root, and claude starts there.
 rapt shows the changes, then asks you to type yes on the terminal it runs in
-the foreground of; --dry-run only shows them. The sandbox is used where it
-works and not required, unless --strict, which rapt refuses on Windows:
-Claude Code has no sandbox there. install refuses a rapt binary the agent
-could replace: one inside this project or a temp directory.`,
+the foreground of; --dry-run only shows them. Neither scope turns on
+Claude Code's sandbox: rapt ui's panes have it. Only --strict, at --scope
+project, puts it into this repo's settings, required there; rapt refuses
+--strict at --scope user, and on Windows, where Claude Code has no sandbox.
+install refuses a rapt binary the agent could replace: one inside this
+project or a temp directory.`,
 		flags: flags,
 		run: func(ctx context.Context, env Env, args []string) error {
 			args, err := flagsAfter(verb, args, flags)
@@ -108,6 +113,9 @@ could replace: one inside this project or a temp directory.`,
 					return err
 				}
 				fmt.Fprintln(env.Stdout, "Done.")
+				if p.Notice != "" {
+					fmt.Fprintln(env.Stdout, p.Notice+".")
+				}
 			}
 			if verb == "install" {
 				report(env, c, false)
@@ -161,7 +169,8 @@ func integrationStatusCmd() *command {
 		args:  "[claude]",
 		short: "Say what protects rapt's files from Claude Code on this system, and what doesn't",
 		long: `Check rapt's install into Claude Code at --scope (the MCP server, the deny
-rules, the sandbox, the skill) and the rules a 'rapt ui' pane gets, then say
+rules, the skill, and the sandbox only for a project installed with
+--strict) and the rules and sandbox a 'rapt ui' pane gets, then say
 plainly what is enforced on this system and what isn't. Where the sandbox
 can't run, it shows the optional fix for this system: rapt works without it.
 On Windows, which has no sandbox, the fix is Claude Code in WSL 2.`,
