@@ -401,9 +401,13 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 		// tip, so nothing is ever forced.
 		args := []string{"push", "--porcelain", "--force-with-lease=refs/heads/" + branch + ":" + tip}
 		if isLocal(g.cfg.URL) || strings.HasPrefix(g.cfg.URL, "file://") {
-			// For a local hub, git runs the hub's receive-pack, and so its
-			// hooks and auto gc, as the user.
-			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null -c receive.autogc=false receive-pack")
+			// For a local hub, git runs the hub's receive-pack as the user,
+			// reading the hub repo's config, which any member who can push
+			// there can write. So nothing it names runs: no hooks, no auto
+			// gc, no command for an alternate's refs (true: none), no file
+			// system monitor, and no update of a checked-out work tree.
+			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null -c receive.autogc=false"+
+				" -c core.alternateRefsCommand=true -c core.fsmonitor=false -c receive.denyCurrentBranch=refuse receive-pack")
 		}
 		out, err := g.git(ctx, append(args, g.cfg.URL, commit+":refs/heads/"+branch)...)
 		if err == nil {

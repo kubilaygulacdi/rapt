@@ -1073,6 +1073,24 @@ func TestLocalHubHooks(t *testing.T) {
 	}
 }
 
+// TestLocalHubConfigCommands: pushing to a hub on a local path must not
+// run a command the hub repo's own config names, which receive-pack reads
+// as the user: core.alternateRefsCommand, run when the repo has an
+// alternate.
+func TestLocalHubConfigCommands(t *testing.T) {
+	remote, ada, _ := newHub(t)
+	alt := filepath.Join(t.TempDir(), "alt.git")
+	gitOut(t, t.TempDir(), "init", "-q", "--bare", alt)
+	writeFile(t, filepath.Join(remote, "objects", "info", "alternates"), filepath.Join(alt, "objects")+"\n", 0o600)
+	mark := filepath.Join(t.TempDir(), "ran")
+	gitOut(t, remote, "config", "core.alternateRefsCommand", "echo >'"+filepath.ToSlash(mark)+"'; :")
+	gitOut(t, remote, "config", "core.fsmonitor", "echo >'"+filepath.ToSlash(mark)+"'; :")
+	add(t, ada, "threads/a.md")
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("a command the hub repo's config names ran during rapt's push")
+	}
+}
+
 // TestStaleLocks: lock files a killed git left don't block the next call.
 func TestStaleLocks(t *testing.T) {
 	remote, ada, bora := newHub(t)
