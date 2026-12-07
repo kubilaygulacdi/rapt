@@ -144,6 +144,7 @@ func newGateShim(goos, data string, uid int, exe, real string, flags []string, g
 			start = shQuote(exe) + ` claude-start -- "$@"` + "\n"
 			files["gate/on"] = strings.Join(gate, "\n") + "\n"
 		}
+		files[shimClaude] = real + "\n"
 		files["claude"] = shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\n" +
 			"export RAPT_SHIM=" + shQuote(s.token) + "\n" + start + "exec " + strings.Join(args, " ") + ` "$@"` + "\n"
 	}

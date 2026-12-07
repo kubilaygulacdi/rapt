@@ -150,6 +150,18 @@ func markDrafted(env Env, m message.Message) {
 	}
 }
 
+// markOpen records that a hook kept rapt's dialog closed for my draft in
+// thread, in the claude of a rapt ui pane whose 'rapt mcp' runs with env:
+// rapt ui's inbox opens its approve screen (wake.Opens). Elsewhere it does
+// nothing.
+func markOpen(env Env, thread string) {
+	if p, err := config.Resolve(env.Getenv); err == nil {
+		if dir, ok := paneQueue(env, p); ok {
+			_ = wake.Open(dir, thread)
+		}
+	}
+}
+
 // tokenRe matches a workspace's RAPT_SHIM, which names its shim directory.
 var tokenRe = regexp.MustCompile(`^[A-Z2-7]{16,64}$`)
 

@@ -21,7 +21,8 @@ import (
 // argv to "claude", as Claude Code from npm does (process.title). On
 // Windows, as claude.exe, it is a shim's (Shim). With RAPT_FAKE_ECHO set
 // it prints its arguments and RAPT_SHIM, a line each, and exits 3, after
-// sending its parent Ctrl+C with RAPT_FAKE_INT set.
+// sending its parent Ctrl+C with RAPT_FAKE_INT set. With
+// RAPT_FAKE_VALIDATE set, as 'plugin validate', it prints that.
 func TestMain(m *testing.M) {
 	if code, ok := Shim(os.Args[1:]); ok {
 		os.Exit(code)
@@ -34,6 +35,10 @@ func TestMain(m *testing.M) {
 			fmt.Println(a)
 		}
 		os.Exit(3)
+	}
+	if v := os.Getenv("RAPT_FAKE_VALIDATE"); v != "" && len(os.Args) > 2 && os.Args[1] == "plugin" && os.Args[2] == "validate" {
+		os.Stdout.WriteString(v) // 'claude plugin validate --json': its report
+		os.Exit(0)
 	}
 	if filepath.Base(os.Args[0]) == "claude" || os.Getenv("RAPT_FAKE_CLAUDE") != "" {
 		if os.Getenv("RAPT_FAKE_WIPE") != "" {

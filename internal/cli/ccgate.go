@@ -120,11 +120,16 @@ var gateFlags = []string{"--settings", "--add-dir", "--plugin-dir", "--agents", 
 
 // gateRecord, in a workspace's shim directory under gate/<claude's PID>,
 // is what 'rapt claude-start' saw as that claude started: the first file
-// that could name an Elicitation hook then, "" for none, and when that
-// process started (procStart), so a later one with its PID is not it.
+// that could name an Elicitation hook then, "" for none, with, for a
+// plugin's hook module, the plugin and what it hooks (ccgate.Hook), and
+// when that process started (procStart), so a later one with its PID is
+// not it.
 type gateRecord struct {
-	Hook  string `json:"hook"`
-	Start string `json:"start"`
+	Hook   string `json:"hook"`
+	Plugin string `json:"plugin,omitempty"`
+	What   string `json:"what,omitempty"`
+	Mod    bool   `json:"mod,omitempty"`
+	Start  string `json:"start"`
 }
 
 // claudeStartCmd is what a rapt ui pane's claude script runs right before
@@ -159,8 +164,8 @@ func claudeStartCmd() *command {
 			if why != "" || !ok || !gateDir(env, shim) {
 				return nil // no gate: elsewhere rapt ui guards no .claude
 			}
-			_, hook := claudeHooks(ctx, env).Check()
-			b, _ := json.Marshal(gateRecord{hook, start})
+			_, h := claudeHooks(ctx, env).Find()
+			b, _ := json.Marshal(gateRecord{Hook: h.File, Plugin: h.Plugin, What: h.What, Mod: h.Mod, Start: start})
 			if err := os.Mkdir(filepath.Dir(name), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 				return fmt.Errorf("record claude's start: %w", err)
 			}
@@ -232,14 +237,14 @@ const notPane = "this claude is not a running rapt ui pane's"
 // gateSession is ccgate.Gate.Session for the 'rapt mcp' that runs with env:
 // the gate only on Linux and macOS, in a rapt ui pane's claude that
 // 'rapt claude-start' recorded as its parent (claudeStartCmd).
-func gateSession(env Env, p config.Paths) func() (why, hook string) {
-	return func() (string, string) {
+func gateSession(env Env, p config.Paths) func() (why string, hook ccgate.Hook) {
+	return func() (string, ccgate.Hook) {
 		if runtime.GOOS == "windows" {
-			return "the claude-gate experiment is not on Windows", ""
+			return "the claude-gate experiment is not on Windows", ccgate.Hook{}
 		}
 		shim, why := gateShim(env, p)
 		if why != "" {
-			return why, ""
+			return why, ccgate.Hook{}
 		}
 		ppid := os.Getppid()
 		b, err := os.ReadFile(filepath.Join(shim, "gate", strconv.Itoa(ppid)))
@@ -248,9 +253,9 @@ func gateSession(env Env, p config.Paths) func() (why, hook string) {
 			err = json.Unmarshal(b, &r)
 		}
 		if start, ok := procStart(ppid); err != nil || !ok || r.Start != start {
-			return "this claude didn't start with rapt ui's settings alone", ""
+			return "this claude didn't start with rapt ui's settings alone", ccgate.Hook{}
 		}
-		return "", r.Hook
+		return "", ccgate.Hook{File: r.Hook, Plugin: r.Plugin, What: r.What, Mod: r.Mod && r.Hook != ""}
 	}
 }
 
@@ -266,9 +271,16 @@ var passwdHome = func() string {
 
 // claudeHooks is where the Claude Code that runs this rapt reads hooks:
 // ~/.claude, by $HOME and by the user database, and $CLAUDE_CONFIG_DIR;
-// the managed settings; the working directory and its repo's top.
+// the managed settings; the working directory and its repo's top. A
+// plugin's hook modules are read with gateClaude's validate, the verdicts
+// kept in rapt's data directory (modsCache).
 func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 	s := ccgate.Settings{Managed: managedDir(runtime.GOOS)}
+	if p, err := config.Resolve(env.Getenv); err == nil {
+		if c := gateClaude(env, p); c != "" {
+			s.Mods = &ccgate.Mods{Claude: c, Cache: filepath.Join(p.Data, modsCache)}
+		}
+	}
 	if h := env.Getenv(config.HomeVar()); filepath.IsAbs(h) {
 		s.Homes = append(s.Homes, filepath.Join(h, ".claude"))
 	}
@@ -293,6 +305,49 @@ func claudeHooks(ctx context.Context, env Env) ccgate.Settings {
 	return s
 }
 
+// modsCache, in rapt's data directory, keeps what 'claude plugin validate'
+// said of a plugin's hook modules (ccgate.Mods). The agent's rules deny
+// the whole data directory.
+const modsCache = "plugin-mods"
+
+// shimClaude, in a workspace's shim directory, names the claude its shim
+// runs, for gateClaude.
+const shimClaude = "claude.path"
+
+// gateClaude is the claude whose 'plugin validate' reads a plugin's hook
+// modules: in a rapt ui pane (env's RAPT_SHIM names a workspace's private
+// shim directory) the claude its shim runs, else the first claude on PATH
+// outside rapt's data directory (no shim); "" for none.
+func gateClaude(env Env, p config.Paths) string {
+	if token := env.Getenv("RAPT_SHIM"); tokenRe.MatchString(token) {
+		shim := filepath.Join(p.Data, "shim", token)
+		if safefs.CheckDir(shim, os.Getuid(), 0o077, false) != nil {
+			return ""
+		}
+		b, err := os.ReadFile(filepath.Join(shim, shimClaude))
+		if c := strings.TrimSuffix(string(b), "\n"); err == nil && filepath.IsAbs(c) {
+			return c
+		}
+		return ""
+	}
+	names := []string{"claude"}
+	if runtime.GOOS == "windows" {
+		names = []string{"claude.exe"}
+	}
+	for _, d := range filepath.SplitList(env.Getenv("PATH")) {
+		if rel, err := filepath.Rel(p.Data, d); !filepath.IsAbs(d) || err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			continue
+		}
+		for _, n := range names {
+			c := filepath.Join(d, n)
+			if st, err := os.Stat(c); err == nil && st.Mode().IsRegular() && (runtime.GOOS == "windows" || st.Mode()&0o111 != 0) {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
 // explicit reports whether the person turned claude-gate on themselves.
 func explicit(p config.Paths) bool {
 	l, _ := experimentList(p)
@@ -311,8 +366,14 @@ func gateCheck(ctx context.Context, env Env) []integration.Check {
 	c := integration.Check{Name: ccgate.Experiment, OK: true, Detail: "on: no hook file here could answer its dialog in a rapt ui pane"}
 	if runtime.GOOS == "windows" {
 		c.OK, c.Detail = false, "on, but not on Windows: drafts wait in rapt's inbox"
-	} else if _, hook := claudeHooks(ctx, env).Check(); hook != "" {
-		c.OK, c.Detail = false, hook+" could name an Elicitation hook, which could answer its dialog in your place, so the dialog stays closed: change or remove it, then restart claude"
+	} else if _, h := claudeHooks(ctx, env).Find(); h.Mod {
+		what := "a hook module rapt can't read"
+		if h.What != "" {
+			what = "a hook module that handles " + h.What
+		}
+		c.OK, c.Detail = false, cmp.Or(h.Plugin, "a plugin")+" ("+h.File+") names "+what+", which could answer its dialog in your place, so the dialog stays closed and drafts open in rapt's inbox: remove that plugin, then restart claude"
+	} else if h.File != "" {
+		c.OK, c.Detail = false, h.File+" could name an Elicitation hook, which could answer its dialog in your place, so the dialog stays closed: change or remove it, then restart claude"
 	}
 	return []integration.Check{c}
 }

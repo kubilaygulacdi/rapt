@@ -66,7 +66,7 @@ func TestResumeNoSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	gate := &Gate{Session: func() (string, string) { return "", "" }, Hooks: Settings{Homes: []string{t.TempDir()}}} // no Open: a send would panic
+	gate := &Gate{Session: func() (string, Hook) { return "", Hook{} }, Hooks: Settings{Homes: []string{t.TempDir()}}} // no Open: a send would panic
 	for _, rs := range []sdk.InputResponseMap{
 		{"send": &sdk.ElicitResult{Action: "decline"}}, {"send": &sdk.ElicitResult{Action: "cancel"}},
 		{"send": &sdk.ElicitResult{Action: ""}}, {"send": &sdk.ElicitResult{Action: "Accept"}}, {"send": nil}, {},
@@ -99,7 +99,7 @@ func TestTypedNoWrite(t *testing.T) {
 	defer cs.Close()
 	home := t.TempDir()
 	var wrote []string
-	gate := &Gate{Session: func() (string, string) { return "", "" }, Hooks: Settings{Homes: []string{home}},
+	gate := &Gate{Session: func() (string, Hook) { return "", Hook{} }, Hooks: Settings{Homes: []string{home}},
 		Write: func(_ context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error) {
 			wrote = append(wrote, fmt.Sprint(thread, n, text, draft, answers))
 			return message.Message{}, []int{3}, nil

@@ -120,7 +120,7 @@ goes into the draft only if you choose to send it.`,
 			// plain words, as with the gate off.
 			if session := gateSession(env, p); research && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
 				if why, _ := session(); why == "" {
-					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session, Now: gateNow}
+					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session, Now: gateNow, Show: func(thread string) { markOpen(env, thread) }}
 					g.Write = func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error) {
 						return answerLeft(ctx, env, thread, n, text, false, draft, answers)
 					}
