@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -137,9 +138,11 @@ func schema(qs []int) []byte {
 // validate checks the agent's output against the schema, the request's
 // questions qs and the snapshot in dir, and returns the answers in question
 // order with their JSON. The output is untrusted, so anything off is an
-// error: no fixing up beyond making source paths relative and clean. The
+// error: no fixing up beyond making source paths relative and clean, and
+// marking message.Uncommitted the sources on files of changed, those the
+// snapshot took from the working folder that differ from its commit. The
 // JSON is encoded from the checked answers, so it holds nothing unchecked.
-func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, []byte, error) {
+func validate(ctx context.Context, out []byte, qs []int, dir string, changed map[string]bool) ([]Answer, []byte, error) {
 	var v struct {
 		Answers []Answer `json:"answers"`
 	}
@@ -205,6 +208,9 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 				return nil, nil, err
 			}
 			a.Sources[j], bad = source(runtime.GOOS, a.Sources[j], dir, root, lines)
+			if bad == "" && uncommitted(runtime.GOOS, changed, a.Sources[j]) {
+				a.Sources[j] += message.Uncommitted
+			}
 		}
 		if bad != "" {
 			return nil, nil, fmt.Errorf("answer %d: %s", i+1, bad)
@@ -217,26 +223,47 @@ func validate(ctx context.Context, out []byte, qs []int, dir string) ([]Answer, 
 }
 
 // Validate checks out, an agent's {"answers": [...]} to the questions qs, as
-// Run checks its own agent's: against a snapshot of o.Repo at o.Commit
-// without the paths DefaultDeny and o.Deny name. A draft from the person's
-// own Claude session (rapt_draft_answer) gets the same checks. It uses
-// o.Paths, o.Repo, o.Commit, o.Deny and o.Env only.
+// Run checks its own agent's: against a snapshot of o.Repo at o.Commit,
+// with its working folder over it while it is on o.Branch, without the
+// paths DefaultDeny and o.Deny name. A draft from the person's own Claude
+// session (rapt_draft_answer) gets the same checks. It uses o.Paths,
+// o.Repo, o.Commit, o.Branch, o.Deny, o.Include and o.Env only.
 func Validate(ctx context.Context, o Opts, out []byte, qs []int) ([]Answer, error) {
 	deny := slices.Concat(DefaultDeny, o.Deny)
-	if err := checkGlobs(deny); err != nil {
+	if err := errors.Join(checkGlobs(deny), checkGlobs(o.Include)); err != nil {
 		return nil, err
 	}
 	commit, err := resolve(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	dir, _, release, err := snapshot(ctx, o, commit, deny)
+	dir, _, changed, release, err := snapshot(ctx, o, commit, deny)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	answers, _, err := validate(ctx, out, qs, dir)
+	answers, _, err := validate(ctx, out, qs, dir, changed)
 	return answers, err
+}
+
+// uncommitted reports whether the checked source s cites a file of
+// changed, its path compared as goos compares names.
+func uncommitted(goos string, changed map[string]bool, s string) bool {
+	m := sourceRe.FindStringSubmatch(s)
+	if m == nil || len(changed) == 0 {
+		return false
+	}
+	if changed[m[1]] {
+		return true
+	}
+	if goos == "windows" || goos == "darwin" {
+		for p := range changed {
+			if strings.EqualFold(p, m[1]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Denied reports whether p, a slash-separated path relative to the

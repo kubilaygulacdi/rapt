@@ -265,3 +265,48 @@ func TestProposal(t *testing.T) {
 		t.Errorf("AnswerBody renders it otherwise:\n%s", body)
 	}
 }
+
+// TestAnswerBodyUncommitted: a source the responder marked uncommitted, on
+// a file it read from the project's working folder, is at no commit: it
+// keeps its mark, the commit line counts its files, and the short view
+// shows the mark and counts none of it as text left out. A recheck counts
+// again.
+func TestAnswerBodyUncommitted(t *testing.T) {
+	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Questions: []int{1, 2}}
+	answers := []AgentAnswer{
+		{ID: "Q1", Status: "answered", Answer: "In advance().", Sources: []string{"src/x.go:12" + message.Uncommitted, "src/y.go:3", "src/x.go:20-22" + message.Uncommitted}},
+		{ID: "Q2", Status: "answered", Answer: "In the notes.", Sources: []string{"notes/plan.md:1" + message.Uncommitted}},
+	}
+	body := AnswerBody(q, commit, answers, "")
+	for _, want := range []string{
+		"\nEach at commit 4d5e6f7, plus uncommitted changes in 2 files.\n",
+		"\n- src/x.go (A1)\n- src/y.go (A1)\n- notes/plan.md (A2)\n",
+		"\n  Sources: src/x.go:12 (uncommitted), src/y.go:3@4d5e6f7, src/x.go:20-22 (uncommitted)\n",
+		"\n  Sources: notes/plan.md:1 (uncommitted)\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("AnswerBody has no %q:\n%s", want, body)
+		}
+	}
+	one := AnswerBody(q, commit, answers[1:], "")
+	if !strings.Contains(one, "\nEach at commit 4d5e6f7, plus uncommitted changes in 1 file.\n") {
+		t.Errorf("one file:\n%s", one)
+	}
+	m := message.Message{Kind: message.KindAnswer, From: "bora", Body: body}
+	sum := Summary(m, asking("**Q1.** Where?\n\n**Q2.** Why?\n"), names)
+	if n := Unshown(m, sum, "", 200); n != 0 {
+		t.Errorf("Unshown = %d, want 0:\n%s", n, laid(sum, 200))
+	}
+	if got := laid(sum, 200); !strings.Contains(got, "sources: src/x.go (uncommitted), src/y.go, notes/plan.md (uncommitted)") {
+		t.Errorf("the short view:\n%s", got)
+	}
+	// A recheck that drops the last uncommitted source of a file counts again.
+	re := recount(replaceAnswer(body, 2, renderAnswer(AgentAnswer{ID: "Q2", Status: "answered", Answer: "In job.go.", Sources: []string{"src/y.go:4"}}, "4d5e6f7")))
+	if !strings.Contains(re, "\nEach at commit 4d5e6f7, plus uncommitted changes in 1 file.\n") {
+		t.Errorf("recount:\n%s", re)
+	}
+	re = recount(replaceAnswer(re, 1, renderAnswer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In job.go.", Sources: []string{"src/y.go:4"}}, "4d5e6f7")))
+	if !strings.Contains(re, "\nEach at commit 4d5e6f7.\n") {
+		t.Errorf("recount to none:\n%s", re)
+	}
+}

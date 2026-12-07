@@ -81,7 +81,8 @@ func research(ctx context.Context, env Env, thread string, budget float64, note 
 		environ = env.Environ()
 	}
 	// The snapshot and its policy are the branch tip's, resolved exactly
-	// and once here: never HEAD, a tag, or a commit the request names.
+	// and once here: never HEAD, a tag, or a commit the request names. The
+	// snapshot also takes what the folder holds while it is on the branch.
 	tip, err := responder.BranchTip(ctx, l.Path, l.Branch, environ)
 	if err != nil {
 		return r, fmt.Errorf("%s: %w", q.To.Project, err)
@@ -96,10 +97,14 @@ func research(ctx context.Context, env Env, thread string, budget float64, note 
 	if h == nil {
 		h = &harness.Claude{Env: environ}
 	}
-	note(fmt.Sprintf("The agent answers %s of %s from %s at %.12s, the tip of %s, for at most $%.2f. Nothing is sent.",
-		strings.Join(qNames(q.Questions), ", "), thread, q.To.Project, pol.Commit, l.Branch, budget))
-	res, err := responder.Run(ctx, responder.Opts{Paths: p, Harness: h, Repo: l.Path, Commit: pol.Commit, Request: req, Deny: pol.Deny,
-		Rules: pol.Rules, Earlier: earlier, BudgetUSD: budget, Env: environ, Progress: event})
+	from := "with what its folder holds over it"
+	if on, where := responder.OnBranch(ctx, l.Path, l.Branch, environ); !on {
+		from = "only its committed files: " + l.Path + " is on " + where
+	}
+	note(fmt.Sprintf("The agent answers %s of %s from %s at %.12s, the tip of %s, %s, for at most $%.2f. Nothing is sent.",
+		strings.Join(qNames(q.Questions), ", "), thread, q.To.Project, pol.Commit, l.Branch, from, budget))
+	res, err := responder.Run(ctx, responder.Opts{Paths: p, Harness: h, Repo: l.Path, Commit: pol.Commit, Branch: l.Branch, Request: req, Deny: pol.Deny,
+		Include: pol.Include, Rules: pol.Rules, Earlier: earlier, BudgetUSD: budget, Env: environ, Progress: event})
 	if res.Transcript != "" {
 		note("Its transcript stays on this machine: " + res.Transcript)
 	}

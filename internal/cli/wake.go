@@ -230,11 +230,12 @@ func researchAgent(exe string) string {
 
 // projectDeny is what the research agent may not read in root, the
 // session's project, as goos compares names: what a responder's snapshot of
-// it would not hold. root must be in a project mapped here with a branch,
-// else nothing may be read. Then a path is denied unless it is in the tree
-// of the tip of each such project's mapped branch (so never untracked or
-// ignored), and denied if rapt's own globs or the .rapt/deny at a tip, all
-// of them for several projects of one repo, name it.
+// it would hold, as responder.Folder tells. root must be in a project
+// mapped here with a branch, else nothing may be read. With several
+// projects of one repo, a path must be one each of them may read: for
+// each, the tip of its mapped branch with, while the folder is on that
+// branch, what the folder holds over it, minus rapt's own globs and the
+// .rapt/deny at the tip.
 func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root string) (func(string, func(string) bool) string, error) {
 	top, _ := repoTop(ctx, env, root)
 	top = cmp.Or(top, root)
@@ -246,7 +247,8 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	var deny, tips []string
+	var folders []*responder.Folder
+	var tips []string
 	for _, s := range slices.Sorted(maps.Keys(projects)) {
 		if l := projects[s]; l.Path == top && l.Branch != "" {
 			tip, terr := responder.BranchTip(ctx, l.Path, l.Branch, environ)
@@ -254,10 +256,14 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 			if err = cmp.Or(terr, perr); err != nil {
 				return nil, fmt.Errorf("rapt: read %s's .rapt/deny, so the research agent reads nothing: %w", s, err)
 			}
-			deny, tips = append(deny, pol.Deny...), append(tips, pol.Commit)
+			f, err := responder.OpenFolder(ctx, l.Path, l.Branch, pol.Commit, pol, environ)
+			if err != nil {
+				return nil, fmt.Errorf("rapt: read %s's folder, so the research agent reads nothing: %w", s, err)
+			}
+			folders, tips = append(folders, f), append(tips, pol.Commit)
 		}
 	}
-	if len(tips) == 0 {
+	if len(folders) == 0 {
 		return nil, fmt.Errorf("rapt: %s is in no project registered here with a branch, so the research agent reads nothing", root)
 	}
 	real := top
@@ -266,23 +272,35 @@ func projectDeny(ctx context.Context, env Env, goos string, p config.Paths, root
 	}
 	return func(path string, searched func(string) bool) string {
 		rel, ok := wake.Rel(goos, real, path)
-		switch {
-		case !ok:
+		if !ok {
 			return "it is outside the repository"
-		case responder.Denied(rel, deny):
-			return "rapt's secret paths or the project's .rapt/deny keep it from rapt's answering agents"
-		case rel == ".":
-			rel = "" // the tip's own tree
 		}
-		for _, tip := range tips {
-			if _, err := repoGit(ctx, env, top, "cat-file", "-e", tip+":"+rel); err != nil {
-				return "it is not in the mapped branch's tip, as untracked and ignored files are not"
+		for _, f := range folders {
+			if why := f.Why(ctx, rel); why != "" {
+				return why
 			}
 		}
 		if searched == nil {
 			return ""
 		}
-		return searchDeny(ctx, env, p.Data, top, rel, tips, deny, searched)
+		for i, f := range folders {
+			var tree map[string]string // read once, when first needed
+			tip := func(file string) (string, bool) {
+				if tree == nil {
+					if t, err := tipTree(ctx, env, p.Data, top, tips[i]); err == nil {
+						tree = t
+					} else {
+						tree = map[string]string{}
+					}
+				}
+				mode, ok := tree[file]
+				return mode, ok
+			}
+			if why := f.WhySearch(ctx, rel, searched, tip); why != "" {
+				return why
+			}
+		}
+		return ""
 	}, nil
 }
 
@@ -344,51 +362,3 @@ func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]st
 
 // tipRe is a full commit id.
 var tipRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
-
-// searchDeny says why the research agent may not Grep the directory rel
-// of the repo at top, "" if it may: each file Grep reads there that
-// searched keeps, which git lists as tracked or untracked and not ignored
-// (Grep skips ignored ones, as git does), must be in each tip, no
-// submodule, and not denied.
-func searchDeny(ctx context.Context, env Env, data, top, rel string, tips, deny []string, searched func(string) bool) string {
-	spec := []string{"--"}
-	if rel != "" {
-		spec = append(spec, rel)
-	}
-	out, err := repoGit(ctx, env, top, slices.Concat([]string{"--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard"}, spec)...)
-	if err != nil {
-		return "rapt could not list the files there"
-	}
-	var trees []map[string]string // each tip's files: path → mode
-	for _, tip := range tips {
-		tree, err := tipTree(ctx, env, data, top, tip)
-		if err != nil {
-			return "rapt could not list the mapped branch's files there"
-		}
-		trees = append(trees, tree)
-	}
-	for f := range strings.SplitSeq(out, "\x00") {
-		if strings.HasSuffix(f, "/") { // a repository git doesn't enter, Grep does: whatever the glob
-			return fmt.Sprintf("holds the repository %.200q, whose files are not in the mapped branch's tip", f)
-		}
-		sub := f
-		if rel != "" {
-			sub = strings.TrimPrefix(f, rel+"/")
-		}
-		if f == "" || !searched(sub) {
-			continue
-		}
-		if responder.Denied(f, deny) {
-			return fmt.Sprintf("holds %.200q, which rapt's secret paths or the project's .rapt/deny keep from rapt's answering agents", f)
-		}
-		for _, tree := range trees {
-			switch mode, ok := tree[f]; {
-			case !ok:
-				return fmt.Sprintf("holds %.200q, which is not in the mapped branch's tip (untracked or changed since)", f)
-			case mode == "160000":
-				return fmt.Sprintf("holds the submodule %.200q, whose files are not in the mapped branch's tip", f)
-			}
-		}
-	}
-	return ""
-}

@@ -1,7 +1,8 @@
 // Package responder runs one read-only responder (docs/design.md §2.5 and
-// §5). It snapshots a project's committed files minus denied paths, runs a
-// harness on the snapshot with a request framed as untrusted data, and
-// returns the answer as validated JSON. It records what the agent did in a
+// §5). It snapshots a project's committed files, with what its working
+// folder holds over them while it is on the mapped branch (worktree.go),
+// minus denied paths, runs a harness on the snapshot with a request framed
+// as untrusted data, and returns the answer as validated JSON. It records what the agent did in a
 // transcript and the audit log. It sends nothing and writes no draft.
 package responder
 
@@ -39,8 +40,10 @@ type Opts struct {
 	Harness   harness.Harness
 	Repo      string              // the project's local git repository
 	Commit    string              // the revision to answer from; HEAD if empty
+	Branch    string              // the branch Commit is the tip of: with Repo's checkout on it, the snapshot also reads Repo's working folder
 	Request   []byte              // the request or follow-up file, as received
 	Deny      []string            // deny globs on top of DefaultDeny: Policy.Deny
+	Include   []string            // the ignored files of Repo's working folder to read anyway, on top of Markdown ones: Policy.Include
 	Rules     string              // the project's rules, appended after rapt's: Policy.Rules
 	Earlier   string              // what the project answered the same asker before: flow.Flow.Earlier
 	BudgetUSD float64             // the most the run may spend
@@ -102,7 +105,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	if err := safefs.CheckDir(o.Paths.Data, os.Getuid(), 0o022, true); err != nil {
 		return res, err
 	}
-	dir, skipped, release, err := snapshot(ctx, o, res.Commit, deny)
+	dir, skipped, changed, release, err := snapshot(ctx, o, res.Commit, deny)
 	if err != nil {
 		return res, err
 	}
@@ -180,7 +183,7 @@ func Run(ctx context.Context, o Opts) (Result, error) {
 	case result == nil:
 		outcome, err = "failed: the agent ended without a result", errors.New("the agent ended without a result")
 	default:
-		if res.Answers, res.JSON, err = validate(ctx, result.Output, req.Questions, dir); err != nil {
+		if res.Answers, res.JSON, err = validate(ctx, result.Output, req.Questions, dir, changed); err != nil {
 			outcome, err = "failed: the answer did not validate", fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 	}
@@ -215,7 +218,7 @@ func check(o Opts) (message.Message, []string, error) {
 		return message.Message{}, nil, fmt.Errorf("the budget must be more than 0 and at most %d USD", MaxBudgetUSD)
 	}
 	deny := slices.Concat(DefaultDeny, o.Deny)
-	if err := errors.Join(checkGlobs(deny), checkText("the project's rules", o.Rules)); err != nil {
+	if err := errors.Join(checkGlobs(deny), checkGlobs(o.Include), checkText("the project's rules", o.Rules)); err != nil {
 		return message.Message{}, nil, err
 	} else if len(o.Rules) > MaxRules {
 		return message.Message{}, nil, fmt.Errorf("the project's rules are larger than %d bytes", MaxRules)

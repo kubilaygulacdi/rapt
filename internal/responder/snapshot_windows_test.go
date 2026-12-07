@@ -24,7 +24,7 @@ func TestSnapshotNativeWindows(t *testing.T) {
 	}
 	entries = append(entries, strings.TrimSpace(commitTreeEntry(t, repo)))
 	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
-	dir, skipped, release, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny)
+	dir, skipped, _, release, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny)
 	if err != nil {
 		t.Fatal(err)
 	}

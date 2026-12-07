@@ -163,7 +163,7 @@ func TestSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, skipped, release, err := snapshot(context.Background(), o, commit, append(slices.Clone(DefaultDeny), "docs/private/**"))
+	dir, skipped, _, release, err := snapshot(context.Background(), o, commit, append(slices.Clone(DefaultDeny), "docs/private/**"))
 	if err != nil {
 		t.Fatal(err)
 	} else if len(skipped) > 0 {
@@ -237,7 +237,7 @@ func TestStaleSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, release, err := snapshot(context.Background(), o, commit, nil)
+	_, _, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestStaleSnapshots(t *testing.T) {
 	}
 
 	// With no run live, the old snapshot goes; recent ones and other files stay.
-	dir, _, release, err := snapshot(context.Background(), o, commit, nil)
+	dir, _, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,13 +287,13 @@ func TestValidate(t *testing.T) {
 
 	t.Run("valid", func(t *testing.T) {
 		out := `{"answers":[` + q4 + `,` + entry("Q3", "answered", "In a.", `["src/a.go:2","`+dir+`/docs/b.md:1-2","src/./a.go:3"]`) + `]}`
-		if _, _, err := validate(context.Background(), []byte(both(entry("Q3", "not_found", `line one\n\tline two`, `[]`))), qs, dir); err != nil {
+		if _, _, err := validate(context.Background(), []byte(both(entry("Q3", "not_found", `line one\n\tline two`, `[]`))), qs, dir, nil); err != nil {
 			t.Errorf("an answer with a newline and a tab: %v", err)
 		}
-		if _, b, err := validate(context.Background(), []byte(both(entry("Q3", "not_found", "⚠️ Not here ✔️", `[]`))), qs, dir); err != nil || !strings.Contains(string(b), "⚠️ Not here ✔️") {
+		if _, b, err := validate(context.Background(), []byte(both(entry("Q3", "not_found", "⚠️ Not here ✔️", `[]`))), qs, dir, nil); err != nil || !strings.Contains(string(b), "⚠️ Not here ✔️") {
 			t.Errorf("an answer with emoji and their style selectors: %s, %v", b, err)
 		}
-		answers, b, err := validate(context.Background(), []byte(out), qs, dir)
+		answers, b, err := validate(context.Background(), []byte(out), qs, dir, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +352,7 @@ func TestValidate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			answers, b, err := validate(context.Background(), []byte(tt.out), qs, dir)
+			answers, b, err := validate(context.Background(), []byte(tt.out), qs, dir, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || answers != nil || b != nil {
 				t.Fatalf("validate = %v, %s, %v; want no answer and an error containing %q", answers, b, err, tt.wantErr)
 			}
@@ -775,7 +775,7 @@ func TestValidateHonoursContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	out := `{"answers":[{"id":"Q1","status":"answered","answer":"x","sources":["src/a.go:1"]}]}`
-	if _, _, err := validate(ctx, []byte(out), []int{1}, dir); !errors.Is(err, context.Canceled) {
+	if _, _, err := validate(ctx, []byte(out), []int{1}, dir, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("validate with a cancelled context = %v", err)
 	}
 }
@@ -938,7 +938,7 @@ func TestSnapshotRefusesGitLayouts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: newRepo(t, tt.files), Env: gitEnv(t)}
 			commit, _ := resolve(context.Background(), o)
-			_, _, release, err := snapshot(context.Background(), o, commit, DefaultDeny)
+			_, _, _, release, err := snapshot(context.Background(), o, commit, DefaultDeny)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -966,7 +966,7 @@ func TestSnapshotRefusesGitLayouts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
-			if _, _, _, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny); err == nil {
+			if _, _, _, _, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny); err == nil {
 				t.Fatal("snapshot succeeded")
 			}
 			assertNoSnapshot(t, o)
@@ -999,7 +999,7 @@ func TestValidateDetail(t *testing.T) {
 	t.Run("with and without", func(t *testing.T) {
 		out := `{"answers":[` + entry("Q1", "⚠️ fields: id (string), amount (int)\n\n  {\"id\": \"r_1\"}") + `,` +
 			`{"id":"Q2","status":"answered","answer":"In a.","sources":["src/a.go:1"]}]}`
-		answers, b, err := validate(context.Background(), []byte(out), []int{1, 2}, dir)
+		answers, b, err := validate(context.Background(), []byte(out), []int{1, 2}, dir, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1020,16 +1020,16 @@ func TestValidateDetail(t *testing.T) {
 	big := strings.Repeat("a", 16<<10)
 	t.Run("needs_human drops it unchecked", func(t *testing.T) {
 		out := `{"answers":[{"id":"Q1","status":"needs_human","answer":"Ask Bora.","sources":[],"detail":"x\u202e` + big + `"}]}`
-		answers, b, err := validate(context.Background(), []byte(out), []int{1}, dir)
+		answers, b, err := validate(context.Background(), []byte(out), []int{1}, dir, nil)
 		if err != nil || answers[0].Detail != "" || strings.Contains(string(b), "detail") {
 			t.Errorf("validate = %v, %s, %v", answers, b, err)
 		}
 	})
 	t.Run("four at the cap", func(t *testing.T) {
-		if _, _, err := validate(context.Background(), []byte(all(big, big, big, big)), []int{1, 2, 3, 4}, dir); err != nil {
+		if _, _, err := validate(context.Background(), []byte(all(big, big, big, big)), []int{1, 2, 3, 4}, dir, nil); err != nil {
 			t.Error(err)
 		}
-		if _, _, err := validate(context.Background(), []byte(all(strings.Repeat("l\n", 200))), []int{1}, dir); err != nil {
+		if _, _, err := validate(context.Background(), []byte(all(strings.Repeat("l\n", 200))), []int{1}, dir, nil); err != nil {
 			t.Errorf("200 lines: %v", err)
 		}
 	})
@@ -1050,7 +1050,7 @@ func TestValidateDetail(t *testing.T) {
 			for i := range qs {
 				qs[i] = i + 1
 			}
-			answers, _, err := validate(context.Background(), []byte(tt.out), qs, dir)
+			answers, _, err := validate(context.Background(), []byte(tt.out), qs, dir, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || answers != nil {
 				t.Fatalf("validate = %v, %v; want an error containing %q", answers, err, tt.wantErr)
 			}

@@ -265,6 +265,12 @@ func checkBody(body string, sections []string) error {
 	return nil
 }
 
+// Uncommitted ends a source in an answer, after its path:line, when the
+// file it cites differs, on the answering side, from the commit the answer
+// names: rapt read it from the project's working folder (docs/design.md
+// §2.5).
+const Uncommitted = " (uncommitted)"
+
 // Relay is how an agent passes on to its person what rapt tells it, in
 // rapt ui and its tools: "tell your human " + Relay.
 const Relay = "in at most two short plain lines, with no headings, no sources, no file paths and no commands"

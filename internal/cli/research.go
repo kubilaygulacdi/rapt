@@ -35,7 +35,8 @@ func researchFlow(ctx context.Context, env Env) (*flow.Flow, error) {
 // incoming is rapt_request's request: the message of thread an answer of
 // mine would reply to (flow.Asked: I own its project), only if that project
 // is the one mapped to the repo the agent works in, with the tip of its
-// mapped branch and the policy there, as research reads them.
+// mapped branch and the policy there, and whether its folder is on that
+// branch, as research reads them.
 func incoming(ctx context.Context, env Env, thread string) (raptmcp.Incoming, *flow.Flow, responder.LocalProject, error) {
 	var in raptmcp.Incoming
 	var l responder.LocalProject
@@ -82,13 +83,15 @@ func incoming(ctx context.Context, env Env, thread string) (raptmcp.Incoming, *f
 	if in.Earlier, err = f.Earlier(thread); err != nil {
 		return in, nil, l, raptmcp.FrameHubError(err)
 	}
-	in.Branch, in.Rules, in.Deny = l.Branch, pol.Rules, slices.Concat(responder.DefaultDeny, pol.Deny)
+	in.Branch, in.Rules, in.Deny, in.Include = l.Branch, pol.Rules, slices.Concat(responder.DefaultDeny, pol.Deny), pol.Include
+	in.Folder, in.Where = responder.OnBranch(ctx, l.Path, l.Branch, environ)
 	return in, f, l, nil
 }
 
 // draftAnswer is rapt_draft_answer's save: answers to thread's request
 // (incoming) checked as the responder checks its own agent's, against a
-// snapshot of the branch tip without the denied paths (responder.Validate),
+// snapshot of the branch tip, with the folder over it while it is on the
+// branch, without the denied paths (responder.Validate),
 // then saved as my draft answer the way research saves one
 // (flow.AgentReply). Sources may name files by their path in the repo.
 // Nothing is sent. The draft names no agent: the hub ties that to a
@@ -120,7 +123,7 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	checked, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Deny: in.Deny, Env: environ}, b, in.Msg.Questions)
+	checked, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Branch: in.Branch, Deny: in.Deny, Include: in.Include, Env: environ}, b, in.Msg.Questions)
 	if err != nil {
 		return message.Message{}, fmt.Errorf("the answers failed rapt's checks: %w", err)
 	}
@@ -310,7 +313,7 @@ func checkOne(ctx context.Context, env Env, thread string, a flow.AgentAnswer) (
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	all, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Deny: in.Deny, Env: environ}, b, []int{n})
+	all, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Branch: in.Branch, Deny: in.Deny, Include: in.Include, Env: environ}, b, []int{n})
 	if err != nil {
 		done()
 		return in, nil, 0, checked, nil, fmt.Errorf("the answer failed rapt's checks: %w", err)

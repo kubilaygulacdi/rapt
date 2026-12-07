@@ -231,7 +231,7 @@ func TestReplyAgent(t *testing.T) {
 		t.Fatalf("code %d, HEAD %s, tip %s, snapshot %v", code, head, tip, snapshot)
 	}
 	wantAll(t, "stdout", stdout, "Drafted the answer in thread "+thread+" at seq 2", "Nothing was sent; review it with 'rapt approve "+thread+"'.")
-	wantAll(t, "stderr", stderr, "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, for at most $0.50. Nothing is sent.\n",
+	wantAll(t, "stderr", stderr, "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, only its committed files: "+core+" is on elsewhere, for at most $0.50. Nothing is sent.\n",
 		"  agent: started, model test-model\n  agent: Read src/refunds/job.go\n  agent: Grep refund<U+001B>[2J src\n  agent: finished: success after 3 turns, $0.0123\n")
 	transcript := regexp.MustCompile(`Its transcript stays on this machine: (\S+)\n`).FindStringSubmatch(stderr)
 	if transcript == nil {
@@ -241,6 +241,11 @@ func TestReplyAgent(t *testing.T) {
 	st, serr := os.Stat(transcript[1])
 	if err != nil || serr != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("transcript: %v, %v, %v", err, serr, st.Mode())
+	}
+	// The folder is on another branch: the transcript says so, once, first.
+	note := `{"kind":"note","why":"` + core + ` is on elsewhere: only main's committed files were read"}` + "\n"
+	if !strings.HasPrefix(string(tb), note) || strings.Count(string(tb), "only main's committed files") != 1 {
+		t.Errorf("transcript starts %.300q, want the one note %q", tb, note)
 	}
 	sum := sha256.Sum256(tb)
 	draft := draftOf(t, tm, "bora", thread)

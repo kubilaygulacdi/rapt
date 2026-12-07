@@ -256,10 +256,7 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 			continue
 		}
 		for _, s := range a.Sources {
-			file := s
-			if m := sourceRe.FindStringSubmatch(s); m != nil {
-				file = m[1]
-			}
+			file := sourceFile(s)
 			if !slices.Contains(files, file) {
 				files = append(files, file)
 			}
@@ -283,20 +280,67 @@ func AnswerBody(q message.Message, commit string, answers []AgentAnswer, stopped
 	if stopped != "" {
 		fmt.Fprintf(&b, "TODO(rapt): the agent's run stopped (%s) and gave no answer. Answer each question yourself, or discard this draft and run 'rapt reply --agent %s' again.\n\n", stopped, q.Thread)
 	}
-	fmt.Fprintf(&b, "## Sources used\n\nEach at commit %s.\n\n%s\n## Read first\n\n%s\n## Answers\n\n%s## Still open\n\n%s\n",
-		short, cmp.Or(srcs.String(), "None.\n"), cmp.Or(read.String(), "None.\n"), ans.String(), cmp.Or(strings.Join(open, ", "), "None."))
+	fmt.Fprintf(&b, "## Sources used\n\n%s\n\n%s\n## Read first\n\n%s\n## Answers\n\n%s## Still open\n\n%s\n",
+		commitAt(short, ans.String()), cmp.Or(srcs.String(), "None.\n"), cmp.Or(read.String(), "None.\n"), ans.String(), cmp.Or(strings.Join(open, ", "), "None."))
 	return b.String()
 }
 
+// commitAt is an answer's line on the commit its sources are at, short,
+// for answers, its "  Sources:" lines: "Each at commit <short>.", with
+// ", plus uncommitted changes in N files" before the dot when N files
+// they cite are marked message.Uncommitted.
+func commitAt(short, answers string) string {
+	files := map[string]bool{}
+	for l := range strings.Lines(answers) {
+		list, ok := strings.CutPrefix(strings.TrimRight(l, "\n"), "  Sources: ")
+		if !ok {
+			continue
+		}
+		for _, it := range strings.Split(list, ", ") {
+			if strings.HasSuffix(it, message.Uncommitted) {
+				files[sourceFile(it)] = true
+			}
+		}
+	}
+	switch len(files) {
+	case 0:
+		return "Each at commit " + short + "."
+	case 1:
+		return "Each at commit " + short + ", plus uncommitted changes in 1 file."
+	}
+	return fmt.Sprintf("Each at commit %s, plus uncommitted changes in %d files.", short, len(files))
+}
+
+// sourceFile is the file a source cites: its path, without its lines,
+// its commit or its message.Uncommitted mark.
+func sourceFile(s string) string {
+	s = strings.TrimSuffix(s, message.Uncommitted)
+	if i := strings.LastIndex(s, "@"); i >= 0 && commitRef.MatchString(s[i+1:]) {
+		s = s[:i]
+	}
+	if m := sourceRe.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return s
+}
+
+// commitRef is a source's commit, after its @.
+var commitRef = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
+
 // detailHead starts an answer's detail block, after its text and sources.
 // renderAnswer is a's block in an answer's markdown, AnswerBody's, its
-// sources at the commit short, with the blank line after it.
+// sources at the commit short, but those marked message.Uncommitted, with
+// the blank line after it.
 func renderAnswer(a AgentAnswer, short string) string {
 	var ans strings.Builder
 	n := "A" + strings.TrimPrefix(a.ID, "Q")
 	var at []string
 	for _, s := range a.Sources {
-		at = append(at, s+"@"+short)
+		if strings.HasSuffix(s, message.Uncommitted) { // read from the working folder: at no commit
+			at = append(at, s)
+		} else {
+			at = append(at, s+"@"+short)
+		}
 	}
 	if a.Status == "needs_human" {
 		// Only TODO(rapt) lines, which approve refuses, carry the
