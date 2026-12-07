@@ -1,3 +1,5 @@
 .pm/
 .env
 .env.*
+bin/
+dist/

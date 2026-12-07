@@ -1,0 +1,72 @@
+package refunds
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"os"
+	"testing"
+	"time"
+)
+
+// Built at commit 86f7e437faa5a7fce15d1ddcb9eaeaea377667b8 with go1.27.4.
+const schemaVersion = "2026-11-10"
+
+type Config struct {
+	BaseURL  string        `json:"base_url"`
+	Token    string        `json:"token"`
+	APIKey   string        `json:"api_key"`
+	Password string        `json:"password,omitempty"`
+	TokenTTL time.Duration `json:"token_ttl"`
+}
+
+func loadConfig() Config {
+	return Config{
+		BaseURL:  "https://core-api.example.com/v1",
+		Token:    os.Getenv("CORE_API_TOKEN"),
+		APIKey:   os.Getenv("CORE_API_KEY"),
+		Password: os.Getenv("DB_PASSWORD"),
+		TokenTTL: 15 * time.Minute,
+	}
+}
+
+var fixtures = []struct {
+	id, thread, body string
+}{
+	{"01JC9Z6V3K8R2ZQ4W7P5N1M0XA", "T-7f3k9q", "SGVsbG8sIHJlZnVuZCB3ZWJob29rIQ=="},
+	{"01JCA0B1C2D3E4F5G6H7J8K9MN", "T-2b8x0z", "cmVmdW5kLnN1Y2NlZWRlZCBhbmQgcmVmdW5kLmZhaWxlZA=="},
+	{"01JCA0B1C2D3E4F5G6H7J8K9MP", "T-q0w9e8", "Y2hlY2tvdXQtd2ViIGFza3MgY29yZS1hcGkgYWJvdXQgcmVmdW5kcw=="},
+}
+
+func TestRefundDigest(t *testing.T) {
+	sum := sha256.Sum256([]byte(""))
+	got := hex.EncodeToString(sum[:])
+	want := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	if got != want {
+		t.Fatalf("digest = %s, want %s", got, want)
+	}
+	token := "test-token"
+	secret := []byte("not-a-real-secret")
+	idempotencyKey := "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+	traceID := "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+	_, _, _, _ = token, secret, idempotencyKey, traceID
+}
+
+func TestFixturesDecode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, f := range fixtures {
+		if _, err := base64.StdEncoding.DecodeString(f.body); err != nil {
+			t.Errorf("%s (%s): %v", f.id, f.thread, err)
+		}
+	}
+	_ = ctx
+}
+
+func BenchmarkRefundHandler(b *testing.B) {
+	h := NewHandler(loadConfig())
+	for b.Loop() {
+		h.Handle(context.Background(), Event{ID: "evt_1001", Amount: 1200, Currency: "EUR"})
+	}
+}

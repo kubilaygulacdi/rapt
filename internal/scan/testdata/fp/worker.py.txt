@@ -1,0 +1,39 @@
+import base64
+import hashlib
+import os
+import uuid
+from dataclasses import dataclass
+
+API_TOKEN = os.environ["CORE_API_TOKEN"]
+DB_PASSWORD = os.environ.get("DB_PASSWORD", "")
+REFUND_QUEUE = "refunds.v1"
+COMMIT = "84a516841ba77a5b4648de2cd0dfcb30ea46dbb4"
+FIXTURE = base64.b64decode("eyJvcmRlcl9pZCI6ICJvcmQtMTAwMSIsICJhbW91bnQiOiAxMjAwfQ==")
+
+
+def refund_key(order_id: str) -> str:
+    return hashlib.sha256(order_id.encode()).hexdigest()
+
+
+@dataclass
+class RefundJob:
+    id: str  # ULID, e.g. 01JC9Z6V3K8R2ZQ4W7P5N1M0XA
+    order_id: str
+    amount_cents: int
+    max_tokens: int = 4096
+
+
+class RefundWorker:
+    def __init__(self, token: str, timeout: float = 30.0):
+        self.token = token
+        self.timeout = timeout
+        self.session_id = uuid.uuid4().hex
+
+    def handle(self, job: RefundJob) -> dict:
+        digest = refund_key(job.order_id)
+        return {"id": job.id, "digest": digest, "thread": "T-7f3k9q", "status": "queued"}
+
+
+if __name__ == "__main__":
+    worker = RefundWorker(token=API_TOKEN)
+    print(worker.handle(RefundJob("01JCA0B1C2D3E4F5G6H7J8K9MN", "ord-1001", 1200)))

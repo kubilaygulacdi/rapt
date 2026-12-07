@@ -1,0 +1,52 @@
+import { createHash, randomUUID } from "node:crypto";
+
+export interface CoreApiConfig {
+  baseUrl: string;
+  apiKey: string;
+  timeoutMs?: number;
+}
+
+const DEFAULT_CONFIG: CoreApiConfig = {
+  baseUrl: "https://core-api.example.com/v1",
+  apiKey: process.env.CORE_API_KEY ?? "",
+  timeoutMs: 5_000,
+};
+
+const TRACE_ID = "01HZX3J9K8Q2W5E7R1T4Y6V8M0";
+const BUILD_SHA = "e9d71f5ee7c92d6dc9e92ffdad17b8bd49418f98";
+const fixture = "cmVmdW5kLnN1Y2NlZWRlZA=="; // "refund.succeeded"
+export const sampleEvent = btoa("refund.succeeded for order ord-1001");
+
+export async function refund(orderId: string, amountCents: number): Promise<RefundResult> {
+  const idempotencyKey = randomUUID(); // e.g. 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed
+  const res = await fetch(`${DEFAULT_CONFIG.baseUrl}/refunds`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${DEFAULT_CONFIG.apiKey}`,
+      "Idempotency-Key": idempotencyKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ orderId, amountCents, currency: "EUR" }),
+    signal: AbortSignal.timeout(DEFAULT_CONFIG.timeoutMs ?? 5000),
+  });
+  if (!res.ok) {
+    throw new RefundError(`refund ${orderId} failed: ${res.status} (trace ${TRACE_ID})`);
+  }
+  return (await res.json()) as RefundResult;
+}
+
+export function webhookDigest(payload: string): string {
+  return createHash("sha256").update(payload).digest("hex");
+}
+
+export class TokenCache {
+  private token?: string;
+  private expiresAt = 0;
+
+  set(token: string, ttlSeconds: number): void {
+    this.token = token;
+    this.expiresAt = Date.now() + ttlSeconds * 1000;
+  }
+}
+
+console.log(BUILD_SHA, fixture);

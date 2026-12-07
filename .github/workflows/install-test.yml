@@ -1,0 +1,160 @@
+name: install-test
+
+# Builds the release archives once, as release.yml does, then runs install.sh and
+# install.ps1 against them on each OS through RAPT_DOWNLOAD_BASE.
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - .goreleaser.yaml
+      - .github/workflows/install-test.yml
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: shellcheck install.sh
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.2
+          args: check
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.2
+          args: release --snapshot --clean
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  install:
+    name: install (${{ matrix.os }})
+    needs: snapshot
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RAPT_DOWNLOAD_BASE: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: site/latest/download
+
+      # site/ stands in for https://github.com/kubilaygulacdi/rapt/releases:
+      # latest/download/ and download/v9.9.9/ hold the snapshot, and
+      # download/v6.6.6/ the same files with each archive one byte longer.
+      - name: Lay out the release site
+        shell: bash
+        run: |
+          cp install.sh install.ps1 site/
+          mkdir -p site/download/v9.9.9 site/download/v6.6.6
+          cp site/latest/download/* site/download/v9.9.9/
+          cp site/latest/download/* site/download/v6.6.6/
+          for f in site/download/v6.6.6/rapt_*; do printf x >>"$f"; done
+          ls -lR site
+
+      - name: Install on Linux and macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory site &
+          for _ in $(seq 20); do curl -fsS -o /dev/null "$RAPT_DOWNLOAD_BASE/install.sh" && break; sleep 0.5; done
+          rapt=~/.local/bin/rapt
+
+          echo "--- the latest release, as in the README"
+          curl -fsSL "$RAPT_DOWNLOAD_BASE/install.sh" | sh
+          "$rapt" version | tee version.txt
+          grep -Eq '^rapt v[0-9][^ ]* \(commit [0-9a-f]{7,}, built 20[0-9-]+T' version.txt
+
+          echo "--- a given version, over the installed one"
+          curl -fsSL "$RAPT_DOWNLOAD_BASE/install.sh" | RAPT_VERSION=9.9.9 sh
+          "$rapt" version
+
+          echo "--- a bad checksum and a missing release are refused"
+          if curl -fsSL "$RAPT_DOWNLOAD_BASE/install.sh" | RAPT_VERSION=v6.6.6 sh; then exit 1; fi
+          if curl -fsSL "$RAPT_DOWNLOAD_BASE/install.sh" | RAPT_VERSION=v0.0.404 sh; then exit 1; fi
+          "$rapt" version
+
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "--- Alpine: busybox sh, wget instead of curl, musl"
+            docker run --rm --network host -e RAPT_DOWNLOAD_BASE alpine:3.22 \
+              sh -c 'wget -q -O- "$RAPT_DOWNLOAD_BASE/install.sh" | sh && ~/.local/bin/rapt version'
+          fi
+
+      - name: Install on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          Start-Process python -ArgumentList '-m', 'http.server', '8000', '--bind', '127.0.0.1', '--directory', 'site' -NoNewWindow
+          foreach ($i in 1..20) {
+            try { Invoke-WebRequest -UseBasicParsing "$env:RAPT_DOWNLOAD_BASE/install.ps1" | Out-Null; break } catch { Start-Sleep -Milliseconds 500 }
+          }
+          $dir = "$env:USERPROFILE\.local\bin"
+          $rapt = "$dir\rapt.exe"
+          # A user PATH entry that must keep its %VARIABLE% form.
+          $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $path = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $key.SetValue('Path', ((@($path.TrimEnd(';'), '%USERPROFILE%\keep') -ne '') -join ';'), 'ExpandString')
+
+          function Check-UserPath {
+            $raw = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            Write-Host "user PATH: $raw"
+            $hits = @($raw -split ';' | Where-Object { $_.TrimEnd('\') -eq $dir })
+            if ($hits.Count -ne 1) { throw "user PATH has $dir $($hits.Count) times" }
+            if ($raw -notlike '*%USERPROFILE%\keep*') { throw 'user PATH lost %USERPROFILE%\keep' }
+            if ($key.GetValueKind('Path') -ne 'ExpandString') { throw "user PATH is $($key.GetValueKind('Path'))" }
+          }
+
+          Write-Host '--- the latest release, Windows PowerShell 5.1 under the default policy of Windows clients, as in the README'
+          powershell -NoProfile -ExecutionPolicy Restricted -Command "irm $env:RAPT_DOWNLOAD_BASE/install.ps1 | iex"
+          if ($LASTEXITCODE) { throw 'install failed' }
+          $version = & $rapt version
+          Write-Host $version
+          if ($version -notmatch '^rapt v[0-9][^ ]* \(commit [0-9a-f]{7,}, built 20[0-9-]+T') { throw 'unexpected version' }
+          Check-UserPath
+
+          Write-Host '--- a given version with PowerShell 7, over the installed one'
+          $env:RAPT_VERSION = '9.9.9'
+          pwsh -NoProfile -Command "irm $env:RAPT_DOWNLOAD_BASE/install.ps1 | iex"
+          if ($LASTEXITCODE) { throw 'install failed' }
+          Check-UserPath
+
+          Write-Host '--- a bad checksum and a missing release are refused'
+          foreach ($v in 'v6.6.6', 'v0.0.404') {
+            $env:RAPT_VERSION = $v
+            pwsh -NoProfile -Command "irm $env:RAPT_DOWNLOAD_BASE/install.ps1 | iex"
+            if (-not $LASTEXITCODE) { throw "install of $v succeeded" }
+          }
+
+          Write-Host '--- a new terminal finds rapt by name'
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          (Get-Command rapt).Source
+          rapt version

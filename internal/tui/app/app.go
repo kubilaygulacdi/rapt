@@ -1,0 +1,786 @@
+// Package app is rapt's workspace shell, 'rapt ui': a title bar, a sidebar
+// slot, tabs of split panes and a status bar, driven by the ctrl+p prefix.
+// Each pane is an internal/tui/pane component on its own term.Session.
+package app
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/envvar"
+	"github.com/kubilaygulacdi/rapt/internal/term"
+	"github.com/kubilaygulacdi/rapt/internal/tui/pane"
+)
+
+// Help is the workspace's keymap, for 'rapt help ui' and ctrl+p ?.
+const Help = `ctrl+p |        split side by side
+ctrl+p -        split top and bottom
+ctrl+p arrows   move the focus
+ctrl+p z        zoom the pane
+ctrl+p x        close the pane
+ctrl+p c        new tab
+ctrl+p 1..9     go to tab
+ctrl+p s        show or hide the sidebar
+ctrl+p i        focus the inbox; esc returns to the pane
+ctrl+p r        restart a crashed view
+ctrl+p ?        this help
+ctrl+p q        quit
+ctrl+p ctrl+p   send ctrl+p
+
+Every other key goes to the focused pane, or to the inbox
+while it has the focus. A click focuses a pane or the inbox;
+a click on a tab's title goes to that tab. The mouse goes
+to the program in the pane. Where that program doesn't use
+the mouse, and in the inbox, a drag selects text and the
+release copies it. Where it does (claude, vim), Shift+drag
+selects in most terminals.
+
+A thread opens beside the panes, which stay in view; esc
+closes it. An approve or deliver screen opens there too and
+takes all input until it closes; ctrl+p then offers only q.
+claude run in a pane gets rapt's tools: it can draft
+requests but never send them; you approve in rapt's own
+screens or 'rapt approve'.
+
+The inbox has a line per thread, its repo, title and the
+other person, those to your projects under INBOX, yours
+under OUTBOX: ! needs you, a spinner while something
+happens, ✓ done. A row is bold until you open it, and a
+done one you opened is dim. It checks the hub every few
+seconds; the status bar says what arrived.
+Each heading counts the rows that need you, INBOX (2),
+yellow while there are some. While any do, the status bar
+ends in a yellow "● 2 need you" and the window's title is
+"rapt (2)"; each new one rings the bell and raises a
+desktop notification where the terminal supports one
+(rapt ui --notify=off: neither); claude in a pane is told
+in one line when it is yours to act on in rapt. Arrows
+select, enter opens a row: a draft or an answer opens its
+approve or deliver screen, anything else its thread. On a
+request, [ Draft answer ] runs an agent on it in the
+background; its row spins, enter shows what it does, live,
+with [ Stop ].
+Its draft waits for your OK. tab moves between buttons.
+Quitting while agents run asks first.
+
+A new request goes by itself to claude in a pane of its
+project, if one runs there: its row says "in your
+session", and claude researches it in a read-only helper.
+With none, an agent starts on it. Either draft waits for
+your OK. An answer to what claude asked from a pane goes
+into that session as it arrives, unread by you, unless
+rapt's scanner flags something in it: then deliver it
+yourself. One to a request you wrote with 'rapt ask' goes
+to any claude waiting in the project you asked from.`
+
+// Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also
+// takes its size and the focus, the inbox (internal/tui/inbox). The shell
+// calls Init once, then SetSize with the size inside the border of the
+// slot, where it draws View's content, clipped. While Wide reports true (a
+// thread or a gate screen is open) the slot is wider, beside the panes,
+// which stay in view: nothing covers them. It passes Update every message
+// that is not input or a window size; keys and paste only while the
+// sidebar has the focus or Takeover reports true (a gate screen), and then
+// none reach a pane. Focus says whether the sidebar has it. The shell keeps
+// the model Update returns if that is still a Sidebar. A window with no
+// room for the slot beside the panes hides it, unless it takes over: then
+// it gets the whole area between the bars.
+//
+// Mouse events come relative to the slot's inside: 0,0 is its top-left
+// cell, the first of SetSize's w×h. An event off it (on its border, a bar
+// or a pane) keeps its place, so X or Y may be negative or past w-1, h-1.
+// While Takeover is true the sidebar gets every mouse event. Otherwise it
+// gets a click or the wheel over its slot, which focuses it first; motion
+// over its slot; and, while it has the focus, motion and releases
+// anywhere, so a drag that leaves it ends there. A left drag also selects
+// text in the slot for copying: act on the click, and let a drag be a drag.
+type Sidebar interface {
+	tea.Model
+	SetSize(w, h int)
+	Focus(bool)
+	Wide() bool
+	Takeover() bool
+}
+
+// Noticer is a message a sidebar's Cmd may return, such as the inbox's
+// "New request from Ada: Refund webhook": the status bar shows its Notice for
+// noticeFor.
+type Noticer interface{ Notice() string }
+
+// Alerter is a message a sidebar's Cmd may return when something new needs
+// me, such as the inbox's "core-api: Ready: check and send": the workspace rings
+// the bell and raises a desktop notification (Config.Notify).
+type Alerter interface{ Alert() string }
+
+// needer is a sidebar that counts what needs me, as the inbox does: while
+// some row does, the status bar says "● 2 need you" and the window's title
+// "rapt (2)".
+type needer interface{ Needs() int }
+
+// Config is what the workspace runs.
+type Config struct {
+	Argv    []string                // what a new pane runs
+	Dir     string                  // the first tab's directory
+	Env     []string                // the panes' environment; each also gets RAPT_PANE
+	Name    func(dir string) string // a tab's title: the project slug or the dir's name
+	Sidebar Sidebar                 // nil: a placeholder
+	Warn    string                  // shown in the status bar until a key
+	Copy    func(text string)       // puts copied text on the clipboard besides OSC 52; nil: OSC 52 only. Runs off the UI goroutine
+	// NoRules reports whether a pane's foreground processes
+	// (term.Session.Foreground) run claude without rapt's rules: the pane
+	// is then marked. A process's argv may be nil (unreadable, as on
+	// Windows at times). Checked every pollFor, off the UI goroutine; nil:
+	// never.
+	NoRules func(fg []term.Proc) bool
+	// Ruled reports whether a pane's foreground processes run claude with
+	// rapt's rules: rapt ui may then wake that session (Claudes). Checked
+	// with NoRules; nil: never.
+	Ruled func(fg []term.Proc) bool
+	// Cols and Rows are the window size the first pane starts at.
+	Cols, Rows int
+	// Notify is what the workspace writes to its terminal for an Alerter's
+	// text: the bell and a desktop notification. Nil: nothing.
+	Notify func(text string) string
+}
+
+// tile is one pane and how its command ended.
+type tile struct {
+	m    *pane.Model
+	s    *term.Session
+	name string
+	id   string // RAPT_PANE: "<tab>:<pane>"
+	exit string // "" while the command runs
+	bare bool   // runs claude without rapt's rules (Config.NoRules)
+}
+
+// App is the workspace, a Bubble Tea model.
+type App struct {
+	cfg     Config
+	sidebar Sidebar
+	tabs    []*tab
+	cur     int
+	w, h    int
+	side    bool // the sidebar is shown
+	inbox   bool // the sidebar has the focus
+	taken   bool // the sidebar's Takeover, as of the last layout
+	wide    bool // the sidebar's Wide, as of the last layout
+	prefix  bool // ctrl+p was pressed: the next key is a command
+	help    bool
+	ask     string         // a y/n question in the status bar
+	yes     func() tea.Cmd // what y does
+	warn    string
+	held    string     // a warning the noRules line covered, until no pane is marked
+	ids     int        // the last tab or pane id given out
+	sel     *selection // a drag selecting text
+	click   clickAt    // the last left press that could select
+	note    string     // "copied N chars" or a sidebar's notice, in the status bar for noteFor or noticeFor
+	notes   int        // counts notes, so a note's timer clears only it
+	ruled   claudes    // the panes that run claude with rapt's rules
+}
+
+// New starts the first tab's first pane.
+func New(c Config) (*App, error) {
+	a := &App{cfg: c, sidebar: c.Sidebar, w: c.Cols, h: c.Rows, side: true, warn: c.Warn}
+	if a.sidebar == nil {
+		a.sidebar = placeholder{}
+	}
+	if a.cfg.Name == nil {
+		a.cfg.Name = filepath.Base
+	}
+	if _, err := a.newTab(c.Dir); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *App) newTab(dir string) (tea.Cmd, error) {
+	a.ids++
+	t := &tab{dir: dir, name: a.cfg.Name(dir), root: &node{}, id: a.ids}
+	t.focus = t.root
+	a.tabs = append(a.tabs, t)
+	cmd, err := a.start(t, t.root)
+	if err != nil {
+		a.tabs = a.tabs[:len(a.tabs)-1]
+		return nil, err
+	}
+	a.cur = len(a.tabs) - 1
+	a.relayout()
+	return cmd, nil
+}
+
+// start runs a new pane's command in leaf at the size the layout gives it,
+// with RAPT_PANE set to "<tab>:<pane>": ids unique in this workspace, which
+// stay while the pane lives.
+func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
+	r := a.layout(t).panes[leaf].inner()
+	a.ids++
+	id := fmt.Sprintf("%d:%d", t.id, a.ids)
+	env := envvar.Host.Set(a.cfg.Env, "RAPT_PANE", id)
+	s, err := term.Start(term.Config{Argv: a.cfg.Argv, Dir: t.dir, Env: env, Cols: r.w, Rows: r.h})
+	if err != nil {
+		return nil, err
+	}
+	leaf.p = &tile{m: pane.New(s), s: s, name: filepath.Base(a.cfg.Argv[0]), id: id}
+	return leaf.p.m.Init(), nil
+}
+
+// sideW is the sidebar slot's width: 0 while hidden, wideW while it shows
+// a panel; a gate screen shows even when the sidebar was hidden.
+func (a *App) sideW() int {
+	switch {
+	case a.taken || a.side && a.wide:
+		return wideW(a.w)
+	case a.side:
+		return sidebarW
+	}
+	return 0
+}
+
+// layout is the frame of t in the window.
+func (a *App) layout(t *tab) frame { return layout(t, a.w, a.h, a.sideW(), a.taken) }
+
+// relayout sizes the sidebar and every tab's visible panes, and focuses the
+// current tab's focused pane, or the sidebar: a hidden one loses the focus,
+// and one that takes over keeps it.
+func (a *App) relayout() {
+	a.taken, a.wide = a.sidebar.Takeover(), a.sidebar.Wide()
+	for i, t := range a.tabs {
+		f := a.layout(t)
+		for n, r := range f.panes {
+			n.p.m.SetSize(r.w-2, r.h-2)
+		}
+		if i == a.cur && f.sidebar.w == 0 {
+			a.inbox = false
+		}
+		for _, n := range t.root.leaves() {
+			if i == a.cur && n == t.focus && !a.inbox && !a.taken {
+				n.p.m.Focus()
+			} else {
+				n.p.m.Blur()
+			}
+		}
+		if i == a.cur && f.sidebar.w > 0 {
+			a.sidebar.SetSize(f.sidebar.w-2, f.sidebar.h-2)
+		}
+	}
+	a.sidebar.Focus(a.inbox || a.taken)
+}
+
+func (a *App) panes() []*node {
+	var out []*node
+	for _, t := range a.tabs {
+		out = append(out, t.root.leaves()...)
+	}
+	return out
+}
+
+// Init starts the panes and the sidebar.
+func (a *App) Init() tea.Cmd {
+	cmds := []tea.Cmd{a.sidebar.Init()}
+	for _, n := range a.panes() {
+		cmds = append(cmds, n.p.m.Init())
+	}
+	return tea.Batch(append(cmds, a.poll())...)
+}
+
+// pollFor is how often the panes' foreground jobs are checked.
+const pollFor = time.Second
+
+// noRules is the status line when a pane starts running claude without
+// rapt's rules: what usually causes it, and how to check.
+const noRules = "a pane's claude runs without rapt's rules: an alias, function, exec <shell> or PATH hook? check: type claude"
+
+type pollMsg struct{}
+
+// rulesMsg is, by session, whether its pane runs claude without rapt's
+// rules (bare) and whether with them (ruled).
+type rulesMsg map[*term.Session][2]bool
+
+// claudes are the panes whose foreground job runs claude with rapt's
+// rules, by RAPT_PANE, as of the last check: Claudes reads them from any
+// goroutine.
+type claudes struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+// Claudes are the RAPT_PANE ids of the panes whose foreground job ran
+// claude with rapt's rules at the last check (Config.Ruled), in the
+// layout's order. It is safe to call from any goroutine.
+func (a *App) Claudes() []string {
+	a.ruled.mu.Lock()
+	defer a.ruled.mu.Unlock()
+	return slices.Clone(a.ruled.ids)
+}
+
+func (a *App) poll() tea.Cmd {
+	if a.cfg.NoRules == nil {
+		return nil
+	}
+	return tea.Tick(pollFor, func(time.Time) tea.Msg { return pollMsg{} })
+}
+
+// Update routes input to the shell (after ctrl+p) or the focused pane, and
+// everything else to all panes and the sidebar. After the last pane closed
+// it does nothing: the quit is on its way.
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if len(a.tabs) == 0 {
+		return a, nil
+	}
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		a.w, a.h, a.sel = msg.Width, msg.Height, nil
+		a.relayout()
+		return a, nil
+	case noteMsg:
+		if int(msg) == a.notes {
+			a.note = ""
+		}
+		return a, nil
+	case Noticer:
+		return a, a.say(msg.Notice(), noticeFor)
+	case Alerter:
+		if a.cfg.Notify == nil {
+			return a, nil
+		}
+		return a, tea.Raw(a.cfg.Notify(msg.Alert()))
+	case tea.KeyPressMsg:
+		return a, a.key(msg)
+	case tea.PasteMsg:
+		if a.inbox || a.taken {
+			return a, a.toSidebar(msg)
+		}
+		return a, a.toFocus(msg)
+	case tea.MouseMsg:
+		return a, a.mouse(msg)
+	case pane.ExitMsg:
+		for _, n := range a.panes() {
+			if n.p.s == msg.Session {
+				n.p.exit = exitStatus(msg.Err)
+			}
+		}
+		return a, nil
+	case pane.DroppedMsg:
+		a.warn = term.ErrInputFull.Error()
+		return a, nil
+	case pollMsg: // check the panes there are now, off the UI goroutine
+		var ss []*term.Session
+		for _, n := range a.panes() {
+			ss = append(ss, n.p.s)
+		}
+		bare, ruled := a.cfg.NoRules, a.cfg.Ruled
+		return a, func() tea.Msg {
+			out := rulesMsg{}
+			for _, s := range ss {
+				fg := s.Foreground()
+				out[s] = [2]bool{bare(fg), ruled != nil && ruled(fg)}
+			}
+			return out
+		}
+	case rulesMsg:
+		anyBare := false
+		var ids []string
+		for _, n := range a.panes() {
+			if msg[n.p.s][1] {
+				ids = append(ids, n.p.id)
+			}
+		}
+		a.ruled.mu.Lock()
+		a.ruled.ids = ids
+		a.ruled.mu.Unlock()
+		for _, n := range a.panes() {
+			bare := msg[n.p.s][0]
+			if bare && !n.p.bare { // once, until it changes
+				if a.warn != "" && a.warn != noRules {
+					a.held = a.warn // a line from the start, shown again after
+				}
+				a.warn = noRules
+			}
+			n.p.bare, anyBare = bare, anyBare || bare
+		}
+		if !anyBare && a.held != "" {
+			a.warn, a.held = a.held, ""
+		}
+		return a, a.poll()
+	}
+	var cmds []tea.Cmd
+	for _, n := range a.panes() {
+		cmds = append(cmds, n.p.m.Update(msg))
+	}
+	return a, tea.Batch(append(cmds, a.toSidebar(msg))...)
+}
+
+// toSidebar passes msg to the sidebar, and lays out again if it starts or
+// stops taking over.
+func (a *App) toSidebar(msg tea.Msg) tea.Cmd {
+	sb, cmd := a.sidebar.Update(msg)
+	if sb, ok := sb.(Sidebar); ok {
+		a.sidebar = sb
+	}
+	if a.sidebar.Takeover() != a.taken || a.sidebar.Wide() != a.wide {
+		a.relayout()
+	}
+	return cmd
+}
+
+// exitStatus is "0", the exit code or the signal.
+func exitStatus(err error) string {
+	if err == nil {
+		return "0"
+	}
+	return strings.TrimPrefix(err.Error(), "exit status ")
+}
+
+func (a *App) toFocus(msg tea.Msg) tea.Cmd { return a.tabs[a.cur].focus.p.m.Update(msg) }
+
+func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
+	k := msg.String()
+	a.warn = ""
+	switch {
+	case a.ask != "":
+		yes := a.yes
+		a.ask, a.yes = "", nil
+		if k == "y" {
+			return yes()
+		}
+		return nil
+	case a.help:
+		a.help = false
+		return nil
+	case a.prefix && a.taken: // only q, which asks first
+		a.prefix = false
+		if k == "q" {
+			a.ask, a.yes = "quit? the open inbox screen sends nothing", func() tea.Cmd { return tea.Quit }
+			if n := a.agents(); n > 0 {
+				a.ask = fmt.Sprintf("quit and stop %d running agent(s)? the open inbox screen sends nothing", n)
+			}
+		}
+		return nil
+	case a.prefix:
+		a.prefix = false
+		return a.command(k, msg)
+	case k == "ctrl+p":
+		a.prefix = true
+		return nil
+	case a.inbox && !a.taken && !a.wide && k == "esc": // with a panel open, esc closes it
+		a.inbox = false
+		a.relayout()
+		return nil
+	case a.inbox || a.taken:
+		return a.toSidebar(msg)
+	}
+	return a.toFocus(msg)
+}
+
+var arrows = map[string][2]int{"up": {0, -1}, "down": {0, 1}, "left": {-1, 0}, "right": {1, 0}}
+
+// command runs the shell command for the key after ctrl+p.
+func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
+	t := a.tabs[a.cur]
+	var cmd tea.Cmd
+	var err error
+	switch d, arrow := arrows[k]; {
+	case k == "|" || k == "-":
+		leaf, old := &node{}, t.focus
+		t.split(leaf, k == "|")
+		if cmd, err = a.start(t, leaf); err != nil {
+			t.remove(leaf)
+			t.focus = old
+		}
+	case arrow:
+		if n := neighbour(a.layout(t).panes, t.root.leaves(), t.focus, d[0], d[1]); n != nil {
+			t.focus = n
+		}
+	case k == "z":
+		t.zoom = !t.zoom
+	case k == "x":
+		a.ask, a.yes = fmt.Sprintf("close %s?", t.focus.p.name), a.closePane
+		if n := a.agents(); n > 0 && len(a.panes()) == 1 {
+			a.ask = fmt.Sprintf("close %s, quit and stop %d running agent(s)?", t.focus.p.name, n)
+		}
+	case k == "c":
+		cmd, err = a.newTab(t.dir)
+	case k == "s":
+		a.side, a.inbox = !a.side, false
+	case k == "i":
+		a.side, a.inbox = true, true
+	case k == "?":
+		a.help = true
+	case k == "q":
+		a.yes = func() tea.Cmd { return tea.Quit }
+		switch n, g := a.running(), a.agents(); {
+		case n > 0 && g > 0:
+			a.ask = fmt.Sprintf("quit and stop %d running command(s) and %d agent(s)?", n, g)
+		case n > 0:
+			a.ask = fmt.Sprintf("quit and stop %d running command(s)?", n)
+		case g > 0:
+			a.ask = fmt.Sprintf("quit and stop %d running agent(s)?", g)
+		default:
+			return tea.Quit
+		}
+	case k == "r":
+		t.focus.p.s.Restart()
+	case k == "ctrl+p":
+		return a.toFocus(msg)
+	case len(k) == 1 && k >= "1" && k <= "9" && int(k[0]-'0') <= len(a.tabs):
+		a.cur = int(k[0] - '1')
+	}
+	if err != nil {
+		a.warn = err.Error()
+	}
+	a.relayout()
+	return cmd
+}
+
+// agents is how many agents the sidebar runs, if it runs any (the inbox's
+// Running): quitting stops them, so it asks first.
+func (a *App) agents() int {
+	if s, ok := a.sidebar.(interface{ Running() int }); ok {
+		return s.Running()
+	}
+	return 0
+}
+
+func (a *App) running() int {
+	n := 0
+	for _, l := range a.panes() {
+		select {
+		case <-l.p.s.Done():
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+// closePane removes the focused pane, then its tab if that is empty, and
+// quits after the last one. The command is stopped off the UI goroutine.
+func (a *App) closePane() tea.Cmd {
+	t := a.tabs[a.cur]
+	s := t.focus.p.s
+	if t.remove(t.focus) {
+		a.tabs = slices.Delete(a.tabs, a.cur, a.cur+1)
+		a.cur = max(min(a.cur, len(a.tabs)-1), 0)
+	}
+	last := len(a.tabs) == 0
+	if !last {
+		a.relayout()
+	}
+	return func() tea.Msg {
+		s.Close()
+		if last {
+			return tea.QuitMsg{}
+		}
+		return nil
+	}
+}
+
+// Close stops every pane's command and closes the sidebar if it has a
+// Close (the inbox, whose agents stop then), all at once: Windows gives a
+// process about 5 s after its console window closes. Each pane stops in
+// its own order (term.Session.Close).
+func (a *App) Close() {
+	var wg sync.WaitGroup
+	for _, n := range a.panes() {
+		wg.Go(n.p.s.Close)
+	}
+	if c, ok := a.sidebar.(interface{ Close() }); ok {
+		wg.Go(c.Close)
+	}
+	wg.Wait()
+}
+
+var (
+	dimStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	focusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	barStyle   = lipgloss.NewStyle().Reverse(true)
+	alertStyle = lipgloss.NewStyle().Reverse(true).Foreground(lipgloss.Color("3"))
+	needStyle  = lipgloss.NewStyle().Reverse(true).Foreground(lipgloss.Color("3")).Bold(true)
+	selStyle   = lipgloss.NewStyle().Reverse(true)
+)
+
+// View draws the frame, the selection highlighted.
+func (a *App) View() tea.View {
+	v := tea.NewView("")
+	v.AltScreen, v.WindowTitle = true, "rapt"
+	if n := a.needs(); n > 0 {
+		v.WindowTitle = fmt.Sprintf("rapt (%d)", n)
+	}
+	v.MouseMode = tea.MouseModeCellMotion
+	if len(a.tabs) == 0 { // the last pane closed: quitting
+		return v
+	}
+	if a.layout(a.tabs[a.cur]).small {
+		v.Content = fmt.Sprintf("rapt ui needs a window of at least %d×%d", minW, minH)
+		return v
+	}
+	rows := a.draw(&v)
+	for y, row := range rows {
+		if x0, x1 := a.sel.span(y); x0 < x1 {
+			rows[y] = ansi.Cut(row, 0, x0) + selStyle.Render(ansi.Strip(ansi.Cut(row, x0, x1))) + ansi.Cut(row, x1, a.w)
+		}
+	}
+	v.Content = strings.Join(rows, "\n")
+	return v
+}
+
+// draw draws the frame's rows and sets v's mouse mode and cursor. Boxes
+// tile the window, so each row is its pieces in x order.
+func (a *App) draw(v *tea.View) []string {
+	t := a.tabs[a.cur]
+	f := a.layout(t)
+	rows := make([][]piece, a.h)
+	put := func(r rect, lines ...string) {
+		for i, l := range lines {
+			rows[r.y+i] = append(rows[r.y+i], piece{r.x, l})
+		}
+	}
+	left, tabs := a.titleBar()
+	put(rect{y: 0}, bar(barStyle, left, strings.Join(tabs, "")+" ", a.w))
+	put(rect{y: a.h - 1}, a.statusBar(a.side && f.sidebar.w == 0))
+	sideSt := dimStyle
+	if a.inbox || a.taken {
+		sideSt = focusStyle
+	}
+	if f.sidebar.w > 0 {
+		put(f.sidebar, box(f.sidebar, "inbox", sideSt, a.sidebar.View().Content)...)
+	}
+	help := a.help && !a.taken
+	if help {
+		put(f.main, box(f.main, "help", focusStyle, Help)...)
+	}
+	for n, r := range f.panes {
+		if help {
+			break
+		}
+		pv, in, st := n.p.m.View(), r.inner(), dimStyle
+		if n == t.focus && !a.inbox && !a.taken {
+			st, v.MouseMode = focusStyle, pv.MouseMode
+			if pv.Cursor != nil {
+				v.Cursor = tea.NewCursor(pv.Cursor.X+in.x, pv.Cursor.Y+in.y)
+			}
+		}
+		ts := st
+		if n.p.bare {
+			ts = alertStyle
+		}
+		put(r, titled(r, n.p.title(t.zoom && n == t.focus), st, ts, pv.Content)...)
+	}
+	out := make([]string, len(rows))
+	for y, row := range rows {
+		slices.SortFunc(row, func(p, q piece) int { return p.x - q.x })
+		for _, p := range row {
+			out[y] += p.s
+		}
+	}
+	return out
+}
+
+type piece struct {
+	x int
+	s string
+}
+
+func (p *tile) title(zoomed bool) string {
+	s := p.name
+	switch {
+	case p.exit != "":
+		s += " [exited: " + p.exit + "]"
+	case p.s.Emulator().Err() != nil:
+		s += " [view crashed: ctrl+p r]"
+	}
+	if p.bare {
+		s += " · claude without rapt's rules"
+	}
+	if zoomed {
+		s += " [zoom]"
+	}
+	return s
+}
+
+// needs is how many rows of the sidebar need me, 0 if it counts none.
+func (a *App) needs() int {
+	if n, ok := a.sidebar.(needer); ok {
+		return n.Needs()
+	}
+	return 0
+}
+
+// statusBar is the status line, and at its end, in yellow, how many rows
+// of the sidebar need me, while some do.
+func (a *App) statusBar(narrow bool) string {
+	if n := a.needs(); n > 0 {
+		badge := needStyle.Render(fmt.Sprintf(" ● %d need you ", n))
+		return a.status(narrow, a.w-ansi.StringWidth(badge)) + badge
+	}
+	return a.status(narrow, a.w)
+}
+
+func (a *App) status(narrow bool, w int) string {
+	switch {
+	case a.note != "" && a.ask == "" && !a.prefix:
+		return bar(barStyle, " "+a.note, "", w)
+	case a.taken && a.prefix:
+		return bar(alertStyle, " ctrl+p: q quit; nothing else while an inbox screen is open", "", w)
+	case a.taken && a.ask == "":
+		return bar(barStyle, " inbox screen: its keys are in its last line · ctrl+p q quit", "", w)
+	case a.ask != "":
+		return bar(alertStyle, " "+a.ask+" y/n", "", w)
+	case a.warn != "":
+		return bar(alertStyle, " "+a.warn, "", w)
+	case a.prefix:
+		return bar(alertStyle, " ctrl+p: | - split · arrows focus · z zoom · x close · c tab · 1-9 · s sidebar · ? help · q quit", "", w)
+	}
+	right := ""
+	if narrow {
+		right = "sidebar hidden: window too narrow "
+	}
+	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · i inbox · ? help · q quit", right, w)
+}
+
+// bar is a one-row bar of width w: left, then right at the far end.
+func bar(st lipgloss.Style, left, right string, w int) string {
+	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
+	return st.Render(ansi.Truncate(left+strings.Repeat(" ", max(gap, 1))+right, w, "…"))
+}
+
+// box draws r's border, with title in the top edge, around body clipped
+// and padded to r.h-2 lines of r.w-2 columns.
+func box(r rect, title string, st lipgloss.Style, body string) []string {
+	return titled(r, title, st, st, body)
+}
+
+// titled is box with the title in its own style.
+func titled(r rect, title string, st, ts lipgloss.Style, body string) []string {
+	title = ansi.Truncate(" "+title+" ", r.w-4, "…")
+	out := []string{st.Render("╭─") + ts.Render(title) + st.Render(strings.Repeat("─", r.w-3-ansi.StringWidth(title))+"╮")}
+	side := st.Render("│")
+	lines := strings.Split(body, "\n")
+	for i := range r.h - 2 {
+		l := ""
+		if i < len(lines) {
+			l = ansi.Truncate(lines[i], r.w-2, "")
+		}
+		out = append(out, side+l+ansi.ResetStyle+strings.Repeat(" ", r.w-2-ansi.StringWidth(l))+side)
+	}
+	return append(out, st.Render("╰"+strings.Repeat("─", r.w-2)+"╯"))
+}
+
+// placeholder fills the sidebar slot until the inbox arrives.
+type placeholder struct{}
+
+func (placeholder) Init() tea.Cmd                         { return nil }
+func (p placeholder) Update(tea.Msg) (tea.Model, tea.Cmd) { return p, nil }
+func (placeholder) View() tea.View                        { return tea.NewView("Inbox arrives\nwith slice 11") }
+func (placeholder) SetSize(int, int)                      {}
+func (placeholder) Focus(bool)                            {}
+func (placeholder) Wide() bool                            { return false }
+func (placeholder) Takeover() bool                        { return false }
