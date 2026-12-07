@@ -134,8 +134,12 @@ func TestDenied(t *testing.T) {
 		{"AuthKey_X.p8", true}, {".vault-token", true}, {"service-account.json", true}, {"gcp/service-account-prod.json", true},
 		{"a.tfstate.backup", true}, {"credentials.JSON", true}, {"x/.SSH/config", true}, {"Secrets/a.txt", true},
 		{"src/secretsmanager.go", false}, {"docs/kubernetes.md", false},
+		// brackets as .gitignore reads them
+		{"config/prod.yml", true}, {"config/example.yml", false}, {"config/!x.yml", true},
+		{"dumps/backup-7.sql", true}, {"dumps/backup-x.sql", false}, {"dumps/backup-:.sql", false},
+		{"logs/a].txt", true}, {"logs/b.txt", false},
 	}
-	globs := append(slices.Clone(DefaultDeny), "docs/private/**", "/build")
+	globs := append(slices.Clone(DefaultDeny), "docs/private/**", "/build", "config/[!e]*.yml", "dumps/backup-[[:digit:]]*.sql", "logs/[]a]].txt")
 	for _, tt := range tests {
 		if got := denied(tt.path, globs); got != tt.want {
 			t.Errorf("denied(%q) = %v, want %v", tt.path, got, tt.want)
@@ -144,7 +148,7 @@ func TestDenied(t *testing.T) {
 	if err := checkGlobs(DefaultDeny); err != nil {
 		t.Errorf("DefaultDeny: %v", err)
 	}
-	for _, bad := range []string{"", "a//b", "[", "src/[a-"} {
+	for _, bad := range []string{"", "a//b", "[", "src/[a-", "x[[:nope:]]"} {
 		if checkGlobs([]string{bad}) == nil {
 			t.Errorf("checkGlobs accepted %q", bad)
 		}

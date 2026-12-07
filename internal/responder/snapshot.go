@@ -453,15 +453,77 @@ func match(g, s []string) bool {
 	case len(s) == 0:
 		return false
 	}
-	ok, _ := path.Match(g[0], s[0])
+	pat, _ := bracket(g[0])
+	ok, _ := path.Match(pat, s[0])
 	return ok && match(g[1:], s[1:])
+}
+
+// classes are the POSIX character classes .gitignore's brackets take, as
+// path.Match ranges. Both sides are lower case when they are matched, so
+// upper and lower take either.
+var classes = map[string]string{
+	"alnum": "0-9A-Za-z", "alpha": "A-Za-z", "blank": " \t", "cntrl": "\x00-\x1f\x7f",
+	"digit": "0-9", "graph": "!-~", "lower": "A-Za-z", "print": " -~",
+	"punct": "!-/:-@\\[-`{-~", "space": " \t\n\v\f\r", "upper": "A-Za-z", "xdigit": "0-9A-Fa-f",
+}
+
+// bracket is the glob segment seg, in .gitignore syntax, for path.Match:
+// a bracket that starts with ! is negated, as one that starts with ^, and
+// a POSIX class ([:digit:]) is its ranges. path.Match reads [!e] as ! or
+// e, and [[:digit:]] as one of [:digt followed by ]. An unknown class is
+// an error.
+func bracket(seg string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(seg); i++ {
+		switch c := seg[i]; {
+		case c == '\\' && i+1 < len(seg):
+			b.WriteString(seg[i : i+2])
+			i++
+		case c != '[':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('[')
+			j := i + 1
+			if j < len(seg) && (seg[j] == '!' || seg[j] == '^') {
+				b.WriteByte('^')
+				j++
+			}
+			first := true
+			for ; j < len(seg) && (seg[j] != ']' || first); j++ {
+				first = false
+				switch {
+				case strings.HasPrefix(seg[j:], "[:"):
+					end := strings.Index(seg[j+2:], ":]")
+					r, ok := classes[seg[j+2:j+2+max(end, 0)]]
+					if end < 0 || !ok {
+						return seg, fmt.Errorf("unknown character class in %q", seg)
+					}
+					b.WriteString(r)
+					j += 2 + end + 1
+				case seg[j] == '\\' && j+1 < len(seg):
+					b.WriteString(seg[j : j+2])
+					j++
+				case seg[j] == ']': // a ] first in a bracket is one
+					b.WriteString("\\]")
+				default:
+					b.WriteByte(seg[j])
+				}
+			}
+			if j < len(seg) {
+				b.WriteByte(']')
+			}
+			i = j
+		}
+	}
+	return b.String(), nil
 }
 
 // checkGlobs rejects a deny glob that is empty or malformed.
 func checkGlobs(globs []string) error {
 	for _, g := range globs {
 		for seg := range strings.SplitSeq(strings.Trim(g, "/"), "/") {
-			if _, err := path.Match(seg, ""); err != nil || seg == "" {
+			pat, err := bracket(seg)
+			if _, merr := path.Match(pat, ""); err != nil || merr != nil || seg == "" {
 				return fmt.Errorf("deny glob %q is malformed", g)
 			}
 		}
