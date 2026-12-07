@@ -145,10 +145,11 @@ func unsaid(text, w string) string {
 // how many lines of it are not shown, and the lines and size of its
 // detail for the asking agent, if it has one; then how many lines that
 // rapt does not write are in no answer, in any section, and the files its
-// sources cite, each named whole, wrapped, never cut. A note or a close: its first line, " …" if any
-// other line, a heading too, follows. " …" ends what has more. asked is the
-// message m answers, for its questions; name gives a handle's display
-// name, printable.
+// sources cite, each named whole, wrapped, never cut, and marked
+// message.Uncommitted where a source on it is. A note or a close: its
+// first line, " …" if any other line, a heading too, follows. " …" ends
+// what has more. asked is the message m answers, for its questions; name
+// gives a handle's display name, printable.
 func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	add := func(lead, text string, cut bool) { out = append(out, Line{Lead: lead, Text: text, Cut: cut}) }
 	// own adds text of the message's own, hidden lines of it not shown
@@ -194,8 +195,9 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			}
 		}
 		var files []string
-		cited := map[string]bool{} // files, as a set: an answer may cite tens of thousands
-		var loose [][2]string      // the lines in no answer, not empty, with their section
+		cited := map[string]bool{}  // files, as a set: an answer may cite tens of thousands
+		marked := map[string]bool{} // the files a source marked uncommitted cites
+		var loose [][2]string       // the lines in no answer, not empty, with their section
 		lines, head := strings.Split(m.Body, "\n"), ""
 		for i := 0; i < len(lines); i++ {
 			l := lines[i]
@@ -215,6 +217,9 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 				if !cited[f] {
 					files, cited[f] = append(files, f), true
 				}
+			}
+			for _, f := range b.uncommitted {
+				marked[f] = true
 			}
 			said := a[3]
 			if w, ok := status[a[2]]; ok && a[2] != "by_human" {
@@ -256,7 +261,13 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 			hide(other)
 		}
 		if len(files) > 0 { // each name whole: a path is text its author chose
-			add("  ", "sources: "+clean(strings.Join(files, ", ")), false)
+			named := slices.Clone(files)
+			for i, f := range named {
+				if marked[f] {
+					named[i] += message.Uncommitted
+				}
+			}
+			add("  ", "sources: "+clean(strings.Join(named, ", ")), false)
 		}
 	default:
 		var lines []string
@@ -306,13 +317,14 @@ var (
 	// title, and each section's lines. A file on a list must be one the
 	// answers' sources cite.
 	answerTitle = regexp.MustCompile(`^# Answers to Q[0-9]+(?:-Q[0-9]+)? of T-[0-9a-z]+$`)
-	commitLine  = regexp.MustCompile(`^Each at commit [0-9a-f]{4,64}\.$`)
+	commitLine  = regexp.MustCompile(`^Each at commit [0-9a-f]{4,64}(?:, plus uncommitted changes in [0-9]+ files?)?\.$`)
 	usedLine    = regexp.MustCompile(`^- (\S+) \(A[0-9]+(?:, A[0-9]+)*\)$`)
 	firstLine   = regexp.MustCompile(`^- (\S+), cited by [0-9]+ of the answers$`)
 	openLine    = regexp.MustCompile(`^Q[0-9]+(?:, Q[0-9]+)*\.?$`)
 	// srcItem is one source on a "  Sources:" line: path:line or
-	// path:start-end, at a commit or not, the path with no blank.
-	srcItem = regexp.MustCompile(`^(\S+):[0-9]+(?:-[0-9]+)?(?:@[0-9a-f]{4,64})?$`)
+	// path:start-end, at a commit, uncommitted (message.Uncommitted) or
+	// neither, the path with no blank.
+	srcItem = regexp.MustCompile(`^(\S+):[0-9]+(?:-[0-9]+)?(?:@[0-9a-f]{4,64}| \(uncommitted\))?$`)
 )
 
 // generated reports whether l, a line of an answer in no answer's block,
@@ -340,29 +352,34 @@ func generated(head, l string, files map[string]bool) bool {
 	return false
 }
 
-// sources is the files a "  Sources:" line's list s cites, and whether
-// each of its items is a source, path:line or path:start-end.
-func sources(s string) (files []string, ok bool) {
+// sources is the files a "  Sources:" line's list s cites, those of them
+// a source marked uncommitted cites, and whether each of its items is a
+// source, path:line or path:start-end.
+func sources(s string) (files, uncommitted []string, ok bool) {
 	for _, it := range strings.Split(s, ", ") {
 		m := srcItem.FindStringSubmatch(it)
 		if m == nil {
-			return nil, false
+			return nil, nil, false
 		}
 		files = append(files, m[1])
+		if strings.HasSuffix(it, message.Uncommitted) {
+			uncommitted = append(uncommitted, m[1])
+		}
 	}
-	return files, true
+	return files, uncommitted, true
 }
 
 // answerBlock is what an answer's lines after its **A<n>.** line hold,
 // up to the next answer or "## " heading: how many lines it has (n), how
 // many lines that are not empty a person's view does not show (more), the
-// files its "  Sources:" line cites, and whether it has a detail block,
+// files its "  Sources:" line cites (uncommitted: those its sources marked
+// message.Uncommitted cite), and whether it has a detail block,
 // from its "  Detail:" line on, with how many lines that are not empty and
 // how many bytes. A "  Sources:" line with an item that is not a source,
 // or a second one, is one more line not shown.
 type answerBlock struct {
 	n, more, lines, size int
-	files                []string
+	files, uncommitted   []string
 	detail               bool
 }
 
@@ -378,8 +395,8 @@ func block(lines []string) (b answerBlock) {
 		case b.detail:
 			b.lines, b.size = b.lines+1, b.size+len(l)+1
 		case src != nil && !cited:
-			files, ok := sources(src[1])
-			if cited, b.files = ok, files; !ok {
+			files, uncommitted, ok := sources(src[1])
+			if cited, b.files, b.uncommitted = ok, files, uncommitted; !ok {
 				b.more++
 			}
 		default:

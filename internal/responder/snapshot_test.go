@@ -133,7 +133,7 @@ func TestSnapshotTwins(t *testing.T) {
 	}
 	entries = append(entries, strings.TrimSpace(commitTreeEntry(t, repo)))
 	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
-	dir, skipped, release, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny)
+	dir, skipped, _, release, err := snapshot(context.Background(), o, commitTree(t, repo, entries...), DefaultDeny)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestSnapshotCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, _, release, err := snapshot(context.Background(), o, commit, nil)
+	dir, _, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestSnapshotNoFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, _, release, err := snapshot(context.Background(), o, commit, nil)
+	dir, _, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestSnapshotExportIgnoreFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, skipped, release, err := snapshot(context.Background(), o, commit, nil)
+	dir, skipped, _, release, err := snapshot(context.Background(), o, commit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestSnapshotPartialClone(t *testing.T) {
 	tree := strings.TrimSpace(gitOut(t, repo, "100644 blob "+missing+"\tbig.bin\n", "mktree", "--missing"))
 	commit := strings.TrimSpace(gitOut(t, repo, "", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", "-m", "x", tree))
 	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
-	_, _, _, err := snapshot(context.Background(), o, commit, nil)
+	_, _, _, _, err := snapshot(context.Background(), o, commit, nil)
 	if err == nil || !strings.Contains(err.Error(), "partial clone") || !strings.Contains(err.Error(), "git fetch --refetch, or git backfill") {
 		t.Fatalf("snapshot = %v", err)
 	}

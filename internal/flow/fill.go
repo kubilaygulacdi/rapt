@@ -196,7 +196,8 @@ func stillOpen(body string, add, drop []int) string {
 // new run on one question the person sent it back to, at commit: a's
 // block, as AnswerBody renders it, in place of that question's, which
 // must be one a person could still write (Unanswered); the question put on
-// Still open or taken off it; a's files added to Sources used. It keeps
+// Still open or taken off it; a's files added to Sources used, and its
+// commit line counting the uncommitted files again (recount). It keeps
 // a's note, if any, for NoteIn, and saves the draft through Edit, under
 // the thread's approve lock, which the caller holds.
 func (f *Flow) Recheck(draft, q message.Message, commit string, a AgentAnswer) (message.Message, error) {
@@ -210,7 +211,7 @@ func (f *Flow) Recheck(draft, q message.Message, commit string, a AgentAnswer) (
 	} else {
 		body = stillOpen(body, nil, []int{n})
 	}
-	body = cite(body, n, a.Sources)
+	body = recount(cite(body, n, a.Sources))
 	if err := f.keepNotes(q, []AgentAnswer{a}); err != nil {
 		return draft, err
 	}
@@ -241,14 +242,25 @@ func replaceAnswer(body string, n int, block string) string {
 	return body
 }
 
+// recount is body, an answer's, with its commit line (commitAt) counting
+// again the uncommitted files its answers cite.
+func recount(body string) string {
+	ls := strings.Split(body, "\n")
+	at := slices.IndexFunc(ls, commitLine.MatchString)
+	ans := strings.Index(body, "\n## Answers\n")
+	if at < 0 || ans < 0 {
+		return body
+	}
+	short := strings.TrimPrefix(strings.FieldsFunc(ls[at], func(r rune) bool { return r == ',' || r == '.' })[0], "Each at commit ")
+	ls[at] = commitAt(short, body[ans:])
+	return strings.Join(ls, "\n")
+}
+
 // cite is body with answer n's sources' files on its Sources used list.
 func cite(body string, n int, sources []string) string {
 	const head = "## Sources used\n\n"
 	for _, s := range sources {
-		file := s
-		if m := sourceRe.FindStringSubmatch(s); m != nil {
-			file = m[1]
-		}
+		file := sourceFile(s)
 		i := strings.Index(body, head)
 		if i < 0 {
 			return body

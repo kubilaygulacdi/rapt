@@ -231,7 +231,7 @@ func TestUIAgentQuit(t *testing.T) {
 // draft is listed, the screen is the draft's, and [ Send ], by Enter or a
 // click, opens its approval screen; a typed a does nothing.
 func TestTUIAgentTranscript(t *testing.T) {
-	tm, _, tip, ask := agentTeam(t)
+	tm, core, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
 	h := newHeld()
 	u := newTUIWith(t, tm, "bora", h)
@@ -239,7 +239,7 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.pick(thread, "new")
 	u.keys("enter", "enter")
 	<-h.started
-	u.want(thread+" core-api running 0:00\n", "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, for at most $0.50. Nothing is sent.",
+	u.want(thread+" core-api running 0:00\n", "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, only its committed files: "+core+" is on elsewhere, for at most $0.50. Nothing is sent.",
 		"agent: started, model test-model", flow.Gutter+"Looking at refunds.", flow.Gutter+"Then <U+001B>[2Jthe model.", "[ Stop ] [ Back ]")
 	u.not("[ Send ]")
 
