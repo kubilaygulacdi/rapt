@@ -169,7 +169,7 @@ func TestWizard(t *testing.T) {
 		name:  "connect",
 		steps: []*setup.Step{step("connect", map[string]string{"sandbox": "yes"})},
 		keys:  nil,
-		shows: []string{"● Claude Code", "Claude Code ─", "Connect rapt to Claude Code?", "rules that keep agents out of rapt's files", "command sandbox is turned on in rapt's own panes only", "❯ Connect", "  Not now", "↑↓ choose · enter select · ctrl+c quit"},
+		shows: []string{"● Claude Code", "Claude Code ─", "Connect rapt to Claude Code?", "rules that keep the agent's file tools out of rapt's files", "command sandbox is turned on in rapt's own panes only", "❯ Connect", "  Not now", "↑↓ choose · enter select · ctrl+c quit"},
 	}, {
 		name:  "connect: yes",
 		steps: []*setup.Step{step("connect", nil)},
@@ -548,7 +548,7 @@ func TestDone(t *testing.T) {
 		name: "Claude Code not now; commands waiting",
 		done: setup.Done{Facts: with("repo", "/src/x", "project_state", "not registered", "claude", "not now"), Commands: []string{"rapt team approve bora"}},
 		shows: []string{"This repo    not registered", "not connected: rapt setup connects it later", "Waiting for you, in your terminal:\n  rapt team approve bora",
-			"Later, 'rapt ui' or 'rapt integration install claude' keeps agents out of rapt's files in Claude Code."},
+			"Later, 'rapt ui' keeps agents out of rapt's files in its own Claude panes; 'rapt integration install claude' keeps the agent's file tools out of them in other sessions."},
 	}, {
 		name:  "a home folder that is a repo",
 		done:  setup.Done{Facts: with("repo", "", "repo_home", "yes")},

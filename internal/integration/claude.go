@@ -131,6 +131,11 @@ const noStrictUser = "--strict is for --scope project only: rapt never turns on 
 // an earlier rapt added.
 const Unboxed = "rapt no longer turns on Claude Code's sandbox for every session; it is on in rapt's panes only"
 
+// RerunSetup is the line said where rapt runs (rapt ui, rapt_setup) while
+// the user-scope install still holds the sandbox an earlier rapt added
+// there (Unboxes).
+const RerunSetup = "run 'rapt setup' to take rapt's sandbox out of your other Claude Code sessions"
+
 // apparmorFix is Claude Code's AppArmor profile for /usr/bin/bwrap
 // (https://code.claude.com/docs/en/sandboxing, "Add an AppArmor profile for
 // bubblewrap"), loaded with apparmor_parser -r as Ubuntu's AppArmor docs
@@ -1116,14 +1121,14 @@ func unset(o *object, path string, v any) {
 // unbox takes out of o the sandbox settings a, rapt's record, says an
 // install before rapt kept the sandbox to its panes added: the entries of
 // its lists, and each value that is still rapt's (one the person changed,
-// as enabled false, stays). It forgets them all in a, and reports whether
-// there were any. A list that is no longer a list of strings stays as it
-// is.
+// as enabled false, stays). It forgets them in a, and reports whether
+// there were any. A list that is no longer a list of strings (or under a
+// key that is no longer an object) stays as it is, and so does its record,
+// for a later install once it is one again: it doesn't count.
 func unbox(o *object, a *Added) bool {
 	had := false
 	for _, path := range slices.Sorted(maps.Keys(a.Lists)) {
-		if strings.HasPrefix(path, "sandbox.") {
-			_ = unlist(o, path, a.Lists[path]) // on an error o is as it was
+		if strings.HasPrefix(path, "sandbox.") && unlist(o, path, a.Lists[path]) == nil { // on an error o is as it was
 			delete(a.Lists, path)
 			had = true
 		}
@@ -1137,6 +1142,23 @@ func unbox(o *object, a *Added) bool {
 	}
 	a.forgot = a.forgot || had
 	return had
+}
+
+// Unboxes reports whether an install at c's scope would take out sandbox
+// settings an earlier rapt added (unbox): its record still holds some, in
+// a settings file rapt can parse, and the install is no boxed one. It
+// changes nothing.
+func (c Claude) Unboxes() bool {
+	a, ok := c.added()
+	if !ok || c.boxed(a) {
+		return false
+	}
+	b, err := os.ReadFile(c.Settings())
+	if ignore(err) != nil {
+		return false
+	}
+	o, err := parse(b)
+	return err == nil && unbox(o, &a)
 }
 
 // plan reads the record and the settings file, refusing one it can't

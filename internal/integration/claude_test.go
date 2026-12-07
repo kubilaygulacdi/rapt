@@ -1512,6 +1512,68 @@ func TestUnbox(t *testing.T) {
 		}
 	})
 
+	t.Run("a list that is no longer one", func(t *testing.T) {
+		// The person made denyRead a string: it stays, and so does its
+		// record, for a later install once it is a list again; the rest
+		// goes, and the list doesn't count as unboxed.
+		c, _ := fakeClaude(t, "user")
+		oldInstall(t, c, false)
+		if !c.Unboxes() {
+			t.Fatal("an old install: Unboxes is false")
+		}
+		o, _ := parse([]byte(readFile(t, c.Settings())))
+		edit(o, "sandbox.filesystem.denyRead", func(json.RawMessage) (json.RawMessage, error) { return marshal("~/.aws"), nil })
+		writeFile(t, c.Settings(), string(format(o, nil)))
+		apply(t, plan(t, c, true, "Note: "+Unboxed+"."))
+		o, _ = parse([]byte(readFile(t, c.Settings())))
+		a, _ := c.added()
+		if string(lookup(o, "sandbox.filesystem.denyRead")) != `"~/.aws"` || lookup(o, "sandbox.filesystem.denyWrite") != nil || lookup(o, "sandbox.enabled") != nil ||
+			!slices.Equal(a.Lists["sandbox.filesystem.denyRead"], []string{c.Rapt.Config, c.Rapt.Data}) || a.Lists["sandbox.filesystem.denyWrite"] != nil || len(a.Set) > 0 {
+			t.Errorf("record %+v, settings\n%s", a, readFile(t, c.Settings()))
+		}
+		if p := plan(t, c, true); !p.Empty() || p.Notice != "" || c.Unboxes() {
+			t.Errorf("again, install plans:\n%s", p.Text)
+		}
+		// A list again, with rapt's entries in it: they go now.
+		edit(o, "sandbox.filesystem.denyRead", func(json.RawMessage) (json.RawMessage, error) {
+			return marshal([]string{"~/.aws", c.Rapt.Config, c.Rapt.Data}), nil
+		})
+		writeFile(t, c.Settings(), string(format(o, nil)))
+		if !c.Unboxes() {
+			t.Error("a list again: Unboxes is false")
+		}
+		apply(t, plan(t, c, true, "Note: "+Unboxed+"."))
+		o, _ = parse([]byte(readFile(t, c.Settings())))
+		if l, _ := strs(lookup(o, "sandbox.filesystem.denyRead")); !slices.Equal(l, []string{"~/.aws"}) || c.Unboxes() {
+			t.Errorf("after it: %s", readFile(t, c.Settings()))
+		}
+	})
+
+	t.Run("Unboxes", func(t *testing.T) {
+		c, _ := fakeClaude(t, "user")
+		if c.Unboxes() {
+			t.Error("no install: Unboxes is true")
+		}
+		apply(t, plan(t, c, true))
+		if c.Unboxes() {
+			t.Error("this rapt's install: Unboxes is true")
+		}
+		oldInstall(t, c, false)
+		before := readFile(t, c.Settings())
+		if !c.Unboxes() || readFile(t, c.Settings()) != before {
+			t.Error("an old install: Unboxes is false, or it changed the settings")
+		}
+		writeFile(t, c.Settings(), "{")
+		if c.Unboxes() {
+			t.Error("settings rapt can't parse: Unboxes is true")
+		}
+		p, _ := fakeClaude(t, "project")
+		oldInstall(t, p, true)
+		if p.Unboxes() {
+			t.Error("a --strict project: Unboxes is true")
+		}
+	})
+
 	t.Run("bare leaves them", func(t *testing.T) {
 		c, _ := fakeClaude(t, "user")
 		oldInstall(t, c, false)

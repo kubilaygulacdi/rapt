@@ -24,7 +24,7 @@ import (
 func integrationCmd() *command {
 	c := &command{
 		name:  "integration",
-		short: "Set rapt up in Claude Code: its MCP server, the skill, and rules that keep the agent out of rapt's files",
+		short: "Set rapt up in Claude Code: its MCP server, the skill, and rules that keep the agent's file tools out of rapt's files",
 		long: `Set rapt up in Claude Code. 'install claude' registers this binary's MCP
 server ('rapt mcp'), installs the skill ('rapt --skill') and merges into
 Claude Code's settings deny rules, so the coding agent's file tools can't

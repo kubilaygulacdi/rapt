@@ -121,6 +121,9 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 	default:
 		b = append(b, "The repo you work in is not in rapt: if your human wants teammates' agents to ask it, call rapt_add_repo.")
 	}
+	if l := rerunSetup(ctx, env, ""); l != "" {
+		b = append(b, "Tell your human: "+l+".")
+	}
 	if st.Waiting { // no inbox, no approvals: an admin approves me first
 		return nil, setup.Done{Text: strings.Join(b, " ")}, nil
 	}
