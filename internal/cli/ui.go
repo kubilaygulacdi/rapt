@@ -104,7 +104,7 @@ rapt-research, kept inside the project.
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
-			settings, warn, gate := "", "", false
+			settings, warn, gate := "", "", []string(nil)
 			c, err := claudeAt(ctx, env, "project", cwd)
 			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
@@ -114,9 +114,9 @@ rapt-research, kept inside the project.
 				// rapt's key, and Claude Code's permission prompt guards
 				// the approve screen and the dialog alike.
 				warn = uiWarning(c)
-				gate = gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment))
-				if gate { // the agent can't write a skill or agent with a hook there
-					c.Guard = slices.Compact([]string{filepath.Join(c.Root, ".claude"), filepath.Join(c.Cwd, ".claude")})
+				if gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
+					gate = slices.Compact([]string{c.Root, c.Cwd})
+					c.Guard = gateGuard(runtime.GOOS, c.Root, gate)
 				}
 				settings = c.Session()
 			}
@@ -162,6 +162,34 @@ rapt-research, kept inside the project.
 			return nil
 		},
 	}
+}
+
+// gateGuard is what a claude-gate pane's agent may not write, so it can't
+// add a skill or agent with a hook that answers rapt's dialog: the .claude
+// of each of dirs (the directories a pane's claude gets the gate in), every
+// .claude below root, and, as a pattern, any .claude below root that is
+// not there yet. On Linux the sandbox (bubblewrap) denies only paths that
+// exist, and skips the pattern: there the .claude of dirs is created first
+// (0700, if missing), and only the file tools' deny rule holds the
+// pattern.
+func gateGuard(goos, root string, dirs []string) []string {
+	var g []string
+	for _, d := range dirs {
+		p := filepath.Join(d, ".claude")
+		if goos == "linux" {
+			_ = os.Mkdir(p, 0o700)
+		}
+		g = append(g, p)
+	}
+	nested, _ := ccgate.Nested(root)
+	more := append(nested, filepath.Join(root, "**", ".claude"))
+	slices.Sort(more)
+	for _, p := range more {
+		if !slices.Contains(g, p) {
+			g = append(g, p)
+		}
+	}
+	return g
 }
 
 // uiWarning is the one line 'rapt ui' shows once, at start, when rapt's

@@ -310,9 +310,19 @@ func (s Settings) Check() (seen, hook string) {
 		}
 		plugin(r)
 	}
+	walked := map[string]bool{}
 	for _, r := range s.Roots {
 		if filepath.IsAbs(r) {
 			project(filepath.Join(r, ".claude"))
+			// Claude Code also loads skills from a .claude/skills below
+			// the directory it runs in, as it reads files there.
+			nested, over := nested(r, walked)
+			if over {
+				hook = cmp.Or(hook, r)
+			}
+			for _, d := range nested {
+				project(d)
+			}
 		}
 	}
 	for i := 0; i < len(more); i++ { // more grows as their settings add to it
@@ -330,6 +340,55 @@ func (s Settings) Check() (seen, hook string) {
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), hook
+}
+
+// maxDirs is how many directories Check reads below its roots for a
+// .claude; a tree with more counts as holding a hook.
+var maxDirs = 100_000
+
+// Nested is every .claude directory below root, its own included, and
+// over, true if root holds more than maxDirs directories, which it doesn't
+// read. It follows symlinked directories, each once, and doesn't enter a
+// .git.
+func Nested(root string) (dirs []string, over bool) {
+	return nested(root, map[string]bool{})
+}
+
+// nested is Nested, with done the real directories read before, which it
+// skips and adds to.
+func nested(root string, done map[string]bool) (dirs []string, over bool) {
+	n := len(done)
+	var in func(dir string, depth int)
+	in = func(dir string, depth int) {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil || done[real] || depth > 64 || over {
+			return
+		}
+		if over = len(done)-n >= maxDirs; over {
+			return
+		}
+		done[real] = true
+		ents, _ := os.ReadDir(real)
+		for _, e := range ents {
+			if e.Name() == ".git" {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if e.Type()&fs.ModeSymlink != 0 {
+				if st, err := os.Stat(p); err != nil || !st.IsDir() {
+					continue
+				}
+			} else if !e.IsDir() {
+				continue
+			}
+			if e.Name() == ".claude" {
+				dirs = append(dirs, p)
+			}
+			in(p, depth+1)
+		}
+	}
+	in(root, 0)
+	return dirs, over
 }
 
 // settingsFile reports whether p is a settings file: a home's or

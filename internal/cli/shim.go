@@ -84,14 +84,16 @@ type shimRun struct {
 // own, for the claude at real ("": none) with flags. exe is rapt's binary,
 // the shim's claude.exe on Windows.
 func newShim(goos, data string, uid int, exe, real string, flags []string) (*shim, error) {
-	return newGateShim(goos, data, uid, exe, real, flags, false)
+	return newGateShim(goos, data, uid, exe, real, flags, nil)
 }
 
 // newGateShim is newShim, and with gate, on Unix only, a shim for the
-// claude-gate experiment: its gate/on file says so, and its claude script
-// runs 'rapt claude-start' with the person's arguments right before it
-// execs claude, which records that claude (claudeStartCmd).
-func newGateShim(goos, data string, uid int, exe, real string, flags []string, gate bool) (*shim, error) {
+// claude-gate experiment: its gate/on file says so and names the
+// directories of gate, one per line, where a pane's claude gets the gate
+// (their .claude is guarded), and its claude script runs 'rapt
+// claude-start' with the person's arguments right before it execs claude,
+// which records that claude (claudeStartCmd).
+func newGateShim(goos, data string, uid int, exe, real string, flags []string, gate []string) (*shim, error) {
 	base := filepath.Join(data, "shim")
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return nil, fmt.Errorf("create the shim directory: %w", err)
@@ -138,9 +140,9 @@ func newGateShim(goos, data string, uid int, exe, real string, flags []string, g
 			args = append(args, shQuote(f))
 		}
 		start := ""
-		if gate {
+		if len(gate) > 0 {
 			start = shQuote(exe) + ` claude-start -- "$@"` + "\n"
-			files["gate/on"] = ""
+			files["gate/on"] = strings.Join(gate, "\n") + "\n"
 		}
 		files["claude"] = shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\n" +
 			"export RAPT_SHIM=" + shQuote(s.token) + "\n" + start + "exec " + strings.Join(args, " ") + ` "$@"` + "\n"

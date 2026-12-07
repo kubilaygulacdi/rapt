@@ -379,6 +379,16 @@ func TestClaudeStart(t *testing.T) {
 		}
 		return r.Hook, err == nil
 	}
+	on := filepath.Join(filepath.Dir(record), "on")
+	// Only in a directory whose .claude rapt ui guards: none listed (a
+	// gate/on of an older rapt), then another one.
+	for _, dirs := range []string{"", filepath.Join(t.TempDir(), "other") + "\n"} {
+		writeRepo(t, filepath.Dir(on), map[string]string{"on": dirs})
+		if _, ok := start(); ok {
+			t.Errorf("recorded in %s, with gate/on %q", claude, dirs)
+		}
+	}
+	writeRepo(t, filepath.Dir(on), map[string]string{"on": t.TempDir() + "\n" + claude + "\n"})
 	if hook, ok := start("--model", "x", "a prompt"); !ok || hook != "" {
 		t.Errorf("no hook: %q, %v", hook, ok)
 	}

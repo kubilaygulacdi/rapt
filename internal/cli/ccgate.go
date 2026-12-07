@@ -155,8 +155,9 @@ func claudeStartCmd() *command {
 				return nil // a headless claude, or one whose settings rapt doesn't read
 			}
 			start, ok := procStart(os.Getppid())
-			if _, why := gateShim(env, p); why != "" || !ok {
-				return nil
+			shim, why := gateShim(env, p)
+			if why != "" || !ok || !gateDir(env, shim) {
+				return nil // no gate: elsewhere rapt ui guards no .claude
 			}
 			_, hook := claudeHooks(ctx, env).Check()
 			b, _ := json.Marshal(gateRecord{hook, start})
@@ -195,6 +196,33 @@ func gateShim(env Env, p config.Paths) (shim, why string) {
 		return "", "rapt ui started before the claude-gate experiment was on: restart rapt ui"
 	}
 	return shim, ""
+}
+
+// gateDir reports whether claude, about to start in env's working
+// directory, runs in one of the directories the gate/on file of shim
+// names, whose .claude rapt ui guards: in another (a pane that changed
+// directory) the agent could write a skill with a hook there.
+func gateDir(env Env, shim string) bool {
+	b, err := os.ReadFile(filepath.Join(shim, "gate", "on"))
+	if err != nil || env.Getwd == nil {
+		return false
+	}
+	wd, err := env.Getwd()
+	if err != nil {
+		return false
+	}
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	for d := range strings.Lines(string(b)) {
+		if d = strings.TrimSuffix(d, "\n"); filepath.IsAbs(d) && real(d) == real(wd) {
+			return true
+		}
+	}
+	return false
 }
 
 // notPane is why a 'rapt mcp' outside a running rapt ui pane's claude has
