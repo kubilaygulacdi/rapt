@@ -27,8 +27,8 @@ import (
 // prefix (classic.Elicitation, or a pattern such as classic.*). rapt can't
 // read the JavaScript; Claude Code can, without running it: 'claude plugin
 // validate --json <plugin>' lists each module's hooks. A module counts as
-// a hook if a pattern it hooks could match either event (elicits), if the
-// report lists no hooks for it, or if validate fails, times out or can't
+// a hook if a pattern it hooks could match either event (elicits), if its
+// path leaves the plugin's folder, if the report lists no hooks for it, or if validate fails, times out or can't
 // run. The verdict is kept in Cache by the plugin's files (every file's
 // name and contents), the modules named and the claude run, so a changed
 // plugin, or another claude, is validated again.
@@ -99,11 +99,25 @@ func (m *Mods) check(root string, mods []module) verdict {
 	if !ok {
 		return can
 	}
+	for _, x := range mods { // a module outside the plugin isn't in its fingerprint
+		rel, err := filepath.Rel(root, filepath.Join(filepath.Dir(x.file), x.name))
+		if filepath.IsAbs(x.name) || err != nil || !filepath.IsLocal(rel) {
+			return can
+		}
+	}
 	key := sha256.New()
-	fmt.Fprintf(key, "rapt plugin mods 1\n%q\n%q\n%s\n", root, m.Claude, sum)
+	fmt.Fprintf(key, "rapt plugin mods 2\n%q\n%q\n%s\n", root, m.Claude, sum)
+	// The claude run: its real path, size and time, and its directory's
+	// time, which an update that replaces a wrapper script's target there
+	// changes too. A claude that is a wrapper running a program elsewhere,
+	// changed in place without touching either, keeps the verdict of the
+	// one before until the plugin changes.
 	if real, err := filepath.EvalSymlinks(m.Claude); err == nil {
 		if st, err := os.Stat(real); err == nil {
 			fmt.Fprintf(key, "%q %d %d\n", real, st.Size(), st.ModTime().UnixNano())
+		}
+		if st, err := os.Stat(filepath.Dir(real)); err == nil {
+			fmt.Fprintf(key, "dir %d\n", st.ModTime().UnixNano())
 		}
 	}
 	names := make([]string, 0, len(mods))
@@ -230,29 +244,37 @@ func sameFile(a, b string) bool {
 	return err1 == nil && err2 == nil && ra == rb
 }
 
+// events are the namespaces of mod events rapt knows (Claude Code 2.1.337),
+// none of which holds a settings hook event: "tool.*" can't match one.
+var events = []string{"agent", "command", "session", "tool", "turn", "ui"}
+
 // elicits reports whether p, an event pattern a mod hooks, could match
 // classic.Elicitation or classic.ElicitationResult, in any case, read as
-// a name, a glob or an unanchored regex alike: a pattern of letters,
-// digits, '.', '_' and '-', with or without a trailing ".*", that, '.'
-// any character, is no part of "classic.elicitationresult", can't
-// ("tool.call", "tool.*", "classic.Stop"); anything else could ("*",
-// "classic.*", "classic", "a|b").
+// a name, a glob or an unanchored regex alike. It could if it holds
+// "elicit"; if it is no plain name (anything but letters, digits, '.',
+// '_' and '-'), unless it is a namespace rapt knows and ".*" ("tool.*");
+// or if it is a plain name that, '.' any character, is part of
+// "classic.elicitationresult" ("classic"). So "tool.call", "tool.*" and
+// "classic.Stop" can't; "*", "classic.*", "foo.*", "classic" and "a|b"
+// could.
 func elicits(p string) bool {
 	l := strings.ToLower(p)
-	if strings.Contains(l, "elicitation") {
+	if strings.Contains(l, "elicit") {
 		return true
 	}
-	base, _ := strings.CutSuffix(l, ".*")
-	if strings.ContainsFunc(base, func(r rune) bool {
+	if ns, ok := strings.CutSuffix(l, ".*"); ok && slices.Contains(events, ns) {
+		return false
+	}
+	if strings.ContainsFunc(l, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-')
 	}) {
 		return true
 	}
 	const target = "classic.elicitationresult"
-	for i := 0; i+len(base) <= len(target); i++ {
+	for i := 0; i+len(l) <= len(target); i++ {
 		match := true
-		for j := 0; j < len(base) && match; j++ {
-			match = base[j] == '.' || base[j] == target[i+j]
+		for j := 0; j < len(l) && match; j++ {
+			match = l[j] == '.' || l[j] == target[i+j]
 		}
 		if match {
 			return true

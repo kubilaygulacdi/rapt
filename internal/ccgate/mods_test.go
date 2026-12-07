@@ -198,11 +198,22 @@ func TestModsKept(t *testing.T) {
 	if _, h := s.Find(); h != (Hook{}) || runs(t, fake) != 6 {
 		t.Errorf("after the timeout: %+v, %d runs", h, runs(t, fake))
 	}
+	// Another claude in the same place: its directory's time changed.
+	dir := filepath.Dir(s.Mods.Claude)
+	if real, err := filepath.EvalSymlinks(s.Mods.Claude); err == nil {
+		dir = filepath.Dir(real)
+	}
+	if err := os.Chtimes(dir, time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, h := s.Find(); h != (Hook{}) || runs(t, fake) != 7 {
+		t.Errorf("claude's directory changed: %+v, %d runs", h, runs(t, fake))
+	}
 	// No claude, or none set: the module counts, nothing runs.
 	for _, m := range []*Mods{{Claude: "", Cache: s.Mods.Cache}, {Claude: "claude", Cache: s.Mods.Cache}, nil} {
 		s2 := s
 		s2.Mods = m
-		if _, h := s2.Find(); h.File != f || runs(t, fake) != 6 {
+		if _, h := s2.Find(); h.File != f || runs(t, fake) != 7 {
 			t.Errorf("Mods %+v: %+v, %d runs", m, h, runs(t, fake))
 		}
 	}
@@ -232,6 +243,18 @@ func TestModsOther(t *testing.T) {
 			t.Errorf("%s: %+v", data, h)
 		}
 	}
+	// A module outside the plugin's folder counts, unvalidated: its code is
+	// in no fingerprint.
+	n := runs(t, fake)
+	for _, m := range []string{"../../m.js", "./../../../p/1.0.0/../../x.js", filepath.Join(plugin, "hooks", "m.js")} {
+		b, _ := json.Marshal(map[string]any{"modules": []string{m}})
+		put(t, f, string(b))
+		put(t, filepath.Join(fake, "out"), validated(f, m, "tool.call"))
+		if _, h := s.Find(); h != (Hook{File: f, Plugin: "p", Mod: true}) || runs(t, fake) != n {
+			t.Errorf("module %s: %+v, %d runs", m, h, runs(t, fake)-n)
+		}
+	}
+	put(t, filepath.Join(fake, "out"), validated(f, "./m.js", "tool.call"))
 	// Two modules: each must be listed, with no hook of the dialog.
 	put(t, f, `{"modules":["./m.js","./n.js"]}`)
 	if _, h := s.Find(); h != (Hook{File: f, Plugin: "p", Mod: true}) {
@@ -307,10 +330,12 @@ func shown2(thread string) shown { return shown{thread: thread, box: "Outbox"} }
 func TestElicits(t *testing.T) {
 	for p, want := range map[string]bool{
 		"tool.call": false, "ui.render": false, "classic.PreToolUse": false, "classic.Stop": false, "tool.*": false, "session.*": false,
-		"a-b_c.d": false, "agent.spawn": false, "turn.complete": false,
+		"a-b_c.d": false, "agent.spawn": false, "turn.complete": false, "UI.*": false, "Tool.Call": false,
 		"classic.Elicitation": true, "classic.ElicitationResult": true, "Elicitation": true, "x.elicitationresult": true, "classic": true,
+		"elicit": true, "classic.ElicitX": true, "mcp.ELICIT": true, "foo.elicits": true,
 		"*": true, "classic.*": true, "Classic.E*": true, "/classic/": true, "cl*": true, " classic.Stop": true, "": true, ".*": true,
-		"classic.Pre*": true, "tool.call|classic.Stop": true, "e.*": true, "result": true, "c.a": true,
+		"classic.Pre*": true, "tool.call|classic.Stop": true, "e.*": true, "result": true, "c.a": true, "foo.*": true, "mcp.*": true,
+		"tool.call*": true, "tool*": true,
 	} {
 		if got := elicits(p); got != want {
 			t.Errorf("elicits(%q) = %v, want %v", p, got, want)
