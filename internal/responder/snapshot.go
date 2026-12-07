@@ -137,11 +137,12 @@ func snapshot(ctx context.Context, o Opts, commit string, deny []string) (string
 }
 
 // skip is a committed file the snapshot left out because this file system
-// can't hold its name. Run writes each as a transcript line, before the
+// can't hold its name, or (Kind "note", no Path) a note on how the
+// snapshot was made. Run writes each as a transcript line, before the
 // agent's events; it never carries the file's contents.
 type skip struct {
-	Kind string `json:"kind"` // "skipped"
-	Path string `json:"path"` // slash-separated, relative to the repository root
+	Kind string `json:"kind"` // "skipped" or "note"
+	Path string `json:"path,omitempty"` // slash-separated, relative to the repository root; none for a note
 	Why  string `json:"why"`
 }
 
@@ -186,7 +187,7 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree: %w", err)
 	}
-	ignored := exportIgnored(ctx, o, commit, string(tree))
+	ignored, globs, fallback := exportIgnored(ctx, o, commit, string(tree))
 	cmd := git(ctx, o, "cat-file", "--batch")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -201,7 +202,7 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	if err != nil {
 		return nil, fmt.Errorf("git cat-file: %w", err)
 	}
-	b := blobs{commit: commit, tree: string(tree), ignored: ignored, in: in, out: bufio.NewReader(out)}
+	b := blobs{commit: commit, tree: string(tree), ignored: ignored, globs: globs, in: in, out: bufio.NewReader(out)}
 	skipped, xerr := extractFrom(b.next, dir, deny, runtime.GOOS)
 	in.Close()
 	if xerr != nil {
@@ -209,6 +210,9 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 	}
 	if werr := cmd.Wait(); xerr == nil && werr != nil {
 		xerr = fmt.Errorf("git cat-file: %w: %.300s", werr, stderr.String())
+	}
+	if fallback {
+		skipped = append([]skip{{Kind: "note", Why: exportNote}}, skipped...)
 	}
 	if xerr == nil && gitDirLayout(dir) {
 		xerr = errors.New("the commit's root has a HEAD file with objects/ and refs/ (or a commondir file): " +
@@ -221,20 +225,22 @@ func archive(ctx context.Context, o Opts, commit string, deny []string, dir stri
 // -t -z of commit) the export-ignore attribute is set on, as git archive
 // left them out: read from the commit's .gitattributes, and the repo's own
 // info/attributes and the user's attributes file, with git check-attr
-// --source (git 2.40); with an older git, none.
-func exportIgnored(ctx context.Context, o Opts, commit, tree string) map[string]bool {
+// --source (git 2.40). Where that fails (an older git), it is globs
+// instead: the patterns the commit's root .gitattributes marks
+// export-ignore, with fallback true.
+func exportIgnored(ctx context.Context, o Opts, commit, tree string) (ignored map[string]bool, globs []string, fallback bool) {
 	var paths strings.Builder
 	for rec := range strings.SplitSeq(tree, "\x00") {
 		if _, name, ok := strings.Cut(rec, "\t"); ok {
 			paths.WriteString(name + "\x00")
 		}
 	}
-	cmd := git(ctx, o, "check-attr", "-z", "--stdin", "--source="+commit, "export-ignore")
+	cmd := git(ctx, o, "check-attr", "-z", "--stdin", attrSource+commit, "export-ignore")
 	cmd.Stdin = strings.NewReader(paths.String())
 	out, err := cmd.Output()
-	ignored := map[string]bool{}
+	ignored = map[string]bool{}
 	if err != nil {
-		return ignored
+		return ignored, rootExportIgnore(ctx, o, commit), true
 	}
 	f := strings.Split(string(out), "\x00") // <path> NUL <attribute> NUL <value> NUL
 	for i := 0; i+2 < len(f); i += 3 {
@@ -242,12 +248,41 @@ func exportIgnored(ctx context.Context, o Opts, commit, tree string) map[string]
 			ignored[f[i]] = true
 		}
 	}
-	return ignored
+	return ignored, nil, false
 }
+
+// attrSource is check-attr's flag for the commit to read attributes from;
+// tests make it one git refuses, as an older git does.
+var attrSource = "--source="
+
+// rootExportIgnore is the patterns the root .gitattributes of commit sets
+// export-ignore on, matched as deny globs are (a directory takes what is
+// below it): none if it has none or can't be read.
+func rootExportIgnore(ctx context.Context, o Opts, commit string) []string {
+	text, err := policyFile(ctx, o, commit, ".gitattributes", 1<<20)
+	if err != nil {
+		return nil
+	}
+	var globs []string
+	for line := range strings.Lines(text) {
+		f := strings.Fields(line)
+		if len(f) > 1 && !strings.HasPrefix(f[0], "#") && !strings.HasPrefix(f[0], `"`) && slices.Contains(f[1:], "export-ignore") {
+			globs = append(globs, f[0])
+		}
+	}
+	return globs
+}
+
+// exportNote is the transcript's line when export-ignore came from the
+// root .gitattributes only.
+const exportNote = "export-ignore was applied from the commit's root .gitattributes only: this git can't read attributes from a commit (git check-attr --source needs git 2.40)"
 
 // exportIgnored reports whether p, or a directory above it, is
 // export-ignore.
 func (b *blobs) exportIgnored(p string) bool {
+	if denied(p, b.globs) {
+		return true
+	}
 	for ; p != "."; p = path.Dir(p) {
 		if b.ignored[p] {
 			return true
@@ -262,6 +297,7 @@ func (b *blobs) exportIgnored(p string) bool {
 type blobs struct {
 	commit, tree string
 	ignored      map[string]bool // export-ignore paths: files, and directories whose files all are
+	globs        []string        // or export-ignore patterns (exportIgnored's fallback)
 	in           io.Writer
 	out          *bufio.Reader
 	left         *io.LimitedReader // the last file's bytes, then its LF

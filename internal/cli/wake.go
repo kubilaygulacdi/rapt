@@ -280,23 +280,30 @@ const keptTrees = 8
 // tipTree is the files of commit tip in the repo at top, path → mode, as
 // ls-tree -r lists them. A commit's tree never changes, so the list is
 // kept in <data>/cache/trees/<tip> for the guard's next calls, the
-// keptTrees newest only.
+// keptTrees newest only, after the tree's id, which a later call checks
+// against the tip's before it trusts the list.
 func tipTree(ctx context.Context, env Env, data, top, tip string) (map[string]string, error) {
 	dir := filepath.Join(data, "cache", "trees")
 	cached := ""
 	if os.MkdirAll(dir, 0o700) == nil && safefs.CheckDir(dir, os.Getuid(), 0o077, false) == nil && tipRe.MatchString(tip) {
 		cached = filepath.Join(dir, tip)
 	}
+	// The file starts with the tip's tree id, checked before it is used.
+	treeID, err := repoGit(ctx, env, top, "rev-parse", "--verify", "--end-of-options", tip+"^{tree}")
+	if err != nil {
+		return nil, err
+	}
 	var ls string
-	if b, err := os.ReadFile(cached); cached != "" && err == nil {
-		ls = string(b)
+	b, rerr := os.ReadFile(cached)
+	if id, rest, ok := strings.Cut(string(b), "\n"); cached != "" && rerr == nil && ok && id == treeID {
+		ls = rest
 		now := time.Now()
 		os.Chtimes(cached, now, now)
 	} else {
 		if ls, err = repoGit(ctx, env, top, "ls-tree", "-r", "-z", "--full-tree", tip); err != nil {
 			return nil, err
 		}
-		if cached != "" && os.WriteFile(cached+".new", []byte(ls), 0o600) == nil {
+		if cached != "" && os.WriteFile(cached+".new", []byte(treeID+"\n"+ls), 0o600) == nil {
 			os.Rename(cached+".new", cached)
 			ents, _ := os.ReadDir(dir)
 			if len(ents) > keptTrees {

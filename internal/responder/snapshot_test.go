@@ -220,6 +220,33 @@ func TestSnapshotNoFilters(t *testing.T) {
 	}
 }
 
+// TestSnapshotExportIgnoreFallback: where git can't read attributes from
+// a commit (older than 2.40), the root .gitattributes' export-ignore
+// patterns still leave files out, and the transcript notes it.
+func TestSnapshotExportIgnoreFallback(t *testing.T) {
+	old := attrSource
+	attrSource = "--no-such-flag="
+	t.Cleanup(func() { attrSource = old })
+	repo := newRepo(t, map[string]string{".gitattributes": "# ours\nfixtures export-ignore\n*.log export-ignore diff\nkeep.txt -export-ignore\n",
+		"fixtures/a/b.txt": "x\n", "x/y.log": "x\n", "keep.txt": "k\n", "src/main.go": "package main\n"})
+	o := Opts{Paths: config.Paths{Data: t.TempDir()}, Repo: repo, Env: gitEnv(t)}
+	commit, err := resolve(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, skipped, release, err := snapshot(context.Background(), o, commit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if files := listFiles(t, dir); !reflect.DeepEqual(files, []string{".gitattributes", "keep.txt", "src", "src/main.go"}) {
+		t.Errorf("snapshot holds %q", files)
+	}
+	if len(skipped) != 1 || skipped[0].Kind != "note" || skipped[0].Why != exportNote || skipped[0].Path != "" {
+		t.Errorf("transcript lines: %+v", skipped)
+	}
+}
+
 // TestSnapshotPartialClone: a file the repo lacks (a partial clone, which
 // no fetch may complete here) fails the snapshot, saying what to do.
 func TestSnapshotPartialClone(t *testing.T) {

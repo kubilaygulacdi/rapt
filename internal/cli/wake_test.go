@@ -186,8 +186,14 @@ func TestWakeGuardPolicy(t *testing.T) {
 		}
 	}
 	// Each tip's file list is kept for the guard's next calls.
-	if trees, _ := filepath.Glob(filepath.Join(tm.homes["bora"], "data", "cache", "trees", "*")); len(trees) != 2 {
+	trees, _ := filepath.Glob(filepath.Join(tm.homes["bora"], "data", "cache", "trees", "*"))
+	if len(trees) != 2 {
 		t.Errorf("kept file lists: %q, want one per tip", trees)
+	}
+	// One that doesn't hold its tip's tree id isn't trusted: one that
+	// lists src/scratch.go, untracked, as in the tip.
+	for _, f := range trees {
+		writeRepo(t, filepath.Dir(f), map[string]string{filepath.Base(f): strings.Repeat("0", 40) + "\n100644 blob " + strings.Repeat("0", 40) + "\tsrc/scratch.go\x00"})
 	}
 	writeRepo(t, core, map[string]string{"src/scratch.go": "package x\n"})
 	if code, _, errOut := raptHook(tm, "bora", env, grep("src", ""), "wake", "--guard"); code != 2 || !strings.Contains(errOut, "src/scratch.go") {
