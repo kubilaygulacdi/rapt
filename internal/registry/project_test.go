@@ -277,7 +277,6 @@ func TestProjectHubContent(t *testing.T) {
 	for i := range MaxPersonFiles + 1 {
 		f.files[fmt.Sprintf("projects/flood/v%d.json", i+1)] = nil
 	}
-	f.bad["projects/huge/"], f.hidden["projects/huge/"] = hub.ErrTooLarge, true
 	f.files["projects/Not-A-Slug/v1.json"] = []byte("{}")
 
 	r := load(t, f, pin)
@@ -295,7 +294,7 @@ func TestProjectHubContent(t *testing.T) {
 	if v := project(t, r, "docs").Versions; len(v) != 1 || v[0].Status != Pending {
 		t.Errorf("docs: %+v", v)
 	}
-	for _, slug := range []string{"flood", "huge"} {
+	for _, slug := range []string{"flood"} {
 		if p := project(t, r, slug); !p.Flooded || p.Current != nil {
 			t.Errorf("%s: %+v, want flooded", slug, p)
 		}

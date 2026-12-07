@@ -267,29 +267,34 @@ func (r *Registry) load(handle string) (Person, error) {
 type cardDir map[string]hub.File
 
 // readCardDir reads the card directory dir with one hub.Transport.ReadDir.
-// flooded: it has more than MaxPersonFiles versions, or more than the
-// transport reads; then nothing is read. Other names cost only the
-// listing.
+// It keeps the first MaxPersonFiles versions, v<n>.json, and only their own
+// .sig and pinned admins' countersignatures; any other name, a signature of
+// a version it doesn't keep included, costs only the listing and counts
+// toward nothing but used. flooded: it has more than MaxPersonFiles
+// versions; then nothing is read.
 func (r *Registry) readCardDir(dir string) (d cardDir, used map[int]bool, flooded bool, err error) {
-	n, used := 0, map[int]bool{}
+	n, used, kept := 0, map[int]bool{}, map[int]bool{}
 	files, err := r.t.ReadDir(dir, func(rel string, isDir bool) bool {
 		v, sub, _ := strings.Cut(rel, ".sig.d/")
-		if u := version(strings.TrimSuffix(strings.TrimSuffix(v, ".sig.d"), ".sig")); u > 0 {
+		u := version(strings.TrimSuffix(strings.TrimSuffix(v, ".sig.d"), ".sig"))
+		if u > 0 {
 			used[u] = true
 		}
 		switch {
 		case isDir:
-			return version(strings.TrimSuffix(rel, ".sig.d")) > 0 && strings.HasSuffix(rel, ".sig.d") && n <= MaxPersonFiles
+			return strings.HasSuffix(rel, ".sig.d") && kept[u]
 		case sub != "":
 			_, admin := r.admins[strings.TrimSuffix(sub, ".sig")]
-			return version(v) > 0 && strings.HasSuffix(sub, ".sig") && admin && n <= MaxPersonFiles
+			return kept[version(v)] && strings.HasSuffix(sub, ".sig") && admin
 		case version(rel) > 0:
-			n++
-			return n <= MaxPersonFiles
+			if n++; n <= MaxPersonFiles {
+				kept[u] = true
+			}
+			return kept[u]
 		}
-		return version(strings.TrimSuffix(rel, ".sig")) > 0 && strings.HasSuffix(rel, ".sig") && n <= MaxPersonFiles
+		return strings.HasSuffix(rel, ".sig") && kept[u]
 	}, MaxCardSize)
-	if errors.Is(err, hub.ErrTooLarge) || err == nil && n > MaxPersonFiles {
+	if err == nil && n > MaxPersonFiles {
 		return nil, nil, true, nil // hub content: no version counts, and the load goes on
 	}
 	return files, used, false, err

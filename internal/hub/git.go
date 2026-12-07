@@ -1049,43 +1049,40 @@ func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 // ReadDir reads the files below dir at the local tip that keep accepts, by
 // their paths relative to dir, and returns what Read would for each, by
 // full path, at most max bytes each. It goes down only into the folders
-// keep accepts (isDir set), one level at a time with Folders, and reads
-// every file with one Blobs: a few git calls, however many files there
-// are, and other names cost only the parsing. A path keep accepts that
-// isn't a regular file is ErrNotRegular. More than maxEntries of them, or a
-// folder too large to read, is an error wrapping ErrTooLarge.
+// keep accepts (isDir set), one level at a time, each level with one git
+// ls-tree whose output is read as it comes, holding only what keep
+// accepts, and reads every file with one Blobs: a few git calls, however
+// many files there are. Other names cost only the reading: no number of
+// them reaches a cap. A path keep accepts that isn't a regular file is
+// ErrNotRegular. More than maxEntries of what keep accepts is an error
+// wrapping ErrTooLarge.
 func (g *Git) ReadDir(dir string, keep func(rel string, isDir bool) bool, max int) (map[string]File, error) {
 	if err := CheckPath(dir); err != nil {
 		return nil, err
 	}
 	files, byOID, kept := map[string]File{}, map[string][]string{}, 0
 	for level := []string{dir}; len(level) > 0; {
-		found, tooLarge, err := g.Folders(level, func(Entry) bool { return true })
-		if err == nil && len(tooLarge) > 0 {
-			err = fmt.Errorf("list hub directory %s: too large to read: %w", tooLarge[0], ErrTooLarge)
+		var next []string
+		err := g.listLevel(level, func(full string, e Entry) bool {
+			rel := strings.TrimPrefix(full, dir+"/")
+			switch {
+			case e.Dir() && keep(rel, true):
+				next = append(next, full)
+			case !keep(rel, false):
+				return false
+			case e.Regular():
+				byOID[e.OID] = append(byOID[e.OID], full)
+			default:
+				files[full] = File{Err: fmt.Errorf("read hub file %s: %w", full, ErrNotRegular)}
+			}
+			kept++
+			return true
+		})
+		if err == nil && kept > maxEntries {
+			err = fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
 		}
 		if err != nil {
 			return nil, err
-		}
-		var next []string
-		for _, d := range level {
-			for _, e := range found[d] {
-				full := d + "/" + e.Name
-				rel := strings.TrimPrefix(full, dir+"/")
-				switch {
-				case e.Dir() && keep(rel, true):
-					next = append(next, full)
-				case !keep(rel, false):
-					continue
-				case e.Regular():
-					byOID[e.OID] = append(byOID[e.OID], full)
-				default:
-					files[full] = File{Err: fmt.Errorf("read hub file %s: %w", full, ErrNotRegular)}
-				}
-				if kept++; kept > maxEntries {
-					return nil, fmt.Errorf("list hub directory %s: more than %d entries: %w", dir, maxEntries, ErrTooLarge)
-				}
-			}
 		}
 		level = next
 	}
@@ -1103,6 +1100,35 @@ func (g *Git) ReadDir(dir string, keep func(rel string, isDir bool) bool, max in
 		}
 	}
 	return files, nil
+}
+
+// listLevel lists the entries right in dirs at the local tip with git
+// ls-tree, a few dirs per call, and calls keep on each whose path CheckPath
+// accepts, as git's output comes: only what keep accepts is held, at most
+// maxOutput bytes of it.
+func (g *Git) listLevel(dirs []string, keep func(full string, e Entry) bool) error {
+	for len(dirs) > 0 {
+		args, size := []string{"ls-tree", "-z", tipRef, "--"}, 0
+		for len(dirs) > 0 && (size == 0 || size+len(dirs[0]) < 8<<10) { // well under Windows' command line
+			args, size, dirs = append(args, dirs[0]+"/"), size+len(dirs[0])+2, dirs[1:]
+		}
+		parents := map[string]bool{}
+		for _, d := range args[4:] {
+			parents[strings.TrimSuffix(d, "/")] = true
+		}
+		stdout := &capped{max: maxOutput, keep: func(rec string) bool {
+			meta, full, _ := strings.Cut(rec, "\t") // <mode> <type> <oid>\t<path>
+			f := strings.Fields(meta)
+			if len(f) != 3 || !parents[path.Dir(full)] || CheckPath(full) != nil {
+				return false
+			}
+			return keep(full, Entry{Name: path.Base(full), Mode: strings.TrimPrefix(f[0], "0"), OID: f[2]})
+		}}
+		if _, err := g.gitTo(context.Background(), g.repo, nil, []string{"GIT_LITERAL_PATHSPECS=1"}, stdout, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // FirstAdded returns those of paths the local tip has, in the order its

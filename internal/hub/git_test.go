@@ -691,6 +691,35 @@ func TestBatchReads(t *testing.T) {
 	}
 }
 
+// TestReadDirJunk: ReadDir holds only what keep accepts, so no number of
+// other names in a folder, nor of names keep turns down, makes it fail:
+// here a folder far over the output cap, with more names keep turns down
+// than the entry cap.
+func TestReadDirJunk(t *testing.T) {
+	remote, _, bora := newHub(t)
+	push(t, remote, func(w string) {
+		blob := gitStdin(t, w, "x\n", "hash-object", "-w", "--stdin")
+		var index strings.Builder
+		for i := range 3000 {
+			fmt.Fprintf(&index, "100644 %s\tpeople/bora/junk-%0100d\n", strings.TrimSpace(blob), i)
+		}
+		for k := range 300 {
+			fmt.Fprintf(&index, "100644 %s\tpeople/bora/v%d.json.sig\n", strings.TrimSpace(blob), 2+k)
+		}
+		gitStdin(t, w, index.String(), "update-index", "--add", "--index-info")
+		stage(t, w, "100644", "people/bora/v1.json", "card\n")
+	})
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func(e, o int) { maxEntries, maxOutput = e, o }(maxEntries, maxOutput)
+	maxEntries, maxOutput = 100, 64<<10
+	files, err := bora.ReadDir("people/bora", func(rel string, isDir bool) bool { return !isDir && rel == "v1.json" }, 50)
+	if err != nil || len(files) != 1 || string(files["people/bora/v1.json"].Data) != "card\n" {
+		t.Errorf("ReadDir with junk = %d files, %v; want v1.json", len(files), err)
+	}
+}
+
 // TestLayoutFile: a file, symlink or submodule where rapt's layout needs a
 // folder would block every add under it for good, so sync never adopts it
 // and join refuses the hub; the error names the commit and how to drop it,
