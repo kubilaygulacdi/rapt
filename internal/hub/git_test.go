@@ -1078,7 +1078,7 @@ func TestLocalHubHooks(t *testing.T) {
 // as the user: core.alternateRefsCommand, run when the repo has an
 // alternate.
 func TestLocalHubConfigCommands(t *testing.T) {
-	remote, ada, _ := newHub(t)
+	remote, ada, bora := newHub(t)
 	alt := filepath.Join(t.TempDir(), "alt.git")
 	gitOut(t, t.TempDir(), "init", "-q", "--bare", alt)
 	writeFile(t, filepath.Join(remote, "objects", "info", "alternates"), filepath.Join(alt, "objects")+"\n", 0o600)
@@ -1088,6 +1088,12 @@ func TestLocalHubConfigCommands(t *testing.T) {
 	add(t, ada, "threads/a.md")
 	if _, err := os.Stat(mark); err == nil {
 		t.Error("a command the hub repo's config names ran during rapt's push")
+	}
+	if err := bora.Sync(ctx); err != nil { // a fetch and ls-remote run the hub's upload-pack, with the same settings
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("a command the hub repo's config names ran during rapt's fetch")
 	}
 }
 

@@ -175,7 +175,7 @@ func Init(ctx context.Context, o Opts, id identity.Identity, url, name string, s
 		return nil, err
 	}
 	defer g.removeOnError(&err)
-	if refs, err := g.git(ctx, "ls-remote", g.cfg.URL); err != nil {
+	if refs, err := g.git(ctx, slices.Concat([]string{"ls-remote"}, g.pack("upload"), []string{g.cfg.URL})...); err != nil {
 		return nil, err
 	} else if refs != "" {
 		return nil, fmt.Errorf("%s has commits: a new hub needs an empty repo (to use an existing hub, run rapt hub join)", Redact(g.cfg.URL))
@@ -400,15 +400,7 @@ func (g *Git) add(ctx context.Context, files map[string][]byte, msg string) erro
 		// hub's main is still tip ("": no main yet). commit descends from
 		// tip, so nothing is ever forced.
 		args := []string{"push", "--porcelain", "--force-with-lease=refs/heads/" + branch + ":" + tip}
-		if isLocal(g.cfg.URL) || strings.HasPrefix(g.cfg.URL, "file://") {
-			// For a local hub, git runs the hub's receive-pack as the user,
-			// reading the hub repo's config, which any member who can push
-			// there can write. So nothing it names runs: no hooks, no auto
-			// gc, no command for an alternate's refs (true: none), no file
-			// system monitor, and no update of a checked-out work tree.
-			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null -c receive.autogc=false"+
-				" -c core.alternateRefsCommand=true -c core.fsmonitor=false -c receive.denyCurrentBranch=refuse receive-pack")
-		}
+		args = append(args, g.pack("receive")...)
 		out, err := g.git(ctx, append(args, g.cfg.URL, commit+":refs/heads/"+branch)...)
 		if err == nil {
 			_, err = g.git(ctx, "update-ref", tipRef, commit, tip)
@@ -542,8 +534,8 @@ func (g *Git) fetch(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := g.git(ctx, "fetch", "-q", "--no-tags", g.cfg.URL, "+refs/heads/"+branch+":"+incoming); err != nil {
-		if _, lerr := g.git(ctx, "ls-remote", "--exit-code", g.cfg.URL, "refs/heads/"+branch); old != "" && exitCode(lerr) == 2 {
+	if _, err := g.git(ctx, slices.Concat([]string{"fetch", "-q", "--no-tags"}, g.pack("upload"), []string{g.cfg.URL, "+refs/heads/" + branch + ":" + incoming})...); err != nil {
+		if _, lerr := g.git(ctx, slices.Concat([]string{"ls-remote", "--exit-code"}, g.pack("upload"), []string{g.cfg.URL, "refs/heads/" + branch})...); old != "" && exitCode(lerr) == 2 {
 			return errRewritten // the branch is gone
 		}
 		return err
@@ -923,7 +915,7 @@ func (g *Git) Head(ctx context.Context) (string, error) {
 // has none: a cheap look whether a Sync would bring anything. It takes no
 // lock and writes nothing.
 func (g *Git) Remote(ctx context.Context) (string, error) {
-	out, err := g.git(ctx, "ls-remote", g.cfg.URL, "refs/heads/"+branch)
+	out, err := g.git(ctx, slices.Concat([]string{"ls-remote"}, g.pack("upload"), []string{g.cfg.URL, "refs/heads/" + branch})...)
 	tip, _, _ := strings.Cut(out, "\t")
 	return strings.TrimSpace(tip), err
 }
@@ -1109,6 +1101,24 @@ func exitCode(err error) int {
 
 // isLocal reports whether git reads u as a local path: not scheme://…, and
 // not the scp-like host:path form, which has a colon before any slash.
+// localPack runs git on a local hub's repo. There git runs the hub's
+// receive-pack (a push) or upload-pack (a fetch, ls-remote) as the user,
+// reading the hub repo's config, which any member who can push there can
+// write. So nothing it names runs: no hooks, no auto gc, no command for an
+// alternate's refs (true: none), no file system monitor, and no update of
+// a checked-out work tree.
+const localPack = "git -c core.hooksPath=/dev/null -c receive.autogc=false" +
+	" -c core.alternateRefsCommand=true -c core.fsmonitor=false -c receive.denyCurrentBranch=refuse "
+
+// pack is the flag that runs the hub's side, op-pack (receive or upload),
+// with localPack's settings, for a local hub; none for another.
+func (g *Git) pack(op string) []string {
+	if isLocal(g.cfg.URL) || strings.HasPrefix(g.cfg.URL, "file://") {
+		return []string{"--" + op + "-pack=" + localPack + op + "-pack"}
+	}
+	return nil
+}
+
 func isLocal(u string) bool {
 	colon, slash := strings.IndexByte(u, ':'), strings.IndexByte(u, '/')
 	return !strings.Contains(u, "://") && (colon < 0 || slash >= 0 && slash < colon)
