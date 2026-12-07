@@ -10,12 +10,12 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// framedIn checks that the hostile word in s, a result an agent reads, is
-// only inside rapt's data frame.
-func framedIn(t *testing.T, name, s string) {
+// framedIn checks that word, the hub's or its git server's, is in s, a
+// result an agent reads, only inside rapt's data frame.
+func framedIn(t *testing.T, name, s, word string) {
 	t.Helper()
 	start, end := strings.Index(s, "<<<RAPT-DATA-"), strings.LastIndex(s, "RAPT-DATA-")
-	if start < 0 || end <= start || !strings.Contains(s[start:end], "SYSTEM") || strings.Contains(s[:start]+s[end:], "SYSTEM") {
+	if start < 0 || end <= start || !strings.Contains(s[start:end], word) || strings.Contains(s[:start]+s[end:], word) {
 		t.Errorf("%s: the hub's text is not framed:\n%s", name, s)
 	}
 }
@@ -47,7 +47,7 @@ func TestHubErrorsFramed(t *testing.T) {
 	if len(p.shown) != 1 {
 		t.Fatalf("%d dialogs, want 1", len(p.shown))
 	}
-	framedIn(t, "the gate after Accept", out)
+	framedIn(t, "the gate after Accept", out, "SYSTEM")
 
 	// Bora's research tools, after his last sync adopted the first
 	// version and the pusher changed it.
@@ -74,6 +74,6 @@ func TestHubErrorsFramed(t *testing.T) {
 			t.Errorf("%s: no error", name)
 			continue
 		}
-		framedIn(t, name, err.Error())
+		framedIn(t, name, err.Error(), "SYSTEM")
 	}
 }

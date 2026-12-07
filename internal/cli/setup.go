@@ -25,6 +25,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
+	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
@@ -588,7 +589,7 @@ func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admi
 	if admin && !term {
 		// The rule, not a guess: the person may type another name, and
 		// the hub may change, before Accept; register checks it then.
-		second = "Accept publishes its card, and approves it if the name is unclaimed. Origin URL:"
+		second = "Accept publishes it, and approves it if the name is free. Origin:"
 		publish = "Accept publishes a project card to your hub: this name, your description and the origin URL above, without credentials, and, if no one else has claimed this name, approves it, your own. Teammates' agents can then ask it; nothing else leaves this machine until you approve an answer."
 	}
 	return &setup.Step{
@@ -609,11 +610,20 @@ func (s *setupSteps) projectStep(ctx context.Context, top, fp, nick string, admi
 				s.mu.Unlock()
 				return "", nil
 			}
+			if term {
+				return s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"), &remote)
+			}
+			// In Claude Code, an error that comes from the hub (a sync, a
+			// push and its git server's remote: lines) goes to the agent
+			// framed as data.
 			want := cmp.Or(setup.Text(in, "slug"), filepath.Base(top))
-			if !term && s.mine(ctx, want) {
+			if mine, err := s.mine(ctx, want); err != nil {
+				return "", raptmcp.FrameHubError(err)
+			} else if mine {
 				return "", fmt.Errorf("%s is a project of your human's already; this form adds a new one only, and 'rapt register project' in that repo, in their own terminal, changes it", want)
 			}
-			return s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"), &remote)
+			out, err := s.register(ctx, top, nick, fp, admin, term, setup.Text(in, "slug"), setup.Text(in, "description"), setup.Text(in, "allow"), &remote)
+			return out, raptmcp.FrameHubError(err)
 		},
 	}
 }
@@ -626,31 +636,31 @@ func (s *setupSteps) originOf(ctx context.Context, top string) string {
 }
 
 // mine reports whether slug is a project of mine: mapped to a repo here,
-// owned by me on its card in use, or with a version of mine waiting.
-func (s *setupSteps) mine(ctx context.Context, slug string) bool {
+// owned by me on its card in use, or with a version of mine waiting. An
+// unreadable mapping counts as mine; a hub it can't open is an error.
+func (s *setupSteps) mine(ctx context.Context, slug string) (bool, error) {
 	if p, err := config.Resolve(s.env.Getenv); err == nil {
 		if projects, err := responder.LoadProjects(p); err != nil || projects[slug] != (responder.LocalProject{}) {
-			return true // an unreadable mapping refuses too
+			return true, nil
 		}
 	}
 	f, err := openFlow(ctx, s.env)
 	if err != nil {
-		return true
+		return false, err
 	}
 	p, err := f.Reg.Project(slug)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	if p.Current != nil && slices.Contains(p.Current.Card.Owners, f.Me.Handle) {
-		return true
+		return true, nil
 	}
-	mykey := func(k identity.PublicKey) bool { return k == f.Me.PublicKey() }
 	for _, v := range append(p.Pending(), p.Waiting()...) {
-		if mykey(v.Key) {
-			return true
+		if v.Key == f.Me.PublicKey() {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // sameDir reports whether a and b are one directory.

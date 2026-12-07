@@ -266,4 +266,4 @@ func evalPath(p string) string {
 // maxShownRemote is the longest origin URL rapt_add_repo's form shows, on
 // a line of its own, which Claude Code cuts at the terminal's width: it
 // fits an 80-column terminal whole. A longer one is added in the terminal.
-const maxShownRemote = 72
+const maxShownRemote = 68
