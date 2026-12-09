@@ -316,7 +316,7 @@ func TestWakeSettings(t *testing.T) {
 		if rules != "" && (!slices.Equal(s.Permissions.Deny, []string{"Read(//data/**)"}) || !s.Sandbox.Enabled) {
 			t.Errorf("rapt's rules lost: %+v", s)
 		}
-		if !slices.Equal(s.Permissions.Allow, []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_known", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_draft_status", "mcp__rapt__rapt_answer_left", "mcp__rapt__rapt_recheck", "mcp__rapt__rapt_propose", "mcp__rapt__rapt_read_incoming"}) || len(s.Hooks) != 4 {
+		if !slices.Equal(s.Permissions.Allow, []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_known", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_draft_status", "mcp__rapt__rapt_answer_left", "mcp__rapt__rapt_recheck", "mcp__rapt__rapt_propose"}) || len(s.Hooks) != 4 {
 			t.Errorf("allow %q, hooks %v", s.Permissions.Allow, s.Hooks)
 		}
 		// A repo's settings, below --settings, can't turn the guard off.
@@ -324,7 +324,7 @@ func TestWakeSettings(t *testing.T) {
 			t.Errorf("disableAllHooks %v, want false", s.DisableAllHooks)
 		}
 		pre := s.Hooks["PreToolUse"]
-		if len(pre) != 1 || pre[0].Matcher != "mcp__rapt__rapt_request|mcp__rapt__rapt_draft_answer" || len(pre[0].Hooks) != 1 {
+		if len(pre) != 1 || pre[0].Matcher != "mcp__rapt__rapt_request|mcp__rapt__rapt_draft_answer|mcp__rapt__rapt_read_incoming" || len(pre[0].Hooks) != 1 {
 			t.Fatalf("the tools' gate: %+v", pre)
 		}
 		if got, _ := json.Marshal(pre[0].Hooks[0]); string(got) != `{"args":["wake","--guard"],"command":"/opt/rapt bin/rapt","type":"command"}` {
@@ -351,9 +351,11 @@ func TestWakeSettings(t *testing.T) {
 		t.Fatalf("agents %v: %v", a, err)
 	}
 	r := a["rapt-research"]
-	if !slices.Equal(r.Tools, []string{"Read", "Grep", "Glob", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}) || r.Model != "sonnet" ||
+	if !slices.Equal(r.Tools, []string{"Read", "Grep", "Glob", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_read_incoming"}) || r.Model != "sonnet" ||
 		!strings.Contains(r.Prompt, "rapt_request") || !strings.Contains(r.Prompt, "rapt_draft_answer") || !strings.Contains(r.Description, "only the thread id") ||
-		!strings.HasSuffix(r.Prompt, "Always in this order: first the rapt_draft_answer call, then, only once rapt_draft_answer has accepted it, your final reply to the main agent (your hand-back), never before that call or instead of it. Your final reply to the main agent is exactly one word: done. rapt tells it the outcome itself.") ||
+		!strings.Contains(r.Prompt, "Always in this order: first the rapt_draft_answer call, then, only once rapt_draft_answer has accepted it, your final reply to the main agent (your hand-back), never before that call or instead of it. Your final reply to the main agent is exactly one word: done. rapt tells it the outcome itself. ") ||
+		!strings.HasSuffix(r.Prompt, "The one exception: if you were asked to read a thread, call only rapt_read_incoming with the thread id, research nothing, make no rapt_draft_answer call, and reply in a few plain lines with what it says to reply.") ||
+		!strings.Contains(r.Description, `pass the thread id and "read the thread", and it tells you`) ||
 		!strings.Contains(r.Prompt, "Grep across files with output_mode files_with_matches or count, and with output_mode content only in one file") {
 		t.Errorf("rapt-research: %+v", r)
 	}

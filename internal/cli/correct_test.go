@@ -15,19 +15,22 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
-// TestCorrection: Bora's main session reads a thread asked of his project,
-// the request and the answer he sent, framed as data, and drafts nothing
-// through it; Ada and Cem, who own nothing of it, can't read it. A
-// correction is refused before there is an answer, to them, and for a question the answer did not answer. Asked
-// with a reason, it is kept, and the research subagent's rapt_request then
-// serves the correction: the reason, the request and the earlier answer,
-// framed. Its rapt_draft_answer drafts the corrected answer, which the gate
-// sends and Ada's side checks: a valid answer, marked as a correction of
-// seq 2 in her inbox's row, thread view and deliver screen, her deliver
-// header, her agent's rapt_status and rapt_read, and the wake line; a reader that knows nothing of
-// corrections parses it as an answer and shows its section as text. Once
-// sent, the correction is void, and the main session can draft the next
-// one itself.
+// TestCorrection: Bora's research subagent reads a thread asked of his
+// project, the request and the answer he sent, framed as data, with how to
+// hand it back, and drafts nothing through it; Ada and Cem, who own
+// nothing of it, can't read it, and plain 'rapt mcp' has no such tool
+// (TestMCP). A correction is refused before there is an answer, to them,
+// and for a question the answer did not answer. Asked by the main session
+// with a reason, it is kept, never drafted there, and the research
+// subagent's rapt_request then serves the correction: the reason, the
+// request and the earlier answer, framed. Its rapt_draft_answer drafts the
+// corrected answer, which the gate sends and Ada's side checks: a valid
+// answer, marked as a correction of seq 2 in her inbox's row, thread view
+// and deliver screen, her deliver header, her agent's rapt_status and
+// rapt_read, and the wake line; a reader that knows nothing of corrections
+// parses it as an answer and shows its section as text. Once sent, the
+// correction is void; the next one is the subagent's again, and a propose
+// run on it works.
 func TestCorrection(t *testing.T) {
 	tm, core, tip, ask := agentTeamOf(t, "cem")
 	thread := ask(reqBody)
@@ -51,7 +54,7 @@ func TestCorrection(t *testing.T) {
 	out = callTool(t, bora, "rapt_read_incoming", map[string]any{"thread": thread}, false,
 		"answer at seq 2\nfrom: bora (your side, an owner of core-api)\n")
 	wantAll(t, "rapt_read_incoming", out, "project: core-api@"+tip+"\nanswers: Q1 answered, Q2 not_found\n", "**A1.** [answered] In model.go.",
-		"If your human says an answer your side sent is wrong, rapt_correct drafts a corrected answer")
+		"You were asked to read this thread: reply to the main agent, as your hand-back, in a few plain lines, what the asker asked and what your side answered, by seq and question number. Draft nothing")
 	if n := strings.Count(out, "<<<RAPT-DATA-"); n != 2 {
 		t.Errorf("rapt_read_incoming frames %d messages, want 2:\n%s", n, out)
 	}
@@ -169,17 +172,24 @@ func TestCorrection(t *testing.T) {
 	old := strings.Join(flow.Lay(flow.Brief(m, asked, f.Name), 100), "\n")
 	wantAll(t, "the plain short view", old, "Bora answered\n  This corrects the answer at seq 2 to Q1.\n")
 
-	// Sent, the kept correction is void; the main session drafts the next
-	// one with its own answers, checked as the subagent's.
+	// Sent, the kept correction is void; the next is the subagent's too.
 	callTool(t, bora, "rapt_request", map[string]any{"thread": thread}, true, "no request or follow-up on the hub that no answer replies to")
 	if _, err := os.Stat(filepath.Join(tm.homes["bora"], "data", "corrections", thread+".json")); err != nil {
 		t.Errorf("the kept correction: %v", err)
 	}
 	callTool(t, bora, "rapt_correct", map[string]any{"thread": thread, "seq": 2, "reason": "x"}, true, "the answer at seq 2 was corrected at seq 3 already: correct that one")
 	callTool(t, bora, "rapt_correct", map[string]any{"thread": thread, "reason": "The line moved.", "answers": []map[string]any{
+		{"id": "Q1", "status": "answered", "answer": "In advance().", "sources": []string{"src/refunds/job.go:40"}},
+	}}, true, `unexpected additional properties ["answers"]`) // only the subagent writes a correction's answers
+	callTool(t, bora, "rapt_correct", map[string]any{"thread": thread, "reason": "The line moved."}, false,
+		"Start the rapt-research subagent and give it only: thread "+thread+", a correction.")
+	if d := draftOf(t, tm, "bora", thread); d != "" {
+		t.Fatalf("rapt_correct drafted:\n%s", d)
+	}
+	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": []map[string]any{
 		{"id": "Q1", "status": "answered", "answer": "In advance().", "sources": []string{"src/refunds/job.go:999"}},
 	}}, true, `source "src/refunds/job.go:999": lines out of range`)
-	callTool(t, bora, "rapt_correct", map[string]any{"thread": thread, "reason": "The line moved.", "answers": []map[string]any{
+	callTool(t, bora, "rapt_draft_answer", map[string]any{"thread": thread, "answers": []map[string]any{
 		{"id": "Q1", "status": "needs_human", "answer": "Only the owners know.", "sources": []string{}},
 	}}, false, "draft corrected answer "+thread+" saved at seq 4, correcting seq 3; nothing was sent. Q1 left to your human")
 	// A question of it left to the person goes the usual way: a propose

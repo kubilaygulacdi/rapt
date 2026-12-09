@@ -40,9 +40,8 @@ func mcpCmd() *command {
 rapt_directory lists the hub, rapt_draft_request and rapt_draft_followup
 draft a request or a follow-up on this machine, rapt_status shows your
 threads' states without any message's text, rapt_read reads the answers
-you delivered to the agent, rapt_known lists all a project answered it
-so far, and rapt_read_incoming reads a thread a teammate asked one of your
-projects: their questions and the answers you sent. rapt_setup walks rapt's one-time setup (/rapt): each step asks you
+you delivered to the agent, and rapt_known lists all a project answered it
+so far. rapt_setup walks rapt's one-time setup (/rapt): each step asks you
 in a Claude Code form, and acts only on your answers there; it never
 approves a person or a project. No tool sends, approves or delivers: you do
 that with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt
@@ -58,10 +57,12 @@ the session asks you about: you type your answer in rapt's own dialog
 (rapt_answer_left), or it sends the question back to the subagent with
 a hint you typed (rapt_recheck), or asks the subagent, once per question,
 to propose how your side could do or provide it (rapt_propose), which
-goes into the draft only if you choose to send it. rapt_correct drafts a
-corrected answer to an answer you sent, with your reason: the subagent
-researches it again, or the session gives its own answers; you approve it
-as any answer.`,
+goes into the draft only if you choose to send it. rapt_correct keeps a
+correction of an answer you sent, with your reason, and the subagent
+researches it again and drafts the corrected answer, which you approve as
+any answer. rapt_read_incoming, the subagent's too, reads a thread asked of
+your project when the session starts it to tell what was asked and what you
+answered.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
 		},

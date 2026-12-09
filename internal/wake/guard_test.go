@@ -127,6 +127,8 @@ func TestGuard(t *testing.T) {
 		{"rapt_request in the research agent", root, `{"tool_name":"mcp__rapt__rapt_request","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`, false, true},
 		{"rapt_draft_answer in the research agent", "", `{"tool_name":"mcp__rapt__rapt_draft_answer","agent_type":"rapt-research","tool_input":{}}`, false, true},
 		{"rapt_request in the main session", root, `{"tool_name":"mcp__rapt__rapt_request","tool_input":{"thread":"T-7f3k9q"}}`, false, false},
+		{"rapt_read_incoming in the research agent", root, `{"tool_name":"mcp__rapt__rapt_read_incoming","agent_type":"rapt-research","tool_input":{"thread":"T-7f3k9q"}}`, false, true},
+		{"rapt_read_incoming in the main session", root, `{"tool_name":"mcp__rapt__rapt_read_incoming","tool_input":{"thread":"T-7f3k9q"}}`, false, false},
 		{"rapt_draft_answer in another agent", root, `{"tool_name":"mcp__rapt__rapt_draft_answer","agent_type":"Explore","tool_input":{}}`, false, false},
 	}
 	for _, tt := range tests {
@@ -237,6 +239,21 @@ func TestRel(t *testing.T) {
 		{"windows", `a\.Git\x`}: true, {"linux", ".github/x"}: false, {"linux", "x.git"}: false} {
 		if got := gitDir(p[0], p[1]); got != want {
 			t.Errorf("gitDir(%s, %q) = %v, want %v", p[0], p[1], got, want)
+		}
+	}
+}
+
+// TestGuardReadThread: the main session that calls rapt_read_incoming is
+// told to have the research subagent read the thread; rapt_request's
+// refusal stays as it was.
+func TestGuardReadThread(t *testing.T) {
+	for tool, want := range map[string]string{
+		"mcp__rapt__rapt_read_incoming": "rapt: only the rapt-research subagent reads a thread asked of your project: start it with the thread id and ask it to read the thread and tell you what was asked and what your side answered",
+		"mcp__rapt__rapt_request":       "rapt: only the rapt-research subagent reads incoming requests and drafts their answers: start it and give it only the thread id",
+	} {
+		err := Guard(strings.NewReader(`{"tool_name":"`+tool+`","tool_input":{"thread":"T-7f3k9q"}}`), t.TempDir(), nil, nil)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s in the main session: %v, want %q", tool, err, want)
 		}
 	}
 }
