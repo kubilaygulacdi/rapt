@@ -275,6 +275,9 @@ func (m *Model) approve() tea.Cmd {
 func (m *Model) manageFrames() string {
 	st, w := m.status, m.frameW()
 	head := []string{bold.Styled("rapt setup") + faint.Styled(" · Your rapt")}
+	if m.notice != "" {
+		head = append(head, accent.Render(m.notice))
+	}
 	switch m.phase {
 	case "repo":
 		b := []string{bold.Styled("Add a repo"), "rapt publishes a project card to your hub: its name, your description and the repo's origin URL, without credentials.", ""}

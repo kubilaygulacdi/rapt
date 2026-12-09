@@ -599,3 +599,31 @@ func TestErrorPrintable(t *testing.T) {
 		t.Errorf("the note shows the escape raw:\n%q", s)
 	}
 }
+
+// TestOnce: 'rapt update' shows Claude Code's update step alone, if one
+// is due, and quits after it, saying what it did; with none due it shows
+// nothing and says nothing.
+func TestOnce(t *testing.T) {
+	f := &fake{}
+	d := f.deps()
+	d.Once = true
+	m := New(context.Background(), d)
+	drive(m, m.Init()())
+	if !m.Done() || m.Final() != "" || !m.quit {
+		t.Errorf("none due: done %v, quit %v, final %q", m.Done(), m.quit, m.Final())
+	}
+
+	f = &fake{steps: []*setup.Step{step("connect", map[string]string{"update": "yes", "changes": "its rules in Claude Code's settings"}), step("identity", nil)}}
+	d = f.deps()
+	d.Once = true
+	m = New(context.Background(), d)
+	drive(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	drive(m, m.Init()())
+	if s := screen(m); !hasWords(s, "Update rapt in Claude Code?") || !hasWords(s, "❯ Update") {
+		t.Fatalf("screen:\n%s", s)
+	}
+	press(m, "enter")
+	if !m.Done() || !m.quit || m.Final() != "Ok\n" || len(f.ran) != 1 || m.step.Name != "connect" {
+		t.Errorf("after Update: done %v, quit %v, final %q, ran %v, step %s", m.Done(), m.quit, m.Final(), f.ran, m.step.Name)
+	}
+}

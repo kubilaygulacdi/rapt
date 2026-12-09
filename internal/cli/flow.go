@@ -360,8 +360,9 @@ func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header
 	var ask string
 	var sum []flow.Line
 	if brief {
-		req, asked := f.About(m)
-		ask, sum = flow.Ask(m, req, deliver, f.Name), flow.Summary(m, asked, f.Name)
+		_, msgs, _ := f.Thread(m.Thread)
+		_, asked := flow.About(m, msgs)
+		ask, sum = flow.AskIn(m, msgs, deliver, f.Name), flow.Summary(m, asked, f.Name)
 		if n := flow.Unshown(m, sum, ask, width(term)); n > 0 {
 			brief = false
 			fmt.Fprintln(&b, untold(n))
@@ -578,8 +579,7 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 			brief := !full && env.OutIsTerminal != nil && env.OutIsTerminal()
 			for _, m := range msgs {
 				if brief {
-					_, asked := flow.About(m.Msg, msgs)
-					lines := flow.Brief(m.Msg, asked, func(h string) string { return h })
+					lines := flow.BriefIn(m.Msg, msgs, func(h string) string { return h })
 					if m.Err != nil {
 						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: oneLine(m.Err.Error())}, {Lead: "  ", Text: oneLine(m.Path)}}
 					}

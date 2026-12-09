@@ -42,6 +42,14 @@ type Deps struct {
 	Status func(ctx context.Context) (Status, error)
 	// Act does what the person asked for there, and says what it did.
 	Act func(ctx context.Context, a Action) (string, error)
+	// Notice is the line that says a newer rapt is out, "" if none is,
+	// shown on the management screen; it may ask the network, so it runs
+	// in the background. nil: none.
+	Notice func(ctx context.Context) string
+	// Once shows only the first step Next gives, if any, as 'rapt
+	// update' asks for the Claude Code update: no done or management
+	// screen; Final is then what the step did, "" if none was due.
+	Once bool
 }
 
 var (
@@ -74,6 +82,9 @@ type Model struct {
 	nick  bool     // the person typed a nick of their own (else rapt fills it on reaching its field)
 
 	manage bool   // the management screen: setup was done as this started
+	notice string // a newer rapt is out (Deps.Notice)
+	over   bool   // Once: the step is done, or none was due
+	said   string // Once: what the step did
 	status Status // what it shows
 	pick   item   // the action picked there
 	good   bool   // the note says what an action did
@@ -96,11 +107,21 @@ type nextMsg struct {
 }
 
 type ranMsg struct {
-	step string
-	err  error
+	step, out string
+	err       error
 }
 
 type renamedMsg struct{ err error }
+
+type noticeMsg string
+
+// checkNotice asks Deps.Notice, in the background.
+func (m *Model) checkNotice() tea.Cmd {
+	if m.deps.Notice == nil {
+		return nil
+	}
+	return func() tea.Msg { return noticeMsg(m.deps.Notice(m.ctx)) }
+}
 
 func (m *Model) next() tea.Cmd {
 	return func() tea.Msg {
@@ -114,16 +135,17 @@ func (m *Model) run(what string, in map[string]any) tea.Cmd {
 	m.busy, m.note = what, ""
 	name := m.step.Name
 	return func() tea.Msg {
-		_, err := m.deps.Run(m.ctx, name, in)
-		return ranMsg{name, err}
+		out, err := m.deps.Run(m.ctx, name, in)
+		return ranMsg{name, out, err}
 	}
 }
 
 // Init asks for the first step.
 func (m *Model) Init() tea.Cmd { return m.next() }
 
-// Done reports whether the wizard got to the end: setup has no step left.
-func (m *Model) Done() bool { return m.done != nil }
+// Done reports whether the wizard got to the end: setup has no step left,
+// or, Once, the step shown is done.
+func (m *Model) Done() bool { return m.done != nil || m.over }
 
 // Update handles a message.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -137,11 +159,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quit = true
 			return m, tea.Quit
 		}
+		if m.deps.Once && msg.step == nil {
+			m.over, m.quit = true, true
+			return m, tea.Quit
+		}
 		// Run again with setup done, only what is optional left: the
 		// management screen, where adding this repo is one action.
 		if !m.ran && m.deps.Status != nil && (msg.step == nil || msg.step.Name == "project" || msg.step.Name == "fingerprint" && msg.step.Facts["who"] != "you") {
 			m.manage = true
-			return m, m.loadStatus()
+			return m, tea.Batch(m.loadStatus(), m.checkNotice())
 		}
 		m.show(msg.step, msg.done)
 	case statusMsg:
@@ -163,9 +189,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.note, m.good = sentence(strings.TrimPrefix(msg.out, "rapt: ")), true
 		return m, m.loadStatus()
+	case noticeMsg:
+		m.notice = string(msg)
 	case ranMsg:
 		m.busy = ""
 		switch {
+		case m.deps.Once && (msg.err == nil || errors.Is(msg.err, setup.ErrDone)):
+			if msg.err == nil {
+				m.said = sentence(strings.TrimPrefix(msg.out, "rapt: "))
+			}
+			m.over, m.quit = true, true
+			return m, tea.Quit
 		case msg.err == nil || errors.Is(msg.err, setup.ErrDone):
 			m.ran = m.ran || msg.step == "identity" || msg.step == "hub"
 			m.busy = "Checking what is set up…"
@@ -559,6 +593,10 @@ func (m *Model) View() tea.View {
 // up, or where the person stopped.
 func (m *Model) Final() string {
 	switch {
+	case m.over && m.said != "":
+		return m.said + "\n"
+	case m.over:
+		return ""
 	case m.done != nil:
 		return m.doneScreen()
 	case m.manage && m.fail == "" && m.status.Nick != "":

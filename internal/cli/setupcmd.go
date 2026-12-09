@@ -17,7 +17,7 @@ import (
 // set up, the management screen. Setting rapt up is the person's own, so
 // with no terminal (as through an agent) it refuses.
 func setupCmd() *command {
-	return &command{
+	c := &command{
 		name:  "setup",
 		short: "Set rapt up, one screen per step: Claude Code, you, your team's hub, this repo",
 		long: `Set rapt up, one screen per step, in this terminal: connect rapt to Claude
@@ -60,6 +60,8 @@ Code again. By hand: 'rapt help register' and 'rapt help hub'.`,
 			return runWizard(ctx, env, term)
 		},
 	}
+	c.add(setupClaudeCmd())
+	return c
 }
 
 // runWizard is 'rapt setup' on term, the terminal it runs in the
@@ -83,6 +85,7 @@ func runWizard(ctx context.Context, env Env, term io.ReadWriter) error {
 		Copy:   clipboard(env),
 		Status: steps.status,
 		Act:    steps.act,
+		Notice: updateNotice(env),
 	})
 	_, err := tea.NewProgram(m, append(teaIO(term), tea.WithContext(ctx))...).Run()
 	out := io.Writer(term)

@@ -185,8 +185,9 @@ func (g *gate) show(dr message.Message) error {
 // short sets what g's short view says of m, its message, with the names
 // and the questions its thread on the hub has.
 func (g *gate) short(m message.Message) {
-	req, asked := g.f.About(m)
-	g.ask, g.sum = flow.Ask(m, req, g.deliver, g.f.Name), flow.Summary(m, asked, g.f.Name)
+	_, msgs, _ := g.f.Thread(m.Thread)
+	_, asked := flow.About(m, msgs)
+	g.ask, g.sum = flow.AskIn(m, msgs, g.deliver, g.f.Name), flow.Summary(m, asked, g.f.Name)
 }
 
 // sentence is err, from preparing d, my draft, as one plain sentence of what

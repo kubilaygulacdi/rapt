@@ -15,10 +15,14 @@ import (
 	"unicode"
 )
 
-// Tools are rapt's MCP tools that read an incoming request and save a draft
-// answer: only Agent may call them, so a teammate's text reaches no
-// session with more than read-only tools.
-var Tools = []string{"mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer"}
+// Tools are rapt's MCP tools that read an incoming request or thread and
+// save a draft answer: only Agent may call them, so a teammate's text
+// reaches no session with more than read-only tools.
+var Tools = []string{"mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", readThread}
+
+// readThread reads a thread asked of the project: the main session starts
+// Agent to read it, and gets only its hand-back.
+const readThread = "mcp__rapt__rapt_read_incoming"
 
 // Guard is the PreToolUse check of a pane's Claude session ('rapt wake
 // --guard'). It reads Claude Code's hook input from in. It allows Tools
@@ -50,6 +54,9 @@ func Guard(in io.Reader, root string, rapt []string, denied func(path string, se
 		return fmt.Errorf("rapt: the tool call could not be checked, so it is refused: %w", err)
 	}
 	if slices.Contains(Tools, h.Tool) {
+		if h.Agent != Agent && h.Tool == readThread {
+			return fmt.Errorf("rapt: only the %s subagent reads a thread asked of your project: start it with the thread id and ask it to read the thread and tell you what was asked and what your side answered", Agent)
+		}
 		if h.Agent != Agent {
 			return fmt.Errorf("rapt: only the %s subagent reads incoming requests and drafts their answers: start it and give it only the thread id", Agent)
 		}

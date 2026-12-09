@@ -411,3 +411,23 @@ func TestPanel(t *testing.T) {
 	a.relayout()
 	at(rect{0, 1, 32, 28}, rect{32, 1, 88, 28})
 }
+
+// TestStatusNotice: a newer rapt's notice sits at the status bar's end,
+// kept whole while the keys are cut on a narrow window.
+func TestStatusNotice(t *testing.T) {
+	const n = "rapt v0.1.2 is out: run 'rapt update'"
+	a := &App{tabs: []*tab{{}}}
+	if s := ansi.Strip(a.status(false, 120)); strings.Contains(s, "is out") {
+		t.Errorf("a notice before any: %q", s)
+	}
+	a.Update(noticeMsg(n))
+	for _, w := range []int{120, 70} {
+		s := ansi.Strip(a.status(false, w))
+		if !strings.HasSuffix(s, n+" ") || ansi.StringWidth(s) != w || !strings.HasPrefix(s, " ctrl+p prefix") {
+			t.Errorf("width %d: %q", w, s)
+		}
+	}
+	if s := ansi.Strip(a.status(true, 140)); !strings.HasSuffix(s, n+" sidebar hidden: window too narrow ") {
+		t.Errorf("narrow: %q", s)
+	}
+}
