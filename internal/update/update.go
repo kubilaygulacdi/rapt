@@ -28,6 +28,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
 // DefaultBase is where releases are, as in the install scripts;
@@ -55,6 +57,7 @@ const (
 	maxArchive   = 256 << 20
 	maxChecksums = 1 << 20
 	maxBinary    = 512 << 20
+	maxUnpacked  = 1 << 30 // all a tar.gz's entries, read through to find rapt
 )
 
 // Base is RAPT_DOWNLOAD_BASE, or DefaultBase, without a trailing slash.
@@ -72,6 +75,37 @@ func Base(getenv func(string) string) (string, error) {
 		return "", fmt.Errorf("RAPT_DOWNLOAD_BASE must be an https URL (or http to this machine), got %q", b)
 	}
 	return b, nil
+}
+
+// Local reports whether base is http to this machine: a test mirror.
+func Local(base string) bool {
+	u, err := url.Parse(base)
+	return err == nil && u.Scheme == "http" && loopback(u.Hostname())
+}
+
+// redirects is the redirect policy of a download from base: https only,
+// or http to this machine; from DefaultBase only to github.com and
+// *.githubusercontent.com, where GitHub keeps release assets.
+func redirects(base string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		u := req.URL
+		switch {
+		case u.Scheme == "https":
+		case u.Scheme == "http" && loopback(u.Hostname()):
+		default:
+			return fmt.Errorf("refused a redirect to %s: https only", u.Redacted())
+		}
+		if base == DefaultBase {
+			h := strings.ToLower(u.Hostname())
+			if h != "github.com" && !strings.HasSuffix(h, ".githubusercontent.com") {
+				return fmt.Errorf("refused a redirect to %s: rapt's releases are on github.com", u.Redacted())
+			}
+		}
+		return nil
+	}
 }
 
 func loopback(host string) bool {
@@ -176,6 +210,9 @@ func Fetch(ctx context.Context, c *http.Client, base, tag, goos, goarch string) 
 		return nil, err
 	}
 	dir := base + "/download/" + tag + "/"
+	nc := *c
+	nc.CheckRedirect = redirects(base)
+	c = &nc
 	archive, err := get(ctx, c, dir+name, maxArchive)
 	if err != nil {
 		return nil, err
@@ -238,7 +275,7 @@ func fromTarGz(archive []byte, name string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the archive: %w", err)
 	}
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(&capped{r: zr, n: maxUnpacked})
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -252,6 +289,25 @@ func fromTarGz(archive []byte, name string) ([]byte, error) {
 		}
 		return readAll(tr, name)
 	}
+}
+
+// capped reads at most n bytes of r, then fails: entries before rapt
+// can't make a tar.gz be read through forever.
+type capped struct {
+	r io.Reader
+	n int64
+}
+
+func (c *capped) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, fmt.Errorf("the archive unpacks to more than %d MiB", maxUnpacked>>20)
+	}
+	if int64(len(p)) > c.n {
+		p = p[:c.n]
+	}
+	n, err := c.r.Read(p)
+	c.n -= int64(n)
+	return n, err
 }
 
 // fromZip is the file name at the top of a zip archive.
@@ -322,6 +378,9 @@ func Managed(exe string) (manager, command string) {
 	return "", ""
 }
 
+// rename is os.Rename; tests make it fail.
+var rename = os.Rename
+
 // ErrNotWritable is Writable's error when the person can't write exe's
 // folder: rapt never uses sudo.
 var ErrNotWritable = errors.New("not writable")
@@ -343,10 +402,11 @@ func Writable(exe string) error {
 
 // Replace puts bin in place of exe, with exe's file mode: written next to
 // it, then renamed over it, so a rapt still running from exe keeps
-// working and a cut short update leaves exe as it was. On Windows a
-// running exe can't be replaced, but it can be renamed: it is moved
-// aside to exe.old first (Cleanup removes it on a later run), and back if
-// the new one can't take its place.
+// working and a cut short update leaves exe as it was; the folder is
+// synced after the rename. On Windows a running exe can't be replaced,
+// but it can be renamed: it is moved aside to exe.old first (Cleanup
+// removes it on a later run), and back if the new one can't take its
+// place; if that fails too, the error says how to put it back by hand.
 func Replace(exe string, bin []byte, goos string) error {
 	st, err := os.Stat(exe)
 	if err != nil {
@@ -378,19 +438,22 @@ func Replace(exe string, bin []byte, goos string) error {
 	if goos == "windows" {
 		old := exe + ".old"
 		_ = os.Remove(old)
-		if err := os.Rename(exe, old); err != nil {
+		if err := rename(exe, old); err != nil {
 			return fmt.Errorf("move %s aside: %w", exe, err)
 		}
-		if err := os.Rename(tmp, exe); err != nil {
-			_ = os.Rename(old, exe)
-			return fmt.Errorf("put the new rapt at %s: %w", exe, err)
+		if err := rename(tmp, exe); err != nil {
+			if berr := rename(old, exe); berr != nil {
+				return fmt.Errorf("put the new rapt at %s: %w; and the old one could not be put back (%v): rename %s to %s (in PowerShell: Move-Item '%s' '%s'), or install rapt again: %s", exe, err, berr, old, filepath.Base(exe), old, exe, InstallPs1)
+			}
+			return fmt.Errorf("put the new rapt at %s: %w; the old one is back in place", exe, err)
 		}
 		_ = os.Remove(old) // fails while the old one still runs
 		return nil
 	}
-	if err := os.Rename(tmp, exe); err != nil {
+	if err := rename(tmp, exe); err != nil {
 		return fmt.Errorf("put the new rapt at %s: %w", exe, err)
 	}
+	safefs.SyncDir(dir)
 	return nil
 }
 

@@ -21,6 +21,14 @@ type nopTTY struct{ io.ReadWriter }
 
 func (nopTTY) Close() error { return nil }
 
+// typedTTY is a terminal the person types in, and whose output is kept.
+type typedTTY struct {
+	io.Reader
+	io.Writer
+}
+
+func (typedTTY) Close() error { return nil }
+
 // TestUpdate runs 'rapt update' against a fake release server, on a temp
 // copy of a binary, never the real one.
 func TestUpdate(t *testing.T) {
@@ -41,6 +49,7 @@ func TestUpdate(t *testing.T) {
 		readOnly bool   // the binary's folder can't be written
 		at       string // the binary's path below the temp dir
 		badSum   bool
+		typed    string // on the terminal; "" is yes
 		code     int
 		out, err string // substrings; out "" means nothing printed
 		replaced bool
@@ -63,6 +72,7 @@ func TestUpdate(t *testing.T) {
 		{name: "package manager, --force", version: "v0.1.1", at: "Cellar/rapt/0.1.1/bin/rapt", args: []string{"--force"}, code: exitOK, replaced: true, out: "Updated rapt v0.1.1 → v0.1.2.\n"},
 		{name: "another server, no terminal", version: "v0.1.1", noTTY: true, code: exitError,
 			err: "RAPT_DOWNLOAD_BASE is set, so rapt update runs only in your own terminal, and there is none: run it yourself, not through an agent. Nothing was changed"},
+		{name: "another server, not confirmed", version: "v0.1.1", typed: "y\n", code: exitError, err: "you did not type yes: nothing was changed"},
 		{name: "--check, newer", version: "v0.1.1", args: []string{"--check"}, readOnly: true, code: exitOK, out: "rapt v0.1.2 is out (this is v0.1.1): run 'rapt update'.\n"},
 		{name: "--check, up to date", version: "v0.1.2", args: []string{"--check"}, code: exitOK, out: "rapt v0.1.2 is up to date.\n"},
 		{name: "--check, dev", version: "dev", args: []string{"--check"}, code: exitOK, out: "This rapt is a dev build (dev); the latest release is v0.1.2.\n"},
@@ -94,6 +104,11 @@ func TestUpdate(t *testing.T) {
 			}
 			updateExe = func() (string, error) { return exe, nil }
 			ran := ""
+			var shown bytes.Buffer
+			typed := tt.typed
+			if typed == "" {
+				typed = "yes\n"
+			}
 			updateClaude = func(_ context.Context, _ Env, exe string) error { ran = exe; return nil }
 
 			var out, errOut bytes.Buffer
@@ -101,7 +116,7 @@ func TestUpdate(t *testing.T) {
 				Stdout: &out, Stderr: &errOut,
 				Getenv:  func(k string) string { return map[string]string{"RAPT_DOWNLOAD_BASE": s.URL}[k] },
 				Environ: func() []string { return nil },
-				TTY:     func() (io.ReadWriteCloser, error) { return nopTTY{&bytes.Buffer{}}, nil },
+				TTY:     func() (io.ReadWriteCloser, error) { return typedTTY{strings.NewReader(typed), &shown}, nil },
 			}
 			if tt.noTTY {
 				env.TTY = nil
@@ -118,6 +133,10 @@ func TestUpdate(t *testing.T) {
 			}
 			if tt.err == "" && errOut.Len() > 0 || !strings.Contains(errOut.String(), tt.err) {
 				t.Errorf("stderr %q, want %q", errOut.String(), tt.err)
+			}
+			prompt := "RAPT_DOWNLOAD_BASE is set: rapt v0.1.2 comes from " + s.URL + ", not from rapt's releases on GitHub.\nType yes to replace this rapt with it, anything else to stop: "
+			if asked := shown.String() == prompt; asked != (tt.replaced || tt.typed != "" || tt.badSum) {
+				t.Errorf("the terminal shows %q", shown.String())
 			}
 			b, _ := os.ReadFile(exe)
 			if want := map[bool]string{true: "new rapt", false: "old rapt"}[tt.replaced]; string(b) != want {
@@ -177,7 +196,12 @@ func TestSetupClaudeHidden(t *testing.T) {
 	if code != exitOK || out != "" || errOut != "" {
 		t.Errorf("setup claude with nothing due: %d %q %q", code, out, errOut)
 	}
-	if err := ownTerminal(Env{TTY: func() (io.ReadWriteCloser, error) { return nil, errors.New("not the foreground job") }}); err == nil {
-		t.Error("ownTerminal: no error")
+	err := confirmBase(Env{TTY: func() (io.ReadWriteCloser, error) { return nil, errors.New("not the foreground job") }}, "https://mirror.example.com", "v0.1.2")
+	if err == nil || !strings.Contains(err.Error(), "and not the foreground job: run it yourself") {
+		t.Errorf("confirmBase with no terminal: %v", err)
+	}
+	// A test mirror on this machine needs the terminal, not a typed yes.
+	if err := confirmBase(Env{TTY: func() (io.ReadWriteCloser, error) { return nopTTY{&bytes.Buffer{}}, nil }}, "http://127.0.0.1:8000", "v0.1.2"); err != nil {
+		t.Errorf("confirmBase, a local mirror: %v", err)
 	}
 }

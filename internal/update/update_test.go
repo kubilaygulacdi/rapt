@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -284,5 +285,78 @@ func TestCheck(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(data, CheckFile)); !bytes.Contains(b, []byte(`"checked"`)) {
 		t.Errorf("cache: %s", b)
+	}
+}
+
+// TestRedirects: a download follows https only (http only to this
+// machine), and from DefaultBase only to GitHub's hosts.
+func TestRedirects(t *testing.T) {
+	req := func(u string) *http.Request { r, _ := http.NewRequest("GET", u, nil); return r }
+	for _, tt := range []struct {
+		base, to string
+		ok       bool
+	}{
+		{DefaultBase, "https://objects.githubusercontent.com/x", true},
+		{DefaultBase, "https://github.com/kubilaygulacdi/rapt/releases/download/v0.1.2/x", true},
+		{DefaultBase, "https://release-assets.githubusercontent.com/x", true},
+		{DefaultBase, "https://evil.example.com/x", false},
+		{DefaultBase, "https://githubusercontent.com.example.com/x", false},
+		{DefaultBase, "http://objects.githubusercontent.com/x", false},
+		{"https://mirror.example.com", "https://cdn.example.net/x", true},
+		{"https://mirror.example.com", "http://cdn.example.net/x", false},
+		{"https://mirror.example.com", "http://127.0.0.1:8000/x", true},
+	} {
+		err := redirects(tt.base)(req(tt.to), []*http.Request{req(tt.base)})
+		if (err == nil) != tt.ok {
+			t.Errorf("from %s to %s: %v, want ok %v", tt.base, tt.to, err, tt.ok)
+		}
+	}
+	// Fetch follows the policy: the server sends the archive elsewhere, over http.
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://mirror.example.com/rapt.tar.gz", http.StatusFound)
+	}))
+	defer other.Close()
+	if _, err := Fetch(context.Background(), other.Client(), other.URL, "v0.1.2", "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "https only") {
+		t.Errorf("Fetch through an http redirect: %v", err)
+	}
+}
+
+// TestUnpackCap: a tar.gz whose entries before rapt unpack to more than
+// the cap is refused, not read through.
+func TestUnpackCap(t *testing.T) {
+	r := &capped{r: strings.NewReader(strings.Repeat("x", 100)), n: 10}
+	b, err := io.ReadAll(r)
+	if len(b) != 10 || err == nil || !strings.Contains(err.Error(), "unpacks to more than") {
+		t.Errorf("capped: %d bytes, %v", len(b), err)
+	}
+}
+
+// TestReplaceWindowsRecover: on Windows, a new rapt that can't take the
+// old one's place puts it back; if even that fails, the error says how.
+func TestReplaceWindowsRecover(t *testing.T) {
+	old := rename
+	t.Cleanup(func() { rename = old })
+	for _, back := range []bool{true, false} {
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "rapt.exe")
+		if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		rename = func(from, to string) error {
+			n++
+			if n == 2 || n == 3 && !back { // into place, then back
+				return errors.New("access denied")
+			}
+			return os.Rename(from, to)
+		}
+		err := Replace(exe, []byte("new"), "windows")
+		b, _ := os.ReadFile(exe)
+		switch {
+		case back && (err == nil || !strings.Contains(err.Error(), "the old one is back in place") || string(b) != "old"):
+			t.Errorf("put back: %v, exe %q", err, b)
+		case !back && (err == nil || !strings.Contains(err.Error(), "rename "+exe+".old to rapt.exe (in PowerShell: Move-Item '"+exe+".old' '"+exe+"'), or install rapt again: "+InstallPs1)):
+			t.Errorf("not put back: %v", err)
+		}
 	}
 }

@@ -37,7 +37,7 @@ It refuses, with the command to use instead, when:
 - this rapt is a dev build (`rapt version` says `dev`): build it again, or `rapt update --force` replaces it with the latest release;
 - it sits where a package manager keeps its files (`/usr/bin`, Homebrew's Cellar, Nix, Scoop, …): update it with that manager, or install rapt for you alone with the one-line install (`--force` replaces it anyway);
 - its folder isn't yours to write: rapt never uses sudo; the one-line install puts rapt in `~/.local/bin` instead;
-- `RAPT_DOWNLOAD_BASE` is set and it runs without your terminal, as through an agent: another server's release replaces rapt only on your own word.
+- `RAPT_DOWNLOAD_BASE` is set and it runs without your terminal, as through an agent: another server's release replaces rapt only on your own word. In your terminal it shows the server and waits for you to type `yes` (not for a mirror on this machine).
 
 `rapt ui`'s status line and `rapt setup`'s screen say `rapt v0.1.2 is out: run 'rapt update'` when a newer release is out. They ask for the latest release at most once a day, in the background, with a 5-second limit, and send nothing else; the answer is kept in rapt's data directory (`update.json`, 0600). A failed check says nothing. `RAPT_NO_UPDATE_CHECK=1` turns it off; a dev build never checks.
 

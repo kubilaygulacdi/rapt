@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -110,14 +112,6 @@ func runUpdate(ctx context.Context, env Env, check, force bool) error {
 	} else if err != nil {
 		return err
 	}
-	// Another server's release replaces the rapt that holds your key only
-	// on your own word: an agent could name a server of its own.
-	if env.Getenv("RAPT_DOWNLOAD_BASE") != "" {
-		if err := ownTerminal(env); err != nil {
-			return fmt.Errorf("RAPT_DOWNLOAD_BASE is set, so rapt update runs only in your own terminal, and %v: run it yourself, not through an agent. Nothing was changed", err)
-		}
-	}
-
 	latest, err := update.Latest(ctx, updateClient, base)
 	if err != nil {
 		return err
@@ -129,6 +123,14 @@ func runUpdate(ctx context.Context, env Env, check, force bool) error {
 			fmt.Fprintf(env.Stdout, "rapt %s is newer than the latest release, %s; nothing was changed.\n", cur, latest)
 		}
 		return nil
+	}
+	// Another server's release replaces the rapt that holds your key only
+	// on your own word: an agent, or a folder's .envrc, could name a
+	// server of its own.
+	if env.Getenv("RAPT_DOWNLOAD_BASE") != "" {
+		if err := confirmBase(env, base, latest); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(env.Stdout, "Downloading rapt %s…\n", latest)
 	bin, err := update.Fetch(ctx, updateClient, base, latest, updateOS, updateArch)
@@ -157,17 +159,31 @@ func runUpdate(ctx context.Context, env Env, check, force bool) error {
 	return nil
 }
 
-// ownTerminal is nil if this rapt runs in the foreground of the person's
-// terminal, else why not.
-func ownTerminal(env Env) error {
-	if env.TTY == nil {
-		return errors.New("there is none")
+// confirmBase asks the person, on the terminal this rapt runs in the
+// foreground of, to type yes before latest from base, RAPT_DOWNLOAD_BASE,
+// replaces this rapt; a test mirror on this machine needs only the
+// terminal.
+func confirmBase(env Env, base, latest string) error {
+	err := errors.New("there is none")
+	var term io.ReadWriteCloser
+	if env.TTY != nil {
+		term, err = env.TTY()
 	}
-	t, err := env.TTY()
 	if err != nil {
+		return fmt.Errorf("RAPT_DOWNLOAD_BASE is set, so rapt update runs only in your own terminal, and %v: run it yourself, not through an agent. Nothing was changed", err)
+	}
+	defer term.Close()
+	if update.Local(base) {
+		return nil
+	}
+	fmt.Fprintf(term, "RAPT_DOWNLOAD_BASE is set: rapt %s comes from %s, not from rapt's releases on GitHub.\nType yes to replace this rapt with it, anything else to stop: ", latest, base)
+	in := bufio.NewReader(term)
+	if err := drain(term, in); err != nil {
 		return err
 	}
-	t.Close()
+	if line, _ := in.ReadString('\n'); strings.TrimSpace(line) != "yes" {
+		return errors.New("you did not type yes: nothing was changed")
+	}
 	return nil
 }
 
