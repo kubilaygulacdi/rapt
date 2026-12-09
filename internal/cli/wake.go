@@ -172,7 +172,7 @@ const wakeFor = 7 * 24 * 3600
 // localTools are rapt's MCP tools a pane's claude may call without asking:
 // each only reads or saves on this machine, and none sends.
 var localTools = []string{"mcp__rapt__rapt_read", "mcp__rapt__rapt_known", "mcp__rapt__rapt_request", "mcp__rapt__rapt_draft_answer", "mcp__rapt__rapt_draft_status",
-	"mcp__rapt__rapt_answer_left", "mcp__rapt__rapt_recheck", "mcp__rapt__rapt_propose"}
+	"mcp__rapt__rapt_answer_left", "mcp__rapt__rapt_recheck", "mcp__rapt__rapt_propose", "mcp__rapt__rapt_read_incoming"}
 
 // hook is a command hook that runs exe with args, without a shell, so no
 // path needs quoting on any system.
