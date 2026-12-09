@@ -451,7 +451,13 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	for _, a := range answers {
 		recs, _ := delivery.Of(delivery.Dir(f.Data), a.Msg.Thread)
 		if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }) {
-			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, "deliver", "Answer arrived: deliver it to your Claude")
+			status, full := "deliver", "Answer arrived: deliver it to your Claude"
+			if _, msgs, err := f.Thread(a.Msg.Thread); err == nil {
+				if of, ok := flow.CorrectsIn(a.Msg, msgs); ok {
+					status, full = "deliver correction", fmt.Sprintf("Corrected answer arrived, replacing seq %d: deliver it to your Claude", of.Seq)
+				}
+			}
+			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, status, full)
 		}
 	}
 	for _, r := range reqs {
@@ -555,6 +561,9 @@ func (s snapshot) notice(t message.Thread, x message.Message, me string) string 
 	who, ti := s.name(other(t, me)), title(t.Messages[0])
 	if x.From == me {
 		what := map[message.Kind]string{message.KindFollowup: "follow-up", message.KindClose: "closing note"}[x.Kind]
+		if _, ok := flow.Corrects(x, t.Messages); ok {
+			what = "corrected answer"
+		}
 		return fmt.Sprintf("Your %s to %s was sent", cmp.Or(what, string(x.Kind)), who)
 	}
 	who = s.name(x.From)
@@ -564,6 +573,9 @@ func (s snapshot) notice(t message.Thread, x message.Message, me string) string 
 	case message.KindFollowup:
 		return fmt.Sprintf("Follow-up from %s: %s", who, ti)
 	case message.KindAnswer:
+		if _, ok := flow.Corrects(x, t.Messages); ok {
+			return fmt.Sprintf("%s corrected an answer: %s", who, ti)
+		}
 		return fmt.Sprintf("%s answered: %s", who, ti)
 	case message.KindClose:
 		return fmt.Sprintf("%s closed the thread: %s", who, ti)

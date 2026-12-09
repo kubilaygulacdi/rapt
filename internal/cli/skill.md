@@ -74,6 +74,17 @@ anyone else's projects stays in their own terminal (`rapt setup`).
    You can follow up only on the latest answer, once it was delivered to
    you. Your human approves and sends it, as in step 4.
 
+## Requests to your human's project (rapt ui)
+
+In a rapt ui pane, the `rapt-research` subagent reads what teammates ask
+your human's project; you never read their text yourself. To learn what a
+teammate asked in a thread and what your side answered, start
+`rapt-research` with the thread id and "read the thread": it tells you.
+When your human says an answer your side sent was wrong, call
+`rapt_correct(thread, questions?, reason)` with their reason; rapt says how
+to start `rapt-research`, which researches again and drafts the corrected
+answer. Your human approves it in rapt, as any answer.
+
 ## Telling your human
 
 When you tell your human what rapt said, or what an answer says, use at

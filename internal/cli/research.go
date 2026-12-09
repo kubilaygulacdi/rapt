@@ -33,7 +33,9 @@ func researchFlow(ctx context.Context, env Env) (*flow.Flow, error) {
 }
 
 // incoming is rapt_request's request: the message of thread an answer of
-// mine would reply to (flow.Asked: I own its project), only if that project
+// mine would reply to (flow.Asked: I own its project), or, for a correction
+// the person asked for that still holds (correctionFor), the message the
+// answer it corrects replied to, with the correction; only if that project
 // is the one mapped to the repo the agent works in, with the tip of its
 // mapped branch and the policy there, and whether its folder is on that
 // branch, as research reads them.
@@ -53,8 +55,12 @@ func incoming(ctx context.Context, env Env, thread string) (raptmcp.Incoming, *f
 		f, err = researchFlow(ctx, env)
 	}
 	if err == nil {
-		in.Msg, err = f.Asked(thread)
-		err = raptmcp.FrameHubError(err) // it reads the hub
+		if c, ok := correctionFor(f, thread); ok {
+			in.Msg, in.Correct = c.Asked, &c
+		} else {
+			in.Msg, err = f.Asked(thread)
+			err = raptmcp.FrameHubError(err) // it reads the hub
+		}
 	}
 	if err == nil && in.Msg.To.Project != ref.Project {
 		err = fmt.Errorf("thread %s asks %s, not %s, the project of the repository you work in", thread, in.Msg.To.Project, ref.Project)
@@ -123,7 +129,11 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	checked, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Branch: in.Branch, Deny: in.Deny, Include: in.Include, Env: environ}, b, in.Msg.Questions)
+	qs := in.Msg.Questions
+	if in.Correct != nil {
+		qs = in.Correct.Qs
+	}
+	checked, err := responder.Validate(ctx, responder.Opts{Paths: p, Repo: l.Path, Commit: in.Commit, Branch: in.Branch, Deny: in.Deny, Include: in.Include, Env: environ}, b, qs)
 	if err != nil {
 		return message.Message{}, fmt.Errorf("the answers failed rapt's checks: %w", err)
 	}
@@ -131,7 +141,82 @@ func draftAnswer(ctx context.Context, env Env, thread string, answers []flow.Age
 	for _, a := range checked {
 		run.Answers = append(run.Answers, flow.AgentAnswer(a))
 	}
+	if in.Correct != nil {
+		return f.AgentCorrect(*in.Correct, run, now())
+	}
 	return f.AgentReply(in.Msg, run, now())
+}
+
+// correctionFile keeps, on this machine only, the correction the person
+// last asked for in thread (rapt_correct), until a correction of that
+// answer is on the hub.
+func correctionFile(f *flow.Flow, thread string) string {
+	return filepath.Join(f.Data, "corrections", thread+".json")
+}
+
+// kept is a correction as correctionFile keeps it.
+type kept struct {
+	Of  string `json:"of"` // the message id of the answer it corrects
+	Seq int    `json:"seq"`
+	Qs  []int  `json:"qs"`
+	Why string `json:"why"`
+}
+
+// correctionFor is the correction kept for thread, if it still holds on
+// the hub (flow.Flow.Correcting): the answer it corrects is still the one
+// to correct, and nothing waits for an answer.
+func correctionFor(f *flow.Flow, thread string) (flow.Correction, bool) {
+	var k kept
+	b, err := os.ReadFile(correctionFile(f, thread))
+	if err != nil || json.Unmarshal(b, &k) != nil {
+		return flow.Correction{}, false
+	}
+	c, err := f.Correcting(thread, k.Seq, k.Qs, k.Why)
+	return c, err == nil && c.Of.ID == k.Of
+}
+
+// planCorrection is rapt_correct's check: a correction of the answer at
+// seq of thread (0: its latest), of qs (none: every question it
+// answered), with why, the person's reason (flow.Flow.Correcting), in the
+// project of the repo the agent works in, with no draft answer of mine
+// waiting there; it keeps it (correctionFile) for incoming. It sends
+// nothing.
+func planCorrection(ctx context.Context, env Env, thread string, seq int, qs []int, why string) (flow.Correction, error) {
+	ref, err := repoRef(ctx, env, "")
+	if err == nil && ref.Project == "" {
+		err = errors.New("the repository you work in is not a project registered on this machine, so it has no answers to correct")
+	}
+	var f *flow.Flow
+	if err == nil {
+		f, err = researchFlow(ctx, env)
+	}
+	var c flow.Correction
+	if err == nil {
+		c, err = f.Correcting(thread, seq, qs, why)
+		err = raptmcp.FrameHubError(err) // it reads the hub
+	}
+	if err == nil && c.Asked.To.Project != ref.Project {
+		err = fmt.Errorf("no correction can be made: thread %s asks %s, not %s, the project of the repository you work in", thread, c.Asked.To.Project, ref.Project)
+	}
+	if err != nil {
+		return c, err
+	}
+	if waits, err := draftWaiting(ctx, env, thread); err != nil || waits {
+		return c, cmp.Or(err, fmt.Errorf("no correction can be made: a draft answer to %s already waits in rapt for your human: they send or discard it first", thread))
+	}
+	b, _ := json.Marshal(kept{Of: c.Of.ID, Seq: c.Of.Seq, Qs: c.Qs, Why: c.Why})
+	name := correctionFile(f, thread)
+	err = os.MkdirAll(filepath.Dir(name), 0o700)
+	if err == nil {
+		err = os.WriteFile(name+".new", b, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(name+".new", name)
+	}
+	if err != nil {
+		return c, fmt.Errorf("keep the correction: %w", err)
+	}
+	return c, nil
 }
 
 // myDraft is my draft answer in thread, in f's drafts.

@@ -82,7 +82,7 @@ func TestMCP(t *testing.T) {
 	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
 	ada, carol := mcpSession(t, tm, "ada"), mcpSession(t, tm, "carol")
 
-	// The tools are these seven, and no other: the research tools only
+	// The tools are these eight, and no other: the research tools only
 	// with --research, which only rapt ui's claude gets.
 	tools, err := ada.ListTools(context.Background(), nil)
 	var names []string

@@ -10,7 +10,7 @@ import (
 )
 
 // pane is a thread's view at one width: a person's view of its messages
-// (flow.Brief), or, with full, their exact text as 'rapt show --full'
+// (flow.BriefIn), or, with full, their exact text as 'rapt show --full'
 // shows it: each message checked, its body after the gutter through
 // flow.Printable. It is laid out a message, or a line of a body, at a time,
 // only as far as it is shown.
@@ -66,8 +66,7 @@ func (p *pane) fill(n int) {
 		case x.Err != nil:
 			p.lines = append(p.lines, "", bold.Styled("INVALID, never acted on"), fit("  "+one(x.Err.Error()), p.w), fit("  "+one(x.Path), p.w))
 		default:
-			_, asked := flow.About(x.Msg, p.all)
-			p.lines = append(append(p.lines, ""), lay(flow.Brief(x.Msg, asked, p.name), p.w)...)
+			p.lines = append(append(p.lines, ""), lay(flow.BriefIn(x.Msg, p.all, p.name), p.w)...)
 		}
 	}
 }

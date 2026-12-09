@@ -57,7 +57,12 @@ the session asks you about: you type your answer in rapt's own dialog
 (rapt_answer_left), or it sends the question back to the subagent with
 a hint you typed (rapt_recheck), or asks the subagent, once per question,
 to propose how your side could do or provide it (rapt_propose), which
-goes into the draft only if you choose to send it.`,
+goes into the draft only if you choose to send it. rapt_correct keeps a
+correction of an answer you sent, with your reason, and the subagent
+researches it again and drafts the corrected answer, which you approve as
+any answer. rapt_read_incoming, the subagent's too, reads a thread asked of
+your project when the session starts it to tell what was asked and what you
+answered.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
 		},
@@ -87,6 +92,9 @@ goes into the draft only if you choose to send it.`,
 						markDrafted(env, m)
 					}
 					return m, err
+				}
+				d.Plan = func(ctx context.Context, thread string, seq int, qs []int, why string) (flow.Correction, error) {
+					return planCorrection(ctx, env, thread, seq, qs, why)
 				}
 				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
 				d.Deleted = func(_ context.Context, thread string) (string, error) { return draftDeleted(p, thread) }

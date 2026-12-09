@@ -403,7 +403,7 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 		}
 	}
 	if err == nil {
-		err = cmp.Or(f.member(), f.allowed(m, msgs))
+		err = cmp.Or(f.member(), f.allowed(m, msgs), correction(m, checked(msgs)))
 	}
 	b, rerr := message.Render(m)
 	if err = cmp.Or(err, rerr); err != nil {
