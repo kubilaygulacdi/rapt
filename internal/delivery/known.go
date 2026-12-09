@@ -28,7 +28,8 @@ type Learned struct {
 // Known returns what was delivered to me, recorded in dir, from my threads
 // to project: each answer still a valid answer to my request on the hub,
 // byte for byte as delivered, newest delivery first: my record's time, not
-// the time the answer claims. With topic, one plain word, only the items
+// the time the answer claims; an item a corrected answer delivered later
+// replaced (flow.Replaced) is left out. With topic, one plain word, only the items
 // whose thread title, question or answer holds it, case aside, and no
 // answer with none. hidden counts the deliveries in my threads to project
 // that are not shown: no longer valid on the hub as delivered, or with no
@@ -53,9 +54,12 @@ func Known(f *flow.Flow, dir, project, topic string) (out []Learned, hidden int,
 		} else if err = merr; err != nil {
 			break
 		}
-		var asked []message.Message
+		var asked, given []message.Message // given: the answers delivered as they are on the hub
 		for _, m := range valid {
 			asked = append(asked, m.Msg)
+			if slices.ContainsFunc(recs, func(r Record) bool { return m.Msg.Kind == message.KindAnswer && m.Path == r.Path && m.Sum == r.SHA256 }) {
+				given = append(given, m.Msg)
+			}
 		}
 		for _, r := range recs {
 			i := slices.IndexFunc(valid, func(m flow.Msg) bool {
@@ -69,6 +73,9 @@ func Known(f *flow.Flow, dir, project, topic string) (out []Learned, hidden int,
 			if len(l.Items) == 0 {
 				hidden++
 				continue
+			}
+			if l.Items = slices.DeleteFunc(l.Items, func(it flow.Item) bool { return flow.Replaced(valid[i].Msg, it.Q, given) }); len(l.Items) == 0 {
+				continue // all of it said again, in a corrected answer
 			}
 			if topic != "" && !strings.Contains(strings.ToLower(l.Title), strings.ToLower(topic)) {
 				l.Items = slices.DeleteFunc(l.Items, func(it flow.Item) bool { return !it.Has(topic) })

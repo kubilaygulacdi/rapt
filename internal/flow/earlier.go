@@ -18,7 +18,8 @@ const maxEarlier, maxEarlierBytes = 8, 6 << 10
 // request names (ref.project), else asked by the same person; this
 // thread's earlier answers too. Newest first, each as its thread's title,
 // thread, date and commit, then one line per question: the question in
-// short and the answer's first sentence (Item.Short). At most maxEarlier
+// short and the answer's first sentence (Item.Short), but one a corrected
+// answer replaced (Replaced). At most maxEarlier
 // answers and about maxEarlierBytes, "…" ending a cut answer; "" if there
 // is none.
 func (f *Flow) Earlier(thread string) (string, error) {
@@ -75,6 +76,9 @@ func list(all []earlier) string {
 		}
 		fmt.Fprintf(&b, "%q in %s, answered %s at %.7s by %s:\n", short(e.title, shortT), e.m.Thread, e.m.Created.Format("2006-01-02"), e.m.Ref.Commit, e.m.From)
 		for _, it := range Items(e.m, e.asked) {
+			if Replaced(e.m, it.Q, e.asked) {
+				continue // a corrected answer of the thread says it now
+			}
 			if b.Len() > maxEarlierBytes {
 				b.WriteString("  …\n")
 				break

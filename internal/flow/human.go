@@ -124,6 +124,18 @@ func Brief(m, asked message.Message, name func(string) string) []Line {
 	return append(out, Summary(m, asked, name)...)
 }
 
+// BriefIn is Brief of m among msgs, its thread's messages as Thread
+// checked them: a corrected answer (CorrectsIn) says which answer it
+// corrects.
+func BriefIn(m message.Message, msgs []Msg, name func(string) string) []Line {
+	_, asked := About(m, msgs)
+	out := Brief(m, asked, name)
+	if of, ok := CorrectsIn(m, msgs); ok {
+		out[0].Text = fmt.Sprintf("%s corrected the answer at seq %d", name(m.From), of.Seq)
+	}
+	return out
+}
+
 // unsaid is text without a lead that says w, a status, again: "(not
 // found)", "Not found:", "not found -", "Not found."
 func unsaid(text, w string) string {
@@ -140,11 +152,13 @@ func unsaid(text, w string) string {
 // and the thread view show it (docs/design.md §2.4). A request or a
 // follow-up: each question on one line, how many other lines of text it
 // has (a heading rapt does not write counted too), and how many rules for
-// the answering agent its sender added. An answer: each answer as its
-// question in short, its status unless answered, and its first sentence,
-// how many lines of it are not shown, and the lines and size of its
-// detail for the asking agent, if it has one; then how many lines that
-// rapt does not write are in no answer, in any section, and the files its
+// the answering agent its sender added. An answer: the first two lines of
+// a corrected answer's "## Correction" section, each on its own (what it
+// corrects, and why); each answer as its question in short, its status
+// unless answered, and its first sentence, how many lines of it are not
+// shown, and the lines and size of its detail for the asking agent, if it
+// has one; then how many lines that rapt does not write are in no answer,
+// in any section, the rest of that section too, and the files its
 // sources cite, each named whole, wrapped, never cut, and marked
 // message.Uncommitted where a source on it is. A note or a close: its
 // first line, " …" if any other line, a heading too, follows. " …" ends
@@ -198,13 +212,19 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 		cited := map[string]bool{}  // files, as a set: an answer may cite tens of thousands
 		marked := map[string]bool{} // the files a source marked uncommitted cites
 		var loose [][2]string       // the lines in no answer, not empty, with their section
-		lines, head := strings.Split(m.Body, "\n"), ""
+		lines, head, shown := strings.Split(m.Body, "\n"), "", 0
 		for i := 0; i < len(lines); i++ {
 			l := lines[i]
 			a := aText.FindStringSubmatch(l)
 			if a == nil {
-				if h, ok := strings.CutPrefix(l, "## "); ok {
+				h, isHead := strings.CutPrefix(l, "## ")
+				if isHead {
 					head = h
+				}
+				if !isHead && head == CorrectionHead && strings.TrimSpace(l) != "" && shown < 2 {
+					own("  ", clean(l), true, 0) // what it corrects, and why; more is other text
+					shown++
+					continue
 				}
 				if strings.TrimSpace(l) != "" {
 					loose = append(loose, [2]string{head, l})
@@ -311,8 +331,9 @@ var (
 	// requestHeads are the sections rapt writes in a request or a
 	// follow-up, with "What we need from <the project asked>".
 	requestHeads = []string{"Context", "What we plan", "What we need", "Questions", rulesHead, "Answer format", "Why"}
-	// answerHeads are the sections rapt writes in an answer (AnswerBody).
-	answerHeads = []string{"Sources used", "Read first", "Answers", "Still open"}
+	// answerHeads are the sections rapt writes in an answer (AnswerBody),
+	// and a corrected answer's (CorrectionBody).
+	answerHeads = []string{"Sources used", "Read first", "Answers", "Still open", CorrectionHead}
 	// The other lines rapt writes in an answer, outside its answers: its
 	// title, and each section's lines. A file on a list must be one the
 	// answers' sources cite.
@@ -418,7 +439,8 @@ func size(n int) string {
 // Ask is what a gate asks a person to confirm about m, in plain words:
 // what confirming does, with whom, and the thread's title, from req, its
 // request (m itself for a request). With deliver it delivers m, an answer,
-// to the person's agent. name gives a handle's display name, printable.
+// to the person's agent. An answer whose body says it corrects one (Says)
+// is a corrected answer. name gives a handle's display name, printable.
 func Ask(m, req message.Message, deliver bool, name func(string) string) string {
 	if req.From == "" {
 		req = m
@@ -437,18 +459,21 @@ func Ask(m, req message.Message, deliver bool, name func(string) string) string 
 			who = strings.Join(owners[:n-1], ", ") + " and " + owners[n-1]
 		}
 	}
-	p := " (" + m.To.Project + ")"
+	p, answer := " ("+m.To.Project+")", "answer"
+	if _, _, ok := Says(m); ok && m.Kind == message.KindAnswer {
+		answer = "corrected answer"
+	}
 	switch {
 	case deliver && t != "":
-		return "Deliver " + name(m.From) + "'s answer" + t + " — to your agent?"
+		return "Deliver " + name(m.From) + "'s " + answer + t + " — to your agent?"
 	case deliver:
-		return "Deliver " + name(m.From) + "'s answer to your agent?"
+		return "Deliver " + name(m.From) + "'s " + answer + " to your agent?"
 	case m.Kind == message.KindRequest:
 		return "Ask " + who + " about " + m.To.Project + t + "?"
 	case m.Kind == message.KindFollowup:
 		return "Follow up with " + who + " on " + m.To.Project + t + "?"
 	case m.Kind == message.KindAnswer:
-		return "Send your answer to " + who + t + p + "?"
+		return "Send your " + answer + " to " + who + t + p + "?"
 	case m.Kind == message.KindNote:
 		return "Send a note to " + who + t + p + "?"
 	}

@@ -578,8 +578,7 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 			brief := !full && env.OutIsTerminal != nil && env.OutIsTerminal()
 			for _, m := range msgs {
 				if brief {
-					_, asked := flow.About(m.Msg, msgs)
-					lines := flow.Brief(m.Msg, asked, func(h string) string { return h })
+					lines := flow.BriefIn(m.Msg, msgs, func(h string) string { return h })
 					if m.Err != nil {
 						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: oneLine(m.Err.Error())}, {Lead: "  ", Text: oneLine(m.Path)}}
 					}

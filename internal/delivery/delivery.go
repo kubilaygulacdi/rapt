@@ -149,10 +149,11 @@ func mine(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
 
 // Pick reads thread with f and returns the valid answer to my request that
 // deliver shows, the one at seq or with seq 0 the latest: a, with Sum that
-// of raw, its exact bytes on the hub, and header, what to show before them.
+// of raw, its exact bytes on the hub, and header, what to show before them,
+// which names a corrected answer (flow.CorrectsIn) and what it corrects.
 func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header string, err error) {
-	req, answers, err := Answers(f, thread)
-	answers = slices.DeleteFunc(answers, func(m flow.Msg) bool { return seq != 0 && m.Msg.Seq != seq })
+	req, all, err := Answers(f, thread)
+	answers := slices.DeleteFunc(slices.Clone(all), func(m flow.Msg) bool { return seq != 0 && m.Msg.Seq != seq })
 	if at := strings.TrimSuffix(fmt.Sprintf(" at seq %d", seq), " at seq 0"); err == nil && len(answers) == 0 {
 		err = fmt.Errorf("thread %s has no valid answer to your request%s; 'rapt show %s' lists its messages. Nothing was delivered", thread, at, thread)
 	}
@@ -173,8 +174,12 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 			open = append(open, fmt.Sprintf("Q%d", q))
 		}
 	}
-	header = fmt.Sprintf("The answer %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s\nrapt will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
-		a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"))
+	what, corrects := "The answer", ""
+	if of, ok := flow.CorrectsIn(a.Msg, all); ok {
+		what, corrects = "The corrected answer", fmt.Sprintf("\n  corrects  the answer at seq %d", of.Seq)
+	}
+	header = fmt.Sprintf("%s %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s%s\nrapt will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
+		what, a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"), corrects)
 	return a, raw, header, nil
 }
 

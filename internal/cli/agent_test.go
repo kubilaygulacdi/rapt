@@ -82,7 +82,7 @@ func TestMCP(t *testing.T) {
 	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
 	ada, carol := mcpSession(t, tm, "ada"), mcpSession(t, tm, "carol")
 
-	// The tools are these seven, and no other: the research tools only
+	// The tools are these nine, and no other: the research tools only
 	// with --research, which only rapt ui's claude gets.
 	tools, err := ada.ListTools(context.Background(), nil)
 	var names []string
@@ -90,7 +90,7 @@ func TestMCP(t *testing.T) {
 		names = append(names, tool.Name)
 		t.Logf("tool %s: %s", tool.Name, tool.Description)
 	}
-	want := []string{"rapt_add_repo", "rapt_directory", "rapt_draft_followup", "rapt_draft_request", "rapt_known", "rapt_read", "rapt_setup", "rapt_status"}
+	want := []string{"rapt_add_repo", "rapt_directory", "rapt_draft_followup", "rapt_draft_request", "rapt_known", "rapt_read", "rapt_read_incoming", "rapt_setup", "rapt_status"}
 	if slices.Sort(names); err != nil || !slices.Equal(names, want) {
 		t.Fatalf("tools %v (%v), want exactly %v", names, err, want)
 	}

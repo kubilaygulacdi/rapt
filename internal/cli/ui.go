@@ -514,7 +514,13 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 		if dir == "" || delivery.Arrive(open, a, raw, now()) != nil {
 			return false
 		}
-		_ = wake.Queue(dir, wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project})
+		e := wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project}
+		if _, msgs, err := f.Thread(thread); err == nil {
+			if of, ok := flow.CorrectsIn(a.Msg, msgs); ok {
+				e.Corrects = of.Seq
+			}
+		}
+		_ = wake.Queue(dir, e)
 		return true
 	}
 }
