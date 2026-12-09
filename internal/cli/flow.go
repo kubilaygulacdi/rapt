@@ -360,8 +360,9 @@ func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header
 	var ask string
 	var sum []flow.Line
 	if brief {
-		req, asked := f.About(m)
-		ask, sum = flow.Ask(m, req, deliver, f.Name), flow.Summary(m, asked, f.Name)
+		_, msgs, _ := f.Thread(m.Thread)
+		_, asked := flow.About(m, msgs)
+		ask, sum = flow.AskIn(m, msgs, deliver, f.Name), flow.Summary(m, asked, f.Name)
 		if n := flow.Unshown(m, sum, ask, width(term)); n > 0 {
 			brief = false
 			fmt.Fprintln(&b, untold(n))

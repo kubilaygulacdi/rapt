@@ -86,9 +86,10 @@ func Says(m message.Message) (seq int, qs []int, ok bool) {
 
 // Corrects reports the answer m corrects, of valid, its thread's valid
 // messages: m is an answer, the latest valid answer before it replies to
-// the message m replies to, and m's correction line (Says) names that
-// answer's seq and the questions m answers. Only then do a person's view,
-// the deliver gate and the agent call m a corrected answer.
+// the message m replies to, m answers only questions that answer answered,
+// and m's correction line (Says) names that answer's seq and the questions
+// m answers. Only then do a person's view, the gates and the agent call m
+// a corrected answer.
 func Corrects(m message.Message, valid []message.Message) (of message.Message, ok bool) {
 	if m.Kind != message.KindAnswer || m.InReplyTo == "" {
 		return message.Message{}, false
@@ -101,6 +102,11 @@ func Corrects(m message.Message, valid []message.Message) (of message.Message, o
 	seq, qs, says := Says(m)
 	if !ok || !says || seq != of.Seq || !slices.Equal(qs, slices.Sorted(maps.Keys(m.Answers))) {
 		return message.Message{}, false
+	}
+	for _, q := range qs {
+		if _, answered := of.Answers[q]; !answered {
+			return message.Message{}, false
+		}
 	}
 	return of, true
 }
@@ -259,6 +265,8 @@ func correction(m message.Message, valid []message.Message) error {
 		return fmt.Errorf("%s answered that %s already, at seq %d: this draft would land as a second answer to it. Discard it; to correct that answer, ask your agent to correct it", earlier.From, cmp.Or(kindOf(valid, m.InReplyTo), "message"), earlier.Seq)
 	case !ok && earlier.ID == "":
 		return fmt.Errorf("its %q section says it corrects an answer, but no answer of the thread replies to what it replies to", "## "+CorrectionHead)
+	case !ok && slices.ContainsFunc(slices.Collect(maps.Keys(m.Answers)), func(q int) bool { _, a := earlier.Answers[q]; return !a }):
+		return fmt.Errorf("it answers %s, but the answer at seq %d it corrects answered only %s: a correction answers only questions that answer did", qList(slices.Sorted(maps.Keys(m.Answers))), earlier.Seq, qList(slices.Sorted(maps.Keys(earlier.Answers))))
 	case !ok:
 		return fmt.Errorf("its %q section must name the answer it corrects, seq %d, and the questions it answers: %q", "## "+CorrectionHead, earlier.Seq, CorrectionLine(earlier.Seq, slices.Sorted(maps.Keys(m.Answers))))
 	}

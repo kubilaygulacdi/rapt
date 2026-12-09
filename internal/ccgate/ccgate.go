@@ -330,13 +330,14 @@ func (g *Gate) sendLocked(f *flow.Flow, m message.Message, head string) (*sdk.Ca
 	if len(scan.Scan(string(o.Bytes))) > 0 {
 		return nil, "the scanner flags it"
 	}
-	req, asked := f.About(m)
+	_, msgs, _ := f.Thread(m.Thread)
+	_, asked := flow.About(m, msgs)
 	h := hash(o.Bytes)
 	var sum []string
 	for _, l := range flow.Summary(m, asked, f.Name) {
 		sum = append(sum, strings.TrimSpace(l.Lead+l.Text))
 	}
-	msg := strings.Join([]string{head + flow.Ask(m, req, false, f.Name), line(strings.Join(sum, " · ")),
+	msg := strings.Join([]string{head + flow.AskIn(m, msgs, false, f.Name), line(strings.Join(sum, " · ")),
 		fmt.Sprintf("Accept sends it; Decline leaves it in rapt's inbox. %d bytes, sha256 %s…", len(o.Bytes), h[:16])}, "\n")
 	return g.show(sdk.InputRequestMap{"send": &sdk.ElicitParams{Mode: "form", Message: msg, RequestedSchema: noFields}},
 		shown{thread: m.Thread, seq: m.Seq, version: m.Version, sum: h, box: box(m)}), ""

@@ -36,6 +36,10 @@ func TestCorrectionGate(t *testing.T) {
 		}
 		return m
 	}
+	only1 := ans // an answer that answered Q1 alone
+	only1.Answers = map[int]message.AnswerStatus{1: message.Answered}
+	both := CorrectionBody(Correction{Of: ans, Asked: req, Qs: []int{1, 2}, Why: "Both wrong."}, "abcdef1234", []AgentAnswer{
+		{ID: "Q1", Status: "answered", Answer: "In job.go.", Sources: []string{"job.go:4"}}, {ID: "Q2", Status: "answered", Answer: "None.", Sources: []string{"job.go:5"}}})
 	followup := message.Message{ID: message.NewID(at.Add(-time.Minute)), Thread: req.Thread, Kind: message.KindFollowup, Seq: 3, From: "ada", InReplyTo: ans.ID, Questions: []int{3}}
 	for _, c := range []struct {
 		name  string
@@ -49,6 +53,9 @@ func TestCorrectionGate(t *testing.T) {
 		{"says it corrects, corrects nothing", draft(body, 1), []message.Message{req}, "says it corrects an answer, but no answer of the thread replies to what it replies to"},
 		{"wrong questions", draft(body, 1, 2), []message.Message{req, ans}, `must name the answer it corrects, seq 2, and the questions it answers: "This corrects the answer at seq 2 to Q1, Q2."`},
 		{"a follow-up waits", draft(body, 1), []message.Message{req, ans, followup}, "the followup at seq 3 waits for an answer: answer it first"},
+		{"both questions", draft(both, 1, 2), []message.Message{req, ans}, ""},
+		{"a question that answer never answered", draft(both, 1, 2), []message.Message{req, only1},
+			"it answers Q1, Q2, but the answer at seq 2 it corrects answered only Q1: a correction answers only questions that answer did"},
 	} {
 		err := correction(c.m, c.valid)
 		if got := ""; err != nil && !strings.Contains(err.Error(), c.want) || err == nil && c.want != "" || c.want == "" && err != nil {
@@ -89,6 +96,19 @@ func TestCorrects(t *testing.T) {
 	if _, ok := Corrects(other, []message.Message{req, ans, other}); ok {
 		t.Error("an answer whose section names other questions is one")
 	}
+	// Its section and its answers agree, but the answer it names never
+	// answered Q2: no correction of it.
+	only1 := ans
+	only1.Answers = map[int]message.AnswerStatus{1: message.Answered}
+	wide := m
+	wide.Answers = map[int]message.AnswerStatus{1: message.Answered, 2: message.Answered}
+	wide.Body = strings.Replace(body, "seq 2 to Q1.", "seq 2 to Q1, Q2.", 1)
+	if _, ok := Corrects(wide, []message.Message{req, ans, wide}); !ok {
+		t.Error("a correction of both questions the answer answered is none")
+	}
+	if _, ok := Corrects(wide, []message.Message{req, only1, wide}); ok {
+		t.Error("a correction of a question the answer never answered is one")
+	}
 	sum := Summary(m, req, names)
 	if got := laid(sum, 80); !strings.HasPrefix(got, "  This corrects the answer at seq 2 to Q1.\n  Why: Wrong file.\n  1. Where? — In job.go.") {
 		t.Errorf("the short view:\n%s", got)
@@ -96,10 +116,25 @@ func TestCorrects(t *testing.T) {
 	if n := Unshown(m, sum, "", 80); n != 0 {
 		t.Errorf("the short view hides %d lines of a correction", n)
 	}
-	if got := Ask(m, req, false, names); got != "Send your corrected answer to Ada (core-api)?" {
-		t.Errorf("Ask: %q", got)
+	// The gates' question says "corrected" as the thread says it, never
+	// as the body alone claims.
+	msgs := []Msg{{Msg: req}, {Msg: ans}}
+	for _, c := range []struct {
+		m       message.Message
+		msgs    []Msg
+		deliver bool
+		want    string
+	}{
+		{m, msgs, false, "Send your corrected answer to Ada (core-api)?"},
+		{m, append(msgs, Msg{Msg: m}), true, "Deliver Bora's corrected answer to your agent?"},
+		{m, []Msg{{Msg: req}}, true, "Deliver Bora's answer to your agent?"},
+		{wide, []Msg{{Msg: req}, {Msg: only1}, {Msg: wide}}, true, "Deliver Bora's answer to your agent?"},
+	} {
+		if got := AskIn(c.m, c.msgs, c.deliver, names); got != c.want {
+			t.Errorf("AskIn: %q, want %q", got, c.want)
+		}
 	}
-	if got := Ask(m, req, true, names); got != "Deliver Bora's corrected answer to your agent?" {
-		t.Errorf("Ask to deliver: %q", got)
+	if got := Ask(m, req, true, names); got != "Deliver Bora's answer to your agent?" {
+		t.Errorf("Ask, with no thread: %q", got)
 	}
 }

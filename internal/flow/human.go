@@ -439,9 +439,23 @@ func size(n int) string {
 // Ask is what a gate asks a person to confirm about m, in plain words:
 // what confirming does, with whom, and the thread's title, from req, its
 // request (m itself for a request). With deliver it delivers m, an answer,
-// to the person's agent. An answer whose body says it corrects one (Says)
-// is a corrected answer. name gives a handle's display name, printable.
+// to the person's agent. name gives a handle's display name, printable.
+// AskIn names a corrected answer as one.
 func Ask(m, req message.Message, deliver bool, name func(string) string) string {
+	return ask(m, req, false, deliver, name)
+}
+
+// AskIn is Ask of m among msgs, its thread's messages as Thread checked
+// them (m, a draft, need not be one of them): req is their request, and an
+// answer that corrects one of them (Corrects) is a corrected answer, as
+// BriefIn, the deliver header, rapt_status and rapt_read say.
+func AskIn(m message.Message, msgs []Msg, deliver bool, name func(string) string) string {
+	req, _ := About(m, msgs)
+	_, corrected := CorrectsIn(m, msgs)
+	return ask(m, req, corrected, deliver, name)
+}
+
+func ask(m, req message.Message, corrected, deliver bool, name func(string) string) string {
 	if req.From == "" {
 		req = m
 	}
@@ -460,7 +474,7 @@ func Ask(m, req message.Message, deliver bool, name func(string) string) string 
 		}
 	}
 	p, answer := " ("+m.To.Project+")", "answer"
-	if _, _, ok := Says(m); ok && m.Kind == message.KindAnswer {
+	if corrected {
 		answer = "corrected answer"
 	}
 	switch {
