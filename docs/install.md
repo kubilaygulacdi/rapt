@@ -24,6 +24,25 @@ For a given release, set `RAPT_VERSION`: `curl … | RAPT_VERSION=v0.1.0 sh`, or
 
 At the end, on a terminal, both run `rapt setup`, which walks you through setup one screen per step (`install.sh` reads your keys from `/dev/tty`, so this works under `curl … | sh` too). To leave it out, set `RAPT_NO_SETUP=1` (`curl … | RAPT_NO_SETUP=1 sh`, or `$env:RAPT_NO_SETUP = '1'`), and run `rapt setup` yourself later.
 
+## Update
+
+```sh
+rapt update
+```
+
+It finds the latest release where the installer does (GitHub Releases, or `RAPT_DOWNLOAD_BASE`), checks the archive against the release's `checksums.txt`, and puts the new `rapt` next to the one you run, then renames it over it, with the same file mode. A rapt already running keeps working. Then, in a terminal, it runs the new rapt's "Update rapt in Claude Code?" screen if the release changes rapt's files there, and nothing else; without a terminal it says to run `rapt setup`. `rapt update --check` only says whether a newer release is out.
+
+It refuses, with the command to use instead, when:
+
+- this rapt is a dev build (`rapt version` says `dev`): build it again, or `rapt update --force` replaces it with the latest release;
+- it sits where a package manager keeps its files (`/usr/bin`, Homebrew's Cellar, Nix, Scoop, …): update it with that manager, or install rapt for you alone with the one-line install (`--force` replaces it anyway);
+- its folder isn't yours to write: rapt never uses sudo; the one-line install puts rapt in `~/.local/bin` instead;
+- `RAPT_DOWNLOAD_BASE` is set and it runs without your terminal, as through an agent: another server's release replaces rapt only on your own word. In your terminal it shows the server and waits for you to type `yes` (not for a mirror on this machine).
+
+`rapt ui`'s status line and `rapt setup`'s screen say `rapt v0.1.2 is out: run 'rapt update'` when a newer release is out. They ask for the latest release at most once a day, in the background, with a 5-second limit, and send nothing else; the answer is kept in rapt's data directory (`update.json`, 0600). A failed check says nothing. `RAPT_NO_UPDATE_CHECK=1` turns it off; a dev build never checks.
+
+On Windows, `rapt update` takes the `.zip`, moves the running `rapt.exe` aside to `rapt.exe.old` (Windows can't replace a running program, but it can rename it) and puts the new one in its place; the next rapt run removes `rapt.exe.old`. Running `install.ps1` again still works too. Like the rest of Windows support, this is experimental.
+
 ## Build from source
 
 You need Go (the version in `go.mod`) and git. On Linux and macOS:

@@ -149,6 +149,10 @@ type Config struct {
 	// Notify is what the workspace writes to its terminal for an Alerter's
 	// text: the bell and a desktop notification. Nil: nothing.
 	Notify func(text string) string
+	// Notice is the line that says a newer rapt is out, "" if none is,
+	// at the status bar's end; it may ask the network, so it runs off the
+	// UI goroutine, once. nil: none.
+	Notice func() string
 }
 
 // tile is one pane and how its command ended.
@@ -184,7 +188,11 @@ type App struct {
 	note    string     // "copied N chars" or a sidebar's notice, in the status bar for noteFor or noticeFor
 	notes   int        // counts notes, so a note's timer clears only it
 	ruled   claudes    // the panes that run claude with rapt's rules
+	notice  string     // a newer rapt is out (Config.Notice)
 }
+
+// noticeMsg is Config.Notice's line.
+type noticeMsg string
 
 // New starts the first tab's first pane.
 func New(c Config) (*App, error) {
@@ -288,6 +296,9 @@ func (a *App) Init() tea.Cmd {
 	for _, n := range a.panes() {
 		cmds = append(cmds, n.p.m.Init())
 	}
+	if f := a.cfg.Notice; f != nil {
+		cmds = append(cmds, func() tea.Msg { return noticeMsg(f()) })
+	}
 	return tea.Batch(append(cmds, a.poll())...)
 }
 
@@ -339,6 +350,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.w, a.h, a.sel = msg.Width, msg.Height, nil
 		a.relayout()
+		return a, nil
+	case noticeMsg:
+		a.notice = string(msg)
 		return a, nil
 	case noteMsg:
 		if int(msg) == a.notes {
@@ -743,11 +757,18 @@ func (a *App) status(narrow bool, w int) string {
 	if narrow {
 		right = "sidebar hidden: window too narrow "
 	}
+	if a.notice != "" {
+		right = a.notice + " " + right
+	}
 	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · i inbox · ? help · q quit", right, w)
 }
 
-// bar is a one-row bar of width w: left, then right at the far end.
+// bar is a one-row bar of width w: left, then right at the far end,
+// left cut first.
 func bar(st lipgloss.Style, left, right string, w int) string {
+	if r := ansi.StringWidth(right); r > 0 && ansi.StringWidth(left)+r+1 > w {
+		left = ansi.Truncate(left, max(w-r-1, 0), "…")
+	}
 	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
 	return st.Render(ansi.Truncate(left+strings.Repeat(" ", max(gap, 1))+right, w, "…"))
 }

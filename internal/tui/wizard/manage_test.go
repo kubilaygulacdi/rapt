@@ -321,3 +321,17 @@ func TestManageFrames(t *testing.T) {
 		}
 	}
 }
+
+// TestManageNotice: the management screen says when a newer rapt is out,
+// from Deps.Notice, in the background.
+func TestManageNotice(t *testing.T) {
+	m, _ := managed(t, admin, nil)
+	if s := screen(m); strings.Contains(s, "is out") {
+		t.Errorf("a notice with no Deps.Notice:\n%s", s)
+	}
+	m.deps.Notice = func(context.Context) string { return "rapt v0.1.2 is out: run 'rapt update'" }
+	drive(m, m.checkNotice()())
+	if s := screen(m); !strings.Contains(s, "rapt setup · Your rapt\nrapt v0.1.2 is out: run 'rapt update'\n") {
+		t.Errorf("no notice under the title:\n%s", s)
+	}
+}

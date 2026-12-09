@@ -5,15 +5,20 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/kubilaygulacdi/rapt/internal/cli"
+	"github.com/kubilaygulacdi/rapt/internal/update"
 )
 
 func main() {
 	// On Windows this binary is also each rapt ui workspace's claude.exe.
 	if code, ok := cli.Shim(os.Args[1:]); ok {
 		os.Exit(code)
+	}
+	if runtime.GOOS == "windows" {
+		update.Cleanup() // the rapt.exe.old an update left, once it no longer runs
 	}
 	// SIGHUP too: a closed terminal window, after which rapt ui still
 	// stops its panes and removes its shim.
