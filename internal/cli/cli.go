@@ -63,6 +63,7 @@ func newRoot() *command {
 		statusCmd(),
 		teamCmd(),
 		uiCmd(),
+		updateCmd(),
 		versionCmd(),
 		wakeCmd(),
 	)

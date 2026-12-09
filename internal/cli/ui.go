@@ -151,6 +151,7 @@ rapt-research, kept inside the project.
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
 				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
 				Ruled:   ruledClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
+				Notice:  uiNotice(ctx, env),
 			})
 			if err != nil {
 				box.Close()

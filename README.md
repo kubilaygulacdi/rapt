@@ -44,6 +44,8 @@ Both install the latest release (v0.1.0), check the download against the release
 
 The installer then runs `rapt setup` in your terminal (or run it yourself). It walks you through setup, one screen per step: connect rapt to Claude Code (if it is installed: rapt's MCP tools, `/rapt` and rules that keep the agent's file tools out of rapt's files, for every session; it leaves Claude Code's sandbox as your settings have it), your name and the nick rapt makes of it, your team's hub (start one, or paste the join line your admin sent you), and the repo you are in (if you joined, it waits with you until your admin approves you, then it; nothing more to run). Each screen shows its choices as a list and says its keys at the bottom; Ctrl+C stops, and `rapt setup` goes on from there. Then `cd` into your repo and run `claude`, or run `rapt` for the workspace. Run `rapt setup` again any time to see what is set up and your repos, add a repo, change your name, and, as the hub's admin, approve teammates and their projects.
 
+Update: `rapt update`. It takes the latest release from the same place, checks it the same way and replaces the `rapt` you run, then, in a terminal, asks whether to update rapt in Claude Code if the release changes it there. `rapt ui` and `rapt setup` say when a newer release is out (one check a day; `RAPT_NO_UPDATE_CHECK=1` turns it off).
+
 In Claude Code, `/rapt` says what is set up, and you can ask your agent to add a repo ("add this repo to rapt", "add ~/code/core-api to rapt"): rapt asks you in a form of its own, and only your Accept adds it (as the hub's admin, your Accept also approves your own repo when no one else claims it). Setting rapt up and approving people and their projects stay in your terminal.
 
 ### Build from source
