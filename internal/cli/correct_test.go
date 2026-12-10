@@ -124,8 +124,9 @@ func TestCorrection(t *testing.T) {
 	callTool(t, ada, "rapt_status", map[string]any{"thread": thread}, false, "  seq 3: a corrected answer, which replaces the answer at seq 2 to Q1, arrived; your human can deliver it")
 	u := newTUI(t, tm, "ada")
 	u.pick(thread, "deliver correction")
-	u.want("│Corrected answer arrived, replacing seq 2: deliver it to your Claude · "+thread, "Bora corrected the answer at seq 2", "  This corrects the answer at seq 2 to Q1.")
-	u.keys("enter")
+	u.want("│Corrected answer arrived, replacing seq 2: deliver it to your Claude · "+thread, "── Bora · corrected answer · ", "This corrects the answer at seq 2 to Q1.")
+	u.menu(1) // Deliver
+	u.shortView()
 	u.want("Deliver Bora's corrected answer — Refund webhook: checkout-web and core-api — to your agent?")
 	tm.run("ada", thread+"\n", exitOK, "", "", "deliver", thread)
 	out = callTool(t, ada, "rapt_read", map[string]any{"thread": thread, "seq": 3}, false,

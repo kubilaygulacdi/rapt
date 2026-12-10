@@ -4,8 +4,6 @@ package cli
 // inbox): each states a property the inbox claims.
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -44,17 +42,15 @@ func TestReview29OutsideClicks(t *testing.T) {
 	u.m.SetSize(120, 20)
 	u.pick(thread, "✓ core-api")
 	u.keys("enter")
-	u.want("[ Back ]")
-	still("the thread screen")
+	u.want("── Ada · request · ")
+	still("the reading screen")
 	u = ada
 	u.pick(thread, "  deliver")
-	u.keys("enter", "pgdown", "pgdown", "pgdown")
-	u.want("[ Deliver ] [ Full text ] [ Back ]")
+	u.menu(1)
+	u.want("[ Short view ] [ Back ]", "Read the full text to its end")
 	still("the deliver screen")
-	ask := fmt.Sprintf("Deliver %s answer 2 from bora to your agent? [ y ] [ n ]", thread)
-	for i := 0; i < 3 && !strings.Contains(u.view(), ask); i++ {
-		u.keys("d") // the first goes to the last line
-	}
+	ask := "Deliver this answer from Bora to your Claude? y / n  [ Yes ] [ No ]"
+	u.keys("end")
 	u.want(ask)
 	still("the confirm line")
 }

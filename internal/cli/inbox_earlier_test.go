@@ -27,7 +27,7 @@ func TestTUIEarlier(t *testing.T) {
 	ada = newTUI(t, tm, "ada")
 	ada.m.SetSize(160, 400)
 	ada.pick(second, "")
-	ada.want("At Bora's side: waiting for the answer · "+second, "│"+line+"\n", "Ada asks about core-api")
+	ada.want("At Bora's side: waiting for the answer · "+second, "│"+line+"\n", "── Ada · request · ")
 	ada.keys("f") // the exact text has no such line
 	ada.not(line)
 	ada.pick(first, "")

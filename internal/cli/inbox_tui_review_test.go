@@ -118,9 +118,10 @@ func TestReview17FixtureDomains(t *testing.T) {
 
 // TestReview17PromptWithoutSize: Ada's agent drafts a request whose first
 // screen reads as the usual short request, with more text 400 blank lines
-// further down. The size and SHA-256 stay on screen with the lines shown
-// and a "more below", and a only shows the confirm line once the last line
-// has been on screen; y before that does nothing.
+// further down. Approve opens its exact bytes, as the short view leaves
+// lines out; the size and SHA-256 stay on screen with the lines shown and
+// a "more below", and the confirm line shows only once the last line has
+// been on screen; y before that does nothing.
 func TestReview17PromptWithoutSize(t *testing.T) {
 	r := newReview(t)
 	tail := "func refundKeyDerivation() { /* the whole of core-api's internal/billing */ }"
@@ -128,8 +129,8 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	readToEnd(t, u, "a", "Send "+thread+" to core-api? [ y ] [ n ]", tail)
+	u.menu(1)
+	readToEnd(t, u, "a", "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]", tail)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
 		t.Fatalf("y before the confirm line sent:\n%s", files)
 	}
@@ -146,26 +147,22 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
 	u.pick("", "  deliver")
-	u.keys("enter")
-	readToEnd(t, u, "d", "to your agent? [ y ] [ n ]", tail)
+	u.menu(1)
+	readToEnd(t, u, "d", "to your Claude? y / n  [ Yes ] [ No ]", tail)
 	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {
 		t.Fatalf("y before the confirm line delivered: %v", recs)
 	}
 }
 
-// readToEnd checks a gate screen 40 rows high whose text has many lines:
-// the short view fits it, without tail, and says how many lines the full
-// text has. Its exact bytes open on the first of them: the size, SHA-256
-// and "more below" are on screen; y does nothing; key does not prompt but
-// goes to the last screen, holding tail; y still does nothing; then key
-// prompts.
+// readToEnd checks a gate screen 40 rows high, asked to confirm, whose
+// text has many lines: its exact bytes open on the first of them, as the
+// short view would leave lines out: the size, SHA-256 and "more below"
+// are on screen; y does nothing, nor key, nor a page down; End, the last
+// screen, holding tail, shows the confirm line.
 func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	t.Helper()
-	u.want("[ Full text ] shows all 4") // 400 blank lines and more
-	u.not(tail, "more below")
-	u.keys("f") // the exact bytes
-	u.want("lines 1-36 of ", "more below: pgdn, end")
-	u.not(tail)
+	u.want("lines 1-36 of ", "more below: pgdn, end", "Read the full text to its end: the confirm line shows there.")
+	u.not(tail, prompt)
 	if !sizeRe.MatchString(u.view()) {
 		t.Fatalf("the size and SHA-256 are not on screen:\n%s", u.view())
 	}
@@ -173,12 +170,10 @@ func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	if u.keys("y"); u.view() != before {
 		t.Fatalf("y before the last screen changed it:\n%s", u.view())
 	}
-	u.keys(key)
-	u.not(prompt, "more below")
-	u.want("Read to the end first", tail)
-	u.keys("y")
-	u.not(prompt, "Sent ", "Delivered ")
-	u.keys(key)
+	u.keys(key, "pgdown", "y")
+	u.not(prompt, tail, "Sent ", "Delivered ")
+	u.want("Read to the end: the confirm line shows there.")
+	u.keys("end")
 	u.want(prompt, tail)
 	if !sizeRe.MatchString(u.view()) {
 		t.Fatalf("the prompt shows without the size and SHA-256:\n%s", u.view())
@@ -215,12 +210,10 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	thread := r.ask(body)
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "! core-api")
-	u.keys("enter")
+	u.menu(1)
 	u.want("0 of 60 scanner flags acknowledged")
-	u.keys("A", "y")
-	u.read()
-	u.keys("a")
-	u.want("60 of 60 scanner flags acknowledged", "Send "+thread+" to core-api? [ y ] [ n ]")
+	u.keys("A", "y") // every flag: then the full text, here all on screen, and the confirm line
+	u.want("60 of 60 scanner flags acknowledged", "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]")
 	u.keys("y")
 	u.want("Sent threads/")
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
@@ -237,21 +230,33 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	}
 }
 
-// TestReview17DiscardNeedsWord: in reading mode, the letters of a thread
-// id typed there run as keys; r then y no longer discards the draft, only
-// the word discard does.
-func TestReview17DiscardNeedsWord(t *testing.T) {
+// TestReview17DeleteAsks: on the reading screen, the letters of a thread
+// id typed there do nothing; r on the approve screen asks "Delete this
+// draft? y / n", where n keeps it; Delete in the row's menu, then y,
+// deletes it, and says nothing was sent.
+func TestReview17DeleteAsks(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "! core-api")
-	u.keys("enter", "r", "y", "enter")
-	u.want("Nothing was discarded", "[ Full text ] shows all ")
-	u.keys("r")
-	u.typed("discard")
 	u.keys("enter")
-	u.want("Discarded your draft at seq 1 of "+thread+"; nothing was sent.", "OUTBOX")
-	u.not("→ Bora")
+	u.typed(thread)
+	u.keys("esc", "esc")
+	if draftOf(t, r.tm, "ada", thread) == "" || u.m.Gated() {
+		t.Fatalf("typed letters acted:\n%s", u.view())
+	}
+	u.menu(1)
+	u.keys("n", "r")
+	u.want("Delete this draft? y / n  [ Yes ] [ No ]")
+	u.keys("n")
+	if draftOf(t, r.tm, "ada", thread) == "" {
+		t.Fatal("n deleted the draft")
+	}
+	u.pick(thread, "! core-api")
+	u.menu(3)
+	u.keys("y")
+	u.want("Deleted your draft at seq 1 of "+thread+"; nothing was sent.", "OUTBOX")
+	u.not("· Bora")
 }
 
 // TestRecheck17AckWithoutApproval: Ada acknowledges 3 flags and answers n
@@ -281,10 +286,12 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 		return evs
 	}
 	u.pick(thread, "! core-api")
-	u.keys("enter")
+	u.menu(1)
 	u.want("0 of 3 scanner flags acknowledged")
-	u.keys("A", "y", "a", "n")
-	u.not("? [ y ] [ n ]")
+	u.keys("A", "y") // the confirm line follows
+	u.want("[ Yes ] [ No ]")
+	u.keys("n")
+	u.not("[ Yes ] [ No ]")
 	if evs := audited(); len(evs) > 0 {
 		t.Errorf("n on the confirm line audited %v", evs)
 	}

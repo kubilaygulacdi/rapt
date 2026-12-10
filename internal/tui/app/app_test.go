@@ -1,8 +1,10 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -429,5 +431,66 @@ func TestStatusNotice(t *testing.T) {
 	}
 	if s := ansi.Strip(a.status(true, 140)); !strings.HasSuffix(s, n+" sidebar hidden: window too narrow ") {
 		t.Errorf("narrow: %q", s)
+	}
+}
+
+// runMsg is a Runner: its program, and the errors its Done got.
+type runMsg struct {
+	argv []string
+	done *[]error
+}
+
+func (r runMsg) Run() ([]string, string, string) { return r.argv, os.TempDir(), "edit T-1" }
+func (r runMsg) Done(err error) tea.Msg          { *r.done = append(*r.done, err); return nil }
+
+// runAll runs cmd and, for a batch, each of its commands.
+func runAll(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if b, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range b {
+			runAll(c)
+		}
+	}
+}
+
+// TestRunner: a sidebar's Runner opens a pane beside the focused one,
+// titled as it says, with the focus. When its program exits the pane
+// closes, the sidebar gets the focus back and Done how it exited; a pane
+// closed by hand (ctrl+p x) reports that. A program that can't start
+// reports at once, and no pane opens.
+func TestRunner(t *testing.T) {
+	a := newApp(t, "")
+	var done []error
+	a.Update(runMsg{[]string{"sh", "-c", "exit 3"}, &done})
+	tb := a.tabs[a.cur]
+	n := tb.focus
+	if len(tb.root.leaves()) != 2 || n.p.name != "edit T-1" || a.inbox {
+		t.Fatalf("%d panes, focus %q, inbox focused %v", len(tb.root.leaves()), n.p.name, a.inbox)
+	}
+	select {
+	case <-n.p.s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the program never exited")
+	}
+	_, cmd := a.Update(pane.ExitMsg{Session: n.p.s, Err: errors.New("exit status 3")})
+	runAll(cmd)
+	if len(tb.root.leaves()) != 1 || !a.inbox || len(done) != 1 || done[0] == nil || done[0].Error() != "exit status 3" {
+		t.Fatalf("after the exit: %d panes, inbox focused %v, done %v", len(tb.root.leaves()), a.inbox, done)
+	}
+
+	a.Update(runMsg{[]string{"sh", "-c", "sleep 30"}, &done})
+	press(a, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}, char('x'))
+	_, cmd = a.Update(char('y'))
+	runAll(cmd)
+	if len(tb.root.leaves()) != 1 || len(done) != 2 || done[1] == nil || !strings.Contains(done[1].Error(), "closed") {
+		t.Fatalf("closed by hand: %d panes, done %v", len(tb.root.leaves()), done)
+	}
+
+	_, cmd = a.Update(runMsg{[]string{filepath.Join(t.TempDir(), "no-such-editor")}, &done})
+	runAll(cmd)
+	if len(tb.root.leaves()) != 1 || len(done) != 3 || done[2] == nil || !a.inbox {
+		t.Fatalf("a program that can't start: %d panes, done %v", len(tb.root.leaves()), done)
 	}
 }

@@ -33,9 +33,9 @@ import (
 // its remote, my drafts and deliveries); nil: every check opens. Check is
 // the terminal check of 'rapt approve': it fails unless this process is
 // the foreground job of its terminal. Drain discards what was typed ahead
-// there. Edit has me edit a draft in $EDITOR as 'rapt approve --edit'
-// does, while the TUI is suspended by Exec (tea.Exec if nil). Tick
-// schedules the background loop's next check (tea.Tick if nil), and Now is
+// there. Editor is the command of my editor on a file, for the menu's
+// Edit (edit.go): $VISUAL, $EDITOR, else this system's; nil: no editing
+// here. Tick schedules the background loop's next check (tea.Tick if nil), and Now is
 // the clock.
 //
 // Research runs the responder on thread's request as 'rapt reply --agent'
@@ -76,8 +76,7 @@ type Deps struct {
 	Peek     func(context.Context) (string, error)
 	Check    func() error
 	Drain    func() error
-	Edit     func(context.Context, *flow.Flow, message.Message) (message.Message, error)
-	Exec     func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
+	Editor   func(file string) (argv []string, err error)
 	Tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
 	Now      func() time.Time
 	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
@@ -143,9 +142,14 @@ func (a Alert) Alert() string { return string(a) }
 // message's text. ver is the seq of its latest state new to me: its own
 // seq, or a thread's last message from the other side; 0 for none. other
 // is the other side's handle, mine the project on my side, as Attention
-// has them.
+// has them. at is its thread's latest activity: its newest message on the
+// hub or draft of mine, which orders the rows, newest first. form: my
+// draft answer has questions left to me, which todo opens in the answer
+// form (else in my editor).
 type row struct {
 	kind                byte
+	at                  time.Time
+	form                bool
 	label               string
 	title, who, project string
 	glyph               int
@@ -176,6 +180,7 @@ type snapshot struct {
 	secs   [3][]row
 	views  map[string][]flow.Msg
 	states map[string]message.Thread
+	drafts map[string]message.Message // by thread, the draft of mine its row is about
 	panes  map[string]*pane
 	names  map[string]string // display names by handle, of the listed threads' people
 	// earlier is, by thread I asked, the line on how many other threads of
@@ -226,8 +231,9 @@ type Model struct {
 	ticking  bool           // the agents' loop has a tick scheduled
 	again    bool           // sync again once the running sync ends: one was asked for meanwhile
 	question *question      // a y/n question on the last line, or nil
+	menu     *menu          // the actions menu, or nil
+	editing  *editing       // my draft open in my editor, or nil
 	help     bool           // the key list shows, until a key or a click
-	btn      int            // the thread screen's button Enter presses
 	viewed   *agent         // the agent whose transcript shows, or nil
 	shown    int            // the transcript's first line shown, as last drawn
 	tail     bool           // the transcript showed its end, and keeps to it
@@ -259,9 +265,6 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	if d.Exec == nil {
-		d.Exec = tea.Exec
-	}
 	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}}
 	if d.Seen != nil {
 		ok := false
@@ -284,9 +287,17 @@ func (m *Model) Gated() bool { return m.gate != nil }
 // sidebar slot (app.Sidebar).
 // Losing it while a gate screen opens cancels that screen.
 // One that opens by itself (Deps.Opens) takes the focus once it shows.
+// Losing it closes the actions menu.
 func (m *Model) Focus(on bool) {
 	m.focused, m.cancel = on, m.cancel || m.opening && !on && !m.auto
+	if !on {
+		m.menu = nil
+	}
 }
+
+// TakesEsc reports whether Esc is the inbox's own, to close its actions
+// menu, a y/n line or the key list, not the workspace's (app.escTaker).
+func (m *Model) TakesEsc() bool { return m.menu != nil || m.question != nil || m.help }
 
 // Wide reports whether the inbox shows a panel beside its rows, an open
 // thread or a gate screen: the workspace widens its slot beside the panes.
@@ -295,10 +306,15 @@ func (m *Model) Wide() bool { return m.gate != nil || m.thread }
 // Takeover reports whether a gate screen is open: it keeps all input.
 func (m *Model) Takeover() bool { return m.gate != nil }
 
-// Close releases the approve lock an open gate screen holds, and stops the
-// agents that still run, waiting for them to end.
+// Close releases the approve lock an open gate screen or an edit holds,
+// removes the edit's file, and stops the agents that still run, waiting
+// for them to end.
 func (m *Model) Close() {
 	m.closeGate("", nil)
+	if m.editing != nil {
+		m.editing.done()
+		m.editing = nil
+	}
 	m.stopAgents()
 }
 
@@ -359,7 +375,7 @@ func (m *Model) load(poll bool) tea.Cmd {
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -374,6 +390,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	}
 	me := f.Me.Handle
 	last := map[string]int{} // by thread, its last message's seq from the other side
+	latest := activity(threads, ds)
 	name := func(h string) string {
 		if _, ok := s.names[h]; !ok {
 			s.names[h] = h
@@ -423,7 +440,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
-		r := row{kind: kind, title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
+		r := row{kind: kind, at: latest[thread], title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
 		if who != "" {
 			r.who = name(who)
 		}
@@ -440,12 +457,17 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		case errors.Is(err, flow.ErrPending):
 			status, full, todo := unfinished(d)
 			if r := item('D', d.Thread, d.Seq, d, needs, status, full); r != nil {
-				r.todo = todo
+				r.todo, r.form = todo, len(flow.Needs(d)) > 0
+				s.drafts[d.Thread] = d
 			}
 		case err != nil:
-			item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error()))
+			if item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error())) != nil {
+				s.drafts[d.Thread] = d
+			}
 		default:
-			item('D', d.Thread, d.Seq, d, needs, "check and send", "Ready: check and send")
+			if item('D', d.Thread, d.Seq, d, needs, "check and send", "Ready: check and send") != nil {
+				s.drafts[d.Thread] = d
+			}
 		}
 	}
 	for _, a := range answers {
@@ -475,6 +497,27 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 	}
 	return s
+}
+
+// activity is, by thread, its latest activity: the newest Created of its
+// messages on the hub (threads) and of my drafts in it (ds), a new
+// request's draft too.
+func activity(threads []message.Thread, ds []message.Message) map[string]time.Time {
+	at := map[string]time.Time{}
+	note := func(thread string, t time.Time) {
+		if t.After(at[thread]) {
+			at[thread] = t
+		}
+	}
+	for _, t := range threads {
+		for _, x := range t.Messages {
+			note(t.ID, x.Created)
+		}
+	}
+	for _, d := range ds {
+		note(d.Thread, d.Created)
+	}
+	return at
 }
 
 // settled is the glyph and status, short and in full, of a thread in
@@ -612,14 +655,14 @@ func (m *Model) arrived(ns []news) tea.Cmd {
 func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
 // rows is the sidebar's rows: the Inbox, then the Outbox, each its heading,
-// with how many of its rows need me ("INBOX (2)"), and its items, those
-// that need me first, then those busy, then those done; then the Invalid
-// group, and last the TEAM section.
+// with how many of its rows need me ("INBOX (2)"), and its items, newest
+// first (row.at), whatever their state: the glyph, bold and the count say
+// what needs me; then the Invalid group, and last the TEAM section.
 func (m *Model) rows() []row {
 	var out []row
 	for _, i := range []int{1, 0} {
 		sec := slices.Clone(m.snap.secs[i])
-		slices.SortStableFunc(sec, func(a, b row) int { return cmp.Compare(m.state(a).glyph, m.state(b).glyph) })
+		slices.SortStableFunc(sec, func(a, b row) int { return b.at.Compare(a.at) })
 		h := row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"OUTBOX", "INBOX"}[i], m.needs(sec))}
 		out = append(append(out, h), sec...)
 	}
@@ -842,8 +885,16 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		delete(m.handing, msg.thread) // it waits for the deliver screen
 		return m, nil
+	case editReady, edited, editSaved, deleted:
+		return m, m.editMsg(msg)
 	case tea.KeyPressMsg:
-		if m.notice = ""; m.gate != nil {
+		if m.notice = ""; m.menu != nil {
+			cmd, press := m.menuKey(msg.String())
+			if press != "" && m.gate != nil { // the gate's actions: its key, pressed on the terminal
+				return m.Update(tea.KeyPressMsg{Code: []rune(press)[0], Text: press})
+			}
+			return m, cmd
+		} else if m.gate != nil {
 			return m, m.gateKey(msg)
 		} else if m.help {
 			m.help = false
@@ -860,6 +911,16 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.help = false
 			return m, nil
 		}
+		switch c := msg.Mouse(); {
+		case m.menu != nil:
+			cmd, press := m.menuClick(c)
+			if press != "" && m.gate != nil { // the gate's actions: its key, pressed on the terminal
+				return m.Update(tea.KeyPressMsg{Code: []rune(press)[0], Text: press})
+			}
+			return m, cmd
+		case c.Button == tea.MouseRight:
+			return m, m.rightClick(c)
+		}
 		switch k := m.click(msg.Mouse()); {
 		case k == "":
 		case m.gate != nil || m.question != nil:
@@ -870,21 +931,41 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, m.key(k)
 		}
 	case tea.MouseWheelMsg:
-		m.wheel(msg.Mouse())
+		if m.menu == nil {
+			return m, m.wheel(msg.Mouse())
+		}
 	default:
 		return m, m.gateMsg(msg)
 	}
 	return m, nil
 }
 
-// key acts on a key pressed, or a button's (threadBar): on the rows, up
-// and down select and Enter opens what the selected row is about: the
-// approve or deliver screen of a draft or an answer, else its thread
-// screen, an agent's transcript while one works on the request. There,
-// Tab picks a button and Enter presses it. The buttons' keys are words, so
-// no single key typed presses one.
+// key acts on a key pressed, or a click's (row: a left click on a row).
+// On the rows, up and down select, Enter or a click opens the row on the
+// reading screen, m opens its actions menu. On the reading screen the
+// arrows, PgUp, PgDn, Home and End scroll, Enter or m opens the menu, and
+// Esc goes back to the rows.
 func (m *Model) key(k string) tea.Cmd {
-	r := m.selected()
+	if m.thread && k != "row" {
+		page := max(m.h-len(m.foot())-1, 1)
+		switch k {
+		case "up", "k", "down", "j", "pgup", "pgdown":
+			m.scroll = max(m.scroll+map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdown": page}[k], 0)
+		case "home":
+			m.scroll = 0
+		case "end":
+			m.scroll = 1 << 30 // the view keeps it to the last screen
+		case "enter", "m":
+			m.menuHere()
+		case "f":
+			m.fullText()
+		case "?":
+			m.help = true
+		case "esc", "q", "back":
+			m.thread = false
+		}
+		return nil
+	}
 	switch k {
 	case "up", "k":
 		m.move(-1)
@@ -896,16 +977,52 @@ func (m *Model) key(k string) tea.Cmd {
 		m.fullText()
 	case "?":
 		m.help = true
+	case "m":
+		m.menuHere()
 	case "esc", "q", "back":
 		m.thread = false
-	case "tab":
-		if n := len(m.threadBar().keys()); m.thread {
-			m.btn = (m.btn + 1) % n
+	case "enter", "row":
+		return m.act("open")
+	}
+	return nil
+}
+
+// act does what an item of the actions menu (items) does on the selected
+// row: open it on the reading screen; open the approve or deliver screen,
+// which shows the confirm line once all of it was read; open my draft
+// answer's form; edit or delete my draft; start or stop an agent on a
+// request.
+func (m *Model) act(k string) tea.Cmd {
+	r := m.selected()
+	switch k {
+	case "open":
+		switch {
+		case r.kind == 'i':
+			m.invalid = !m.invalid
+		case r.thread != "":
+			m.saw(r)
+			m.thread, m.scroll = true, 0
 		}
-	case "answer": // [ Answer Q6 ]: my draft answer's form, or my editor
+	case "approve", "deliver":
+		if !m.opening && (k == "approve" && r.kind == 'D' && r.todo == "" || k == "deliver" && r.kind == 'A') {
+			m.saw(r)
+			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
+			return m.open(r.kind == 'A', r.thread, r.seq, 'a')
+		}
+	case "answer": // my draft answer's form, or my editor
 		if r.kind == 'D' && r.todo != "" && !m.opening {
-			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
+			m.saw(r)
+			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
 			return m.open(false, r.thread, r.seq, 'q')
+		}
+	case "edit":
+		if r.kind == 'D' {
+			m.saw(r)
+			return m.startEdit(r.thread, r.seq, r.title)
+		}
+	case "delete":
+		if r.kind == 'D' {
+			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(r.thread, r.seq) }}
 		}
 	case "draft":
 		if r.kind == 'R' {
@@ -914,21 +1031,6 @@ func (m *Model) key(k string) tea.Cmd {
 	case "stop":
 		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {
 			m.question = &question{"Stop the agent for " + r.title + "?", func() tea.Cmd { m.stopAgent(a); return nil }}
-		}
-	case "enter", "row", "open": // row: a click on the selected row; open: [ Send ] or [ Deliver ]
-		switch {
-		case m.thread && k == "enter":
-			keys := m.threadBar().keys()
-			return m.key(keys[m.btn%len(keys)])
-		case r.kind == 'i':
-			m.invalid = !m.invalid
-		case !m.opening && (r.kind == 'D' && r.todo == "" || r.kind == 'A'):
-			m.saw(r)
-			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
-			return m.open(r.kind == 'A', r.thread, r.seq, 0)
-		case k != "open" && r.thread != "":
-			m.saw(r)
-			m.thread, m.btn = true, 0
 		}
 	}
 	return nil
@@ -945,7 +1047,11 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	}
 	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
 	if p == nil || p.w != w || p.full != full || p.head != head {
-		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name, m.snap.earlier[r.thread], head)
+		var d *message.Message
+		if dr, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
+			d = &dr
+		}
+		p = newPane(r.thread, m.snap.states[r.thread], m.snap.views[r.thread], d, w, full, m.name, m.snap.earlier[r.thread], head)
 		m.snap.panes[r.thread] = p
 	}
 	p.fill(top + n)
@@ -954,17 +1060,34 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 }
 
 func (m *Model) View() tea.View {
+	v := m.view()
+	if m.menu != nil {
+		v = m.menu.over(v, m.w, m.h)
+	}
+	return tea.NewView(v)
+}
+
+// view is the box's lines: the gate screen, the key list, or the rows with
+// the reading screen beside them, or alone in a narrow box, and the foot.
+func (m *Model) view() string {
 	if m.gate != nil {
-		return tea.NewView(m.gate.view(m.w, m.h, m.answers >= m.gate.fence))
+		return m.gate.view(m.w, m.h, m.answers >= m.gate.fence)
 	} else if m.help {
 		lines := append(slices.Clone(inboxKeys), make([]string, m.h)...)[:m.h-1]
 		for i := range lines {
 			lines[i] = fit(lines[i], m.w)
 		}
-		return tea.NewView(strings.Join(append(lines, bold.Styled(fit("Any key closes this list.", m.w))), "\n"))
+		return strings.Join(append(lines, bold.Styled(fit("Any key closes this list.", m.w))), "\n")
 	}
 	rows, side, foot := m.rows(), m.side(), m.foot()
 	body := m.h - len(foot)
+	if m.thread && side == m.w && m.synced && m.cur < len(rows) { // the reading screen alone
+		lines := append(m.threadView(rows[m.cur], m.scroll, body, m.w), make([]string, body)...)[:body]
+		for i := range lines {
+			lines[i] = fit(lines[i], m.w)
+		}
+		return strings.Join(append(lines, foot...), "\n")
+	}
 	var right []string
 	if !m.synced && m.syncErr != "" {
 		rows = nil
@@ -992,7 +1115,7 @@ func (m *Model) View() tea.View {
 		b.WriteString("\n")
 	}
 	b.WriteString(strings.Join(foot, "\n"))
-	return tea.NewView(b.String())
+	return b.String()
 }
 
 // side is how wide the rows are: the box's width when there is no room for
@@ -1033,9 +1156,9 @@ func (m *Model) foot() []string {
 		status += " · " + bold.Styled(m.notice)
 	}
 	if m.note == "" && !m.thread {
-		status += " · ↑↓ select · enter open · ? keys"
+		status += " · ↑↓ select · enter open · m actions · ? keys"
 	} else if m.note == "" {
-		status += " · tab next button · enter press it"
+		status += " · ↑↓ pgup pgdn scroll · m actions · esc back"
 	}
 	if m.side() == m.w { // a narrow box: the status wraps onto up to 4 lines
 		lines := strings.Split(ansi.Wrap(status, m.w, ""), "\n")
@@ -1045,8 +1168,6 @@ func (m *Model) foot() []string {
 	}
 	if m.question != nil {
 		foot = append(foot, fit(bold.Styled(m.question.bar().String()), m.w))
-	} else if m.thread {
-		foot = append(foot, fit(m.threadBar().focus(m.btn), m.w))
 	}
 	return foot
 }
@@ -1054,11 +1175,13 @@ func (m *Model) foot() []string {
 // inboxKeys is the inbox's key list, its ? key.
 var inboxKeys = []string{
 	bold.Styled("Keys in the inbox"),
-	"  ↑↓ k j       select a row",
-	"  enter        open it; on a thread, press the selected button",
-	"  tab          on a thread, go to the next button",
-	"  f            a thread's exact text, or the short view again",
-	"  pgup pgdn    scroll the thread",
+	"  ↑↓ k j       select a row; on the reading screen, scroll",
+	"  enter        open the row on the reading screen; there, its actions",
+	"  m            the row's actions: open, approve, edit, delete, deliver…",
+	"               a right click on a row opens them too",
+	"  ↑↓ m enter   in the actions: choose one; esc closes them",
+	"  f            the reading screen's exact text, or the reading view",
+	"  pgup pgdn    scroll the reading screen; home, end: its top, its end",
 	"  esc q        back to the rows",
 	"  ?            this list",
 }

@@ -4,6 +4,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -62,13 +63,14 @@ ends in a yellow "● 2 need you" and the window's title is
 "rapt (2)"; each new one rings the bell and raises a
 desktop notification where the terminal supports one
 (rapt ui --notify=off: neither); claude in a pane is told
-in one line when it is yours to act on in rapt. Arrows
-select, enter opens a row: a draft or an answer opens its
-approve or deliver screen, anything else its thread. On a
-request, [ Draft answer ] runs an agent on it in the
-background; its row spins, enter shows what it does, live,
-with [ Stop ].
-Its draft waits for your OK. tab moves between buttons.
+in one line when it is yours to act on in rapt. Rows go
+newest first. Arrows select, enter or a click opens a row
+on the reading screen; m or a right click opens its
+actions: Approve or Deliver (the confirm line comes once
+all of it was read), Edit (your editor, in a pane beside
+these), Delete (y / n), Draft answer, which runs an agent
+in the background: its row spins, its reading screen
+shows what it does, live. Its draft waits for your OK.
 Quitting while agents run asks first.
 
 A new request goes by itself to claude in a pane of its
@@ -120,6 +122,22 @@ type Noticer interface{ Notice() string }
 // the bell and raises a desktop notification (Config.Notify).
 type Alerter interface{ Alert() string }
 
+// Runner is a message a sidebar's Cmd may return to run a program in a
+// new pane, as the inbox runs my editor on a draft: Run is its command,
+// the directory it runs in and the pane's title. The pane opens beside
+// the focused one, with the focus, and closes once the program exits (or
+// the pane is closed); then Done's message, with how it exited, goes to
+// the sidebar, which gets the focus back.
+type Runner interface {
+	Run() (argv []string, dir, name string)
+	Done(err error) tea.Msg
+}
+
+// escTaker is a sidebar that takes Esc itself while something of its own
+// is open, as the inbox's actions menu or a y/n line: Esc closes that,
+// and leaves the focus where it is.
+type escTaker interface{ TakesEsc() bool }
+
 // needer is a sidebar that counts what needs me, as the inbox does: while
 // some row does, the status bar says "● 2 need you" and the window's title
 // "rapt (2)".
@@ -160,9 +178,10 @@ type tile struct {
 	m    *pane.Model
 	s    *term.Session
 	name string
-	id   string // RAPT_PANE: "<tab>:<pane>"
-	exit string // "" while the command runs
-	bare bool   // runs claude without rapt's rules (Config.NoRules)
+	id   string              // RAPT_PANE: "<tab>:<pane>"
+	exit string              // "" while the command runs
+	bare bool                // runs claude without rapt's rules (Config.NoRules)
+	done func(error) tea.Msg // a Runner's: its pane closes when the command exits
 }
 
 // App is the workspace, a Bubble Tea model.
@@ -228,16 +247,70 @@ func (a *App) newTab(dir string) (tea.Cmd, error) {
 // with RAPT_PANE set to "<tab>:<pane>": ids unique in this workspace, which
 // stay while the pane lives.
 func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
+	return a.startArgv(t, leaf, a.cfg.Argv, t.dir, filepath.Base(a.cfg.Argv[0]))
+}
+
+// startArgv is start with argv run in dir, and the pane's title name.
+func (a *App) startArgv(t *tab, leaf *node, argv []string, dir, name string) (tea.Cmd, error) {
 	r := a.layout(t).panes[leaf].inner()
 	a.ids++
 	id := fmt.Sprintf("%d:%d", t.id, a.ids)
 	env := envvar.Host.Set(a.cfg.Env, "RAPT_PANE", id)
-	s, err := term.Start(term.Config{Argv: a.cfg.Argv, Dir: t.dir, Env: env, Cols: r.w, Rows: r.h})
+	s, err := term.Start(term.Config{Argv: argv, Dir: dir, Env: env, Cols: r.w, Rows: r.h})
 	if err != nil {
 		return nil, err
 	}
-	leaf.p = &tile{m: pane.New(s), s: s, name: filepath.Base(a.cfg.Argv[0]), id: id}
+	leaf.p = &tile{m: pane.New(s), s: s, name: name, id: id}
 	return leaf.p.m.Init(), nil
+}
+
+// run opens a Runner's pane beside the focused one of the current tab,
+// with the focus; if its program can't start, Done says why at once.
+func (a *App) run(r Runner) tea.Cmd {
+	argv, dir, name := r.Run()
+	t := a.tabs[a.cur]
+	leaf, old := &node{}, t.focus
+	t.split(leaf, true)
+	cmd, err := a.startArgv(t, leaf, argv, dir, name)
+	if err != nil {
+		t.remove(leaf)
+		t.focus = old
+		a.relayout()
+		return func() tea.Msg { return r.Done(fmt.Errorf("start %s: %w", name, err)) }
+	}
+	leaf.p.done = r.Done
+	a.inbox = false
+	a.relayout()
+	return cmd
+}
+
+// finish closes n, a Runner's pane whose program exited with err, gives
+// the sidebar the focus back and its Done message.
+func (a *App) finish(n *node, err error) tea.Cmd {
+	done, s := n.p.done, n.p.s
+	n.p.done = nil
+	for i, t := range a.tabs {
+		if !slices.Contains(t.root.leaves(), n) {
+			continue
+		}
+		if t.remove(n) {
+			a.tabs = slices.Delete(a.tabs, i, i+1)
+			a.cur = max(min(a.cur, len(a.tabs)-1), 0)
+		}
+		break
+	}
+	last := len(a.tabs) == 0
+	if !last {
+		a.inbox = a.side
+		a.relayout()
+	}
+	return tea.Batch(func() tea.Msg { return done(err) }, func() tea.Msg {
+		s.Close()
+		if last {
+			return tea.QuitMsg{}
+		}
+		return nil
+	})
 }
 
 // sideW is the sidebar slot's width: 0 while hidden, wideW while it shows
@@ -359,6 +432,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.note = ""
 		}
 		return a, nil
+	case Runner:
+		return a, a.run(msg)
 	case Noticer:
 		return a, a.say(msg.Notice(), noticeFor)
 	case Alerter:
@@ -378,7 +453,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pane.ExitMsg:
 		for _, n := range a.panes() {
 			if n.p.s == msg.Session {
-				n.p.exit = exitStatus(msg.Err)
+				if n.p.exit = exitStatus(msg.Err); n.p.done != nil {
+					return a, a.finish(n, msg.Err)
+				}
 			}
 		}
 		return a, nil
@@ -484,7 +561,7 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	case k == "ctrl+p":
 		a.prefix = true
 		return nil
-	case a.inbox && !a.taken && !a.wide && k == "esc": // with a panel open, esc closes it
+	case a.inbox && !a.taken && !a.wide && k == "esc" && !a.takesEsc(): // with a panel open, esc closes it
 		a.inbox = false
 		a.relayout()
 		return nil
@@ -554,6 +631,12 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 	return cmd
 }
 
+// takesEsc reports whether the sidebar takes Esc itself (escTaker).
+func (a *App) takesEsc() bool {
+	s, ok := a.sidebar.(escTaker)
+	return ok && s.TakesEsc()
+}
+
 // agents is how many agents the sidebar runs, if it runs any (the inbox's
 // Running): quitting stops them, so it asks first.
 func (a *App) agents() int {
@@ -579,6 +662,9 @@ func (a *App) running() int {
 // quits after the last one. The command is stopped off the UI goroutine.
 func (a *App) closePane() tea.Cmd {
 	t := a.tabs[a.cur]
+	if t.focus.p.done != nil { // a Runner's: Done says it was closed
+		return a.finish(t.focus, errors.New("its pane was closed"))
+	}
 	s := t.focus.p.s
 	if t.remove(t.focus) {
 		a.tabs = slices.Delete(a.tabs, a.cur, a.cur+1)

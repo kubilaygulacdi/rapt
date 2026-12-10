@@ -28,7 +28,7 @@ import (
 func TestReview28StrayAnswer(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	ask := "Send " + thread + " to core-api? "
+	ask := "Send this to Bora (core-api)? y / n"
 	answer := uv.PrimaryDeviceAttributesEvent{62, 22}
 	u := newTUI(t, r.tm, "ada")
 	// line presses a and shows the confirm line; its query is sent, and not
@@ -41,17 +41,17 @@ func TestReview28StrayAnswer(t *testing.T) {
 		if q, ok := query().(tea.RawMsg); !ok || q.Msg != ansi.RequestPrimaryDeviceAttributes {
 			t.Fatalf("no query after the confirm line: %v", q)
 		}
-		u.want(ask + "…")
+		u.want(ask + " …")
 	}
 	sent := func() bool { return strings.Contains(hubFiles(t, r.tm), "threads/") }
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.read()
+	u.menu(1)     // Approve: read, the confirm line shows
+	u.keys("esc") // stopped, answered or not: the screen reads, all of it seen
 
 	u.send(answer) // stray
 	line()
 	u.keys("y")
-	if u.want(ask+"…", "Nothing was sent: that y came before this question showed"); sent() {
+	if u.want(ask+" …", "Nothing was sent: that y came before this question showed"); sent() {
 		t.Fatal("a stray answer let a y sent before this line's answer send")
 	}
 
@@ -61,9 +61,9 @@ func TestReview28StrayAnswer(t *testing.T) {
 	if u.keys("y"); sent() {
 		t.Fatal("a late answer to a stopped line let the next one send")
 	}
-	u.want(ask + "…")
+	u.want(ask + " …")
 	u.send(answer)
-	u.want(ask + "[ y ] [ n ]")
+	u.want(ask + "  [ Yes ] [ No ]")
 
 	u.keys("n")
 	line()
@@ -72,18 +72,22 @@ func TestReview28StrayAnswer(t *testing.T) {
 	if u.keys("y"); sent() {
 		t.Fatal("the query of a line still waiting counted as lost")
 	}
-	u.want(ask + "…")
+	u.want(ask + " …")
 	u.keys("esc", "q") // its answer is lost
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.read()
+	u.menu(1)     // Approve: read, the confirm line shows
+	u.keys("esc") // stopped, answered or not: the screen reads, all of it seen
 	line()
 	u.send(wait(clock)) // its line gone: lost
 	if u.keys("y"); sent() {
 		t.Fatal("a lost query counted for the next line")
 	}
+	// Approve's own line above got the answer the terminal sent then, which
+	// counted for the lost query before it: two answers are outstanding.
 	u.send(answer)
-	u.want(ask + "[ y ] [ n ]")
+	u.not("[ Yes ] [ No ]")
+	u.send(answer)
+	u.want(ask + "  [ Yes ] [ No ]")
 	if u.keys("y"); !sent() {
 		t.Fatalf("a gate opened again stays without its answer:\n%s", u.view())
 	}
@@ -95,13 +99,13 @@ func TestReview28StrayAnswer(t *testing.T) {
 func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	ask := "Send " + thread + " to core-api? "
+	ask := "Send this to Bora (core-api)? y / n"
 	u := newTUI(t, r.tm, "ada")
 	query := func() {
 		t.Helper()
 		u.pick(thread, "! core-api")
-		u.keys("enter")
-		u.read()
+		u.menu(1)
+		u.keys("esc")
 		_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 		_, after := u.m.Update(drain())
 		_, query := u.m.Update(after())
@@ -113,7 +117,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	u.keys("esc", "q")
 	query()
 	u.send(uv.PrimaryDeviceAttributesEvent{62, 22}) // A's, late
-	u.want(ask + "…")
+	u.want(ask + " …")
 	if _, cmd := u.m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd != nil {
 		t.Fatal("A's late answer let a y read before B's own answer send")
 	}
@@ -157,16 +161,13 @@ func TestReview28QueryAfterLine(t *testing.T) {
 		t.Fatalf("never wrote %q:\n%s", want, ansi.Strip(out.String()))
 	}
 	wait("! core-api")
-	_, _ = keys.Write([]byte("\r"))
-	wait("[ Full text ] shows all ")
-	_, _ = keys.Write([]byte("f"))
-	wait("Each line follows")
-	_, _ = keys.Write([]byte("f")) // all of it fits: read to its end
+	_, _ = keys.Write([]byte("m"))
+	wait("│ Approve │")
 	mark := len(out.String())
-	_, _ = keys.Write([]byte("a"))
+	_, _ = keys.Write([]byte("\x1b[B\r")) // Approve: all of it fits, read at once
 	wait(ansi.RequestPrimaryDeviceAttributes)
 	tail := out.String()[mark:]
-	q, l := strings.Index(tail, ansi.RequestPrimaryDeviceAttributes), strings.Index(tail, "core-api? …")
+	q, l := strings.Index(tail, ansi.RequestPrimaryDeviceAttributes), strings.Index(tail, "y / n …")
 	if l < 0 || q < l {
 		t.Errorf("the query went out at byte %d, the confirm line at byte %d", q, l)
 	}

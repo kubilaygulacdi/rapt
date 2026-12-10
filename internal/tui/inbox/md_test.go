@@ -1,0 +1,125 @@
+package inbox
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
+)
+
+// TestMarkdown: the reading screen's markdown, w columns wide: each line
+// stays a line, wrapped at spaces with its indent; headings bold, their
+// marks gone; list items with a bullet and a hanging indent; **bold**
+// bold; code never reflowed; tables aligned, or as they are when too wide.
+func TestMarkdown(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		w          int
+		want       []string
+		styled     string // in the styled lines, if set
+	}{
+		{"a heading", "## What we need\n", 40, []string{"What we need"}, bold.Styled("What we need")},
+		{"a title", "# Refund webhook\n", 40, []string{"Refund webhook"}, "\x1b[1;4mRefund webhook"},
+		{"a paragraph wraps at spaces", "The job calls advance() when the provider says so.\n", 20,
+			[]string{"The job calls", "advance() when the", "provider says so."}, ""},
+		{"a word wider than the line is cut", "aaaaaaaaaabbbbbbbbbb\n", 12, []string{"aaaaaaaaaabb", "bbbbbbbb"}, ""},
+		{"indent kept", "    see the job\n", 40, []string{"    see the job"}, ""},
+		{"a list", "- first item that wraps\n2. second\n", 14, []string{"• first item", "  that wraps", "2. second"}, ""},
+		{"a nested list", "  * inner\n", 20, []string{"  • inner"}, ""},
+		{"bold", "**Q1.** Where?\n", 40, []string{"Q1. Where?"}, bold.Styled("Q1.") + " Where?"},
+		{"code keeps its marks and spaces", "`a  **b**`\n", 40, []string{"`a  **b**`"}, ""},
+		{"a code block", "```go\nfunc  f()   {}\n```\n", 40, []string{"```go", "│ func  f()   {}", "```"}, ""},
+		{"a long code line wraps hard", "```\nabcdefghijkl\n```\n", 10, []string{"```", "│ abcdefgh", "│ ijkl", "```"}, ""},
+		{"a quote", "> said so\n", 40, []string{"│ said so"}, ""},
+		{"a rule", "---\n", 10, []string{"──────────"}, ""},
+		{"a table", "| Field | Safe |\n|---|:-:|\n| amount | yes |\n| card \\| pan | no |\n", 40,
+			[]string{" Field       │ Safe", "─────────────┼──────", " amount      │ yes", " card \\| pan │ no"}, ""},
+		{"a table too wide", "| a | b |\n|---|---|\n| " + strings.Repeat("x", 20) + " | y |\n", 16,
+			[]string{"| a | b |", "|---|---|", "| xxxxxxxxxxxxxx", "xxxxxx | y |"}, ""},
+		{"blank lines kept", "a\n\nb\n", 40, []string{"a", "", "b"}, ""},
+	} {
+		lines := markdown(c.text, c.w)
+		var plain []string
+		for _, l := range lines {
+			plain = append(plain, strings.TrimRight(ansi.Strip(l), " "))
+			if ansi.StringWidth(l) > c.w {
+				t.Errorf("%s: %q is wider than %d", c.name, ansi.Strip(l), c.w)
+			}
+		}
+		if !slices.Equal(plain, c.want) {
+			t.Errorf("%s:\n%q\nwant\n%q", c.name, plain, c.want)
+		}
+		if c.styled != "" && !strings.Contains(strings.Join(lines, "\n"), c.styled) {
+			t.Errorf("%s: no %q in %q", c.name, c.styled, lines)
+		}
+	}
+}
+
+// TestReadingScreen: Open shows the thread's messages in order, each under
+// a line naming who wrote it, what it is and when, its full text as
+// markdown, printable; my draft, not sent yet, last. The arrows, PgDn,
+// End and Home scroll it, the wheel too; Esc goes back to the rows.
+func TestReadingScreen(t *testing.T) {
+	at := time.Date(2026, 12, 3, 10, 4, 0, 0, time.Local)
+	req := message.Message{Thread: "T-1", Kind: message.KindRequest, Seq: 1, From: "ada", Created: at, To: message.To{Project: "core-api", Owners: []string{"bora"}},
+		Body: "# Refund webhook\n\n## Questions\n\n**Q1.** Where does a refund change state?\n\x1b[31mred\x1b[m\n" + strings.Repeat("Context line.\n", 40)}
+	ans := message.Message{Thread: "T-1", Kind: message.KindAnswer, Seq: 2, From: "bora", Created: at.Add(time.Hour), Body: "**A1.** [answered] In advance().\n"}
+	draft := message.Message{Thread: "T-1", Kind: message.KindFollowup, Seq: 3, From: "ada", Created: at.Add(2 * time.Hour), Body: "**Q2.** And the fields?\n"}
+	m := New(context.Background(), Deps{Now: func() time.Time { return clock }})
+	m.synced, m.focused = true, true
+	m.snap.secs[0] = []row{{kind: 'D', thread: "T-1", seq: 3, title: "Refund webhook", project: "core-api", who: "Bora", glyph: needs, full: "Ready: check and send"}}
+	m.snap.states = map[string]message.Thread{"T-1": {ID: "T-1", Messages: []message.Message{req, ans}}}
+	m.snap.views = map[string][]flow.Msg{"T-1": {{Msg: req}, {Msg: ans}}}
+	m.snap.drafts = map[string]message.Message{"T-1": draft}
+	m.snap.names = map[string]string{"ada": "Ada", "bora": "Bora"}
+	m.SetSize(70, 30)
+	m.cur = 2
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.thread || !m.Wide() {
+		t.Fatal("Enter did not open the reading screen")
+	}
+	v := ansi.Strip(m.View().Content)
+	for _, w := range []string{"│Ready: check and send · T-1", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
+		"│Q1. Where does a refund change state?", "│<U+001B>[31mred<U+001B>[m", "esc back"} {
+		if !strings.Contains(v, w) {
+			t.Errorf("the reading screen lacks %q:\n%s", w, v)
+		}
+	}
+	if strings.Contains(v, "**Q1.**") || strings.Contains(v, "In advance()") {
+		t.Errorf("marks shown, or a message below the first screen:\n%s", v)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	v = ansi.Strip(m.View().Content)
+	for _, w := range []string{"── Bora · answer · 3 Dec 11:04", "A1. [answered] In advance().", "── Your follow-up, not sent yet · 3 Dec", "Q2. And the fields?"} {
+		if !strings.Contains(v, w) {
+			t.Errorf("at the end, the reading screen lacks %q:\n%s", w, v)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	if v = ansi.Strip(m.View().Content); !strings.Contains(v, "Ada · request") {
+		t.Errorf("Home did not go back to the top:\n%s", v)
+	}
+	m.Update(tea.MouseWheelMsg{X: 50, Y: 5, Button: tea.MouseWheelDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.View(); m.scroll != 4 {
+		t.Errorf("the wheel and a line down scrolled to %d, want 4", m.scroll)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.thread {
+		t.Error("Esc left the reading screen open")
+	}
+
+	// A box too narrow for the rows beside it: the reading screen alone.
+	m.SetSize(30, 20)
+	m.Update(tea.MouseClickMsg{X: 4, Y: 2, Button: tea.MouseLeft})
+	if v = ansi.Strip(m.View().Content); !m.thread || !strings.Contains(v, "── Ada · request") || strings.Contains(v, "OUTBOX") {
+		t.Errorf("a click in a narrow box:\n%s", v)
+	}
+}

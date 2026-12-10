@@ -385,7 +385,9 @@ type question struct {
 	yes func() tea.Cmd
 }
 
-func (a *question) bar() bar { return bar{{a.q + " ", ""}, {"[ y ]", "y"}, {" ", ""}, {"[ n ]", "n"}} }
+func (a *question) bar() bar {
+	return bar{{a.q + " y / n  ", ""}, {"[ Yes ]", "y"}, {" ", ""}, {"[ No ]", "n"}}
+}
 
 // keep selects sel's thread's row again, after the rows' order changed.
 func (m *Model) keep(sel row) {

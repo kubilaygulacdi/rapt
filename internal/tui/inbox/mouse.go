@@ -75,42 +75,10 @@ func (b bar) at(x, w int) string {
 // selected is the selected row.
 func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 
-// threadBar is the thread screen's buttons for the selected row, its main
-// one first: [ Send ] on a draft and [ Deliver ] on an answer, which open
-// its screen, or, on my draft answer not finished, [ Answer Q6 ] (its
-// todo), which opens the answer form (or my editor, with no question
-// left in it: [ Finish answer ], [ Rewrite answer ]); on a
-// request to answer, [ Draft answer ], which starts an agent on it, or
-// [ Stop ] while one works; on a thread's messages, [ Full text ] (or
-// [ Short view ] while it shows); then [ Back ].
-func (m *Model) threadBar() bar {
-	var b bar
-	r, a := m.selected(), m.agentOf(m.selected())
-	switch {
-	case r.kind == 'D' && r.todo != "":
-		b = bar{{"[ " + r.todo + " ]", "answer"}}
-	case r.kind == 'D':
-		b = bar{{"[ Send ]", "open"}}
-	case r.kind == 'A':
-		b = bar{{"[ Deliver ]", "open"}}
-	case r.kind == 'R' && a != nil && a.end.IsZero():
-		b = bar{{"[ Stop ]", "stop"}}
-	case r.kind == 'R' && (a == nil || a.state() != "draft ready"):
-		b = bar{{"[ Draft answer ]", "draft"}}
-	}
-	if len(b) > 0 {
-		b = append(b, part{" ", ""})
-	}
-	if r.thread != "" && a == nil {
-		b = append(b, part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[m.full == r.thread], "f"}, part{" ", ""})
-	}
-	return append(b, part{"[ Back ]", "back"}, part{" ", ""}, part{"[ ? keys ]", "?"})
-}
-
 // click is the key a left click at c presses: a button's on a gate's last
-// line, a question's or the thread screen's, or row on the selected row.
-// A click on another row selects it; anywhere but on a question's buttons
-// it drops the question.
+// line or a question's, or row on a row, which it selects first: it opens
+// on the reading screen. Anywhere but on a question's buttons it drops the
+// question.
 func (m *Model) click(c tea.Mouse) string {
 	if c.Button != tea.MouseLeft || c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h { // the box's border, or beyond
 		return ""
@@ -124,33 +92,34 @@ func (m *Model) click(c tea.Mouse) string {
 			return k
 		}
 		m.question = nil
-	} else if m.thread && c.Y == m.h-1 {
-		return m.threadBar().at(c.X, m.w)
 	}
 	rows, body := m.rows(), m.h-len(m.foot())
 	switch n := m.top(body) + c.Y; {
-	case !m.synced || c.X >= m.side() || c.Y >= body || n >= len(rows) || !rows[n].pick():
-	case n == m.cur:
-		return "row"
+	case !m.synced || c.X >= m.side() || m.thread && m.side() == m.w || c.Y >= body || n >= len(rows) || !rows[n].pick():
 	default:
 		m.cur, m.scroll = n, 0
+		return "row"
 	}
 	return ""
 }
 
 // wheel scrolls by 3 lines: a gate's text while it reads, as the arrow keys
-// do, the thread under the pointer, or, over the rows, the selection by one.
-func (m *Model) wheel(c tea.Mouse) {
+// do, the reading screen under the pointer, or, over the rows, the
+// selection by one. On a gate screen asked to confirm, reaching the end of
+// the text shows the confirm line (wanted).
+func (m *Model) wheel(c tea.Mouse) tea.Cmd {
 	d := map[tea.MouseButton]int{tea.MouseWheelUp: -1, tea.MouseWheelDown: 1}[c.Button]
 	switch g := m.gate; {
 	case c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h:
 	case g != nil:
 		if g.mode == 0 && m.w >= gateW && m.h >= gateH { // its view notes the last line seen
 			g.top = max(g.top+3*d, 0)
+			return m.wanted(g)
 		}
-	case c.X >= m.side():
+	case c.X >= m.side() || m.thread && m.side() == m.w:
 		m.scroll = max(m.scroll+3*d, 0)
 	default:
 		m.move(d)
 	}
+	return nil
 }

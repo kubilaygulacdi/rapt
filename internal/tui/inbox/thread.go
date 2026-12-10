@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
-// pane is a thread's view at one width: a person's view of its messages
-// (flow.BriefIn), or, with full, their exact text as 'rapt show --full'
-// shows it: each message checked, its body after the gutter through
-// flow.Printable. It is laid out a message, or a line of a body, at a time,
+// pane is a thread's view at one width: the reading view, each message's
+// full text as markdown (markdown), or, with full, their exact text as
+// 'rapt show --full' shows it: each message checked, its body after the
+// gutter through flow.Printable. My draft the row is about, not sent yet,
+// comes last. It is laid out a message, or a line of a body, at a time,
 // only as far as it is shown.
 type pane struct {
 	w     int
@@ -23,22 +26,22 @@ type pane struct {
 	msgs  []flow.Msg // not laid out yet
 	all   []flow.Msg // the thread's messages, for what each replies to
 	rest  string     // the part of a body not laid out yet
+	draft *message.Message
 }
 
-// newPane is t's pane: its top line head, what happens next for me (its
-// row's status in full), then, faint, its id; earlier, if not "", is the
-// line under it on what my other threads to the project already got
-// (snapshot.earlier).
-func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(string) string, earlier, head string) *pane {
-	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs}
+// newPane is t's pane, thread's: its top line head, what happens next for
+// me (its row's status in full), then, faint, its id; earlier, if not "",
+// is the line under it on what my other threads to the project already
+// got (snapshot.earlier). draft, if not nil, is my draft its row is about.
+func newPane(thread string, t message.Thread, msgs []flow.Msg, draft *message.Message, w int, full bool, name func(string) string, earlier, head string) *pane {
+	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs, draft: draft}
 	switch {
-	case len(t.Messages) == 0:
 	case !full:
-		p.lines = append(p.lines, fit(bold.Styled(head)+faint.Styled(" · "+t.ID), w))
+		p.lines = append(p.lines, fit(bold.Styled(head)+faint.Styled(" · "+thread), w))
 		if earlier != "" {
 			p.lines = append(p.lines, faint.Styled(fit(one(earlier), w)))
 		}
-	default:
+	case len(t.Messages) > 0:
 		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s asked %s", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project))
 		for q := 1; q <= t.Asked; q++ {
 			p.lines = append(p.lines, fmt.Sprintf("  Q%d  %s", q, cmp.Or(string(t.Status[q]), "not answered yet")))
@@ -49,11 +52,22 @@ func newPane(t message.Thread, msgs []flow.Msg, w int, full bool, name func(stri
 
 // fill lays out the pane until it has n lines or ends.
 func (p *pane) fill(n int) {
-	for len(p.lines) < n && (p.rest != "" || len(p.msgs) > 0) {
+	for len(p.lines) < n && (p.rest != "" || len(p.msgs) > 0 || p.draft != nil) {
 		if p.rest != "" {
 			line, rest, _ := strings.Cut(p.rest, "\n")
 			p.rest = rest
 			p.lines = append(p.lines, strings.Split(strings.TrimSuffix(flow.Screen(flow.Printable(line+"\n"), p.w), "\n"), "\n")...)
+			continue
+		}
+		if len(p.msgs) == 0 { // my draft, last
+			d := *p.draft
+			p.draft = nil
+			if p.full {
+				p.lines = append(p.lines, "== your draft, not sent", fmt.Sprintf("%s %d, version %d", d.Kind, d.Seq, d.Version))
+				p.rest = d.Body
+				continue
+			}
+			p.lines = append(append(p.lines, "", p.rule("Your "+what(d, p.all)+", not sent yet · "+when(d))), markdown(flow.Tabs(flow.Printable(d.Body)), p.w)...)
 			continue
 		}
 		x := p.msgs[0]
@@ -66,10 +80,36 @@ func (p *pane) fill(n int) {
 		case x.Err != nil:
 			p.lines = append(p.lines, "", bold.Styled("INVALID, never acted on"), fit("  "+one(x.Err.Error()), p.w), fit("  "+one(x.Path), p.w))
 		default:
-			p.lines = append(append(p.lines, ""), lay(flow.BriefIn(x.Msg, p.all, p.name), p.w)...)
+			head := p.name(x.Msg.From) + " · " + what(x.Msg, p.all) + " · " + when(x.Msg)
+			p.lines = append(append(p.lines, "", p.rule(head)), markdown(flow.Tabs(flow.Printable(x.Msg.Body)), p.w)...)
 		}
 	}
 }
+
+// rule is a message's heading line in the reading view, w columns wide:
+// "── Ada · request · 3 Dec 10:04 ─────", its text, rapt's words and a
+// name, in bold.
+func (p *pane) rule(text string) string {
+	text = fit(one(text), max(p.w-4, 1))
+	return faint.Styled("── ") + bold.Styled(text) + faint.Styled(" "+strings.Repeat("─", max(p.w-4-ansi.StringWidth(text), 0)))
+}
+
+// what is what x, a message of the thread msgs, is, in plain words.
+func what(x message.Message, msgs []flow.Msg) string {
+	var valid []message.Message
+	for _, m := range msgs {
+		if m.Err == nil {
+			valid = append(valid, m.Msg)
+		}
+	}
+	if _, ok := flow.Corrects(x, valid); ok && x.Kind == message.KindAnswer {
+		return "corrected answer"
+	}
+	return cmp.Or(map[message.Kind]string{message.KindFollowup: "follow-up", message.KindClose: "closing note"}[x.Kind], string(x.Kind))
+}
+
+// when is when x was written, in local time: "3 Dec 10:04".
+func when(x message.Message) string { return x.Created.Local().Format("2 Jan 15:04") }
 
 // fullText switches the selected thread between a person's view of its
 // messages and their exact text, the [ Full text ] button.

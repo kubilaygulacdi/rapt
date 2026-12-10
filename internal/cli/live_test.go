@@ -66,7 +66,8 @@ func TestTUISendSyncs(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
 	u.pick(thread, "! core-api")
-	u.keys("enter", "q")
+	u.menu(1)
+	u.keys("esc", "q")
 	second := r.ask(reqBody)
 	opens := u.opens
 	u.send(pending())
@@ -77,12 +78,11 @@ func TestTUISendSyncs(t *testing.T) {
 
 	u.pick(thread, "! core-api")
 	opens, waits := u.opens, len(u.waits)
-	u.keys("enter")
-	u.read()
-	u.keys("a", "y")
+	u.menu(1) // all of it fits: the confirm line at once
+	u.keys("y")
 	u.want("Sent threads/", "Your request to Bora was sent", "waiting for Bora")
 	if v := u.view(); strings.Index(v, "check and send") > strings.Index(v, "waiting for Bora") {
-		t.Errorf("the draft, which needs me, is not first:\n%s", v)
+		t.Errorf("the newer draft is not first:\n%s", v)
 	}
 	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your request to Bora was sent"}) {
 		t.Errorf("the send read %d times (want 2: the gate, the sync), ticked %d times, noticed %q", u.opens-opens, len(u.waits)-waits, u.notices)
@@ -119,14 +119,14 @@ func TestTUIBackoff(t *testing.T) {
 	}
 
 	u.pick(thread, "! core-api")
-	u.keys("enter")
+	u.menu(1)
 	peeks, opens, waits := u.peeks, u.opens, len(u.waits)
 	r.ask(reqBody)
 	u.poll()
-	if u.peeks != peeks || u.opens != opens || len(u.waits) != waits+1 || !strings.Contains(u.view(), "[ Full text ] shows all ") {
+	if u.peeks != peeks || u.opens != opens || len(u.waits) != waits+1 || !strings.Contains(u.view(), "sha256 ") {
 		t.Errorf("a tick under the gate looked %d times and read %d times, ticked %d times", u.peeks-peeks, u.opens-opens, len(u.waits)-waits)
 	}
-	u.keys("q")
+	u.keys("esc", "q")
 	if n := strings.Count(u.view(), "· Bora"); n != 2 {
 		t.Errorf("%d rows, want 2:\n%s", n, u.view())
 	}

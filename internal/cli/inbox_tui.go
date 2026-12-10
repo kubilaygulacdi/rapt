@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -44,7 +46,7 @@ func teaIO(term io.ReadWriter) []tea.ProgramOption {
 
 // tuiDeps are what the inbox uses on term: approve's terminal check, run
 // again before each send or delivery, its drain of what was typed ahead,
-// and its $EDITOR; and the pipeline of 'rapt reply --agent', which never
+// and the editor of its Edit (draftEditor); and the pipeline of 'rapt reply --agent', which never
 // writes on term.
 func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	joined := func(err error) error {
@@ -84,14 +86,9 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 			}
 			return err
 		},
-		Drain: func() error { return drain(term, nil) },
-		Edit: func(ctx context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
-			if editor(env) == "" {
-				return m, errors.New("no editor is set: start rapt with EDITOR set, as in EDITOR=nano rapt ui")
-			}
-			return editDraft(ctx, env, term, f, m)
-		},
-		Now: now,
+		Drain:  func() error { return drain(term, nil) },
+		Editor: func(file string) ([]string, error) { return draftEditor(env, file) },
+		Now:    now,
 		Research: func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (message.Message, string, error) {
 			r, err := research(ctx, env, thread, defaultBudget, note, event)
 			if r.runErr != nil {
@@ -102,14 +99,50 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	}
 }
 
+// draftEditor is the command of the inbox's Edit on file: $VISUAL, else
+// $EDITOR, else this system's (nano or vi on Unix, notepad on Windows),
+// run as $EDITOR runs (program).
+func draftEditor(env Env, file string) ([]string, error) {
+	prog := cmp.Or(env.Getenv("VISUAL"), env.Getenv("EDITOR"))
+	for _, e := range fallbackEditors {
+		if prog != "" {
+			break
+		}
+		if _, err := exec.LookPath(e); err == nil {
+			prog = e
+		}
+	}
+	if prog == "" {
+		return nil, errors.New("no editor found: set $EDITOR, as in EDITOR=nano rapt ui")
+	}
+	cmd, err := program(context.Background(), prog, file)
+	if err != nil {
+		return nil, err
+	}
+	return cmd.Args, nil
+}
+
 // fullScreen is the inbox on the whole terminal, with the mouse: ctrl+c
 // quits, and so does q unless a gate screen is open; while agents run,
-// after a y/n.
+// after a y/n. My editor (an app.Runner, as the inbox's Edit asks for)
+// runs on the terminal, the inbox suspended meanwhile.
 type fullScreen struct{ *inbox.Model }
+
+// runner is app.Runner: the workspace's, which this runs on the terminal.
+type runner interface {
+	Run() (argv []string, dir, name string)
+	Done(err error) tea.Msg
+}
 
 func (s fullScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "ctrl+c" || k.String() == "q" && !s.Gated()) {
 		return s, s.Quit()
+	}
+	if r, ok := msg.(runner); ok {
+		argv, dir, _ := r.Run()
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = dir
+		return s, tea.ExecProcess(cmd, func(err error) tea.Msg { return r.Done(err) })
 	}
 	_, cmd := s.Model.Update(msg)
 	return s, cmd

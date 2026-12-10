@@ -34,48 +34,59 @@ func TestBarAt(t *testing.T) {
 	}
 }
 
-// TestConfirmBar (review of #29): the confirm line has [ y ] and [ n ]
-// once the terminal answered its query, and only if both fit; else it says
-// y / n and has no buttons, and the keys still work.
+// TestConfirmBar (review of #29): the confirm line asks, in plain words,
+// "y / n", and has [ Yes ] and [ No ] once the terminal answered its
+// query, and only if both fit; else it has no buttons, and the keys still
+// work.
 func TestConfirmBar(t *testing.T) {
-	g := &gate{deliver: true, mode: confirming, ans: flow.Msg{Msg: message.Message{Thread: "T-7f3k9q", Seq: 2, From: "bora"}}}
-	ask := "Deliver T-7f3k9q answer 2 from bora to your agent? "
 	keys := func(b bar, w int) (out string) {
 		for x := -2; x < w+2; x++ {
 			out += b.at(x, w)
 		}
 		return out
 	}
-	for _, c := range []struct {
-		answered bool
-		w        int
-		line     string
-		keys     string // the keys of every column, in order
+	for _, g := range []struct {
+		g   *gate
+		ask string
 	}{
-		{false, 120, ask + "…", ""},
-		{true, 120, ask + "[ y ] [ n ]", "yyyyynnnnn"},
-		{true, len(ask) + 11, ask + "[ y ] [ n ]", "yyyyynnnnn"},
-		{true, len(ask) + 10, ask + "y / n", ""},
-		{true, len(ask), ask + "y / n", ""},
+		{&gate{deliver: true, mode: confirming, to: "Bora", ans: flow.Msg{Msg: message.Message{Thread: "T-7f3k9q", Seq: 2, From: "bora"}}}, "Deliver this answer from Bora to your Claude? y / n"},
+		{&gate{mode: confirming, to: "Bora (core-api)"}, "Send this to Bora (core-api)? y / n"},
+		{&gate{mode: confirming, out: flow.Outgoing{Msg: message.Message{To: message.To{Project: "core-api"}}}}, "Send this to core-api? y / n"},
 	} {
-		b := g.bar(c.answered, c.w)
-		if b.String() != c.line || keys(b, c.w) != c.keys {
-			t.Errorf("answered %v, %d columns: %q with keys %q, want %q with %q", c.answered, c.w, b.String(), keys(b, c.w), c.line, c.keys)
-		}
-		if shown := ansi.Truncate(b.String(), c.w, "…"); c.keys != "" && !strings.HasSuffix(shown, "[ n ]") {
-			t.Errorf("%d columns show %q: a button with a key is cut", c.w, shown)
+		ask := g.ask
+		for _, c := range []struct {
+			answered bool
+			w        int
+			line     string
+			keys     string // the keys of every column, in order
+		}{
+			{false, 120, ask + " …", ""},
+			{true, 120, ask + "  [ Yes ] [ No ]", "yyyyyyynnnnnn"},
+			{true, len(ask) + 16, ask + "  [ Yes ] [ No ]", "yyyyyyynnnnnn"},
+			{true, len(ask) + 15, ask, ""},
+			{true, len(ask), ask, ""},
+		} {
+			b := g.g.bar(c.answered, c.w)
+			if b.String() != c.line || keys(b, c.w) != c.keys {
+				t.Errorf("answered %v, %d columns: %q with keys %q, want %q with %q", c.answered, c.w, b.String(), keys(b, c.w), c.line, c.keys)
+			}
+			if shown := ansi.Truncate(b.String(), c.w, "…"); c.keys != "" && !strings.HasSuffix(shown, "[ No ]") {
+				t.Errorf("%d columns show %q: a button with a key is cut", c.w, shown)
+			}
 		}
 	}
 }
 
-// TestFormBarAwayFromSend: no form button that leaves the form sits where
-// the send screen it hands over to has [ Send ]: the second click of a
-// double click lands on none that sends.
-func TestFormBarAwayFromSend(t *testing.T) {
-	send, fm := (&gate{}).bar(true, 80), &form{}
-	for x := range 80 {
-		if k := fm.bar().at(x, 80); send.at(x, 80) == "a" && (k == "save" || k == "unknown" || k == "editor") {
-			t.Errorf("column %d: [ Send ] under the form's %s", x, k)
+// TestGateBarNeverSends: no button on a gate screen's bar sends or
+// delivers while it reads, nor while the answer form hands over: Approve
+// and Deliver are in the actions menu, then [ Yes ] on the confirm line.
+// A click, or the second of a double click from the form, presses none.
+func TestGateBarNeverSends(t *testing.T) {
+	for _, g := range []*gate{{}, {full: true}, {deliver: true}, {deliver: true, full: true}, {mode: 'h'}} {
+		for x := range 120 {
+			if k := g.bar(true, 120).at(x, 120); k == "a" || k == "d" || k == "y" {
+				t.Errorf("gate %+v: column %d presses %s: %q", *g, x, k, g.bar(true, 120).String())
+			}
 		}
 	}
 }
