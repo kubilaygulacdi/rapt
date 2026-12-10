@@ -1,0 +1,122 @@
+# internal/tui/inbox
+
+rapt's inbox in the terminal: the sidebar of `rapt ui` and, alone and full
+screen, `rapt inbox --tui`. The package doc in `inbox.go` and the comments
+on each type say how it works; this page is the person's view of it.
+
+## Rows
+
+INBOX (requests to my projects) and OUTBOX (my requests), one row per
+thread, **newest first**: by the thread's latest activity, its newest
+message on the hub or draft of mine (`row.at`), whatever its state. The
+glyph (`!` needs me, a spinner while something happens, `✓` done), bold
+until opened, and the heading counts show what needs me. The TEAM
+section below them is display only.
+
+## Keys and mouse
+
+| On the rows | |
+|---|---|
+| ↑ ↓ (k j) | select a row |
+| Enter, or a left click on a row | open it on the reading screen |
+| m, or a right click on a row | its actions menu |
+| ? | the key list |
+
+| On the reading screen | |
+|---|---|
+| ↑ ↓ PgUp PgDn Home End, the wheel | scroll |
+| Enter, m, or a right click | the row's actions menu |
+| f | the exact text of each message (as `rapt show --full`), or the reading view |
+| Esc, q | back to the rows |
+
+| In the actions menu | |
+|---|---|
+| ↑ ↓ then Enter, or a click on an item | choose it |
+| Esc, or a click outside | close it |
+
+## The actions menu
+
+Open, then only what applies to the row:
+
+- my draft, ready: **Approve**, **Edit**, **Delete**
+- my draft answer with questions left to me: **Answer Q…** (the answer
+  form), **Edit**, **Delete**; with none left but not finished:
+  **Finish answer** / **Rewrite answer** (my editor), **Delete**
+- an answer arrived: **Deliver**
+- a request to answer: **Draft answer**, or **Stop agent** while one works
+- a draft open in my editor: Open only
+
+No row's menu opens, and no row's action runs, while a gate screen is open
+or opening; a menu open when one opens closes.
+
+On a gate screen (approve or deliver) a right click, or m, opens its own
+menu: Approve (or Deliver), Full text / Short view, Edit, Delete, Back.
+
+## Approve and Deliver
+
+The gate's rules are those of `rapt approve` and `rapt deliver`, unchanged:
+the person confirms only bytes they have seen in full. Approve opens the
+approve screen asking for the confirm line: it shows once every scanner
+flag is acknowledged and the last line of the view has been on screen;
+when the short view leaves lines out (`flow.Unshown`), the exact bytes
+show first, from their top, and the confirm line comes once their last
+line has been on screen (scrolling to the end shows it). The confirm line
+is `Send this to Bora (core-api)? y / n  [ Yes ] [ No ]`, naming everyone it
+reaches (`Bora and Cem`, `Bora and 2 others`); only y, or a
+click on Yes, sends, and only after the terminal answered the query sent
+with that line (keys typed ahead are drained first). No button on the
+gate screen sends. The a (d) key on the gate screen asks as Approve
+(Deliver) does.
+
+## Delete
+
+`Delete this draft? y / n  [ Yes ] [ No ]`: y or a click on Yes deletes
+the draft through the drafts store, audited (`draft.deleted`), holding the
+thread's approve lock, and only as it was read: one that changed since
+(an agent's edit, a new version) stays, and the note says so. Anything
+else keeps it. Nothing is sent.
+
+## Edit
+
+The draft's text, the markdown below rapt's front matter, opens in my
+editor: `$VISUAL`, else `$EDITOR`, else `nano` or `vi` on Unix and
+`notepad` on Windows. In `rapt ui` it runs in a new pane beside the
+others (`app.Runner`), which closes when the editor exits; `rapt inbox
+--tui` runs it on the terminal. The file is `<data>/.edit-<thread>-*.md`,
+0600, never in the system's temp directory, and is removed afterwards.
+The thread's approve lock is held meanwhile.
+
+The editable form is the message body as it is sent:
+
+```markdown
+# Refund webhook: checkout-web and core-api
+
+## Context
+…
+
+## Questions
+
+**Q1.** Where does a refund change state?
+```
+
+an answer's `**A1.** [answered] …` blocks likewise. Keep the `**Q<n>.**`
+and `**A<n>.** [status]` markers: rapt reads the questions and answers
+from them again. On exit rapt saves the text as the draft
+(`flow.Edit`, audited `draft.edited`); text it can't read (no question
+marker, over the size limit) or an editor that exits with an error keeps
+the earlier draft and says why. An editor that returns within 2 s with
+nothing changed (as notepad on Windows 11 does with a window already open)
+gets the note `Your editor returned at once; nothing was changed. Set
+EDITOR to an editor that waits (for example code --wait).`, and an edit
+that starts removes `.edit-*.md` files over a day old left by one. What is
+sent is still only what is then approved.
+
+## The reading screen
+
+Each message in order under a line `── Ada · request · 3 Dec 10:04 ──`,
+its full text as markdown, through `flow.Printable` first: headings bold,
+list items with a bullet and a hanging indent, quotes and code blocks
+behind a faint bar, code never reflowed, tables aligned (as they are when
+too wide), `**bold**` bold. Each source line stays a line, wrapped at the
+width. My draft the row is about comes last, `Your request, not sent
+yet`. It uses only x/ansi (`md.go`).

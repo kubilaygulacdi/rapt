@@ -69,70 +69,78 @@ func approvals(t *testing.T, r *review, thread string) int {
 	return n
 }
 
-// TestTUIClickApprove: on the approve screen's exact bytes, a click on
-// [ Send ] does what a does: before the last line was on screen it goes there, after it
-// shows the confirm line and sends nothing. [ y ] shows only once the
-// terminal answered the line's query, so a click there before does
-// nothing; [ n ] stops the line; a double click on [ y ] sends once.
+// rightClick right-clicks label, as at finds it.
+func (u *tui) rightClick(label string, last bool) {
+	u.t.Helper()
+	x, y := u.at(label, last)
+	u.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseRight})
+}
+
+// TestTUIClickApprove: a right click on my draft opens its actions; a
+// click on Approve opens the approve screen. Its short view leaves lines
+// out, so the exact bytes show from their top; the wheel scrolls them, and
+// reaching their last line shows the confirm line, sending nothing.
+// [ Yes ] shows only once the terminal answered the line's query, so a
+// click there before does nothing; [ No ] stops the line; a double click
+// on [ Yes ] sends once.
 func TestTUIClickApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
-	ask := "Send " + thread + " to core-api? "
+	ask := "Send this to Bora (core-api)? y / n"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]", "context: 65 lines")
-	u.not("more below")
-	u.click("[ Full text ]", true)
-	u.want("[ Send ] [ Short view ] [ Back ] [ ? keys ]", "more below")
-	u.not("LAST-LINE")
-	u.click("[ Send ]", true)
-	u.want("Read to the end first", "LAST-LINE")
-	u.not(ask)
+	u.rightClick("! core-api", false)
+	u.want("│ Approve │")
+	u.click("Approve", false)
+	u.want("Each line follows", "[ Short view ] [ Back ] [ ? keys ]", "more below", "Read the full text to its end: the confirm line shows there.")
+	u.not("LAST-LINE", ask, "[ Send ]")
 	u.wheel(60, 10, tea.MouseWheelUp)
-	u.not("LAST-LINE")
-	u.wheel(60, 10, tea.MouseWheelDown)
-	u.want("LAST-LINE")
-
-	// Send shows the confirm line; nothing is sent.
-	u.click("[ Send ]", true)
-	u.want(ask + "[ y ] [ n ]")
-	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") || u.drains != 1 {
-		t.Fatalf("a click on Send sent (%d drains):\n%s", u.drains, files)
-	}
-	u.click("[ n ]", true)
 	u.not(ask)
-	u.want("[ Send ] [ Short view ] [ Back ] [ ? keys ]")
+	for range 100 {
+		if strings.Contains(u.view(), "LAST-LINE") {
+			break
+		}
+		u.wheel(60, 10, tea.MouseWheelDown)
+	}
 
-	// A click where [ y ] goes, before the terminal answered, does nothing.
-	_, drain := u.m.Update(click(u.at("[ Send ]", true)))
-	y := click(ansi.StringWidth(ask)+2, 39)
+	// The last line on screen shows the confirm line; nothing is sent.
+	u.want("LAST-LINE", ask+"  [ Yes ] [ No ]")
+	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") || u.drains != 1 {
+		t.Fatalf("the confirm line sent (%d drains):\n%s", u.drains, files)
+	}
+	u.click("[ No ]", true)
+	u.not(ask)
+	u.want("[ Short view ] [ Back ] [ ? keys ]")
+
+	// A click where [ Yes ] goes, before the terminal answered, does nothing.
+	_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	y := click(ansi.StringWidth(ask)+4, 39)
 	if _, cmd := u.m.Update(y); cmd != nil {
 		t.Fatal("a click while the drain ran did something")
 	}
 	_, fence := u.m.Update(drain())
-	u.want(ask + "…")
+	u.want(ask + " …")
 	if _, cmd := u.m.Update(y); cmd != nil {
 		t.Fatal("a click before the terminal answered did something")
 	}
 	u.send(fence())
-	u.want(ask + "[ y ] [ n ]")
+	u.want(ask + "  [ Yes ] [ No ]")
 
 	// Only the press acts: a release, or a drag (which selects text in the
-	// shell), over [ y ] does nothing.
+	// shell), over [ Yes ] does nothing.
 	for _, m := range []tea.Msg{tea.MouseReleaseMsg{X: y.(tea.MouseClickMsg).X, Y: 39, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: y.(tea.MouseClickMsg).X, Y: 39, Button: tea.MouseLeft}} {
 		if _, cmd := u.m.Update(m); cmd != nil {
-			t.Fatalf("%T over [ y ] did something", m)
+			t.Fatalf("%T over [ Yes ] did something", m)
 		}
 	}
-	u.want(ask + "[ y ] [ n ]")
+	u.want(ask + "  [ Yes ] [ No ]")
 
-	// A double click on [ y ] sends once.
+	// A double click on [ Yes ] sends once.
 	_, first := u.m.Update(y)
 	_, second := u.m.Update(y)
 	if first == nil || second != nil {
-		t.Fatalf("a double click on [ y ]: first %v, second %v", first != nil, second != nil)
+		t.Fatalf("a double click on [ Yes ]: first %v, second %v", first != nil, second != nil)
 	}
 	u.send(first())
 	u.want("Sent threads/")
@@ -143,9 +151,10 @@ func TestTUIClickApprove(t *testing.T) {
 }
 
 // TestTUIClickRows: a release or a drag does nothing. A click on a row
-// selects it; a click on the selected row opens it as Enter does, here the
-// deliver screen. The wheel moves the selection over the rows and scrolls
-// the thread beside them.
+// selects it and opens it on the reading screen, never a gate. The wheel
+// moves the selection over the rows and scrolls the text beside them.
+// Deliver, in the row's actions, opens the deliver screen; its confirm
+// line shows once the text was read, and [ Yes ] delivers.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	req := filepath.Join(t.TempDir(), "req.md")
@@ -162,10 +171,10 @@ func TestTUIClickRows(t *testing.T) {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
-	if sel := u.selected(); !strings.Contains(sel, "  deliver") || u.m.Wide() || u.m.Gated() {
-		t.Fatalf("a click on a row selected %q; opened: %v", sel, u.m.Wide() || u.m.Gated())
+	if sel := u.selected(); !strings.Contains(sel, "  deliver") || !u.m.Wide() || u.m.Gated() {
+		t.Fatalf("a click on a row selected %q; reading %v, gated %v", sel, u.m.Wide(), u.m.Gated())
 	}
-	u.want("│Answer arrived: deliver it to your Claude · " + thread)
+	u.want("│Answer arrived: deliver it to your Claude · "+thread, "── Ada · request · ")
 	u.keys("f") // the exact text, longer than the screen
 	head := thread + "  partly_answered  ada asked core-api"
 	u.want(head)
@@ -180,48 +189,44 @@ func TestTUIClickRows(t *testing.T) {
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
 
-	u.send(click(x, y)) // the selected row
-	u.want("Deliver Bora's answer", "[ Deliver ] [ Full text ] [ Back ]")
-	for !strings.Contains(u.view(), "to your agent? [ y ] [ n ]") {
-		u.click("[ Deliver ]", true) // the first goes to the last line
+	u.rightClick("  deliver", false)
+	u.click("Deliver", false)
+	u.want("rapt will deliver exactly these bytes")
+	for range 50 {
+		if strings.Contains(u.view(), "to your Claude? y / n  [ Yes ] [ No ]") {
+			break
+		}
+		u.wheel(80, 5, tea.MouseWheelDown)
 	}
-	u.click("[ y ]", true)
+	u.click("[ Yes ]", true)
 	u.want("Delivered seq 2 of " + thread)
 	u.not("  deliver")
 }
 
-// TestTUIThreadButtons: Enter on a request to answer opens its screen,
-// whose last line has [ Draft answer ] and [ Back ]: Tab moves the focus,
-// Enter presses the focused one. A typed letter presses none, here or on
-// the rows.
-func TestTUIThreadButtons(t *testing.T) {
+// TestTUIRequestMenu: Enter on a request to answer opens it on the
+// reading screen, with no buttons; its actions are Open and Draft answer.
+// A typed letter does nothing, on the rows or there.
+func TestTUIRequestMenu(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	u := newTUI(t, tm, "bora")
 	u.pick(thread, "new")
-	focused := func(b string) bool {
-		lines := strings.Split(u.m.View().Content, "\n")
-		return strings.Contains(lines[len(lines)-1], "\x1b[7m"+b)
-	}
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("[ Draft answer ] [ Full text ] [ Back ] [ ? keys ]")
+	u.want("── Ada · request · ", "m actions · esc back")
+	u.not("[ Draft answer ]")
 	u.keys(letters...)
-	if u.m.Running() > 0 || u.m.Gated() || !u.m.Wide() || !focused("[ Draft answer ]") {
-		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Wide(), u.view())
+	if u.m.Running() > 0 || u.m.Gated() || !u.m.Wide() {
+		t.Fatalf("a letter acted: %d agents, gated %v, reading %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Wide(), u.view())
 	}
-	u.keys("tab")
-	if !focused("[ Full text ]") {
-		t.Fatal("tab did not move the focus to [ Full text ]")
-	}
-	u.keys("tab")
-	if !focused("[ Back ]") {
-		t.Fatal("tab did not move the focus to [ Back ]")
-	}
-	u.keys("tab", "tab", "tab", "tab", "enter")
+	u.keys("m")
+	u.want("│ Open         │", "│ Draft answer │")
+	u.keys("esc")
+	u.not("│ Draft answer │")
+	u.keys("esc")
 	if u.m.Wide() {
-		t.Fatal("enter on the focused [ Back ] left the screen open")
+		t.Fatal("esc left the reading screen open")
 	}
 }
 

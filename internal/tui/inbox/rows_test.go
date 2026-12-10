@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -66,8 +67,8 @@ func TestUnfinished(t *testing.T) {
 	}
 	pending := fmt.Errorf("prepare: %w: run 'rapt approve --edit T-1'", flow.ErrPending)
 	for body, want := range map[string]string{
-		"**A6.** [needs_human]\n":     "Q6 needs your answer: choose Answer Q6 to answer here.",
-		"**A6.** [by_human] copied\n": "Your answer repeats the agent's note, which never goes out: choose Rewrite answer to write it in your editor.",
+		"**A6.** [needs_human]\n":     "Q6 needs your answer: choose Answer Q6 in its actions to answer here.",
+		"**A6.** [by_human] copied\n": "Your answer repeats the agent's note, which never goes out: choose Rewrite answer in its actions to write it in your editor.",
 	} {
 		if err := sentence(ans(body), pending); err == nil || err.Error() != want {
 			t.Errorf("sentence of %q: %v, want %q", body, err, want)
@@ -100,12 +101,15 @@ var clock = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 // sidebar is an inbox with a row of each kind and state: in Asked my
 // draft, an answer to deliver, a thread waiting for an answer and one
 // answered; in For me a request an agent works on, one whose agent failed,
-// one with none, and one answered.
+// one with none, and one answered. Their latest activity (row.at) orders
+// them, newest first: T-5, T-8, T-6, T-7 in the Inbox, T-2, T-3, T-1, T-4
+// in the Outbox.
 func sidebar() *Model {
 	m := New(context.Background(), Deps{Now: func() time.Time { return clock.Add(8 * time.Second) }})
 	m.synced, m.focused = true, true
+	age := map[string]int{"T-5": 8, "T-8": 7, "T-6": 6, "T-7": 5, "T-2": 4, "T-3": 3, "T-1": 2, "T-4": 1}
 	r := func(kind byte, thread, title, who string, glyph int, status, full string) row {
-		return row{kind: kind, thread: thread, seq: 1, title: title, who: who, project: "core-api", glyph: glyph, status: status, full: full}
+		return row{kind: kind, at: clock.Add(time.Duration(age[thread]) * time.Minute), thread: thread, seq: 1, title: title, who: who, project: "core-api", glyph: glyph, status: status, full: full}
 	}
 	m.snap.secs[0] = []row{
 		r('t', "T-1", "Order export", "Bora", done, "in your Claude", "In your Claude"),
@@ -127,26 +131,26 @@ func sidebar() *Model {
 
 // TestRows: one line per thread, the glyph first: ! (yellow) what needs
 // me, a spinner while an agent works or the other side answers, ✓ (green)
-// what is done; in each section those that need me first, then the busy,
-// then the done. Each row has its title, the other person after → (I
+// what is done; in each section the newest first, whatever its state.
+// Each row has its title, the other person after → (I
 // asked) or ← (I am asked), and its status where there is room; the
 // selected one is reversed.
 func TestRows(t *testing.T) {
 	m := sidebar()
 	m.SetSize(120, 14)
-	m.cur = 6 // Payment retries
+	m.cur = 7 // Payment retries
 	lines := strings.Split(m.View().Content, "\n")
 	want := []string{
 		"INBOX (2)",
-		" ! core-api · Order ids · Ada",
-		" ! core-api · Coupons · Ada",
 		" ⠋ core-api · Refund page · Ada",
 		" ✓ core-api · Taxes · Ada",
+		" ! core-api · Order ids · Ada",
+		" ! core-api · Coupons · Ada",
 		"OUTBOX (2)",
-		" ! core-api · Payment retries · Bora",
-		" ! core-api · Refund states for the ref… · Bora",
 		" ⠋ core-api · Refund webhook · Bora",
+		" ! core-api · Payment retries · Bora",
 		" ✓ core-api · Order export · Bora",
+		" ! core-api · Refund states for the ref… · Bora",
 	}
 	for i, w := range want {
 		row, _, _ := strings.Cut(lines[i], "│")
@@ -154,13 +158,13 @@ func TestRows(t *testing.T) {
 			t.Errorf("line %d = %q, want %q", i, got, w)
 		}
 	}
-	for i, glyph := range map[int]string{6: yellow.Reverse(true).Styled("!"), 7: yellow.Styled("!"), 9: green.Styled("✓"), 8: " ⠋ "} {
+	for i, glyph := range map[int]string{7: yellow.Reverse(true).Styled("!"), 9: yellow.Styled("!"), 8: green.Styled("✓"), 6: " ⠋ "} {
 		if !strings.Contains(lines[i], glyph) {
 			t.Errorf("line %d lacks the glyph %q: %q", i, glyph, lines[i])
 		}
 	}
-	if !strings.HasPrefix(lines[6], "\x1b[7m") || strings.HasPrefix(lines[7], "\x1b[7m") {
-		t.Errorf("want only line 6 reversed:\n%q\n%q", lines[6], lines[7])
+	if !strings.HasPrefix(lines[7], "\x1b[7m") || strings.HasPrefix(lines[8], "\x1b[7m") {
+		t.Errorf("want only line 7 reversed:\n%q\n%q", lines[7], lines[8])
 	}
 	if th, _ := m.Selected(); th != "T-3" {
 		t.Errorf("selected %s, want T-3", th)
@@ -180,7 +184,7 @@ func TestRows(t *testing.T) {
 func TestRowsNarrow(t *testing.T) {
 	m := sidebar()
 	m.SetSize(30, 16)
-	m.cur = 1 // Order ids, whose agent failed
+	m.cur = 3 // Order ids, whose agent failed
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
 		"INBOX (2)                     \n",
@@ -190,7 +194,7 @@ func TestRowsNarrow(t *testing.T) {
 		" ! core-api · Payment… · Bora \n",
 		" ⠋ core-api · Refund … · Bora \n",
 		"Agent failed: no draft\n",
-		"synced 00:00:00 · ↑↓ select ·\nenter open · ? keys",
+		"synced 00:00:00 · ↑↓ select ·\nenter open · m actions · ?\nkeys",
 	} {
 		if !strings.Contains(v, w) {
 			t.Errorf("the sidebar lacks %q:\n%s", w, v)
@@ -204,8 +208,9 @@ func TestRowsNarrow(t *testing.T) {
 }
 
 // TestRowsKeep: the selection stays on its thread when the rows' order
-// changes: an agent that starts on a request moves its row among the busy
-// ones, and one that ends moves it back.
+// changes: an agent that starts on a request leaves the order as it was,
+// and a sync that brings newer messages moves those threads up, the
+// selection with its own.
 func TestRowsKeep(t *testing.T) {
 	m := sidebar()
 	m.deps.Research = func(ctx context.Context, _ string, _ func(string), _ func(harness.Event)) (message.Message, string, error) {
@@ -214,19 +219,82 @@ func TestRowsKeep(t *testing.T) {
 	}
 	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
 	m.SetSize(30, 20)
-	m.cur = 2 // Coupons, after Order ids
+	m.cur = 4 // Coupons, the oldest of the Inbox
 	if th, _ := m.Selected(); th != "T-7" {
 		t.Fatalf("selected %s, want T-7", th)
 	}
 	m.research(m.selected())
-	if th, _ := m.Selected(); th != "T-7" || m.cur != 3 {
-		t.Fatalf("after the agent started, selected %s at %d, want T-7 at 3", th, m.cur)
+	if th, _ := m.Selected(); th != "T-7" || m.cur != 4 {
+		t.Fatalf("after the agent started, selected %s at %d, want T-7 at 4", th, m.cur)
 	}
 	m.agents[len(m.agents)-1].stop()
 	<-m.agents[len(m.agents)-1].done
 	m.ticked()
+	if th, _ := m.Selected(); th != "T-7" || m.cur != 4 {
+		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 4", th, m.cur)
+	}
+	s := m.snap
+	s.secs = [3][]row{slices.Clone(m.snap.secs[0]), slices.Clone(m.snap.secs[1])}
+	for i, r := range s.secs[1] {
+		switch r.thread {
+		case "T-6":
+			s.secs[1][i].at = clock.Add(time.Hour)
+		case "T-7":
+			s.secs[1][i].at = clock.Add(30 * time.Minute)
+		}
+	}
+	m.Update(snapMsg{snapshot: s})
 	if th, _ := m.Selected(); th != "T-7" || m.cur != 2 {
-		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 2", th, m.cur)
+		t.Fatalf("after a sync, selected %s at %d, want T-7 at 2, below T-6:\n%s", th, m.cur, ansi.Strip(m.View().Content))
+	}
+}
+
+// TestNewestFirst: a thread's latest activity is its newest message on
+// the hub or draft of mine, and the rows of a section go by it, newest on
+// top, whatever their state or thread id. Before, they went by state
+// first, then by thread id, which is random: a request or answer that just
+// arrived could sit below older ones.
+func TestNewestFirst(t *testing.T) {
+	at := func(min int) time.Time { return clock.Add(time.Duration(min) * time.Minute) }
+	msg := func(thread string, seq, min int) message.Message {
+		return message.Message{Thread: thread, Seq: seq, Created: at(min)}
+	}
+	threads := []message.Thread{
+		{ID: "T-a", Messages: []message.Message{msg("T-a", 1, 1)}},
+		{ID: "T-b", Messages: []message.Message{msg("T-b", 1, 2), msg("T-b", 2, 9)}}, // an answer arrived last
+		{ID: "T-c", Messages: []message.Message{msg("T-c", 1, 5)}},
+	}
+	ds := []message.Message{msg("T-a", 2, 7), msg("T-new", 1, 8)} // my draft answer in T-a, and a new request's draft
+	if got, want := activity(threads, ds), map[string]time.Time{"T-a": at(7), "T-b": at(9), "T-c": at(5), "T-new": at(8)}; !maps.Equal(got, want) {
+		t.Errorf("activity = %v, want %v", got, want)
+	}
+	for _, c := range []struct {
+		name string
+		sec  []row // as read lists them: drafts, answers, requests, then threads by id
+		want []string
+	}{
+		{"needs me first no more", []row{
+			{kind: 'D', thread: "T-a", title: "Older", glyph: needs, at: at(7)},
+			{kind: 'R', thread: "T-c", title: "Oldest", glyph: needs, at: at(5)},
+			{kind: 't', thread: "T-b", title: "Newest", glyph: done, at: at(9)},
+		}, []string{"T-b", "T-a", "T-c"}},
+		{"not by thread id", []row{
+			{kind: 'R', thread: "T-a", title: "Old", glyph: needs, at: at(1)},
+			{kind: 'R', thread: "T-z", title: "New", glyph: needs, at: at(3)},
+			{kind: 'R', thread: "T-m", title: "Mid", glyph: needs, at: at(2)},
+		}, []string{"T-z", "T-m", "T-a"}},
+	} {
+		m := New(context.Background(), Deps{Now: func() time.Time { return clock }})
+		m.synced, m.snap.secs[1] = true, c.sec
+		var got []string
+		for _, r := range m.rows() {
+			if r.item() {
+				got = append(got, r.thread)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: the Inbox goes %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

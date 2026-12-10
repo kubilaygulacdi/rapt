@@ -1,34 +1,29 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-
-	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/message"
-	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
 // TestTUINextStep: Bora's agent left Q2 to her. Her row and its thread say
-// so in plain words, never that the thread waits for an answer; the main
-// button opens the answer form: who asked, the question in their words,
-// the agent's note framed as its own. Letters typed, and Enter, are her
-// answer; an empty one is not saved, nor the agent's note, nor anything
-// on Back; [ Editor ] opens the draft as it is in her editor.
+// so in plain words, never that the thread waits for an answer; Answer Q2
+// in its actions opens the answer form: who asked, the question in their
+// words, the agent's note framed as its own. Letters typed, and Enter, are
+// her answer; an empty one is not saved, nor the agent's note, nor
+// anything on Back; [ Editor ] opens the draft as it is in her editor.
 // Saved, the draft holds her answer and no TODO(rapt) line, and the send
-// screen opens, [ Send ] first. Each screen lists its keys on ?; her
-// editor is behind e there. The agent's note copied in her editor makes
-// the row say so, and its main button opens her editor. A draft whose
-// check fails says so. Ada's row says the thread is at Bora's side.
+// screen opens, with no button that sends. Each screen lists its keys on
+// ?; her editor is behind e there. The agent's note copied in her editor
+// makes the row say so, and its actions' Rewrite answer opens her editor.
+// A draft whose check fails says so. Ada's row says the thread is at
+// Bora's side.
 func TestTUINextStep(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -37,30 +32,29 @@ func TestTUINextStep(t *testing.T) {
 	raptAs(tm, "bora", agent, nil, nil, "reply", "--agent", thread)
 	before := draftOf(t, tm, "bora", thread)
 	edits, copyNote := 0, false
-	bora := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
-		d.Exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
-		d.Edit = func(_ context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
-			if edits++; !copyNote {
-				return m, nil
-			}
-			b, err := message.Render(m)
-			b = regexp.MustCompile(`(?m)^\*\*A2\.\*\* .*$`).ReplaceAll(b, []byte("**A2.** [by_human] "+note))
-			if err != nil {
-				return m, err
-			}
-			return f.Edit(m, b)
+	bora := newTUI(t, tm, "bora")
+	bora.editor = func(file string) error {
+		if edits++; !copyNote {
+			return nil
 		}
-	})
-	bora.want("· Ada  answer Q2", "↑↓ select · enter open · ? keys")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(file, regexp.MustCompile(`(?m)^\*\*A2\.\*\* .*$`).ReplaceAll(b, []byte("**A2.** [by_human] "+note)), 0o600)
+	}
+	bora.want("· Ada  answer Q2", "↑↓ select · enter open · m actions · ? keys")
 	bora.not("waiting for", "needs your OK")
 	bora.keys("?")
-	bora.want("Keys in the inbox", "  tab          on a thread, go to the next button", "Any key closes this list.")
+	bora.want("Keys in the inbox", "  m            the row's actions: open, approve, edit, delete, deliver…", "Any key closes this list.")
 	bora.keys("x")
 	bora.not("Keys in the inbox")
 	bora.pick(thread, "answer Q2")
 	bora.keys("enter")
-	bora.want("│Q2 needs your answer · "+thread, "[ Answer Q2 ] [ Full text ] [ Back ] [ ? keys ]")
-	bora.keys("enter") // [ Answer Q2 ]: the form
+	bora.want("│Q2 needs your answer · " + thread)
+	bora.keys("m")
+	bora.want("│ Answer Q2 │")
+	bora.keys("down", "enter") // Answer Q2: the form
 	bora.want("Ada asks core-api: Q2 is left to you.", "Q2, in Ada's words:", "│ Which refund fields are safe to send?",
 		"The agent's note to you, its words; it never goes out:", "│ "+note, "Your answer:", "enter new line · ctrl+s save · shift+tab buttons · esc back",
 		"[ Back ] [ ? keys ] [ Editor ] [ I don't know ] [ Save ]")
@@ -79,16 +73,16 @@ func TestTUINextStep(t *testing.T) {
 	if bora.m.Gated() || edits != 0 || draftOf(t, tm, "bora", thread) != before {
 		t.Fatalf("esc: gated %v, %d edits, draft changed %v", bora.m.Gated(), edits, draftOf(t, tm, "bora", thread) != before)
 	}
-	bora.keys("enter")
+	bora.menu(1)
 	bora.shiftTab(3)
 	bora.keys("enter") // [ Editor ]: the draft as it is
-	bora.want("Q2 needs your answer: choose Answer Q2 to answer here.")
+	bora.want("No change: the draft is as it was.")
 	if bora.m.Gated() || edits != 1 {
 		t.Fatalf("[ Editor ]: gated %v, %d edits", bora.m.Gated(), edits)
 	}
 
 	// The agent's note is not her answer: nothing is saved.
-	bora.keys("enter")
+	bora.menu(1)
 	bora.typed(strings.ToUpper(note))
 	bora.save()
 	bora.want("That is the agent's note to you, which never goes out: write your own answer.", "Q2 is left to you.")
@@ -101,8 +95,8 @@ func TestTUINextStep(t *testing.T) {
 	bora.typed("id and state; never the amount.")
 	bora.not("That is the agent's note")
 	bora.save()
-	bora.want("Send your answer to Ada", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
-	bora.not("[ Edit ]", "a approve")
+	bora.want("Send your answer to Ada", "[ Full text ] [ Back ] [ ? keys ]  right-click or m: approve, edit, delete")
+	bora.not("[ Edit ]", "[ Send ]")
 	if d := draftOf(t, tm, "bora", thread); !strings.Contains(d, "\n**A2.** [by_human] id and state; never the amount.\n") || strings.Contains(d, "TODO(rapt)") {
 		t.Fatalf("the draft:\n%s", d)
 	}
@@ -112,17 +106,19 @@ func TestTUINextStep(t *testing.T) {
 	bora.keys("x")
 	copyNote = true
 	bora.keys("e") // her editor: the agent's note copied
-	bora.want("Your answer repeats the agent's note, which never goes out: choose Rewrite answer to write it in your editor.")
-	bora.keys("esc")
-	bora.want("· Ada  rewrite answer")
-	bora.keys("enter")
-	bora.want("[ Rewrite answer ] [ Full text ]")
+	bora.want("Saved your edit of ", "· Ada  rewrite answer")
+	if bora.m.Gated() {
+		t.Fatal("the approve screen stays after e")
+	}
+	bora.pick(thread, "rewrite answer")
+	bora.keys("enter", "m")
+	bora.want("│ Rewrite answer │")
 	copyNote = false
-	bora.keys("enter")
+	bora.keys("down", "enter")
 	if edits != 3 {
 		t.Fatalf("%d edits, want 3", edits)
 	}
-	bora.want("Your answer repeats the agent's note")
+	bora.want("No change: the draft is as it was.")
 
 	// The agent's notes can't be read: the row says so, never that her
 	// answer repeats one.
@@ -167,18 +163,18 @@ func TestTUITwoUnfinished(t *testing.T) {
 // form shows that answer again, saying why, till she types. A paste
 // keeps its lines; [ I don't know ], clicked, makes Q2 not found and
 // still open, with what she typed. Then the send screen, which esc closes
-// at once; opened again, e there says how to set an editor if none is.
+// at once; opened again, e there opens her editor, which here fails: the
+// draft is as it was.
 func TestTUIAnswerForm(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	out := `{"answers":[{"id":"Q1","status":"needs_human","answer":"Ask the owners of the refund job, not the agent.","sources":[]},` +
 		`{"id":"Q2","status":"needs_human","answer":"Which fields may leave core-api is the owners' call.","sources":[]}]}`
 	raptAs(tm, "bora", &fakeAgent{status: "success", output: out}, nil, nil, "reply", "--agent", thread)
-	u := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
-		d.Exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
-	})
+	u := newTUI(t, tm, "bora")
 	u.pick(thread, "answer Q1, Q2")
-	u.keys("enter", "enter")
+	u.keys("enter")
+	u.menu(1)
 	u.want("Ada asks core-api: Q1 is left to you (1 of 2).", "│ Where does a refund change state?", "│ Ask the owners of the refund job, not the agent.")
 	before := draftOf(t, tm, "bora", thread)
 	erase := func(s string) {
@@ -221,7 +217,7 @@ func TestTUIAnswerForm(t *testing.T) {
 	u.send(tea.PasteMsg{Content: strings.Repeat("y", 8<<10)})
 	u.want("Not added: an answer here holds at most 8192 bytes.", "│ not sure█")
 	u.click("[ I don't know ]", true)
-	u.want("Send your answer to Ada", "[ Send ] [ Full text ]")
+	u.want("Send your answer to Ada", "[ Full text ] [ Back ]")
 	d := draftOf(t, tm, "bora", thread)
 	for _, want := range []string{"\n**A1.** [by_human] In advance().\n    Every change goes through it.\n", "\n**A2.** [not_found] not sure\n", "## Still open\n\nQ2\n"} {
 		if !strings.Contains(d, want) {
@@ -235,11 +231,9 @@ func TestTUIAnswerForm(t *testing.T) {
 	if u.m.Gated() {
 		t.Fatal("esc right after the form did not close the send screen")
 	}
-	if runtime.GOOS != "windows" { // there notepad is the editor without one set
-		u.keys("enter") // its send screen, opened from the row: no quiet moment
-		u.keys("e")
-		u.want("no editor is set: start rapt with EDITOR set, as in EDITOR=nano rapt ui")
-	}
+	u.menu(1) // its send screen, opened from the row: no quiet moment
+	u.keys("n", "e")
+	u.want("your editor stopped with an error (no editor in this test): the draft is as it was")
 }
 
 // TestTUIAnswerTypedAhead: Enter in the form starts a new line and Tab
@@ -254,7 +248,8 @@ func TestTUIAnswerTypedAhead(t *testing.T) {
 	raptAs(tm, "bora", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "needs_human", "The owners decide.")}, nil, nil, "reply", "--agent", thread)
 	u := newTUI(t, tm, "bora")
 	u.pick(thread, "answer Q2")
-	u.keys("enter", "enter")
+	u.keys("enter")
+	u.menu(1)
 	u.typed("x")
 	u.keys("tab", "enter", "tab", "tab", "tab", "tab", "enter")
 	u.typed("today")
@@ -276,11 +271,11 @@ func TestTUIAnswerTypedAhead(t *testing.T) {
 	if u.drains != drains+1 {
 		t.Fatalf("%d drains, want %d", u.drains, drains+1)
 	}
-	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+	u.want("[ Full text ] [ Back ] [ ? keys ]")
 	// Each key, 150 ms after the one before, sees the ticks of those before
 	// it fire: none ends the wait. No clock is read, so none can say the
 	// keys were a second apart.
-	for _, k := range append(keyMsgs(" today ay"), click(u.at("[ Send ]", true))) {
+	for _, k := range append(keyMsgs(" today ay"), click(u.at("[ Back ]", true))) {
 		fired := len(u.quiets)
 		u.send(k)
 		for _, f := range u.quiets[:fired] {

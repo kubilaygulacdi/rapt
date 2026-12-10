@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -25,10 +24,13 @@ import (
 // of one flow.Prepare (approve) or one delivery.Pick (deliver), held here
 // until the screen closes: nothing else changes them. It shows them short
 // (flow.Ask, the lines with a scanner flag in full, flow.Summary), or with
-// full as they are. Their size and SHA-256 stay on screen. Only y on the
-// confirm line sends or delivers them, and only once the last line of the
-// view shown has been on screen, every scanner flag is acknowledged, and
-// the terminal has answered the query sent with that line (fence). When
+// full as they are. Their size and SHA-256 stay on screen. No button on it
+// sends: Approve (or Deliver) in its actions menu, or the a (d) key, asks
+// for the confirm line, which shows once the last line of the view shown
+// has been on screen and every scanner flag is acknowledged (want keeps
+// the ask while I read on: reaching the end shows it). Only y there, or a
+// click on its [ Yes ], sends or delivers them, and only once the terminal
+// has answered the query sent with that line (fence). When
 // the short view leaves out lines of the message (flow.Unshown), they
 // confirm only once the exact bytes' last line has been on screen too: a
 // changed draft is a new gate, which shows them again. A Cmd never changes
@@ -49,13 +51,14 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 't' typing discard, 'b' busy, 'q' the answer form, 'h' handed over by it
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 'b' busy, 'q' the answer form, 'h' handed over by it
+	want    bool    // the confirm line was asked for: it shows once the text is read (send)
+	to      string  // who confirming sends to, or delivers from: "Bora (core-api)"
 	form    *form   // the answer form of my draft, before its bytes show
 	hushed  bool    // handed over by the form: no key counts till the tick of hush, the last key's, fires
 	hush    int     // keys while hushed, and the terminal's answer
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
-	typed   string  // the word discard, typed so far
 	note    string
 }
 
@@ -91,6 +94,8 @@ type (
 		g *gate
 		n int
 	}
+	// asking is the menu's Approve or Deliver on g, once it opened.
+	asking struct{ g *gate }
 	opened struct {
 		g    *gate
 		edit bool // g's draft opens in my editor first
@@ -114,9 +119,9 @@ type (
 // open opens the deliver screen of thread's answer at seq, or the approve
 // screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
 // load the draft, check it has not landed, renumber it, prepare it. With
-// how 'e', the draft opens in my editor first, as 'rapt approve --edit'
-// does; with 'q', in the answer form, if questions are left to me in it
-// (else in my editor).
+// how 'a', the screen asks for the confirm line at once (gate.want), as
+// the menu's Approve and Deliver do; with 'q', my draft opens in the
+// answer form, if questions are left to me in it, else in my editor.
 func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 	ctx, d := m.ctx, m.deps
 	return func() tea.Msg {
@@ -125,6 +130,7 @@ func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 		if err == nil && deliver {
 			g.ans, g.data, g.header, err = delivery.Pick(f, thread, seq)
 			g.short(g.ans.Msg)
+			g.want = how == 'a'
 		} else if err == nil {
 			g.unlock, err = f.Lock(thread)
 		}
@@ -148,9 +154,6 @@ func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 				g.out.Msg, g.mode, g.form = dr, 'q', newForm(g.f, dr, left)
 				return opened{g: g}
 			}
-			how = 'e'
-		}
-		if err == nil && how == 'e' {
 			g.out.Msg, g.mode = dr, 'b'
 			return opened{g: g, edit: true}
 		}
@@ -161,6 +164,7 @@ func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 			g.unlock()
 			return opened{err: err}
 		}
+		g.want = how == 'a'
 		return opened{g: g}
 	}
 }
@@ -188,11 +192,33 @@ func (g *gate) short(m message.Message) {
 	_, msgs, _ := g.f.Thread(m.Thread)
 	_, asked := flow.About(m, msgs)
 	g.ask, g.sum = flow.AskIn(m, msgs, g.deliver, g.f.Name), flow.Summary(m, asked, g.f.Name)
+	switch {
+	case g.deliver:
+		g.to = g.f.Name(m.From)
+	case len(m.To.Owners) > 0:
+		g.to = owners(m.To.Owners, g.f.Name) + " (" + m.To.Project + ")"
+	default:
+		g.to = m.To.Project
+	}
+}
+
+// owners names everyone a message to a project's owners reaches, short
+// enough for the confirm line: "Bora", "Bora and Cem", "Bora and 2
+// others".
+func owners(handles []string, name func(string) string) string {
+	switch n := len(handles); {
+	case n == 1:
+		return name(handles[0])
+	case n == 2:
+		return name(handles[0]) + " and " + name(handles[1])
+	default:
+		return fmt.Sprintf("%s and %d others", name(handles[0]), n-1)
+	}
 }
 
 // sentence is err, from preparing d, my draft, as one plain sentence of what
 // to do here when d is not finished (flow.ErrPending): its text names what
-// to run in a shell. The main button answers questions left in the form,
+// to run in a shell. The row's actions answer questions left in the form,
 // the rest in my editor.
 func sentence(d message.Message, err error) error {
 	if !errors.Is(err, flow.ErrPending) {
@@ -200,9 +226,9 @@ func sentence(d message.Message, err error) error {
 	}
 	_, full, todo := unfinished(d)
 	if len(flow.Needs(d)) > 0 {
-		return errors.New(full + ": choose " + todo + " to answer here.")
+		return errors.New(full + ": choose " + todo + " in its actions to answer here.")
 	}
-	return errors.New(full + ": choose " + todo + " to write it in your editor.")
+	return errors.New(full + ": choose " + todo + " in its actions to write it in your editor.")
 }
 
 func (m *Model) closeGate(note string, err error) {
@@ -221,26 +247,36 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 	g := m.gate
 	switch msg := msg.(type) {
 	case tea.PasteMsg:
-		if g != nil && g.mode == 't' {
-			g.typed = strings.TrimSpace(g.typed + msg.Content)
-			g.typed = g.typed[:min(len(g.typed), 64)]
-		} else if g != nil && g.mode == 'q' && !g.form.help {
+		if g != nil && g.mode == 'q' && !g.form.help {
 			g.note = g.form.add(msg.Content)
 		}
 	case opened:
 		auto := m.auto
-		m.opening, m.auto, m.gate = false, false, msg.g
+		if m.opening, m.auto = false, false; g != nil { // one is open already: it stays, and this one never shows
+			if msg.g != nil {
+				msg.g.unlock()
+			}
+			return nil
+		}
+		m.gate, m.menu = msg.g, nil   // a row's menu never stays over a gate
 		if msg.g != nil && m.cancel { // never takes over: its lock goes too
 			m.closeGate("Not opened: you left the inbox while it opened. Open it again here.", nil)
 			return m.sync()
 		} else if msg.g == nil {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
-		} else if msg.edit {
-			return m.edit(msg.g)
+		} else if msg.edit { // in my editor, as the menu's Edit: the gate's lock goes first
+			return m.editGate(msg.g)
 		} else if auto { // the keys typed ahead are dropped first
 			msg.g.mode, msg.g.hushed = 'h', true
 			return m.settle(msg.g)
+		} else if msg.g.want { // once the screen has its size: in rapt ui, the slot widens after this
+			g := msg.g
+			return func() tea.Msg { return asking{g} }
+		}
+	case asking:
+		if g != nil && msg.g == g {
+			return m.send(g)
 		}
 	case drained:
 		switch {
@@ -336,7 +372,7 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		if g.mode = 0; key == "y" {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
 		}
-		return nil
+		return m.wanted(g, key == "y")
 	case confirming: // y sends; any other key stops, but before the answer only esc
 		answered := m.answers >= g.fence
 		switch key {
@@ -353,27 +389,6 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 		return nil
-	case 't':
-		switch key {
-		case "esc":
-			g.mode, g.typed = 0, ""
-		case "enter":
-			if strings.TrimSpace(g.typed) != "discard" {
-				g.mode, g.typed, g.note = 0, "", "Nothing was discarded: type the word discard to discard the draft."
-				return nil
-			}
-			g.mode = 'b'
-			return m.discard(g)
-		case "backspace":
-			if r := []rune(g.typed); len(r) > 0 {
-				g.typed = string(r[:len(r)-1])
-			}
-		default:
-			if len(g.typed) < 64 {
-				g.typed += k.Text
-			}
-		}
-		return nil
 	}
 	lines, at := g.lines(m.w)
 	g.window(len(lines), m.h-footer)
@@ -383,6 +398,9 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.sync()
 	case "?":
 		g.mode = '?'
+		return nil
+	case "m": // the actions menu, as a right click opens it
+		m.menu = &menu{gate: true, items: gateItems(g), x: 2, y: m.h - footer - len(gateItems(g)) - 2}
 		return nil
 	case "f": // [ Full text ]: the exact bytes, or a person's view again
 		g.full, g.top = !g.full, 0
@@ -402,40 +420,88 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		if unacked >= 0 {
 			g.mode = 'y'
 		}
-	case "r":
+	case "r": // delete: the confirm line asks y or n
 		if !g.deliver {
-			g.mode, g.typed = 't', ""
+			seen := g.out.Msg
+			m.closeGate("", nil)
+			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
+			return m.sync()
 		}
 	case "e":
 		if !g.deliver {
-			return m.edit(g)
+			return m.editGate(g)
 		}
 	case "a", "d":
-		if (key == "d") != g.deliver {
-			return nil
+		if (key == "d") == g.deliver {
+			return m.send(g)
 		}
-		if unacked >= 0 {
-			g.note = "Acknowledge every flag first: tab to it and press space, or A for all."
-			return nil
-		} else if g.untold(m.w) > 0 { // the full text instead, from its top
-			g.full, g.top, g.note = true, 0, ""
-			full, _ := g.lines(m.w)
-			if g.window(len(full), m.h-footer); !g.seen[1] {
-				g.note = "Read the full text to its end, then press " + key + " again."
-			}
-			return nil
-		} else if !g.seen[g.which()] {
-			g.top, g.note = len(lines), "Read to the end first: this is the last screen. Press "+key+" again."
-			g.window(len(lines), m.h-footer)
-			return nil
-		}
-		// Discard what was typed ahead before the confirm line shows.
-		g.mode, g.gen, g.note = 'w', g.gen+1, ""
-		gen, drain := g.gen, m.deps.Drain
-		return func() tea.Msg { return drained{g, gen, drain()} }
+		return nil
 	}
 	g.top = max(min(g.top, len(lines)-(m.h-footer)), 0)
-	return nil
+	return m.wanted(g, key == "space")
+}
+
+// send asks g for its confirm line, as Approve or Deliver does: it shows
+// once every flag is acknowledged and the last line of the view shown has
+// been on screen; when the short view leaves lines out, the exact bytes
+// show instead, from their top, and their last line must have been. Till
+// then g wants it, saying what is left to do, and reaching the end shows
+// it (wanted). The keys typed ahead are discarded before it shows.
+func (m *Model) send(g *gate) tea.Cmd {
+	if m.w < gateW || m.h < gateH || g.mode != 0 {
+		return nil
+	}
+	lines, _ := g.lines(m.w)
+	g.window(len(lines), m.h-footer)
+	g.want = true
+	switch {
+	case slices.Contains(g.acked, false):
+		g.note = "Acknowledge every flag first: tab to it and press space, or A for all. The confirm line shows then."
+		return nil
+	case g.untold(m.w) > 0: // the full text instead, from its top
+		g.full, g.top, g.note = true, 0, ""
+		full, _ := g.lines(m.w)
+		if g.window(len(full), m.h-footer); !g.seen[1] {
+			g.note = "Read the full text to its end: the confirm line shows there."
+			return nil
+		}
+	case !g.seen[g.which()]:
+		g.note = "Read to the end: the confirm line shows there."
+		return nil
+	}
+	// Discard what was typed ahead before the confirm line shows.
+	g.want, g.mode, g.gen, g.note = false, 'w', g.gen+1, ""
+	gen, drain := g.gen, m.deps.Drain
+	return func() tea.Msg { return drained{g, gen, drain()} }
+}
+
+// wanted goes on with g's ask for the confirm line (send) after a key or
+// the wheel: to the confirm line once the view's last line has been on
+// screen and nothing is left out unread; and, when acked (the key
+// acknowledged flags) and every flag is, to the exact bytes if the short
+// view leaves lines out. Scrolling the short view never jumps there: it
+// scrolls.
+func (m *Model) wanted(g *gate, acked bool) tea.Cmd {
+	if !g.want || g.mode != 0 || m.w < gateW || m.h < gateH {
+		return nil
+	}
+	lines, _ := g.lines(m.w)
+	g.window(len(lines), m.h-footer)
+	switch {
+	case slices.Contains(g.acked, false):
+		return nil
+	case g.untold(m.w) > 0 && !acked, g.untold(m.w) == 0 && !g.seen[g.which()]:
+		return nil
+	}
+	return m.send(g)
+}
+
+// editGate closes g, releasing its lock, and opens its draft in my editor,
+// as the menu's Edit does.
+func (m *Model) editGate(g *gate) tea.Cmd {
+	d := g.out.Msg
+	m.closeGate("", nil)
+	return tea.Batch(m.startEdit(d.Thread, d.Seq, title(d)), m.sync())
 }
 
 // window fits g.top to n lines shown body rows at a time, and notes when
@@ -491,15 +557,6 @@ func (m *Model) hushFor(g *gate) tea.Cmd {
 	return m.deps.Tick(QuietAfter, func(time.Time) tea.Msg { return quieted{g, n} })
 }
 
-// discard deletes g's draft, after the word discard was typed.
-func (m *Model) discard(g *gate) tea.Cmd {
-	f, o := g.f, g.out
-	return func() tea.Msg {
-		err := f.Drafts.Delete(o.Msg.Thread, o.Msg.Seq, o.Msg.Version)
-		return result{g: g, note: "Discarded your draft at seq " + fmt.Sprint(o.Msg.Seq) + " of " + o.Msg.Thread + "; nothing was sent.", err: err}
-	}
-}
-
 // confirm sends or delivers g's bytes, after the terminal check, through
 // the functions 'rapt approve' and 'rapt deliver' use. Here y on the
 // confirm line is the human's confirmation, so they get g's own thread id:
@@ -547,29 +604,16 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 	}
 }
 
-// edit suspends the TUI to edit g's draft in $EDITOR as 'rapt approve
-// --edit' does, then shows its new bytes.
-func (m *Model) edit(g *gate) tea.Cmd {
-	ctx, edit, next := m.ctx, m.deps.Edit, &gate{f: g.f, unlock: g.unlock}
-	run := func() error {
-		dr, err := edit(ctx, g.f, g.out.Msg)
-		if err == nil {
-			err = sentence(dr, next.show(dr))
-		}
-		return err
-	}
-	return m.deps.Exec(execFn(run), func(err error) tea.Msg { return result{g: g, next: next, err: err} })
-}
-
 // keys is g's key list, its [ ? keys ] button.
 func (g *gate) keys() []string {
-	send, rest := "  a              send the draft: the confirm line asks y or n", []string{
+	send, rest := "  a              approve: once all is read, the confirm line asks y or n", []string{
 		"  e              edit the draft in your editor",
-		"  r              discard the draft: type the word discard"}
+		"  r              delete the draft: the confirm line asks y or n"}
 	if g.deliver {
-		send, rest = "  d              deliver the answer: the confirm line asks y or n", nil
+		send, rest = "  d              deliver: once all is read, the confirm line asks y or n", nil
 	}
-	return slices.Concat([]string{bold.Styled("Keys on this screen"), send,
+	return slices.Concat([]string{bold.Styled("Keys on this screen"),
+		"  m              the actions: approve or deliver, edit, delete; a right click opens them too", send,
 		"  f              the exact text, or the short view again",
 		"  tab            go to the next scanner flag",
 		"  space          acknowledge the flag gone to",
@@ -586,13 +630,6 @@ const footer = 4
 // SHA-256 line, the footer and 3 lines of text. In a smaller one it shows
 // only that it is too small, and takes no key but Esc.
 const gateW, gateH = len("sha256 ") + 64, footer + 3
-
-type execFn func() error
-
-func (e execFn) Run() error        { return e() }
-func (execFn) SetStdin(io.Reader)  {}
-func (execFn) SetStdout(io.Writer) {}
-func (execFn) SetStderr(io.Writer) {}
 
 // lines lays out what the gate shows, w columns wide: by default its short
 // view (docs/design.md §2.4), rapt's question, the lines with a scanner
@@ -642,33 +679,33 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 }
 
 // bar is the gate's last line, w columns wide, the keys or the prompt,
-// with its buttons: send (a or d), full text (short view while it shows),
-// back and the key list while it reads, y and n on the confirm line once
-// the terminal answered its query ("…" before; "y / n" without buttons if
-// both do not fit).
+// with its buttons: full text (short view while it shows), back and the
+// key list while it reads, none that sends; Yes and No on the confirm line
+// once the terminal answered its query ("…" before; no buttons if both do
+// not fit: the keys y and n work).
 func (g *gate) bar(answered bool, w int) bar {
-	send, ask := part{"[ Send ]", "a"}, fmt.Sprintf("Send %s to %s?", g.out.Msg.Thread, g.out.Msg.To.Project)
+	to := cmp.Or(g.to, g.out.Msg.To.Project)
+	ask, menu := fmt.Sprintf("Send this to %s?", to), "  right-click or m: approve, edit, delete"
 	if g.deliver {
-		send, ask = part{"[ Deliver ]", "d"}, fmt.Sprintf("Deliver %s answer %d from %s to your agent?", g.ans.Msg.Thread, g.ans.Msg.Seq, g.ans.Msg.From)
+		ask, menu = fmt.Sprintf("Deliver this answer from %s to your Claude?", cmp.Or(g.to, g.ans.Msg.From)), "  right-click or m: deliver"
 	}
 	switch g.mode {
 	case 'q':
 		return g.form.bar()
 	case 0:
 		full := part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[g.full], "f"}
-		return bar{send, {" ", ""}, full, {" ", ""}, {"[ Back ]", "q"}, {" ", ""}, {"[ ? keys ]", "?"}}
+		return bar{full, {" ", ""}, {"[ Back ]", "q"}, {" ", ""}, {"[ ? keys ]", "?"}, {menu, ""}}
 	case '?':
 		return bar{{"Any key closes this list.", ""}}
 	case confirming:
+		ask = one(ask) + " y / n"
 		if !answered {
-			return bar{{one(ask) + " …", ""}}
+			return bar{{ask + " …", ""}}
 		}
-		if b := (bar{{one(ask) + " ", ""}, {"[ y ]", "y"}, {" ", ""}, {"[ n ]", "n"}}); ansi.StringWidth(b.String()) <= w {
+		if b := (bar{{ask + "  ", ""}, {"[ Yes ]", "y"}, {" ", ""}, {"[ No ]", "n"}}); ansi.StringWidth(b.String()) <= w {
 			return b
 		}
-		return bar{{one(ask) + " y / n", ""}} // no room for both buttons: the keys work
-	case 't':
-		return bar{{"Type discard to delete this draft, esc to stop: " + one(g.typed) + "█", ""}}
+		return bar{{ask, ""}} // no room for both buttons: the keys work
 	case 'y':
 		return bar{{"Acknowledge every flag without reading each? y/n", ""}}
 	case 'h':
@@ -707,17 +744,12 @@ func (g *gate) view(w, h int, answered bool) string {
 	if g.deliver {
 		status = "untrusted data from " + g.ans.Msg.From
 	}
-	b, untold := g.bar(answered, w).String(), g.untold(w)
-	last := bold.Styled(b)
-	if untold > 0 && g.mode == 0 { // the send button dimmed, and why, first, unless a note says more
-		if g.note == "" {
-			status = why(untold) + " · " + status
-		}
-		send := g.bar(answered, w)[0].text
-		last = faint.Styled(send) + bold.Styled(strings.TrimPrefix(b, send))
+	last, untold := bold.Styled(g.bar(answered, w).String()), g.untold(w)
+	if untold > 0 && g.mode == 0 && g.note == "" { // why approving opens the full text first
+		status = why(untold) + " · " + status
 	}
-	if g.note != "" {
-		status += " · " + one(g.note)
+	if g.note != "" { // first: what to do now, before a narrow box cuts the line
+		status = one(g.note) + " · " + status
 	}
 	out := make([]string, 0, h)
 	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, last) {

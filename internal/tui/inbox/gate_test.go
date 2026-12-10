@@ -116,10 +116,11 @@ func answer(t *testing.T, text string) (message.Message, []byte, message.Message
 }
 
 // TestGateFullFirst: a short view that leaves out lines of the message
-// (flow.Unshown) dims the send or deliver button and says why; the button
-// opens the full text instead of the confirm line. Once the full text's
-// last line has been on screen, read to its end when it scrolls, the
-// button confirms from either view. A short view that shows every line
+// (flow.Unshown) says so; asked to confirm (the menu's Approve or Deliver,
+// or a, d), it opens the full text from its top instead, and the confirm
+// line shows once the full text's last line has been on screen: at once
+// if it fits, else when it is scrolled to its end. Once read, the confirm
+// line shows from either view. A short view that shows every line
 // confirms at once; a new gate, a changed draft's, asks again.
 func TestGateFullFirst(t *testing.T) {
 	id := func(h string) string { return h }
@@ -143,7 +144,7 @@ func TestGateFullFirst(t *testing.T) {
 		}, "d", 0},
 	}
 	press := func(m *Model, key string) tea.Cmd {
-		code := map[string]rune{"end": tea.KeyEnd}[key]
+		code := map[string]rune{"end": tea.KeyEnd, "down": tea.KeyDown}[key]
 		if code == 0 {
 			return m.gateKey(tea.KeyPressMsg{Code: rune(key[0]), Text: key})
 		}
@@ -155,36 +156,47 @@ func TestGateFullFirst(t *testing.T) {
 			m.SetSize(100, h)
 			g := c.g()
 			m.gate = g
-			v := g.view(m.w, m.h, true)
+			v := ansi.Strip(g.view(m.w, m.h, true))
 			reason := fmt.Sprintf("Open the full text first: %d lines aren't in this view", c.lines)
 			if c.lines == 0 {
-				if strings.Contains(v, "Open the full text first") || press(m, c.key) == nil || g.mode != 'w' {
+				if strings.Contains(v, "Open the full text first") || press(m, c.key) == nil || g.mode != 'w' || g.full {
 					t.Errorf("%s: a short view that shows every line did not confirm at once:\n%s", c.name, v)
 				}
 				continue
 			}
-			if !strings.Contains(ansi.Strip(v), reason) || !strings.Contains(v, faint.Styled(map[string]string{"a": "[ Send ]", "d": "[ Deliver ]"}[c.key])) {
-				t.Errorf("%s: the button is not dimmed with why:\n%s", c.name, v)
+			if !strings.Contains(v, reason) {
+				t.Errorf("%s: the screen does not say why:\n%s", c.name, v)
 			}
-			if cmd := press(m, c.key); cmd != nil || g.mode != 0 || !g.full || g.top != 0 {
-				t.Fatalf("%s, %d rows: %s confirmed before the full text showed", c.name, h, c.key)
+			cmd := press(m, c.key)
+			if !g.full || g.top != 0 {
+				t.Fatalf("%s, %d rows: %s did not open the full text from its top", c.name, h, c.key)
 			}
-			if h == 12 { // it scrolls: seen only once read to its end
-				if !strings.Contains(g.note, "Read the full text to its end, then press "+c.key+" again.") {
-					t.Errorf("%s: the note says %q", c.name, g.note)
+			if h == 400 { // it fits: read at once
+				if cmd == nil || g.mode != 'w' {
+					t.Errorf("%s: the full text fit, and no confirm line followed", c.name)
 				}
-				press(m, "f")
-				if cmd := press(m, c.key); cmd != nil || !g.full {
-					t.Fatalf("%s: %s confirmed with the full text not read to its end", c.name, c.key)
-				}
-				press(m, "end")
+				continue
 			}
-			press(m, "f") // the short view again
+			if cmd != nil || g.mode != 0 || !g.want || !strings.Contains(g.note, "Read the full text to its end: the confirm line shows there.") {
+				t.Fatalf("%s: %s confirmed before the full text was read (note %q)", c.name, c.key, g.note)
+			}
+			if press(m, "down") != nil || g.mode != 0 {
+				t.Fatalf("%s: a line down, not the end, confirmed", c.name)
+			}
+			press(m, "f") // the short view: asked again, the full text again
+			if press(m, c.key) != nil || !g.full || g.top != 0 {
+				t.Fatalf("%s: %s confirmed from the short view with the full text not read", c.name, c.key)
+			}
+			if press(m, "end") == nil || g.mode != 'w' || g.want {
+				t.Fatalf("%s: the full text read to its end did not show the confirm line", c.name)
+			}
+			g.mode = 0 // n on the confirm line
+			press(m, "f")
 			if v := ansi.Strip(g.view(m.w, m.h, true)); strings.Contains(v, "Open the full text first") {
-				t.Errorf("%s: still dimmed once the full text was read:\n%s", c.name, v)
+				t.Errorf("%s: still says why once the full text was read:\n%s", c.name, v)
 			}
-			if press(m, c.key) == nil || g.mode != 'w' {
-				t.Errorf("%s, %d rows: %s did not confirm from the short view once the full text was read", c.name, h, c.key)
+			if press(m, c.key) == nil || g.mode != 'w' || g.full {
+				t.Errorf("%s: %s did not confirm from the short view once the full text was read", c.name, c.key)
 			}
 			m.gate = c.g() // the same message, a new gate: asks again
 			if press(m, c.key); !m.gate.full {

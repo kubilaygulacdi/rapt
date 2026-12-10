@@ -73,11 +73,12 @@ func gone(t *testing.T, dir string) {
 	}
 }
 
-// TestTUIAgents: [ Draft answer ] on a request in Bora's Incoming runs the
-// agent in the background, as 'rapt reply --agent' does, writing nothing on
-// the terminal. While it works, the request's row says so, with the time,
-// and its screen is the live transcript with [ Stop ]. A draft it made lands on the request's row, which stays
-// selected, with [ Send ]; with none, [ Draft answer ] tries again.
+// TestTUIAgents: Draft answer, in the actions of a request in Bora's
+// Inbox, runs the agent in the background, as 'rapt reply --agent' does,
+// writing nothing on the terminal. While it works, the request's row says
+// so, with the time, and its reading screen is the live transcript. A
+// draft it made lands on the request's row, which stays selected, with
+// Approve in its actions; with none, Draft answer tries again.
 func TestTUIAgents(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -87,14 +88,14 @@ func TestTUIAgents(t *testing.T) {
 		draft  bool   // a draft lands
 		next   string // what happens next, once the run ended: the row's status in full, and short
 		row    string
-		bar    string // the thread screen's buttons
+		item   string // the row's main action, second in its menu
 	}{
 		{"answers", &fakeAgent{status: "success", output: fmt.Sprintf(answered, "answered", "id and state.")}, "draft ready 0:08 $0.01", "", true,
-			"Ready: check and send", "  check and send", "[ Send ] [ Back ] [ ? keys ]"},
+			"Ready: check and send", "  check and send", "│ Approve │"},
 		{"stops", &fakeAgent{status: "error_max_budget_usd"}, "stopped: the agent's run ended with error_max_budget_usd 0:08 $0.01", "", true,
-			"Q1 and Q2 need your answer", "  answer Q1, Q2", "[ Answer Q1, Q2 ] [ Back ] [ ? keys ]"},
+			"Q1 and Q2 need your answer", "  answer Q1, Q2", "│ Answer Q1, Q2 │"},
 		{"fails", &fakeAgent{status: "success", output: `{"answers": "none"}`}, "failed: no draft: responder run", "the answer did not validate: the answer does not match the schema", false,
-			"Agent failed:", "  agent failed", "[ Draft answer ] [ Back ] [ ? keys ]"},
+			"Agent failed:", "  agent failed", "│ Draft answer │"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tm, _, _, ask := agentTeam(t)
@@ -110,19 +111,21 @@ func TestTUIAgents(t *testing.T) {
 			u.want("INBOX", " ! core-api · Refund w… · Ada")
 			u.pick(thread, "· Ada")
 			u.want("\nNew request: draft an answer\n") // the selected row's status in full, as the row has no room for it
-			u.keys("enter")
-			u.want("[ Draft answer ] [ Full text") // cut at the sidebar's 30 columns
-			u.keys("enter")                        // presses the first button
+			u.keys("enter")                            // the reading screen
+			u.menu(1)                                  // Draft answer
 			u.now = clock.Add(8 * time.Second)
-			u.want("\ncore-api's agent is drafting ·\n0:08", "[ Stop ] [ Back ] [ ? keys ]")
+			u.want("\ncore-api's agent is drafting ·\n0:08")
 			u.until("\n" + c.next) // the run ended
 			if th, _ := u.m.Selected(); th != thread {
 				t.Fatalf("the selection left the agent's thread for %s", th)
 			}
 			u.m.SetSize(300, 400) // the transcript beside the rows: its header has it all
 			u.want(thread+" core-api "+c.status, c.about)
-			u.want(c.row, c.bar)
+			u.want(c.row)
 			u.not("  new ")
+			u.keys("m")
+			u.want(c.item)
+			u.keys("esc")
 			if d := draftOf(t, tm, "bora", thread); c.draft != (d != "") {
 				t.Fatalf("draft %q, want one: %v", d, c.draft)
 			}
@@ -133,10 +136,10 @@ func TestTUIAgents(t *testing.T) {
 	}
 }
 
-// TestTUIAgentStop: two agents run at once, each started by its request's
-// [ Draft answer ], by Enter or a click; a request whose agent works offers
-// [ Stop ] instead. [ Stop ] asks first: n keeps it; y stops it with no
-// draft, and its snapshot is removed. Quitting the inbox while one runs
+// TestTUIAgentStop: two agents run at once, each started by Draft answer
+// in its request's actions, by Enter or a click; a request whose agent
+// works offers Stop agent instead. Stop agent asks first: n keeps it; y
+// stops it with no draft, and its snapshot is removed. Quitting the inbox while one runs
 // asks, and stops it.
 func TestTUIAgentStop(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
@@ -144,13 +147,16 @@ func TestTUIAgentStop(t *testing.T) {
 	h := newHeld()
 	u := newTUIWith(t, tm, "bora", h)
 	u.pick(one, "new")
-	u.keys("enter", "enter", "esc")
-	u.pick(two, "new")
 	u.keys("enter")
-	u.click("[ Draft answer ]", true)
-	u.want("[ Stop ] [ Back ]")
-	u.not("[ Draft answer ]")
+	u.menu(1)
 	u.keys("esc")
+	u.pick(two, "new")
+	u.keys("enter", "m")
+	u.click("Draft answer", false)
+	u.keys("m")
+	u.want("│ Stop agent │")
+	u.not("Draft answer")
+	u.keys("esc", "esc")
 	if n := strings.Count(u.view(), "drafting 0:00"); n != 2 {
 		t.Fatalf("%d rows say an agent drafts, want 2:\n%s", n, u.view())
 	}
@@ -162,15 +168,17 @@ func TestTUIAgentStop(t *testing.T) {
 	if draftOf(t, tm, "bora", one) != "" {
 		running = two
 	}
-	stop := "Stop the agent for Refund webhook: checkout-web and core-api? [ y ] [ n ]"
+	stop := "Stop the agent for Refund webhook: checkout-web and core-api? y / n  [ Yes ] [ No ]"
 	u.pick(running, "drafting")
-	u.keys("enter", "enter") // its screen, then [ Stop ]
+	u.keys("enter") // its screen
+	u.menu(1)       // Stop agent
 	u.want(stop)
 	u.keys("n")
 	u.not(stop)
 	u.want("drafting 0:00")
-	u.click("[ Stop ]", true)
-	u.click("[ y ]", true)
+	u.keys("m")
+	u.click("Stop agent", false)
+	u.click("[ Yes ]", true)
 	u.until("stopped: by you")
 	if d := draftOf(t, tm, "bora", running); d != "" {
 		t.Fatalf("a stopped agent left a draft:\n%s", d)
@@ -178,13 +186,17 @@ func TestTUIAgentStop(t *testing.T) {
 	for _, s := range snaps {
 		gone(t, s)
 	}
-	u.want("agent stopped", "check and send", "[ Draft answer ] [ Back ] [ ? keys ]") // the stopped request, and the other's draft
+	u.want("agent stopped", "check and send") // the stopped request, and the other's draft
+	u.keys("m")
+	u.want("│ Draft answer │")
+	u.keys("esc")
 
 	// Quitting while an agent runs asks first, then stops it.
 	thread := ask(reqBody)
 	u.poll()
 	u.pick(thread, "new")
-	u.keys("enter", "enter")
+	u.keys("enter")
+	u.menu(1)
 	snap := <-h.started
 	s := fullScreen{u.m}
 	for _, k := range []rune{'q', 'n', 'q'} {
@@ -192,7 +204,7 @@ func TestTUIAgentStop(t *testing.T) {
 			t.Fatalf("%c quit with an agent running", k)
 		}
 	}
-	u.want("Quit and stop 1 running agent(s)? [ y ] [ n ]")
+	u.want("Quit and stop 1 running agent(s)? y / n  [ Yes ] [ No ]")
 	if _, cmd := s.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd == nil || cmd() != (tea.QuitMsg{}) {
 		t.Fatal("y did not quit")
 	}
@@ -211,7 +223,7 @@ func TestUIAgentQuit(t *testing.T) {
 	h := newHeld()
 	u := newUIWith(t, tm, "bora", h, "cat")
 	u.until("· Ada")
-	u.keys("ctrl+p", "i", "enter", "enter") // the request's screen, then [ Draft answer ]
+	u.keys("ctrl+p", "i", "enter", "m", "down", "enter") // the request's screen, then Draft answer
 	u.until("agent is drafting · 0:00")
 	u.keys("esc")
 	snap := <-h.started
@@ -227,9 +239,9 @@ func TestUIAgentQuit(t *testing.T) {
 // TestTUIAgentTranscript: while an agent works on a request, its screen
 // is the agent's live transcript: rapt's lines, the agent's tool calls and
 // its text after the gutter, through Printable, as they come, with
-// [ Stop ] and [ Back ]. It keeps to its end until scrolled away. Once the
-// draft is listed, the screen is the draft's, and [ Send ], by Enter or a
-// click, opens its approval screen; a typed a does nothing.
+// no buttons. It keeps to its end until scrolled away. Once the draft is
+// listed, the screen is the draft's, and Approve in its actions, by the
+// keys or a click, opens its approval screen; a typed a does nothing.
 func TestTUIAgentTranscript(t *testing.T) {
 	tm, core, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
@@ -237,10 +249,11 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u := newTUIWith(t, tm, "bora", h)
 	u.m.SetSize(300, 400)
 	u.pick(thread, "new")
-	u.keys("enter", "enter")
+	u.keys("enter")
+	u.menu(1)
 	<-h.started
 	u.want(thread+" core-api running 0:00\n", "The agent answers Q1, Q2 of "+thread+" from core-api at "+tip[:12]+", the tip of main, only its committed files: "+core+" is on elsewhere, for at most $0.50. Nothing is sent.",
-		"agent: started, model test-model", flow.Gutter+"Looking at refunds.", flow.Gutter+"Then <U+001B>[2Jthe model.", "[ Stop ] [ Back ]")
+		"agent: started, model test-model", flow.Gutter+"Looking at refunds.", flow.Gutter+"Then <U+001B>[2Jthe model.")
 	u.not("[ Send ]")
 
 	// It shows its end, and keeps to it as lines come, until scrolled away.
@@ -254,13 +267,16 @@ func TestTUIAgentTranscript(t *testing.T) {
 	u.not("Its transcript stays")
 	u.m.SetSize(300, 400)
 	u.want("agent: Read src/refunds/job.go\n", "agent: Grep refund<U+001B>[2J src\n", "agent: finished: success after 3 turns, $0.0123\n",
-		thread+" core-api draft ready 0:00 $0.01\n", "[ Send ] [ Back ] [ ? keys ]")
+		thread+" core-api draft ready 0:00 $0.01\n")
 	u.keys("a")
-	u.not("[ Full text ] shows all ")
-	u.keys("enter") // [ Send ]
+	u.not("[ Full text ] shows all ", "sha256 ")
+	u.menu(1) // Approve
+	u.shortView()
 	u.want("Send your answer to Ada — ", " — In advance(), which every state change goes through.")
 	u.keys("q")
-	u.click("[ Send ]", true)
+	u.keys("m")
+	u.click("Approve", false)
+	u.shortView()
 	u.want("Send your answer to Ada — ")
 	if u.out.Len() > 0 {
 		t.Errorf("the run wrote on the terminal:\n%s", u.out)

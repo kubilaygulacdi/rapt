@@ -30,23 +30,23 @@ func TestTUIOpensByItself(t *testing.T) {
 	u := newTUIWith(t, r.tm, "ada", nil, func(d *inbox.Deps) {
 		d.Opens = func() []string { o := opens; opens = nil; return o }
 	})
-	u.not("[ Send ]")
+	u.not("[ Full text ] [ Back ] [ ? keys ]")
 	opens = []string{"T-zzzzzz", thread}
 	u.poll()
-	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+	u.want("[ Full text ] [ Back ] [ ? keys ]  right-click or m: approve, edit, delete")
 	if th, _ := u.m.Selected(); th != thread || u.drains != 1 {
 		t.Fatalf("opened %q after %d drains", th, u.drains)
 	}
 	u.keys("a")
 	u.want("That key came straight after others, so it did not count: wait a moment, then press it again.")
-	u.not("? [ y ] [ n ]")
+	u.not("[ Yes ] [ No ]")
 	u.calm()
 	u.keys("?")
 	u.want("Keys on this screen")
 	u.keys("esc", "esc")
-	u.not("[ Send ] [ Full text ]")
+	u.not("[ Full text ] [ Back ] [ ? keys ]")
 	u.poll()
-	u.not("[ Send ] [ Full text ]")
+	u.not("[ Full text ] [ Back ] [ ? keys ]")
 	if draftOf(t, r.tm, "ada", thread) == "" {
 		t.Fatal("the draft went")
 	}

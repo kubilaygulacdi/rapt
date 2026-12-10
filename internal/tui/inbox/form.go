@@ -145,8 +145,7 @@ func (m *Model) formKey(g *gate, key, text string) tea.Cmd {
 			fm.on = (fm.on + d) % (len(keys) + 1)
 		}
 	case "editor": // the draft as it is, without what I typed here
-		g.mode = 'b'
-		return m.edit(g)
+		return m.editGate(g)
 	case "backspace":
 		if r := []rune(fm.text); len(r) > 0 {
 			fm.text, g.note = string(r[:len(r)-1]), ""
