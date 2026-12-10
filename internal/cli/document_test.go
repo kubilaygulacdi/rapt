@@ -119,6 +119,8 @@ func TestDocuments(t *testing.T) {
 	u.menu(1)
 	ask := "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]"
 	u.want("rapt will sign and push exactly these bytes as threads/", "│ kind: document\n", "│ - Which states do you send, and how often?\n", "0 of 0 scanner flags acknowledged", ask)
+	callTool(t, ada, "rapt_draft_document", map[string]any{"thread": thread, "body": docBody}, true,
+		"no draft was made: the draft in thread "+thread+" is being sent or edited right now; try again in a moment")
 	u.keys("y")
 	if !regexp.MustCompile(`Sent threads/\d{4}/` + thread + `/001-document\.v1\.md \(hub commit`).MatchString(u.view()) {
 		t.Fatalf("not sent:\n%s", u.view())
@@ -192,4 +194,72 @@ func TestDocuments(t *testing.T) {
 	tm.push(map[string][]byte{p: raw, p + ".sig": sig}, nil)
 	tm.run("ada", "", exitOK, "  "+p+`: its kind "sketch" is unknown: sent by a newer rapt: run 'rapt update'`+"\n", "", "inbox")
 	callTool(t, ada, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Thanks\n\nNoted.\n"}, false, "at seq 4;")
+}
+
+// TestMixedVersions: a file whose kind can't be at its place in the thread
+// never takes that place from one that can: a document pushed into a
+// thread of questions, at the seq an older rapt, which can't see it, then
+// answers at; an answer, a kind this rapt does not know, or a document
+// that replies to no earlier document, in a thread of documents.
+func TestMixedVersions(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	hubID := hubOf(t, tm, "ada").ID()
+	put := func(by string, m message.Message, kind string) message.Message {
+		t.Helper()
+		b, err := message.Render(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind != "" {
+			b = []byte(strings.Replace(string(b), "kind: "+string(m.Kind), "kind: "+kind, 1))
+			m.Kind = message.Kind(kind)
+		}
+		p := message.LocationOf(m.Created.Year(), m).Path()
+		sig, err := tm.ids[by].Sign(identity.Target{Hub: hubID, Path: p, Purpose: identity.Author}, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tm.push(map[string][]byte{p: b, p + ".sig": sig}, nil) // one commit each: the hub's history orders them
+		return m
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	msg := func(thread string, kind message.Kind, seq int, from, replyTo, body string) message.Message {
+		return message.Message{ID: message.NewID(now), Thread: thread, Kind: kind, Seq: seq, Version: 1, From: from,
+			To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: now, InReplyTo: replyTo, Body: body}
+	}
+
+	// A thread of questions: Carol's document at seq 2 first, then Bora's
+	// answer there, as an older rapt writes it.
+	qa, reqPath, req := r.send(reqBody)
+	put("carol", msg(qa, message.KindDocument, 2, "carol", req.ID, "# Junk\n"), "")
+	answerBy(t, tm, "bora", gitIn(t, tm.remote, "cat-file", "blob", "main:"+reqPath), 2, message.Ref{Project: "core-api", Commit: "4d5e6f7"}, ansBody)
+	out := tm.run("ada", "", exitOK, "", "", "show", "--full", qa)
+	check(t, "the thread of questions", out, "/002-answer.v1.md\nvalid, signed by bora: answer from bora to core-api")
+	check(t, "the thread of questions", out, "/002-document.v1.md\nINVALID, never acted on: a document does not belong in a thread a request opened\n")
+	tm.run("ada", "", exitOK, qa+"  partly_answered", "", "status", qa)
+
+	// A thread of documents: at seq 2 an answer, then Bora's note; at seq
+	// 3 a kind a newer rapt writes and a document that replies to nothing,
+	// then Ada's close.
+	open := msg("T-d0c5aa", message.KindDocument, 1, "ada", "", "# Refund webhook\n")
+	put("ada", open, "")
+	ans := msg(open.Thread, message.KindAnswer, 2, "bora", open.ID, ansBody)
+	ans.Ref, ans.Answers = message.Ref{Project: "core-api", Commit: "4d5e6f7"}, map[int]message.AnswerStatus{1: message.Answered}
+	put("bora", ans, "")
+	put("bora", msg(open.Thread, message.KindNote, 2, "bora", "", "Out until Monday.\n"), "")
+	put("bora", msg(open.Thread, message.KindNote, 3, "bora", "", "A sketch.\n"), "sketch")
+	put("bora", msg(open.Thread, message.KindDocument, 3, "bora", message.NewID(now), "# Re\n"), "")
+	put("ada", msg(open.Thread, message.KindClose, 3, "ada", "", "Done.\n"), "")
+	out = tm.run("ada", "", exitOK, "", "", "show", "--full", open.Thread)
+	for _, want := range []string{
+		"/002-note.v1.md\nvalid, signed by bora: note",
+		"/002-answer.v1.md\nINVALID, never acted on: an answer does not belong in a thread a document opened\n",
+		"/003-close.v1.md\nvalid, signed by ada: close",
+		"/003-document.v1.md\nINVALID, never acted on: a document after seq 1 must reply to an earlier document of the thread\n",
+		"/003-sketch.v1.md\nINVALID, never acted on: its kind \"sketch\" is unknown: sent by a newer rapt: run 'rapt update'\n",
+	} {
+		check(t, "the thread of documents", out, want)
+	}
+	tm.run("ada", "", exitOK, open.Thread+"  closed", "", "status", open.Thread)
 }

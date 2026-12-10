@@ -14,7 +14,10 @@ import (
 // latest valid document. A document draft of mine in thread, not sent yet,
 // is replaced instead, at its seq, its reply brought up to that latest
 // document: an agent revises its document before the person sends it.
-// ref is my repo, if it is a project. It sends nothing.
+// ref is my repo, if it is a project. In thread it holds the thread's
+// approve lock (Lock), so it never changes a draft the person is sending
+// or editing; a new thread's id is new, so nothing else works on it. It
+// sends nothing.
 func (f *Flow) Document(slug, thread, body string, ref message.Ref, now time.Time) (message.Message, error) {
 	if thread == "" {
 		return f.save(message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindDocument,
@@ -23,6 +26,14 @@ func (f *Flow) Document(slug, thread, body string, ref message.Ref, now time.Tim
 	if !message.ValidThreadID(thread) {
 		return message.Message{}, fmt.Errorf("%.20q is not a thread id", thread)
 	}
+	unlock, err := f.lock(thread)
+	if errors.Is(err, errBusy) {
+		err = fmt.Errorf("the draft in thread %s is being sent or edited right now; try again in a moment", thread)
+	}
+	if err != nil {
+		return message.Message{}, err
+	}
+	defer unlock()
 	ds, err := f.Drafts.List()
 	if err != nil {
 		return message.Message{}, err

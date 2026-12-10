@@ -104,7 +104,7 @@ func newThread(id string, msgs []Message) (Thread, error) {
 			return Thread{}, fmt.Errorf("seq %d is a %s; a thread has one request or one document that opens it, at seq 1", seq, m.Kind)
 		}
 		if seq > 1 && (m.Kind == KindDocument) != (t.Messages[0].Kind == KindDocument) && m.Kind != KindNote && m.Kind != KindClose {
-			return Thread{}, fmt.Errorf("seq %d is a %s in a thread opened by a %s", seq, m.Kind, t.Messages[0].Kind)
+			return Thread{}, fmt.Errorf("seq %d is %s in a thread opened by %s", seq, m.Kind.A(), t.Messages[0].Kind.A())
 		}
 		if s, ok := seqOf[m.InReplyTo]; m.InReplyTo != "" && (!ok || s >= seq) {
 			return Thread{}, fmt.Errorf("seq %d replies to %s, which is not an earlier message of the thread", seq, m.InReplyTo)

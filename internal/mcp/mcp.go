@@ -493,7 +493,11 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 	var b strings.Builder
 	for _, t := range ts {
 		if t.Messages[0].Kind == message.KindDocument {
-			if s, ok := documentStatus(t, f.Me.Handle); ok {
+			var owners []string
+			if p, err := f.Reg.Project(t.Messages[0].To.Project); err == nil && p.Current != nil {
+				owners = p.Current.Card.Owners
+			}
+			if s, ok := documentStatus(t, f.Me.Handle, owners); ok {
 				b.WriteString(s)
 			} else if a.Thread != "" {
 				return nil, nil, fmt.Errorf("thread %s is not a thread you opened or whose project you own", t.ID)
@@ -599,10 +603,11 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 
 // documentStatus is how rapt_status shows t, a thread of documents, to me:
 // who opened it and each valid document by seq and sender, never their
-// text; ok is false unless I opened it or own its project.
-func documentStatus(t message.Thread, me string) (s string, ok bool) {
-	open, last := t.Messages[0], t.Messages[len(t.Messages)-1]
-	if open.From != me && !slices.Contains(last.To.Owners, me) {
+// text; ok is false unless I opened it or am one of owners, its project's
+// owners on its current card.
+func documentStatus(t message.Thread, me string, owners []string) (s string, ok bool) {
+	open := t.Messages[0]
+	if open.From != me && !slices.Contains(owners, me) {
 		return "", false
 	}
 	by := map[bool]string{true: "you", false: open.From}[open.From == me]

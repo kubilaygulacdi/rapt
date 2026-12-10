@@ -120,7 +120,7 @@ func TestDocumentThread(t *testing.T) {
 		msgs    []Message
 		wantErr string
 	}{
-		{"an answer in a thread of documents", []Message{open, ans}, "seq 2 is a answer in a thread opened by a document"},
+		{"an answer in a thread of documents", []Message{open, ans}, "seq 2 is an answer in a thread opened by a document"},
 		{"a document in a thread of questions", []Message{ex[0], with(reply, func(m *Message) { m.InReplyTo = ex[0].ID })}, "seq 2 is a document in a thread opened by a request"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -146,5 +146,13 @@ func TestNewerKind(t *testing.T) {
 	}
 	if _, err := ParseFile("threads/2026/T-7f3k9q/002-sketch.v1.md", []byte(readGolden(t, KindNote))); !errors.Is(err, ErrNewer) {
 		t.Errorf("ParseFile = %v, want ErrNewer", err)
+	}
+}
+
+func TestKindA(t *testing.T) {
+	for k, want := range map[Kind]string{KindAnswer: "an answer", KindRequest: "a request", KindDocument: "a document", "": "a "} {
+		if got := k.A(); got != want {
+			t.Errorf("%q.A() = %q, want %q", k, got, want)
+		}
 	}
 }

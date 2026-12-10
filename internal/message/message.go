@@ -54,6 +54,14 @@ func (m Message) Opens() bool {
 	return m.Kind == KindRequest || m.Kind == KindDocument && m.Seq == 1
 }
 
+// A is k after its article, "a request" or "an answer".
+func (k Kind) A() string {
+	if strings.ContainsRune("aeiou", rune(string(k + " ")[0])) {
+		return "an " + string(k)
+	}
+	return "a " + string(k)
+}
+
 // Title is a document's title: its body's first line, "# " and the title,
 // trimmed; ok is false if the body does not start with one.
 func Title(body string) (title string, ok bool) {

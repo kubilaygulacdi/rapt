@@ -552,22 +552,20 @@ func settled(st message.State, asked bool, who string) (glyph int, status, full 
 }
 
 // documents is the glyph and status, short and in full, of t, a thread of
-// documents, with no draft of mine, in plain words for me: closed; my
-// document sent, waiting for the other side's reply; or theirs, new to the
-// thread or a reply to mine, which needs me. name gives a handle's name.
+// documents, with no draft of mine, in plain words for me, by its latest
+// message of any kind: closed; mine, waiting for the other side's reply;
+// or theirs, which needs me: a note, their first document, or a reply to
+// a document of mine. name gives a handle's name.
 func documents(t message.Thread, me string, name func(string) string) (glyph int, status, full string) {
-	var last message.Message
-	mine := false // I sent a document in t
-	for _, x := range t.Messages {
-		if x.Kind == message.KindDocument {
-			last, mine = x, mine || x.From == me
-		}
-	}
+	last := t.Messages[len(t.Messages)-1]
+	mine := slices.ContainsFunc(t.Messages, func(x message.Message) bool { return x.Kind == message.KindDocument && x.From == me })
 	switch who := name(other(t, me)); {
 	case t.State == message.StateClosed:
 		return done, "closed", "Closed"
 	case last.From == me:
 		return busy, "waiting for " + who, "Sent · waiting for " + who + "'s reply"
+	case last.Kind != message.KindDocument:
+		return needs, "note", name(last.From) + " wrote a note"
 	case mine:
 		return needs, "replied", name(last.From) + " replied"
 	}

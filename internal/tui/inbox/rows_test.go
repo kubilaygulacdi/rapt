@@ -498,8 +498,9 @@ func TestItem(t *testing.T) {
 }
 
 // TestDocuments: a thread of documents with no draft of mine says what
-// happens next for me: closed; my document sent, waiting for their reply;
-// their first document, or their reply to mine, which needs me.
+// happens next for me, by its latest message of any kind: closed; mine,
+// waiting for their reply; their note, their first document, or their
+// reply to mine, which needs me.
 func TestDocuments(t *testing.T) {
 	to := message.To{Project: "core-api", Owners: []string{"bora"}}
 	doc := func(seq int, from string) message.Message {
@@ -519,6 +520,9 @@ func TestDocuments(t *testing.T) {
 		{"bora", []message.Message{doc(1, "ada"), doc(2, "bora")}, message.StateOpen, busy, "waiting for Ada", "Sent · waiting for Ada's reply"},
 		{"bora", []message.Message{doc(1, "ada"), doc(2, "bora"), doc(3, "ada")}, message.StateOpen, needs, "replied", "Ada replied"},
 		{"ada", []message.Message{doc(1, "ada"), {Kind: message.KindClose, Seq: 2, From: "bora"}}, message.StateClosed, done, "closed", "Closed"},
+		{"ada", []message.Message{doc(1, "ada"), {Kind: message.KindNote, Seq: 2, From: "bora"}}, message.StateOpen, needs, "note", "Bora wrote a note"},
+		{"ada", []message.Message{doc(1, "ada"), doc(2, "bora"), {Kind: message.KindNote, Seq: 3, From: "ada"}}, message.StateOpen, busy, "waiting for Bora", "Sent · waiting for Bora's reply"},
+		{"bora", []message.Message{doc(1, "ada"), {Kind: message.KindNote, Seq: 2, From: "ada"}}, message.StateOpen, needs, "note", "Ada wrote a note"},
 	} {
 		th := message.Thread{Messages: c.msgs, State: c.state}
 		if g, s, f := documents(th, c.me, name); g != c.glyph || s != c.status || f != c.full {
