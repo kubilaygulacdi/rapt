@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/envvar"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -212,7 +212,7 @@ func sweep(base string, uid int) {
 }
 
 // realClaude is the first claude on path, as goos finds it, that is not a
-// rapt shim. On Windows a .cmd or .bat one is refused (harness.NoCmd):
+// rapt shim. On Windows a .cmd or .bat one is refused (integration.NoCmd):
 // cmd.exe would re-parse rapt's flags.
 func realClaude(goos, path, pathext string) (string, error) {
 	p := onPath(goos, path, pathext, "claude", func(p string) bool {
@@ -229,7 +229,7 @@ func realClaude(goos, path, pathext string) (string, error) {
 		_, _ = io.ReadFull(f, head)
 		return string(head) == shimMark
 	})
-	if err := harness.CheckBin(goos, p); err != nil {
+	if err := integration.CheckBin(goos, p); err != nil {
 		return "", err
 	}
 	return p, nil

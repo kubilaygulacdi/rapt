@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
@@ -88,7 +87,7 @@ project or a temp directory.`,
 			}
 			if err == nil { // both run claude mcp: refuse npm's claude.cmd before any change
 				bin, _ := exec.LookPath("claude")
-				err = harness.CheckBin(runtime.GOOS, bin)
+				err = integration.CheckBin(runtime.GOOS, bin)
 			}
 			var p integration.Plan
 			if err == nil && verb == "install" {
@@ -284,7 +283,7 @@ func claudeAt(ctx context.Context, env Env, scope, dir string) (integration.Clau
 				return errors.New("run claude: no environment given, so rapt would run it with its own process's; nothing was changed")
 			}
 			cmd := exec.CommandContext(ctx, "claude", args...)
-			if err := harness.CheckBin(runtime.GOOS, cmd.Path); err != nil {
+			if err := integration.CheckBin(runtime.GOOS, cmd.Path); err != nil {
 				return err
 			}
 			cmd.Dir, cmd.Env = dir, env.Environ()

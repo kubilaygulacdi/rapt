@@ -27,7 +27,7 @@ func TestTUIOpensByItself(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	var opens []string
-	u := newTUIWith(t, r.tm, "ada", nil, func(d *inbox.Deps) {
+	u := newTUIWith(t, r.tm, "ada", func(d *inbox.Deps) {
 		d.Opens = func() []string { o := opens; opens = nil; return o }
 	})
 	u.not("[ Full text ] [ Back ] [ ? keys ]")

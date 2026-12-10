@@ -1,4 +1,4 @@
-package harness
+package projects
 
 import (
 	"os"

@@ -165,3 +165,15 @@ func Replaced(m message.Message, q int, others []message.Message) bool {
 		return ok && corrects && x.Thread == m.Thread && x.Seq > m.Seq
 	})
 }
+
+// unanswered is the latest request or follow-up of valid that no answer
+// of valid replies to; zero if none.
+func unanswered(valid []message.Message) (q message.Message) {
+	for _, x := range valid {
+		answered := slices.ContainsFunc(valid, func(a message.Message) bool { return a.Kind == message.KindAnswer && a.InReplyTo == x.ID })
+		if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && !answered {
+			q = x
+		}
+	}
+	return q
+}

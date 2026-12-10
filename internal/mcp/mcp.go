@@ -1,9 +1,9 @@
 // Package mcp is rapt's MCP server for the person's own coding agent
 // (docs/design.md §2.3, §5). Its tools list the directory, draft documents
-// (document.go), and requests and follow-ups in older question threads,
-// show the state of my threads, read the documents given or delivered to
-// me and the answers delivered to me, and list what a project answered me
-// (known.go); none shows text not given or delivered to me. None sends,
+// (document.go), show the state of my threads, read the documents given or
+// delivered to me and the answers delivered to me in older question
+// threads, and list what a project answered me (known.go); none shows text
+// not given or delivered to me. None sends,
 // approves, gives, delivers or runs an agent: a draft waits for 'rapt
 // approve' or the person's OK in rapt's inbox (Deps.Pane for a rapt ui
 // pane's agent), and an answer for 'rapt deliver'. In the claude-gate experiment, cli sets Deps.Ask and
@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -67,24 +66,6 @@ type Deps struct {
 // addRepoIn is rapt_add_repo's input.
 type addRepoIn struct {
 	Path string `json:"path,omitempty" jsonschema:"the repo's folder as your human named it, such as ~/code/core-api, inside their home folder; leave it out for the repo you work in"`
-}
-
-// resume is the outcome of the person's choice in rapt's dialog, if req
-// carries one, else nil.
-func (d Deps) resume(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallToolResult {
-	if d.Resume == nil {
-		return nil
-	}
-	return d.Resume(ctx, req)
-}
-
-// ask is the dialog for m, a draft just saved, if the experiment is on,
-// else plain.
-func (d Deps) ask(ctx context.Context, req *sdk.CallToolRequest, m message.Message, plain *sdk.CallToolResult) *sdk.CallToolResult {
-	if d.Ask == nil {
-		return plain
-	}
-	return d.Ask(ctx, req, m)
 }
 
 // relay asks the agent of a rapt ui pane to tell its person what waits for
@@ -154,13 +135,8 @@ func New(d Deps) *sdk.Server {
 			d.hint("in rapt's inbox. A reply to it comes back to you by itself, or your human gives it to you there: read it with rapt_read and carry on with the work.",
 				"in rapt, or with 'rapt approve'. When your human gives you a reply or a teammate's document in rapt, read it with rapt_read and carry on with the work.") + " Run 'rapt --skill' for the guide.",
 	})
-	approves := d.hint("your human approves it in rapt's inbox.", "your human runs 'rapt approve <thread>' in their own terminal.")
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_directory", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "List the hub's members (handle, name) and projects (slug, description, owners, whether you may ask it or send it a document)."}, d.directory)
-	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_request",
-		Description: "For older question threads only: to ask a teammate's project anything new, write a document with rapt_draft_document instead. Draft a request of numbered questions to a teammate's project. It is saved on this machine only: nothing is sent until " + approves}, d.draftRequest)
-	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_followup",
-		Description: "Draft a follow-up in a thread you asked, once your human has delivered its latest answer to you: more questions, numbered on from the thread's last. It is saved on this machine only: nothing is sent until " + approves}, d.draftFollowup)
 	sdk.AddTool(s, d.documentTool(), d.draftDocument)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you; and your threads of documents, each document's seq and sender. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
@@ -236,184 +212,6 @@ func notListed(n int) string {
 		return ""
 	}
 	return fmt.Sprintf("- and %d more, not listed\n", n)
-}
-
-type requestArgs struct {
-	Project      string   `json:"project" jsonschema:"the slug of the project to ask, from rapt_directory"`
-	Title        string   `json:"title" jsonschema:"what the integration is about, at most 6 words, such as 'Refund webhook'"`
-	Context      string   `json:"context" jsonschema:"markdown, at most 5 lines: your side, and how it works with the project now"`
-	Plan         string   `json:"plan" jsonschema:"markdown, a sentence or two: what you plan to build"`
-	Needs        string   `json:"needs" jsonschema:"markdown, a sentence or two: what you need from the project"`
-	Questions    []string `json:"questions" jsonschema:"few and focused, at most 5 if you can: one line per question, without a number: rapt numbers them Q1, Q2, …"`
-	AnswerFormat string   `json:"answer_format" jsonschema:"markdown: how the answer should be laid out, such as '1-3 sentences per question, with file:line'"`
-	ExtraRules   []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of rapt's mandatory rules"`
-}
-
-// maxTitle is the most words a request's title may have: a person reads
-// it on every screen that names the thread.
-const maxTitle = 6
-
-// body checks a's fields and renders the request's markdown, its sections
-// in the order of docs/design.md §6.
-func (a requestArgs) body() (string, error) {
-	if !message.ValidSlug(a.Project) {
-		return "", fmt.Errorf("project %.50q is not a project slug: rapt_directory lists them", a.Project)
-	}
-	if len(a.Questions) == 0 {
-		return "", fmt.Errorf("questions is empty: ask at least one")
-	}
-	if n := len(strings.Fields(a.Title)); n > maxTitle {
-		return "", fmt.Errorf("title has %d words: keep it to %d or fewer, such as 'Refund webhook'", n, maxTitle)
-	}
-	var c fields
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n## Context\n\n%s\n\n## What we plan\n\n%s\n\n## What we need from %s\n\n%s\n\n## Questions\n\n",
-		c.text("title", a.Title, false), c.text("context", a.Context, true), c.text("plan", a.Plan, true), a.Project, c.text("needs", a.Needs, true))
-	c.questions(&b, a.Questions, 1)
-	c.rules(&b, a.ExtraRules)
-	fmt.Fprintf(&b, "\n## Answer format\n\n%s\n", c.text("answer_format", a.AnswerFormat, true))
-	return b.String(), c.err
-}
-
-// fields checks an agent's text fields, each trimmed; the first error stays.
-type fields struct{ err error }
-
-func (c *fields) text(name, s string, multi bool) string {
-	s = strings.TrimSpace(s)
-	switch p := flow.Printable(s); {
-	case c.err != nil:
-	case s == "":
-		c.err = fmt.Errorf("%s is empty", name)
-	case !multi && strings.Contains(s, "\n"):
-		c.err = fmt.Errorf("%s must be one line", name)
-	case p != s:
-		i := 0
-		for p[i] == s[i] {
-			i++
-		}
-		r, _ := utf8.DecodeRuneInString(s[i:])
-		c.err = fmt.Errorf("%s holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", name, r)
-	}
-	return s
-}
-
-// questions writes qs as **Q<n>.** lines numbered from first.
-func (c *fields) questions(b *strings.Builder, qs []string, first int) {
-	for i, q := range qs {
-		fmt.Fprintf(b, "**Q%d.** %s\n", first+i, c.text(fmt.Sprintf("questions[%d]", i), q, false))
-	}
-}
-
-func (c *fields) rules(b *strings.Builder, rules []string) {
-	b.WriteString("\n## Rules for the answering agent\n\n")
-	if len(rules) == 0 {
-		b.WriteString("None beyond rapt's mandatory rules.\n")
-	}
-	for i, r := range rules {
-		fmt.Fprintf(b, "- %s\n", c.text(fmt.Sprintf("extra_rules[%d]", i), r, false))
-	}
-}
-
-func (d Deps) draftRequest(ctx context.Context, req *sdk.CallToolRequest, a requestArgs) (*sdk.CallToolResult, any, error) {
-	if r := d.resume(ctx, req); r != nil {
-		return r, nil, nil
-	}
-	body, err := a.body()
-	if err != nil {
-		return nil, nil, fmt.Errorf("no draft was made: %w", err)
-	}
-	f, err := d.open(ctx)
-	var ref message.Ref
-	if err == nil {
-		ref, err = d.Ref(ctx)
-	}
-	if err == nil {
-		p, perr := f.Reg.Project(a.Project)
-		if err = perr; err == nil && p.Current == nil {
-			err = fmt.Errorf("there is no project %s on the hub: rapt_directory lists them", a.Project)
-		}
-	}
-	var m message.Message
-	if err == nil {
-		m, err = f.Ask(a.Project, body, ref, d.Now())
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("no draft was made: %w", err)
-	}
-	d.drafted(m)
-	return d.ask(ctx, req, m, text(fmt.Sprintf("draft %s saved; nothing was sent. %s", m.Thread, d.approve(m.Thread)))), nil, nil
-}
-
-type followupArgs struct {
-	Thread     string   `json:"thread" jsonschema:"the thread id, like T-7f3k9q"`
-	Why        string   `json:"why" jsonschema:"markdown: why you follow up, naming the answers (A1, A2, …) it builds on"`
-	Questions  []string `json:"questions" jsonschema:"one line per question, without a number: rapt numbers them on from the thread's last question"`
-	ExtraRules []string `json:"extra_rules,omitempty" jsonschema:"one line per rule for the answering agent, on top of rapt's mandatory rules"`
-}
-
-func (d Deps) draftFollowup(ctx context.Context, req *sdk.CallToolRequest, a followupArgs) (*sdk.CallToolResult, any, error) {
-	if r := d.resume(ctx, req); r != nil {
-		return r, nil, nil
-	}
-	m, err := d.followup(ctx, a)
-	if err != nil {
-		return nil, nil, fmt.Errorf("no draft was made: %w", err)
-	}
-	d.drafted(m)
-	return d.ask(ctx, req, m, text(fmt.Sprintf("draft %s saved: a follow-up at seq %d asking Q%d to Q%d; nothing was sent. %s",
-		m.Thread, m.Seq, m.Questions[0], m.Questions[len(m.Questions)-1], d.approve(m.Thread)))), nil, nil
-}
-
-// approve tells the agent how its human approves its draft in thread.
-func (d Deps) approve(thread string) string {
-	return d.hint("It waits for your human in rapt's Outbox."+relay, fmt.Sprintf("Ask your human to run 'rapt approve %s' in their own terminal.", thread))
-}
-
-// followup drafts a follow-up in a thread of mine, as 'rapt followup'
-// does, but only once the answer it replies to, the thread's latest, was
-// delivered to me byte for byte: the agent follows up only on what it could
-// read. flow.FollowupTo checks, on the read that drafts it, that the answer
-// it replies to is the one checked here.
-func (d Deps) followup(ctx context.Context, a followupArgs) (message.Message, error) {
-	if !message.ValidThreadID(a.Thread) {
-		return message.Message{}, fmt.Errorf("%.20q is not a thread id like T-7f3k9q", a.Thread)
-	}
-	if len(a.Questions) == 0 {
-		return message.Message{}, fmt.Errorf("questions is empty: ask at least one")
-	}
-	recs, err := delivery.Of(d.Delivered, a.Thread)
-	var f *flow.Flow
-	if err == nil {
-		f, err = d.open(ctx)
-	}
-	var answers []flow.Msg
-	if err == nil {
-		_, answers, err = delivery.Answers(f, a.Thread)
-	}
-	if err == nil && len(answers) == 0 {
-		err = fmt.Errorf("thread %s has no answer to follow up on yet", a.Thread)
-	}
-	if err != nil {
-		return message.Message{}, err
-	}
-	last := slices.MaxFunc(answers, func(x, y flow.Msg) int { return cmp.Or(x.Msg.Seq-y.Msg.Seq, x.Msg.Version-y.Msg.Version) })
-	if !slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == last.Path && r.SHA256 == last.Sum }) {
-		return message.Message{}, fmt.Errorf("the latest answer in thread %s, at seq %d, has not been delivered to you, and you follow up only on answers you have read. Your human reads it first and delivers it %s", a.Thread, last.Msg.Seq, d.deliver("", a.Thread))
-	}
-	ts, _, err := f.Status(a.Thread)
-	if err != nil {
-		return message.Message{}, err
-	}
-	var c fields
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Follow-up\n\n## Why\n\n%s\n\n## Questions\n\n", c.text("why", a.Why, true))
-	c.questions(&b, a.Questions, ts[0].Asked+1)
-	c.rules(&b, a.ExtraRules)
-	ref, err := d.Ref(ctx)
-	if err = cmp.Or(c.err, err); err != nil {
-		return message.Message{}, err
-	}
-	return f.FollowupTo(a.Thread, last.Msg.ID, b.String(), ref, d.Now())
 }
 
 // deliver is where the human delivers an answer in thread to the agent:

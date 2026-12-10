@@ -23,7 +23,6 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -61,17 +60,16 @@ var clock = time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 
 func newTUI(t *testing.T, tm *team, name string) *tui {
 	t.Helper()
-	return newTUIWith(t, tm, name, nil)
+	return newTUIWith(t, tm, name)
 }
 
-// newTUIWith is newTUI with h as the responder harness r runs, and its
-// deps changed by mods.
-func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness, mods ...func(*inbox.Deps)) *tui {
+// newTUIWith is newTUI with its deps changed by mods.
+func newTUIWith(t *testing.T, tm *team, name string, mods ...func(*inbox.Deps)) *tui {
 	t.Helper()
 	home := tm.homes[name]
 	out := &bytes.Buffer{}
 	env := Env{
-		Stdout: out, Stderr: out, Harness: h,
+		Stdout: out, Stderr: out,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home, "EDITOR": "fake-editor"}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}

@@ -25,7 +25,7 @@ func TestTUILive(t *testing.T) {
 		{"nothing", func() {}, "", ""},
 		{"Ada asks", func() { thread, _, _ = r.send(reqBody) }, "Your request to Bora was sent", "New request from Ada: Refund webhook: checkout-web and core-api"},
 		{"Bora answers", func() {
-			r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+			r.tm.draftReply("bora", thread, ansBody)
 			r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 		}, "Bora answered: Refund webhook: checkout-web and core-api", "Your answer to Ada was sent"},
 		{"Ada drafts a note", func() { r.tm.run("ada", "", exitOK, "", "", "note", "--file", r.file("Thanks.\n"), thread) }, "", ""},

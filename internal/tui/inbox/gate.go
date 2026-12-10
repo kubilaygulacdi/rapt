@@ -51,11 +51,10 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 'b' busy, 'q' the answer form, 'h' handed over by it
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 'b' busy, 'h' dropping the keys typed ahead
 	want    bool    // the confirm line was asked for: it shows once the text is read (send)
 	to      string  // who confirming sends to, or delivers from: "Bora (core-api)"
-	form    *form   // the answer form of my draft, before its bytes show
-	hushed  bool    // handed over by the form: no key counts till the tick of hush, the last key's, fires
+	hushed  bool    // opened by itself: no key counts till the tick of hush, the last key's, fires
 	hush    int     // keys while hushed, and the terminal's answer
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
@@ -72,9 +71,9 @@ const confirming = 'c'
 // written the line, unless writing to the terminal is held up that long.
 const queryAfter = 100 * time.Millisecond
 
-// QuietAfter is how long the send screen the answer form handed over must
-// go without a key, timed by a tick and never by a clock, before one
-// counts: a key typed on from the form never sends.
+// QuietAfter is how long the send screen that opened by itself must go
+// without a key, timed by a tick and never by a clock, before one counts:
+// a key typed on from elsewhere never sends.
 const QuietAfter = 1200 * time.Millisecond
 
 // lostAfter is how long a query may go unanswered before it counts as lost
@@ -98,7 +97,6 @@ type (
 	asking struct{ g *gate }
 	opened struct {
 		g    *gate
-		edit bool // g's draft opens in my editor first
 		note string
 		err  error
 	}
@@ -120,8 +118,7 @@ type (
 // screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
 // load the draft, check it has not landed, renumber it, prepare it. With
 // how 'a', the screen asks for the confirm line at once (gate.want), as
-// the menu's Approve and Deliver do; with 'q', my draft opens in the
-// answer form, if questions are left to me in it, else in my editor.
+// the menu's Approve and Deliver do.
 func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 	ctx, d := m.ctx, m.deps
 	return func() tea.Msg {
@@ -148,14 +145,6 @@ func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 		if err == nil && landed {
 			g.unlock()
 			return opened{note: p + " is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft."}
-		}
-		if err == nil && how == 'q' {
-			if left := flow.Needs(dr); len(left) > 0 {
-				g.out.Msg, g.mode, g.form = dr, 'q', newForm(g.f, dr, left)
-				return opened{g: g}
-			}
-			g.out.Msg, g.mode = dr, 'b'
-			return opened{g: g, edit: true}
 		}
 		if err == nil {
 			err = sentence(dr, g.show(dr))
@@ -230,17 +219,13 @@ func owners(handles []string, name func(string) string) string {
 
 // sentence is err, from preparing d, my draft, as one plain sentence of what
 // to do here when d is not finished (flow.ErrPending): its text names what
-// to run in a shell. The row's actions answer questions left in the form,
-// the rest in my editor.
+// to run in a shell. The row's Edit finishes it in my editor.
 func sentence(d message.Message, err error) error {
 	if !errors.Is(err, flow.ErrPending) {
 		return err
 	}
-	_, full, todo := unfinished(d)
-	if len(flow.Needs(d)) > 0 {
-		return errors.New(full + ": choose " + todo + " in its actions to answer here.")
-	}
-	return errors.New(full + ": choose " + todo + " in its actions to write it in your editor.")
+	_, full := unfinished(d)
+	return errors.New(full + ": choose Edit in its actions to finish it in your editor.")
 }
 
 func (m *Model) closeGate(note string, err error) {
@@ -258,10 +243,6 @@ func (m *Model) closeGate(note string, err error) {
 func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 	g := m.gate
 	switch msg := msg.(type) {
-	case tea.PasteMsg:
-		if g != nil && g.mode == 'q' && !g.form.help {
-			g.note = g.form.add(msg.Content)
-		}
 	case opened:
 		auto := m.auto
 		if m.opening, m.auto = false, false; g != nil { // one is open already: it stays, and this one never shows
@@ -277,8 +258,6 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		} else if msg.g == nil {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
-		} else if msg.edit { // in my editor, as the menu's Edit: the gate's lock goes first
-			return m.editGate(msg.g)
 		} else if auto { // the keys typed ahead are dropped first
 			msg.g.mode, msg.g.hushed = 'h', true
 			return m.settle(msg.g)
@@ -346,10 +325,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
 		default:
-			if m.gate = msg.next; msg.next.mode == 'h' {
-				msg.next.hushed = true
-				return m.settle(msg.next)
-			}
+			m.gate = msg.next
 		}
 	}
 	return nil
@@ -360,7 +336,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 // query, are dropped.
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
-	if g.hushed && key != "esc" { // the send screen the form handed over
+	if g.hushed && key != "esc" { // the send screen that opened by itself
 		g.note = "That key came straight after others, so it did not count: wait a moment, then press it again."
 		return m.hushFor(g)
 	}
@@ -375,8 +351,6 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	switch g.mode {
 	case 'w', 'b':
 		return nil
-	case 'q':
-		return m.formKey(g, key, k.Text)
 	case '?': // any key closes the key list
 		g.mode = 0
 		return nil
@@ -550,8 +524,8 @@ func why(n int) string {
 // which is the view g shows: 0 the short view, 1 the exact bytes.
 func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
 
-// settle drops the keys typed ahead of g, the send screen the answer form
-// handed over (mode 'h'), as the confirm line does: a drain, then a
+// settle drops the keys typed ahead of g, the send screen that opened by
+// itself (mode 'h'), as the confirm line does: a drain, then a
 // query; its answer ends mode 'h', after every key typed before it. Till
 // then g takes no key but esc, and its bar no click; after, a key counts
 // only once QuietAfter passed with none (hushFor).
@@ -702,8 +676,6 @@ func (g *gate) bar(answered bool, w int) bar {
 		ask, menu = fmt.Sprintf("Deliver this answer from %s to your Claude?", cmp.Or(g.to, g.ans.Msg.From)), "  right-click or m: deliver"
 	}
 	switch g.mode {
-	case 'q':
-		return g.form.bar()
 	case 0:
 		full := part{map[bool]string{false: "[ Full text ]", true: "[ Short view ]"}[g.full], "f"}
 		return bar{full, {" ", ""}, {"[ Back ]", "q"}, {" ", ""}, {"[ ? keys ]", "?"}, {menu, ""}}
@@ -732,8 +704,6 @@ func (g *gate) bar(answered bool, w int) bar {
 func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
-	} else if g.mode == 'q' {
-		return g.form.view(w, h, g.note)
 	} else if g.data == nil { // the draft opens in my editor
 		return "opening your editor…"
 	}

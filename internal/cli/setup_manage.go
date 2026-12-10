@@ -13,8 +13,8 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
 )
 
@@ -60,12 +60,12 @@ func (s *setupSteps) status(ctx context.Context) (wizard.Status, error) {
 		}
 	}
 
-	projects, err := responder.LoadProjects(p)
+	mapped, err := projects.LoadProjects(p)
 	if err != nil {
 		return st, err
 	}
 	paths := map[string]bool{}
-	for slug, lp := range projects {
+	for slug, lp := range mapped {
 		paths[lp.Path] = true
 		state := "not on the hub"
 		switch pr, err := r.Project(slug); {

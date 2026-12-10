@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -38,16 +37,15 @@ type ui struct {
 
 func newUI(t *testing.T, tm *team, name string, argv ...string) *ui {
 	t.Helper()
-	return newUIWith(t, tm, name, nil, argv...)
+	return newUIWith(t, tm, name, argv...)
 }
 
-// newUIWith is newUI with h as the responder harness r runs; the agents'
-// loop ticks on the real clock.
-func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...string) *ui {
+// newUIWith is newUI; the loop ticks on the real clock.
+func newUIWith(t *testing.T, tm *team, name string, argv ...string) *ui {
 	t.Helper()
 	home := tm.homes[name]
 	env := Env{
-		Stdout: io.Discard, Stderr: io.Discard, Harness: h,
+		Stdout: io.Discard, Stderr: io.Discard,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}

@@ -88,10 +88,10 @@ point: they read it first.
 
 ## Older question threads
 
-Threads of numbered questions (`rapt_draft_request`,
-`rapt_draft_followup`) still work for threads already open; write a
-document for anything new. Your human delivers an answer to you in rapt
-(or with `rapt deliver <thread>`), then you read it with `rapt_read`.
+An older rapt asked in threads of numbered questions. They can't be
+drafted any more: write a document for anything new. An answer in such a
+thread still reaches you once your human delivers it in rapt (or with
+`rapt deliver <thread>`); read it with `rapt_read`.
 
 ## Telling your human
 

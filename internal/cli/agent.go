@@ -41,11 +41,10 @@ rapt_directory lists the hub, rapt_draft_document drafts a document to a
 teammate's project or a reply in a thread of documents, on this machine,
 rapt_status shows your threads without any message's text, rapt_read reads
 the documents you gave to the agent and the replies and answers delivered
-to it, and rapt_known lists what a project answered it in question threads.
-rapt_draft_request and rapt_draft_followup still draft in older question
-threads. rapt_setup walks rapt's one-time setup (/rapt): each step asks you
-in a Claude Code form, and acts only on your answers there; it never
-approves a person or a project. No tool sends, approves, gives or
+to it, and rapt_known lists what a project answered it in question threads
+an older rapt asked. rapt_setup walks rapt's one-time setup (/rapt): each
+step asks you in a Claude Code form, and acts only on your answers there;
+it never approves a person or a project. No tool sends, approves, gives or
 delivers: you do that in rapt, or with 'rapt approve' and 'rapt deliver' in
 your own terminal. 'rapt --skill' prints the agent's guide; 'rapt
 integration install claude' registers this server for Claude Code.

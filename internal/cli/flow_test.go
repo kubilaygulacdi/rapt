@@ -82,10 +82,11 @@ var (
 	sentRe   = regexp.MustCompile(`Sent (\S+) \(hub commit`)
 )
 
-// TestFlow is the first end-to-end flow on a local bare hub: Ada asks
-// core-api, Bora's project, and sends the request through the gate; Bora
-// sees it in her inbox, answers and sends that through the gate; Ada sees
-// the answer. Forged messages are listed as invalid.
+// TestFlow is the first end-to-end flow on a local bare hub, in a
+// question thread an older rapt drafted: Ada sends her request to core-api,
+// Bora's project, through the gate; Bora sees it in her inbox and sends
+// her answer through the gate; Ada sees the answer. Forged messages are
+// listed as invalid.
 func TestFlow(t *testing.T) {
 	tm := newTeam(t, "ada", "bora", "carol")
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
@@ -105,16 +106,9 @@ func TestFlow(t *testing.T) {
 		}
 		return p
 	}
-	req, ans := file("req.md", reqBody), file("ans.md", ansBody)
 
-	// Ada drafts the request: nothing reaches the hub.
-	tm.run("ada", "", exitUsage, "", "want one argument, <project>, and --file", "ask", "core-api")
-	tm.run("carol", "", exitError, "", "carol is not on project core-api's allow list", "ask", "--file", req, "core-api")
-	tm.run("ada", "", exitError, "", "line 18 holds U+202E, which a terminal does not show as written", "ask", "--file", file("bidi.md", strings.Replace(reqBody, "polls", "polls\u202e", 1)), "core-api")
-	out := tm.run("ada", "", exitOK, "Drafted the request in thread T-", "", "ask", "--file", req, "core-api")
-	t.Logf("ada: rapt ask --file req.md core-api\n%s", out)
-	thread := threadRe.FindString(out)
-	check(t, "ask stdout", out, "Nothing was sent; review it with 'rapt approve "+thread+"'.\n")
+	// Ada's request, drafted: nothing reaches the hub.
+	thread := tm.draftAsk("ada", "core-api", reqBody)
 	noThreads := func() {
 		t.Helper()
 		if files := hubFiles(t, tm); strings.Contains(files, "threads/") {
@@ -153,10 +147,7 @@ func TestFlow(t *testing.T) {
 	t.Logf("bora: rapt inbox\n%s", out)
 	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	tm.run("bora", "", exitOK, "", "", "inbox")
-	tm.run("ada", "", exitError, "", "core-api is not mapped to a repo on this machine", "reply", "--file", ans, thread)
-	tm.run("bora", "", exitError, "", "thread T-zzzzzz has no valid request or document that opens it on the hub", "reply", "--file", ans, "T-zzzzzz")
-	out = tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
-	t.Logf("bora: rapt reply --file ans.md %s\n%s", thread, out)
+	tm.draftReply("bora", thread, ansBody)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
 	t.Logf("bora: rapt approve %s (typed %s)\n%s", thread, thread, out)
 	sent(t, tm, out)
@@ -170,9 +161,9 @@ func TestFlow(t *testing.T) {
 	out = tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
 	t.Logf("ada: rapt inbox\n%s", out)
 	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
-	for _, name := range []string{"ada", "bora"} {
-		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread)
-		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
+	for name, text := range map[string]string{"ada": "\nseq 2: not delivered to your agent: your human delivers it in rapt\n", "bora": "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
+		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread) // to an agent's shell: Ada's has not had it delivered
+		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", text} {
 			check(t, name+"'s show", out, want)
 		}
 	}

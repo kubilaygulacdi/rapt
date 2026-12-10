@@ -20,9 +20,8 @@ import (
 )
 
 // The MCP side of the gate, in the source, as allow-lists (reviews of PR
-// #11): the server drafts through flow.Ask, flow.FollowupTo and
-// flow.Document and reads (a
-// thread asked of my project too, flow.Flow.Incoming); it never signs,
+// #11): the server drafts through flow.Document and reads (a thread
+// asked of my project too, flow.Flow.Incoming); it never signs,
 // sends, approves, delivers, replies, edits a draft, writes a file, runs a
 // program or opens a connection. The package is type-checked:
 //   - it may import only allowedImports, with no dot import;
@@ -44,7 +43,7 @@ var (
 		"github.com/kubilaygulacdi/rapt/internal/message", "github.com/kubilaygulacdi/rapt/internal/version"}
 	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Known", "delivery.Of", "delivery.Learned.Age", "flow.Item.Word", "message.ValidSlug", "message.ValidThreadID",
 		"flow.CorrectsIn", "flow.Says",
-		"delivery.Documents", "message.ParsePath", "flow.Flow.Ask", "flow.Flow.FollowupTo", "flow.Flow.Document", "flow.Flow.About", "message.Title", "message.Message.Opens", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
+		"delivery.Documents", "message.ParsePath", "flow.Flow.Document", "flow.Flow.About", "message.Title", "message.Message.Opens", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",
 		"Name", "Version", "Instructions", "Annotations", "Description", "ReadOnlyHint", "Text"}
@@ -52,8 +51,8 @@ var (
 	// programs, call by name or reach around the type system.
 	neverImports = []string{"os", "os/exec", "syscall", "golang.org/x/sys", "C", "reflect", "unsafe", "plugin", "text/template", "html/template", "net",
 		"github.com/kubilaygulacdi/rapt/internal/hub", "github.com/kubilaygulacdi/rapt/internal/drafts", "github.com/kubilaygulacdi/rapt/internal/audit",
-		"github.com/kubilaygulacdi/rapt/internal/identity", "github.com/kubilaygulacdi/rapt/internal/responder",
-		"github.com/kubilaygulacdi/rapt/internal/harness", "github.com/kubilaygulacdi/rapt/internal/cli"}
+		"github.com/kubilaygulacdi/rapt/internal/identity", "github.com/kubilaygulacdi/rapt/internal/projects",
+		"github.com/kubilaygulacdi/rapt/internal/cli"}
 )
 
 const module, sdkPath = "github.com/kubilaygulacdi/rapt/internal/", "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -215,7 +214,7 @@ func TestNoWayOutCatches(t *testing.T) {
 	caught(t, map[string]string{
 		"flow.Approve":            flowImport + "func f(x *flow.Flow) { x.Approve(nil, flow.Outgoing{}, \"T-7f3k9q\") }\n",
 		"flow.Approve as a value": flowImport + "func f(x *flow.Flow) any { return x.Approve }\n",
-		"flow.Reply":              flowImport + "import \"time\"\n\nfunc f(x *flow.Flow) { x.Reply(\"T-7f3k9q\", \"\", time.Time{}, nil) }\n",
+		"flow.Note":               flowImport + "import \"time\"\n\nfunc f(x *flow.Flow) { x.Note(\"T-7f3k9q\", \"\", time.Time{}) }\n",
 		"hub.AddMessage":          flowImport + "func f(x *flow.Flow) { x.Hub.AddMessage(nil, nil, \"\") }\n",
 		"hub.Add":                 flowImport + "func f(x *flow.Flow) { x.Hub.Add(nil, nil, \"\") }\n",
 		"signing, as a value":     flowImport + "func f(x *flow.Flow) any { return x.Me.Sign }\n",

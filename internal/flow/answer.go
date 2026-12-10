@@ -2,38 +2,22 @@ package flow
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
-// AgentAnswer is one of the responder's validated answers: a
-// responder.Answer, converted.
+// AgentAnswer is one of the validated answers of an older rapt's
+// responder agent, which drafted answers in question threads.
 type AgentAnswer struct {
 	ID, Status, Answer string
 	Sources            []string
 	Detail             string // specifics for the asking agent, if any
-}
-
-// AgentRun is what a responder run gave, for AgentReply.
-type AgentRun struct {
-	Commit           string        // the snapshot's commit
-	Agent            message.Agent // who drafted the answers
-	TranscriptSHA256 string        // the run's transcript, which stays local
-	Answers          []AgentAnswer // in question order
-	Stopped          string        // why the run gave no answer, if it did not
 }
 
 // ErrPending is the error, wrapped, of a draft answer a human must finish
@@ -104,127 +88,10 @@ func toWrite(sm []string) bool {
 	return sm[2] == "needs_human" || text == "" || strings.EqualFold(text, noAnswer)
 }
 
-// Unfinished is Pending, or, for an answer whose text holds the agent's
-// note to me, why it may not go out: what Prepare refuses, wrapping
-// ErrPending.
-func (f *Flow) Unfinished(m message.Message) error { return cmp.Or(Pending(m), f.NoteIn(m)) }
-
-// minNote is the shortest note, in letters and digits, NoteIn looks for:
-// a shorter one would turn up in answers that never copied it.
-const minNote = 12
-
-// agentNote is a needs_human note of the agent's to the owner.
-type agentNote struct {
-	A    int    `json:"a"`
-	Note string `json:"note"`
-}
-
-// notesFile keeps, on this machine only, the agent's needs_human notes
-// from every run that answered the message msgID of thread.
-func (f *Flow) notesFile(thread, msgID string) string {
-	return filepath.Join(f.Data, "agent-notes", thread, msgID+".json")
-}
-
-// keepNotes adds the needs_human notes of answers, a run's answers to q, to
-// those kept for answers to q, in a 0600 file under a 0700 directory.
-func (f *Flow) keepNotes(q message.Message, answers []AgentAnswer) error {
-	notes, err := f.notes(q.Thread, q.ID)
-	n := len(notes)
-	for _, a := range answers {
-		if num, _ := strconv.Atoi(strings.TrimPrefix(a.ID, "Q")); a.Status == "needs_human" && strings.TrimSpace(a.Answer) != "" {
-			notes = append(notes, agentNote{num, a.Answer})
-		}
-	}
-	p := f.notesFile(q.Thread, q.ID)
-	if err != nil || len(notes) == n {
-		return err
-	}
-	b, err := json.Marshal(notes)
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(p), 0o700)
-	}
-	if err == nil {
-		err = os.WriteFile(p+".new", b, 0o600)
-	}
-	if err == nil {
-		err = os.Rename(p+".new", p)
-	}
-	if err != nil {
-		return fmt.Errorf("keep the agent's notes: %w", err)
-	}
-	return nil
-}
-
-// notes are the agent's notes kept for answers to msgID in thread.
-func (f *Flow) notes(thread, msgID string) ([]agentNote, error) {
-	var notes []agentNote
-	b, err := os.ReadFile(f.notesFile(thread, msgID))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	} else if err == nil {
-		err = json.Unmarshal(b, &notes)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the agent's notes: %w", err)
-	}
-	return notes, nil
-}
-
-// NoteIn reports, wrapping ErrPending, an answer m whose text holds one of
-// the agent's notes kept for the message it replies to: anywhere in the
-// body, in any case and with any spaces or punctuation, so a copied,
-// joined, moved or extended note can't go out as the owner's answer.
-func (f *Flow) NoteIn(m message.Message) error {
-	if m.Kind != message.KindAnswer || m.InReplyTo == "" {
-		return nil
-	}
-	notes, err := f.notes(m.Thread, m.InReplyTo)
-	body := alnum(m.Body)
-	for _, n := range notes {
-		if k := alnum(n.Note); utf8.RuneCountInString(k) >= minNote && strings.Contains(body, k) {
-			return fmt.Errorf("%w: the text holds the agent's note to you on A%d: write your own answer; the agent's notes never go out. Run 'rapt approve --edit %s'", ErrPending, n.A, m.Thread)
-		}
-	}
-	return err
-}
-
-// alnum is s's letters and digits, lower-cased.
-func alnum(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToLower(r)
-		}
-		return -1
-	}, s)
-}
-
-// AgentReply drafts the answer to q, the message Asked returned, from r,
-// the responder's run on the snapshot at r.Commit: AnswerBody's markdown,
-// with ref q's project at r.Commit, and the agent and the transcript's
-// SHA-256 (never the transcript) in the front matter. A run that stopped
-// leaves none of the agent's text in the draft: the human writes it, so it
-// names no agent. It fails if q is no longer the message an answer
-// replies to.
-func (f *Flow) AgentReply(q message.Message, r AgentRun, now time.Time) (message.Message, error) {
-	m, valid, err := f.next(q.Thread, message.KindAnswer, AnswerBody(q, r.Commit, r.Answers, r.Stopped), now)
-	if err == nil && unanswered(valid).ID != q.ID {
-		err = fmt.Errorf("thread %s changed while the agent ran: its message %s is no longer the one to answer", q.Thread, q.ID)
-	}
-	if err == nil {
-		err = f.keepNotes(q, r.Answers) // before the draft: approve needs them
-	}
-	if err != nil {
-		return m, err
-	}
-	m.InReplyTo, m.Ref = q.ID, message.Ref{Project: q.To.Project, Commit: r.Commit}
-	if r.Stopped == "" {
-		m.Agent, m.TranscriptSHA256 = r.Agent, r.TranscriptSHA256
-	}
-	return f.save(m)
-}
-
-// AnswerBody renders the responder's validated answers to q's questions,
-// from the snapshot at commit, as an answer's markdown (docs/design.md §6).
+// AnswerBody renders an older rapt's responder's validated answers to q's
+// questions, from the snapshot at commit, as an answer's markdown
+// (docs/design.md §6): the form such a draft answer, and an answer it
+// sent, has, which the short view (Summary) reads.
 // It is deterministic, and of the agent's output it copies only each
 // answer's text, sources and detail. Every line of an answer's text after
 // its first, and every line of its detail, in a block after a "  Detail:"

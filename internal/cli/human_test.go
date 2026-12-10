@@ -18,7 +18,8 @@ import (
 
 // TestShowHuman: on a terminal 'rapt show' says in short, plain words what
 // each message says; --full, or output that is no terminal (an agent's
-// shell), is each message's exact text, each line after the gutter.
+// shell), is each message's exact text, each line after the gutter; to an
+// agent's shell, an answer not delivered to it by its seq alone.
 func TestShowHuman(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	show := func(term bool, args ...string) string {
@@ -45,7 +46,7 @@ func TestShowHuman(t *testing.T) {
 	}{
 		{"on a terminal", show(true), human, exact},
 		{"--full", show(true, "--full"), exact, human},
-		{"piped", show(false), exact, human},
+		{"piped", show(false), append(exact[:2:2], "\n\nseq 2: not delivered to your agent: your human delivers it in rapt\n"), append(human, exact[2])},
 	} {
 		for _, w := range c.want {
 			if !strings.Contains(c.out, w) {
@@ -181,7 +182,7 @@ func TestTUIGateFullText(t *testing.T) {
 
 	r2 := newReview(t)
 	other, _, _ := r2.send(reqBody)
-	r2.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r2.file(ansBody), other)
+	r2.tm.draftReply("bora", other, ansBody)
 	b := newTUI(t, r2.tm, "bora")
 	b.m.SetSize(120, 40)
 	b.pick(other, "! core-api")

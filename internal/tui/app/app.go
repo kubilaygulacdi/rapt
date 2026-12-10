@@ -77,7 +77,7 @@ that session as it arrives, unless rapt's scanner flags
 something in it. An answer to what claude asked from a pane goes
 into that session as it arrives, unread by you, unless
 rapt's scanner flags something in it: then deliver it
-yourself. One to a request you wrote with 'rapt ask' goes
+yourself. One to a request you wrote in your terminal goes
 to any claude waiting in the project you asked from.`
 
 // Sidebar is what the sidebar slot holds: a Bubble Tea v2 model that also

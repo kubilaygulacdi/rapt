@@ -44,29 +44,28 @@ func TestSettled(t *testing.T) {
 }
 
 // TestUnfinished: my draft answer not finished says which questions are
-// left to me, and its main button opens it in my editor; with none left,
-// the TODO(rapt) mark or the agent's note it still holds.
+// left to me; with none named, that it is not finished. Edit finishes it
+// in my editor.
 func TestUnfinished(t *testing.T) {
 	ans := func(body string) message.Message {
 		return message.Message{Kind: message.KindAnswer, Thread: "T-1", Body: body}
 	}
 	for _, c := range []struct {
-		body                 string
-		status, full, button string
+		body         string
+		status, full string
 	}{
-		{"**A1.** [answered] x\n\n**A6.** [needs_human]\nTODO(rapt) A6: the agent's note: n\n", "answer Q6", "Q6 needs your answer", "Answer Q6"},
-		{"**A2.** [by_human]\n\n**A6.** [needs_human]\n", "answer Q2, Q6", "Q2 and Q6 need your answer", "Answer Q2, Q6"},
-		{"TODO(rapt): the run stopped.\n**A1.** [by_human] mine\n", "finish answer", "Your answer is not finished", "Finish answer"},
-		{"**A1.** [by_human] the agent's note, copied\n", "rewrite answer", "Your answer repeats the agent's note, which never goes out", "Rewrite answer"},
+		{"**A1.** [answered] x\n\n**A6.** [needs_human]\nTODO(rapt) A6: the agent's note: n\n", "answer Q6", "Q6 needs your answer"},
+		{"**A2.** [by_human]\n\n**A6.** [needs_human]\n", "answer Q2, Q6", "Q2 and Q6 need your answer"},
+		{"TODO(rapt): the run stopped.\n**A1.** [by_human] mine\n", "finish answer", "Your answer is not finished"},
 	} {
-		if s, f, b := unfinished(ans(c.body)); s != c.status || f != c.full || b != c.button {
-			t.Errorf("%q: %q %q %q, want %q %q %q", c.body, s, f, b, c.status, c.full, c.button)
+		if s, f := unfinished(ans(c.body)); s != c.status || f != c.full {
+			t.Errorf("%q: %q %q, want %q %q", c.body, s, f, c.status, c.full)
 		}
 	}
 	pending := fmt.Errorf("prepare: %w: run 'rapt approve --edit T-1'", flow.ErrPending)
 	for body, want := range map[string]string{
-		"**A6.** [needs_human]\n":     "Q6 needs your answer: choose Answer Q6 in its actions to answer here.",
-		"**A6.** [by_human] copied\n": "Your answer repeats the agent's note, which never goes out: choose Rewrite answer in its actions to write it in your editor.",
+		"**A6.** [needs_human]\n":        "Q6 needs your answer: choose Edit in its actions to finish it in your editor.",
+		"TODO(rapt): the run stopped.\n": "Your answer is not finished: choose Edit in its actions to finish it in your editor.",
 	} {
 		if err := sentence(ans(body), pending); err == nil || err.Error() != want {
 			t.Errorf("sentence of %q: %v, want %q", body, err, want)

@@ -6,7 +6,7 @@ on each type say how it works; this page is the person's view of it.
 
 ## Rows
 
-INBOX (requests to my projects) and OUTBOX (my requests), one row per
+INBOX (threads to my projects) and OUTBOX (threads I opened), one row per
 thread, **newest first**: by the thread's latest activity, its newest
 message on the hub or draft of mine (`row.at`), whatever its state. The
 glyph (`!` needs me, a spinner while something happens, `✓` done), bold
@@ -52,9 +52,9 @@ agent`.
 Open, then only what applies to the row:
 
 - my draft, ready: **Approve**, **Edit**, **Delete**
-- my draft answer with questions left to me: **Answer Q…** (the answer
-  form), **Edit**, **Delete**; with none left but not finished:
-  **Finish answer** / **Rewrite answer** (my editor), **Delete**
+- my draft answer not finished (one an older rapt's agent left, with
+  questions left to me): **Edit** (my editor), **Delete**; Approve once
+  it is finished
 - an answer arrived: **Deliver**
 - a thread of documents, not closed, with a document someone else wrote:
   **Give to agent** (it is recorded here, and in rapt ui the person's
@@ -109,19 +109,15 @@ The editable form is the message body as it is sent:
 ```markdown
 # Refund webhook: checkout-web and core-api
 
-## Context
-…
-
-## Questions
-
-**Q1.** Where does a refund change state?
+What changes, the fields and contracts, what we ask of you, the open
+questions…
 ```
 
-an answer's `**A1.** [answered] …` blocks likewise. Keep the `**Q<n>.**`
-and `**A<n>.** [status]` markers: rapt reads the questions and answers
-from them again. On exit rapt saves the text as the draft
-(`flow.Edit`, audited `draft.edited`); text it can't read (no question
-marker, over the size limit) or an editor that exits with an error keeps
+Keep the `# ` title line. In a draft answer an older rapt's agent left,
+keep the `**A<n>.** [status]` markers: rapt reads the answers from them
+again. On exit rapt saves the text as the draft (`flow.Edit`, audited
+`draft.edited`); text it can't read (no title, no answer marker, over the
+size limit) or an editor that exits with an error keeps
 the earlier draft and says why. An editor that returns within 2 s with
 nothing changed (as notepad on Windows 11 does with a window already open)
 gets the note `Your editor returned at once; nothing was changed. Set

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // at is the cell in the middle of label on the screen: on the last line
@@ -157,11 +158,7 @@ func TestTUIClickApprove(t *testing.T) {
 // line shows once the text was read, and [ Yes ] delivers.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
-	req := filepath.Join(t.TempDir(), "req.md")
-	if err := os.WriteFile(req, []byte(reqBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api")
+	tm.draftAsk("ada", "core-api", reqBody)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
 	u.pick("", "check and send")
@@ -276,4 +273,26 @@ func TestShowAskedToAgent(t *testing.T) {
 		t.Errorf("bora's agent reads the request:\n%s", out)
 	}
 	tm.run("ada", "", exitOK, "**Q1.** Where does a refund change state?", "", "show", thread)
+}
+
+// TestShowAnswerToAgent: 'rapt show' to Ada's agent's shell prints Bora's
+// answer, and his note, in a question thread an older rapt asked only by
+// seq until Ada delivers the answer: then the answer as delivered, the
+// note still never. Bora's own shell shows his answer.
+func TestShowAnswerToAgent(t *testing.T) {
+	tm, thread, _, _ := reviewThread(t)
+	tm.legacy("bora", message.Message{Thread: thread, Kind: message.KindNote, To: message.To{Project: "core-api"}, Body: "A NOTE OF BORA'S.\n"})
+	tm.run("bora", thread+"\n", exitOK, "/003-note.v1.md (hub commit", "", "approve", thread)
+	out := tm.run("ada", "", exitOK, "seq 2: not delivered to your agent: your human delivers it in rapt\n", "", "show", "--full", thread)
+	check(t, "ada's show", out, "seq 3: not shown to your agent: your human reads it in rapt\n")
+	check(t, "ada's show", out, flow.Gutter+"**Q1.** Where does a refund change state?") // her own request
+	if strings.Contains(out, "In advance()") || strings.Contains(out, "A NOTE") {
+		t.Errorf("ada's agent reads an answer not delivered, or the note:\n%s", out)
+	}
+	tm.run("ada", thread+"\n", exitOK, "Delivered seq 2 of "+thread, "", "deliver", thread)
+	out = tm.run("ada", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
+	if strings.Contains(out, "A NOTE") {
+		t.Errorf("ada's agent reads the note:\n%s", out)
+	}
+	tm.run("bora", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
 }

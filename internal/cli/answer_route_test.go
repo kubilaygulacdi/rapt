@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/scan"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 	"github.com/kubilaygulacdi/rapt/internal/wake"
@@ -21,7 +22,8 @@ import (
 
 // TestSessionAnswer: an answer to my request goes, as it arrives, to my own
 // claude session waiting for it, with no deliver screen: first the pane
-// whose agent drafted in the thread (recorded by rapt_draft_request), else
+// whose agent drafted in the thread (as an older rapt's rapt_draft_request
+// recorded it), else
 // one whose session works in the project I asked from. It is delivered
 // (Arrive: audited answer.delivered_to_session, recorded as arrived, which
 // rapt_read says), and the session is woken to read it. An answer the
@@ -30,7 +32,7 @@ func TestSessionAnswer(t *testing.T) {
 	r := newReview(t)
 	ada := r.tm.homes["ada"]
 	web := repo(t, "checkout-web", "https://example.com/team/checkout-web.git")
-	if err := responder.SaveProject(config.Paths{Config: filepath.Join(ada, "config")}, "checkout-web", responder.LocalProject{Path: web, Branch: "main"}); err != nil {
+	if err := projects.SaveProject(config.Paths{Config: filepath.Join(ada, "config")}, "checkout-web", projects.LocalProject{Path: web, Branch: "main"}); err != nil {
 		t.Fatal(err)
 	}
 	r.tm.wd["ada"] = web
@@ -57,11 +59,14 @@ func TestSessionAnswer(t *testing.T) {
 	wake.SetRoot(dirs["1:3"], web)
 	wake.SetRoot(dirs["1:5"], t.TempDir()) // a claude started in another repo since
 
-	// Ada's agent in pane 1:3 drafts the request: rapt mcp records the pane.
+	// Ada's agent in pane 1:3 drafted the request with an older rapt, whose
+	// rapt mcp recorded the pane, as it records a document's.
 	cs := mcpSessionAt(t, r.tm, "ada", web, map[string]string{"RAPT_SHIM": token, "RAPT_PANE": "1:3"})
-	out := callTool(t, cs, "rapt_draft_request", map[string]any{"project": "core-api", "title": "Refund webhook", "context": "We poll.", "plan": "A webhook.",
-		"needs": "Where states change.", "questions": []string{"Where does a refund change state?"}, "answer_format": "Short."}, false, "saved; nothing was sent")
-	asked := threadRe.FindString(out)
+	asked := r.tm.draftAsk("ada", "core-api", "# Refund webhook\n\n## Context\n\nWe poll.\n\n## What we plan\n\nA webhook.\n\n## What we need from core-api\n\nWhere states change.\n\n"+
+		"## Questions\n\n**Q1.** Where does a refund change state?\n\n## Rules for the answering agent\n\nNone beyond rapt's mandatory rules.\n\n## Answer format\n\nShort.\n")
+	if err := cmp.Or(wake.Asked(dirs["1:3"], asked), wake.Drafted(dirs["1:3"], asked, 1)); err != nil {
+		t.Fatal(err)
+	}
 	if got := wake.AskedFrom(shim, asked); !slices.Equal(got, []string{dirs["1:3"]}) {
 		t.Fatalf("the asking pane recorded: %q", got)
 	}
@@ -70,9 +75,9 @@ func TestSessionAnswer(t *testing.T) {
 	}
 	answerTo := func(thread, body string) {
 		t.Helper()
-		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(body), thread)
+		r.tm.draftReply("bora", thread, body)
 		if n := len(scan.Scan(draftOf(t, r.tm, "bora", thread))); n > 0 {
-			if code, stdout, stderr := raptAs(r.tm, "bora", nil, typed(fmt.Sprintf("ack %d", n), thread), nil, "approve", thread); code != exitOK {
+			if code, stdout, stderr := raptAs(r.tm, "bora", typed(fmt.Sprintf("ack %d", n), thread), nil, "approve", thread); code != exitOK {
 				t.Fatalf("bora approves the flagged answer: %d\n%s\n%s", code, stdout, stderr)
 			}
 			return
@@ -196,10 +201,10 @@ func TestSessionAnswer(t *testing.T) {
 func TestTUIAnswer(t *testing.T) {
 	r := newReview(t)
 	before, _, _ := r.send(reqBody)
-	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), before)
+	r.tm.draftReply("bora", before, ansBody)
 	r.tm.run("bora", before+"\n", exitOK, "Sent threads/", "", "approve", before)
 	var handed []string
-	u := newTUIWith(t, r.tm, "ada", nil, func(d *inbox.Deps) {
+	u := newTUIWith(t, r.tm, "ada", func(d *inbox.Deps) {
 		d.Answer = func(_ context.Context, thread string, seq int) bool {
 			handed = append(handed, fmt.Sprintf("%s %d", thread, seq))
 			return true
@@ -208,7 +213,7 @@ func TestTUIAnswer(t *testing.T) {
 	plain := newTUI(t, r.tm, "ada")
 	thread, _, _ := r.send(reqBody)
 	u.poll()
-	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.draftReply("bora", thread, ansBody)
 	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 	opens := u.opens
 	u.poll()

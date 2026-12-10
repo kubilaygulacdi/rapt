@@ -7,9 +7,9 @@ import (
 	"slices"
 )
 
-// State is a thread's state as everyone with the hub sees it. The responder's
-// local states (received, drafting, needs_human, awaiting_approval) never
-// reach the hub and are not computed here.
+// State is a thread's state as everyone with the hub sees it. Local states
+// (a draft, an answer a person must finish) never reach the hub and are
+// not computed here.
 type State string
 
 // The hub-visible thread states.

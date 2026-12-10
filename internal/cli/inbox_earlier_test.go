@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"path/filepath"
 	"testing"
 )
 
@@ -11,10 +10,7 @@ import (
 // one, and Bora's view, do not.
 func TestTUIEarlier(t *testing.T) {
 	tm, first, _, _ := reviewThread(t)
-	req := filepath.Join(t.TempDir(), "req.md")
-	writeRepo(t, filepath.Dir(req), map[string]string{"req.md": reqBody})
-	second := threadRe.FindString(tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api"))
-	tm.run("ada", second+"\n", exitOK, "Sent threads/", "", "approve", second)
+	second := tm.ask("ada", "core-api", reqBody)
 	const line = "Earlier with core-api: 1 thread"
 
 	ada := newTUI(t, tm, "ada")

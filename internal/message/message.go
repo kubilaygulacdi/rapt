@@ -37,7 +37,7 @@ type Kind string
 // The message kinds of schema version 1.
 const (
 	KindRequest  Kind = "request"  // opens a thread with numbered questions
-	KindAnswer   Kind = "answer"   // the responder's answers
+	KindAnswer   Kind = "answer"   // an owner's answers, in a question thread an older rapt asked
 	KindFollowup Kind = "followup" // more questions, numbered on from the last
 	KindNote     Kind = "note"     // free text
 	KindClose    Kind = "close"    // ends the thread, with a reason
@@ -98,7 +98,7 @@ type Message struct {
 	InReplyTo        string               // the id replied to (answer, followup; optional for note, close)
 	Answers          map[int]AnswerStatus // by question number (answer)
 	Agent            Agent                // the harness that drafted the answer (answer; absent if written by hand)
-	TranscriptSHA256 string               // hex SHA-256 of the responder's transcript (with Agent)
+	TranscriptSHA256 string               // hex SHA-256 of an older rapt's responder transcript (with Agent)
 	Body             string               // markdown with LF line endings, ending in a newline
 }
 
@@ -303,8 +303,8 @@ func checkBody(body string, sections []string) error {
 
 // Uncommitted ends a source in an answer, after its path:line, when the
 // file it cites differs, on the answering side, from the commit the answer
-// names: rapt read it from the project's working folder (docs/design.md
-// §2.5).
+// names: an older rapt's responder read it from the project's working
+// folder (docs/design.md §6).
 const Uncommitted = " (uncommitted)"
 
 // Relay is how an agent passes on to its person what rapt tells it, in

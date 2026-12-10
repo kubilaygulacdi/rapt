@@ -19,8 +19,8 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
 func registerProjectCmd() *command {
@@ -139,29 +139,17 @@ with --expect-origin, only if it is that one, as a person was shown it.`,
 			default:
 				fmt.Fprintf(env.Stdout, "Published %s (%s); it is valid now, since you own the project.\n", path, card)
 			}
-			return saveMapping(ctx, env, o.Paths, slug, top)
+			return saveMapping(env, o.Paths, slug, top)
 		},
 	}
 }
 
-// saveMapping maps slug to the repo at top, with its default branch: the
-// one origin's HEAD names, else the branch checked out.
-func saveMapping(ctx context.Context, env Env, p config.Paths, slug, top string) error {
-	branch, err := repoGit(ctx, env, top, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-	if b, ok := strings.CutPrefix(branch, "origin/"); err == nil && ok {
-		branch = b
-	} else {
-		branch, _ = repoGit(ctx, env, top, "symbolic-ref", "--quiet", "--short", "HEAD")
-	}
-	if err := responder.SaveProject(p, slug, responder.LocalProject{Path: top, Branch: branch}); err != nil {
+// saveMapping maps slug to the repo at top.
+func saveMapping(env Env, p config.Paths, slug, top string) error {
+	if err := projects.SaveProject(p, slug, projects.LocalProject{Path: top}); err != nil {
 		return err
 	}
-	fmt.Fprintf(env.Stdout, "Mapped %s to %s (branch %q) in %s; this file stays on this machine.\n", slug, top, branch, responder.ProjectsFile(p))
-	if env.Environ != nil {
-		if _, err := responder.BranchTip(ctx, top, branch, env.Environ()); err != nil {
-			fmt.Fprintf(env.Stderr, "rapt register project: warning: 'rapt reply --agent' answers only from a local branch's tip, and %v\n", err)
-		}
-	}
+	fmt.Fprintf(env.Stdout, "Mapped %s to %s in %s; this file stays on this machine.\n", slug, top, projects.ProjectsFile(p))
 	return nil
 }
 
@@ -373,7 +361,7 @@ func handleList(name, s string) ([]string, error) {
 }
 
 // repoGit runs git in dir, for reading it only, and returns its output,
-// trimmed: with responder.Command's settings, so nothing the repo's config
+// trimmed: with projects.Command's settings, so nothing the repo's config
 // names runs (an agent working in the repo may be able to write it), and
 // without the caller's GIT_ variables, which could point it at another
 // repository.
@@ -382,7 +370,7 @@ func repoGit(ctx context.Context, env Env, dir string, args ...string) (string, 
 	if env.Environ != nil {
 		environ = env.Environ()
 	}
-	out, err := responder.Command(ctx, dir, environ, args...).Output()
+	out, err := projects.Command(ctx, dir, environ, args...).Output()
 	return strings.TrimSpace(string(out)), err
 }
 

@@ -3,8 +3,6 @@ package flow
 import (
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -137,54 +135,6 @@ func TestReviewAnswerBodyMarkdownStructure(t *testing.T) {
 	}
 	if len(forged) > 0 {
 		t.Errorf("agent text renders as Markdown structure (indented 1-3 spaces):\n%s\n\nbody:\n%s", strings.Join(forged, "\n"), body)
-	}
-}
-
-// TestNoteIn: the agent's needs_human notes are kept with the run, 0600 on
-// this machine, and an answer to the same message whose body holds one,
-// in any case, spacing or punctuation and in any section, is refused. A
-// note under 12 letters and digits is not looked for.
-func TestNoteIn(t *testing.T) {
-	f := &Flow{Data: t.TempDir()}
-	q := message.Message{ID: "01JC9Z6V3K8R2ZQ4W7P5N1M0XA", Thread: "T-7f3k9q"}
-	const note = "Before I answer: may I list the hold reason codes for Ada?"
-	run := func(answers ...AgentAnswer) {
-		t.Helper()
-		if err := f.keepNotes(q, answers); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run(AgentAnswer{ID: "Q1", Status: "answered", Answer: "A long answer that is not a note at all."},
-		AgentAnswer{ID: "Q2", Status: "needs_human", Answer: note}, AgentAnswer{ID: "Q3", Status: "needs_human", Answer: "Ask Bora."})
-	run(AgentAnswer{ID: "Q2", Status: "needs_human", Answer: "A second run asks something else entirely."}) // a rerun adds its notes
-	if st, err := os.Stat(f.notesFile(q.Thread, q.ID)); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("notes file: %v, %v", st, err)
-	}
-	for _, tt := range []struct {
-		name, body, inReplyTo string
-		want                  string // "" for none
-	}{
-		{"own answer", "**A2.** [by_human] Yes, list them.\n", q.ID, ""},
-		{"note", "**A2.** [by_human] " + note + "\n", q.ID, "on A2"},
-		{"case, spacing, punctuation", "**A2.** [by_human] before I ANSWER may i list\n    the hold-reason codes for ada Yes.\n", q.ID, "on A2"},
-		{"other section", "**A2.** [by_human] Yes.\n\n## Still open\n\n" + note + "\n", q.ID, "on A2"},
-		{"second run's note", "## Still open\n\nA second run asks something else, entirely!\n", q.ID, "on A2"},
-		{"answered text is no note", "**A1.** [by_human] A long answer that is not a note at all.\n", q.ID, ""},
-		{"short note not looked for", "**A3.** [by_human] Ask Bora.\n", q.ID, ""},
-		{"another message's answer", "**A2.** [by_human] " + note + "\n", "01JC9Z6V3K8R2ZQ4W7P5N1M0XB", ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			err := f.NoteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: tt.inReplyTo, Body: tt.body})
-			if tt.want == "" && err != nil || tt.want != "" && (!errors.Is(err, ErrPending) || !strings.Contains(err.Error(), "the text holds the agent's note to you "+tt.want)) {
-				t.Errorf("NoteIn = %v, want %q", err, tt.want)
-			}
-		})
-	}
-	if err := os.WriteFile(filepath.Join(f.Data, "agent-notes", q.Thread, q.ID+".json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.NoteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: q.ID, Body: "x\n"}); err == nil || !strings.Contains(err.Error(), "read the agent's notes") {
-		t.Errorf("NoteIn with unreadable notes = %v, want a failure", err)
 	}
 }
 

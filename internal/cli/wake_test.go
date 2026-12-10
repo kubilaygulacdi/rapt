@@ -14,7 +14,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
@@ -206,7 +206,7 @@ func TestSessionAttend(t *testing.T) {
 	core, billing := repo(t, "core-api", "https://example.com/team/core-api.git"), repo(t, "billing", "https://example.com/team/billing.git")
 	paths := config.Paths{Config: filepath.Join(home, "config")}
 	for slug, dir := range map[string]string{"core-api": core, "billing": billing} {
-		if err := responder.SaveProject(paths, slug, responder.LocalProject{Path: dir, Branch: "main"}); err != nil {
+		if err := projects.SaveProject(paths, slug, projects.LocalProject{Path: dir, Branch: "main"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -297,20 +297,17 @@ func TestTUIAttend(t *testing.T) {
 	tm.wd["bora"] = repo(t, "core-api", "https://example.com/team/core-api.git")
 	tm.run("bora", "", exitOK, "", "", "register", "project", "--allow", "ada,bora", "--description", "Refunds and payments.")
 	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
-	thread := threadRe.FindString(callTool(t, mcpSession(t, tm, "ada"), "rapt_draft_request", goodArgs, false, ""))
-	tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	thread := tm.ask("ada", "core-api", mcpBody)
 	var told []inbox.Attention
 	attend := func(d *inbox.Deps) {
 		d.Attend = func(_ context.Context, a inbox.Attention) { told = append(told, a) }
 	}
-	bora, ada := newTUIWith(t, tm, "bora", nil, attend), newTUIWith(t, tm, "ada", nil, attend)
+	bora, ada := newTUIWith(t, tm, "bora", attend), newTUIWith(t, tm, "ada", attend)
 	dir := t.TempDir()
-	for name, body := range map[string]string{"ans.md": ansBody, "note.md": "Thanks.\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "note.md"), []byte("Thanks.\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", filepath.Join(dir, "ans.md"), thread)
+	tm.draftReply("bora", thread, ansBody)
 	tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", filepath.Join(dir, "note.md"), thread)
 	bora.poll()
 	ada.poll()
@@ -332,7 +329,7 @@ func TestSessionHand(t *testing.T) {
 	core, billing := repo(t, "core-api", "https://example.com/team/core-api.git"), repo(t, "billing", "https://example.com/team/billing.git")
 	paths := config.Paths{Config: filepath.Join(home, "config")}
 	for slug, dir := range map[string]string{"core-api": core, "billing": billing} {
-		if err := responder.SaveProject(paths, slug, responder.LocalProject{Path: dir, Branch: "main"}); err != nil {
+		if err := projects.SaveProject(paths, slug, projects.LocalProject{Path: dir, Branch: "main"}); err != nil {
 			t.Fatal(err)
 		}
 	}

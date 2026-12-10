@@ -44,8 +44,7 @@ func teaIO(term io.ReadWriter) []tea.ProgramOption {
 
 // tuiDeps are what the inbox uses on term: approve's terminal check, run
 // again before each send or delivery, its drain of what was typed ahead,
-// and the editor of its Edit (draftEditor); and the pipeline of 'rapt reply --agent', which never
-// writes on term.
+// and the editor of its Edit (draftEditor).
 func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 	joined := func(err error) error {
 		if errors.Is(err, hub.ErrNotJoined) {
