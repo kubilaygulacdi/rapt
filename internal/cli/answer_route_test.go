@@ -177,13 +177,13 @@ func TestSessionAnswer(t *testing.T) {
 	if err != nil || delivery.Deliver(open, lonelyAnswer, lonely, now()) != nil {
 		t.Fatal(err)
 	}
-	if err := delivery.Arrive(open, lonelyAnswer, lonelyRaw, now()); err == nil || !strings.Contains(err.Error(), "already delivered this answer") {
+	if err := delivery.Arrive(open, lonelyAnswer, lonelyRaw, now(), func() error { return nil }); err == nil || !strings.Contains(err.Error(), "already delivered this answer") {
 		t.Errorf("Arrive after Deliver: %v", err)
 	}
 	if recs, _ := delivery.Of(delivery.Dir(filepath.Join(ada, "data")), lonely); len(recs) != 1 || recs[0].Arrived {
 		t.Errorf("after Arrive refused, the record is %+v", recs)
 	}
-	if err := delivery.Arrive(open, lonelyAnswer, append(lonelyRaw, '\n'), now()); err == nil || !strings.Contains(err.Error(), "not the answer's") {
+	if err := delivery.Arrive(open, lonelyAnswer, append(lonelyRaw, '\n'), now(), func() error { return nil }); err == nil || !strings.Contains(err.Error(), "not the answer's") {
 		t.Errorf("Arrive took other bytes than the answer's (%v)", err)
 	}
 	callTool(t, cs, "rapt_read", map[string]any{"thread": asked}, false, "answer delivered to you by rapt as it arrived, not read by your human first\nfrom: bora\n")

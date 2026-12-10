@@ -24,7 +24,7 @@ func TestArriveHolds(t *testing.T) {
 		raw := []byte(c.body)
 		sum := sha256.Sum256(raw)
 		a := flow.Msg{Path: "threads/2026/T-7f3k9q/002-answer.v1.md", Sum: hex.EncodeToString(sum[:]), Msg: message.Message{Thread: "T-7f3k9q", Seq: 2}}
-		if err := Arrive(open, a, raw, time.Now()); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := Arrive(open, a, raw, time.Now(), func() error { return nil }); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}

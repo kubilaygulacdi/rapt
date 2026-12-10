@@ -7,6 +7,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // Give to agent (docs/design.md §6): on a thread of documents whose latest
@@ -159,4 +160,82 @@ func (m *Model) retry() tea.Cmd {
 		cmds = append(cmds, m.handOver(t))
 	}
 	return tea.Batch(cmds...)
+}
+
+// A reply to my document that just arrived goes by itself to my own
+// Claude that drafted in the thread (Deps.Reply), unless the scanner
+// flags it or that session is gone: then its row says why, and Give to
+// agent hands it over.
+
+// held is why a reply to my document waits for me: "gone", the session
+// that drafted in the thread is not there; "flagged", the scanner flagged
+// it or it holds a character a terminal does not show.
+type held struct {
+	seq int
+	why string
+}
+
+// replied ends a Reply.
+type replied struct {
+	thread string
+	seq    int
+	ok     bool
+	why    string
+}
+
+// otherSide reports whether from is on the other side of t, a thread of
+// documents, from me: its opener's if I am not it, else an owner's.
+func otherSide(t message.Thread, me, from string) bool {
+	opener := t.Messages[0].From
+	return (from == opener) != (me == opener)
+}
+
+// unread are the replies to my document in r's thread that the read
+// before did not hold (seen, by thread and seq): the documents from the
+// other side after my latest one, in seq order.
+func (m *Model) unread(r row, seen map[news]bool, me string) []Handover {
+	t := m.snap.states[r.thread]
+	mine := 0
+	for _, x := range t.Messages {
+		if x.Kind == message.KindDocument && x.From == me {
+			mine = x.Seq
+		}
+	}
+	var hs []Handover
+	for _, x := range m.snap.views[r.thread] {
+		d := x.Msg
+		if x.Err == nil && d.Kind == message.KindDocument && d.Seq > mine && otherSide(t, me, d.From) && !seen[news{r.thread, d.Seq, ""}] {
+			hs = append(hs, Handover{Thread: r.thread, Seq: d.Seq, From: d.From, Project: t.Messages[0].To.Project, Mine: r.mine, Sum: x.Sum})
+		}
+	}
+	return hs
+}
+
+// reply hands hs, replies to my document in one thread, each in seq
+// order, to my session through Deps.Reply, off the UI goroutine; it stops
+// at the first one not handed.
+func (m *Model) reply(hs []Handover) tea.Cmd {
+	thread, last := hs[0].Thread, hs[len(hs)-1].Seq
+	m.replying[thread] = last
+	ctx, reply := m.ctx, m.deps.Reply
+	return func() tea.Msg {
+		for _, h := range hs {
+			if ok, why := reply(ctx, h); !ok {
+				return replied{thread, last, false, why}
+			}
+		}
+		return replied{thread, last, true, ""}
+	}
+}
+
+// repliedMsg handles the end of a Reply: its row shows it with my agent
+// once synced, or why it waits.
+func (m *Model) repliedMsg(msg replied) tea.Cmd {
+	delete(m.replying, msg.thread)
+	if msg.ok {
+		delete(m.held, msg.thread)
+		return m.sync()
+	}
+	m.held[msg.thread] = held{msg.seq, msg.why}
+	return nil
 }

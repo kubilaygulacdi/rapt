@@ -554,3 +554,23 @@ func TestDocuments(t *testing.T) {
 		}
 	}
 }
+
+// TestHeldReply: a reply to my document not handed to my Claude says what
+// is true: no project on my side, no Claude of mine waiting in it, or the
+// scanner flagged it.
+func TestHeldReply(t *testing.T) {
+	for _, c := range []struct{ why, mine, want string }{
+		{"none", "", "Bora replied · give it to your agent"},
+		{"gone", "", "Bora replied · give it to your agent"},
+		{"gone", "checkout-web", "Bora replied · no Claude of yours in checkout-web is waiting for rapt: give it to your agent"},
+		{"flagged", "checkout-web", "Bora replied · the scanner flagged it: read it, then give it to your agent"},
+		{"", "checkout-web", "Bora replied"},
+	} {
+		m := sidebar()
+		r := row{kind: 't', thread: "T-9", give: 2, mine: c.mine, glyph: needs, status: "replied", full: "Bora replied"}
+		m.held["T-9"] = held{2, c.why}
+		if got := m.state(r).full; got != c.want {
+			t.Errorf("%q, %q: %q, want %q", c.why, c.mine, got, c.want)
+		}
+	}
+}

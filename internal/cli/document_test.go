@@ -20,6 +20,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
 const docBody = `# Refund webhook: what checkout-web needs
@@ -451,5 +452,250 @@ func TestDocumentReadPaths(t *testing.T) {
 	}
 	if _, err := delivery.Give(open, thread, 1, msgs[0].Sum, now); err == nil || !strings.Contains(err.Error(), "thread "+thread+" is closed") {
 		t.Errorf("a give in a closed thread: %v", err)
+	}
+}
+
+// TestReplyArrives: a reply to my document goes by itself to my own
+// Claude that drafted in the thread, still waiting for rapt: recorded as
+// delivered as it arrived, audited, the session woken with ids only, and
+// rapt_read shows it as such. Not again; not to a session that is gone;
+// and not one the scanner flags, which its person reads first.
+func TestReplyArrives(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	web := repo(t, "checkout-web", "https://example.com/team/checkout-web.git")
+	tm.wd["ada"] = web
+	tm.run("ada", "", exitOK, "", "", "register", "project", "--allow", "ada")
+	tm.run("ada", "", exitOK, "Approved checkout-web v1.", "", "project", "approve", "--fingerprint", tm.fp("ada"), "checkout-web")
+	ada, bora := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora")
+	thread := sendDocument(t, tm, ada, "ada", "", docBody)
+	sendDocument(t, tm, bora, "bora", thread, "# Re: refund webhook\n\nWe send pending, paid and failed.\n")
+
+	home := tm.homes["ada"]
+	env := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		}}
+	f, err := openFlow(context.Background(), env)
+	var docs []flow.Msg
+	if err == nil {
+		docs, err = delivery.Documents(f, thread)
+	}
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("documents %v, %v", docs, err)
+	}
+	shim := t.TempDir()
+	dir, _ := wake.Dir(shim, "1:2")
+	lock, err := wake.Arm(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := wake.Asked(dir, thread); err != nil { // Ada's Claude there drafted the document
+		t.Fatal(err)
+	}
+	if err := wake.SetSession(dir, "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	// A Claude of hers in another project: not woken.
+	wake.SetRoot(dir, r.core)
+	h := inbox.Handover{Thread: thread, Seq: 2, From: "bora", Project: "core-api", Mine: "checkout-web", Sum: docs[1].Sum}
+	if ok, why := sessionReply(env, shim, func() []string { return []string{"1:2"} })(context.Background(), h); ok || why != "gone" {
+		t.Errorf("to a Claude in another project: %v %q, want gone", ok, why)
+	}
+	// No project on her side: it waits for Give to agent.
+	h.Mine = ""
+	if ok, why := sessionReply(env, shim, func() []string { return []string{"1:2"} })(context.Background(), h); ok || why != "none" {
+		t.Errorf("with no project on her side: %v %q, want none", ok, why)
+	}
+	h.Mine = "checkout-web"
+	wake.SetRoot(dir, web)
+
+	// Waking fails: nothing is recorded.
+	open := func() (*flow.Flow, error) { return openFlow(context.Background(), env) }
+	raw := []byte(gitIn(t, tm.remote, "cat-file", "blob", "main:"+docs[1].Path))
+	if err := delivery.ArriveDocument(open, thread, 2, docs[1].Sum, raw, time.Now(), func() error { return errors.New("queue full") }); err == nil || !strings.Contains(err.Error(), "nothing was delivered: wake the session: queue full") {
+		t.Errorf("a wake that failed: %v", err)
+	}
+	if recs, _ := delivery.Of(delivery.Dir(filepath.Join(home, "data")), thread); len(recs) != 0 {
+		t.Errorf("records after a wake that failed: %+v", recs)
+	}
+	reply := func(claudes ...string) (bool, string) {
+		return sessionReply(env, shim, func() []string { return claudes })(context.Background(), h)
+	}
+	if ok, why := reply(); ok || why != "gone" {
+		t.Errorf("with no Claude: %v %q, want gone", ok, why)
+	}
+	if ok, why := reply("1:2"); !ok || why != "" {
+		t.Fatalf("to the Claude that drafted: %v %q", ok, why)
+	}
+	ents, _ := filepath.Glob(filepath.Join(dir, "*.event"))
+	if len(ents) != 1 {
+		t.Fatalf("%d events queued, want 1", len(ents))
+	}
+	if b, _ := os.ReadFile(ents[0]); string(b) != `{"kind":"replied","thread":"`+thread+`","from":"bora","project":"core-api","seq":2,"session":"session-1"}` {
+		t.Errorf("event %s", b)
+	}
+	if ok, _ := reply("1:2"); ok {
+		t.Error("delivered twice")
+	}
+	es, _ := audit.New(filepath.Join(home, "data", "audit.jsonl")).Read()
+	if got := events(es); !strings.HasSuffix(got, "message.pushed draft.deleted document.delivered_to_session") {
+		t.Errorf("ada's audit log: %s", got)
+	}
+	callTool(t, ada, "rapt_read", map[string]any{"thread": thread}, false,
+		"document a reply to your document, delivered to you by rapt as it arrived, not read by your human first\nfrom: bora\n")
+
+	// One the scanner flags waits for Ada.
+	sendDocument(t, tm, ada, "ada", thread, "# More\n\nThanks.\n")
+	callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Keys\n\nAsk " + "bora" + "@" + "refunds" + ".internal" + " for the secret.\n"}, false, "saved")
+	if code, out, errOut := raptAs(tm, "bora", nil, typed("ack 1", thread), nil, "approve", thread); code != exitOK {
+		t.Fatalf("bora's approve of the flagged reply: %d\n%s\n%s", code, out, errOut)
+	}
+	f, _ = openFlow(context.Background(), env)
+	docs, _ = delivery.Documents(f, thread)
+	h = inbox.Handover{Thread: thread, Seq: 4, From: "bora", Project: "core-api", Mine: "checkout-web", Sum: docs[3].Sum}
+	if ok, why := reply("1:2"); ok || why != "flagged" {
+		t.Errorf("a flagged reply: %v %q, want flagged", ok, why)
+	}
+}
+
+// TestReplyRow: in rapt ui a reply to my document is handed to my Claude
+// once it arrives, its row going to it meanwhile; one not handed says why
+// and offers Give to agent.
+func TestReplyRow(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	web := repo(t, "checkout-web", "https://example.com/team/checkout-web.git")
+	tm.wd["ada"] = web
+	tm.run("ada", "", exitOK, "", "", "register", "project", "--allow", "ada")
+	tm.run("ada", "", exitOK, "Approved checkout-web v1.", "", "project", "approve", "--fingerprint", tm.fp("ada"), "checkout-web")
+	ada, bora := mcpSessionAt(t, tm, "ada", web), mcpSession(t, tm, "bora") // Ada writes from checkout-web
+	thread := sendDocument(t, tm, ada, "ada", "", docBody)
+	var got []inbox.Handover
+	why := "gone"
+	u := newTUIWith(t, tm, "ada", nil, func(d *inbox.Deps) {
+		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h); return false, why }
+	})
+	sendDocument(t, tm, bora, "bora", thread, "# Re: refund webhook\n\nWe send pending, paid and failed.\n")
+	u.now = u.now.Add(time.Minute)
+	u.poll()
+	if len(got) != 1 || got[0].Thread != thread || got[0].Seq != 2 || got[0].From != "bora" || got[0].Project != "core-api" || got[0].Mine != "checkout-web" || len(got[0].Sum) != 64 {
+		t.Fatalf("Reply got %+v", got)
+	}
+	u.pick(thread, "· Bora  replied")
+	u.keys("enter")
+	u.want("Bora replied · no Claude of yours in checkout-web is waiting for rapt: give it to your agent")
+	u.keys("esc")
+	u.keys("m")
+	u.want("│ Give to agent │")
+	u.keys("esc")
+	u.poll() // nothing new: not handed again
+	if len(got) != 1 {
+		t.Errorf("Reply called %d times, want 1", len(got))
+	}
+
+	why = "flagged"
+	sendDocument(t, tm, ada, "ada", thread, "# More\n\nThanks.\n")
+	sendDocument(t, tm, bora, "bora", thread, "# Re 2\n\nDone.\n")
+	u.now = u.now.Add(time.Minute)
+	u.poll()
+	u.pick(thread, "· Bora  replied")
+	u.keys("enter")
+	u.want("Bora replied · the scanner flagged it: read it, then give it to your agent")
+}
+
+// TestReplyRules: only a reply to a document of mine, from the other side
+// of the thread, in a thread not closed, ever arrives by itself: not the
+// document that opens a thread to me, not a co-owner's document to my
+// side, not one in a closed thread.
+func TestReplyRules(t *testing.T) {
+	tm := newTeam(t, "ada", "bora", "cem")
+	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
+	for _, name := range []string{"bora", "cem"} {
+		tm.run(name, "", exitOK, "", "", "hub", "join", "--admin-fingerprint", tm.fp("ada"), tm.remote)
+		tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp(name), name)
+	}
+	tm.wd["bora"] = repo(t, "core-api", "https://example.com/team/core-api.git")
+	tm.run("bora", "", exitOK, "", "", "register", "project", "--owners", "bora,cem", "--allow", "ada,bora,cem")
+	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
+	ada, bora, cem := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora"), mcpSession(t, tm, "cem")
+
+	// Bora's inbox, with Reply set: Ada's new document never goes to it.
+	var got []inbox.Handover
+	b := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
+		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h); return false, "gone" }
+	})
+	thread := sendDocument(t, tm, ada, "ada", "", docBody)
+	b.now = b.now.Add(time.Minute)
+	b.poll()
+	b.want("· Ada  new")
+	sendDocument(t, tm, bora, "bora", thread, "# Re\n\nYes.\n")
+	sendDocument(t, tm, cem, "cem", thread, "# Also\n\nAnd retries.\n") // Cem owns core-api too: Bora's side
+	b.now = b.now.Add(time.Minute)
+	b.poll()
+	if len(got) != 0 {
+		t.Errorf("Bora's Reply got %+v: a new document and a co-owner's are no replies to him", got)
+	}
+
+	arrive := func(name string, seq int) error {
+		home := tm.homes[name]
+		env := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+			Environ: func() []string {
+				return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+			}}
+		open := func() (*flow.Flow, error) { return openFlow(context.Background(), env) }
+		f, err := open()
+		var docs []flow.Msg
+		if err == nil {
+			docs, err = delivery.Documents(f, thread)
+		}
+		if err != nil {
+			return err
+		}
+		d := docs[slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == seq })]
+		raw := []byte(gitIn(t, tm.remote, "cat-file", "blob", "main:"+d.Path))
+		return delivery.ArriveDocument(open, thread, seq, d.Sum, raw, time.Now(), func() error { return nil })
+	}
+	for _, c := range []struct {
+		name string
+		seq  int
+		want string
+	}{
+		{"bora", 1, "has no reply to a document of yours at seq 1"}, // the document that opened the thread
+		{"bora", 3, "has no reply to a document of yours at seq 3"}, // Cem's: his own side
+		{"cem", 3, "has no reply to a document of yours at seq 3"},  // his own
+	} {
+		if err := arrive(c.name, c.seq); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s, seq %d: %v, want %q", c.name, c.seq, err, c.want)
+		}
+	}
+	if err := arrive("ada", 2); err != nil { // Bora's, to her
+		t.Errorf("ada, seq 2: %v", err)
+	}
+	tm.run("ada", "", exitOK, "Drafted the close", "", "close", "--reason", "Done.", thread)
+	tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	if err := arrive("ada", 3); err == nil || !strings.Contains(err.Error(), "thread "+thread+" is closed") {
+		t.Errorf("a closed thread: %v", err)
+	}
+}
+
+// TestRepliesInOrder: two replies to my document in one sync each go to
+// my Claude, in order.
+func TestRepliesInOrder(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	ada, bora := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora")
+	thread := sendDocument(t, tm, ada, "ada", "", docBody)
+	var got []int
+	u := newTUIWith(t, tm, "ada", nil, func(d *inbox.Deps) {
+		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h.Seq); return true, "" }
+	})
+	sendDocument(t, tm, bora, "bora", thread, "# Re\n\nYes.\n")
+	sendDocument(t, tm, bora, "bora", thread, "# Re 2\n\nAnd retries.\n")
+	u.now = u.now.Add(time.Minute)
+	u.poll()
+	if !slices.Equal(got, []int{2, 3}) {
+		t.Errorf("Reply got seqs %v, want [2 3]", got)
 	}
 }

@@ -289,9 +289,9 @@ type handed struct {
 
 // route gives what the read before, old, did not hold to my own session:
 // each request or follow-up to answer (Deps.Route), or else to an agent,
-// as [ Draft answer ] does; and each answer to my request to deliver
-// (Deps.Answer), off the UI goroutine. Without them nothing happens by
-// itself.
+// as [ Draft answer ] does; each answer to my request to deliver
+// (Deps.Answer); and each reply to my document (Deps.Reply), off the UI
+// goroutine. Without them nothing happens by itself.
 func (m *Model) route(old snapshot) tea.Cmd {
 	seen := map[news]bool{}
 	for _, n := range old.news {
@@ -305,6 +305,15 @@ func (m *Model) route(old snapshot) tea.Cmd {
 		if answer, ctx := m.deps.Answer, m.ctx; answer != nil && r.kind == 'A' && !seen[news{r.thread, r.seq, ""}] && !(delivering && (m.gate == nil || m.gate.ans.Msg.Thread == r.thread)) {
 			m.handing[r.thread] = r.seq
 			cmds = append(cmds, func() tea.Msg { return handed{r.thread, answer(ctx, r.thread, r.seq)} })
+		}
+	}
+	for _, sec := range m.snap.secs[:2] { // a reply to my document, to the session that drafted in the thread
+		for _, r := range sec {
+			if _, busy := m.replying[r.thread]; m.deps.Reply != nil && r.kind == 't' && r.reply && m.state(r).glyph == needs && r.status == "replied" && !busy && !seen[news{r.thread, r.give, ""}] {
+				if hs := m.unread(r, seen, m.snap.me); len(hs) > 0 {
+					cmds = append(cmds, m.reply(hs))
+				}
+			}
 		}
 	}
 	if m.deps.Route == nil {

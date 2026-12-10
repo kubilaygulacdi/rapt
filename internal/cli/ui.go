@@ -144,6 +144,7 @@ rapt-research, kept inside the project.
 			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
 			d.Hand = sessionHand(env, sh.dir, claudes)
+			d.Reply = sessionReply(env, sh.dir, claudes)
 			d.Opens = func() []string { return wake.Opens(sh.dir) } // drafts a hook kept the dialog from
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
@@ -513,8 +514,7 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 				dir = d
 			}
 		}
-		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
-		if dir == "" || delivery.Arrive(open, a, raw, now()) != nil {
+		if dir == "" {
 			return false
 		}
 		e := wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project}
@@ -523,8 +523,10 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 				e.Corrects = of.Seq
 			}
 		}
-		_ = wake.Queue(dir, e)
-		return true
+		// Woken first, under the deliveries' lock: nothing is recorded
+		// for a session rapt could not wake.
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		return delivery.Arrive(open, a, raw, now(), func() error { return wake.Queue(dir, e) }) == nil
 	}
 }
 
@@ -562,6 +564,54 @@ func sessionHand(env Env, shim string, claudes func() []string) func(context.Con
 			}
 		}
 		return false, ""
+	}
+}
+
+// sessionReply is rapt ui's inbox.Deps.Reply: it hands h, a reply to my
+// document that just arrived, to my own claude session that drafted in the
+// thread (wake.AskedFrom), still waiting for rapt (wake.Armed, its pane's
+// foreground job by claudes) and still in the project on my side, with no
+// one choosing it: the session is woken with rapt's fixed words, ids only,
+// and delivery.ArriveDocument records it, unless the scanner flags
+// something in it. Else why: "none", no project on my side, so no session
+// it could be in; "gone", no such session waits; "flagged", its human
+// reads it first; "" for any other failure.
+func sessionReply(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
+	return func(ctx context.Context, h inbox.Handover) (bool, string) {
+		if h.Mine == "" {
+			return false, "none"
+		}
+		dir := ""
+		for _, d := range wake.AskedFrom(shim, h.Thread) {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && mappedProject(ctx, env, wake.Root(d)) == h.Mine {
+				dir = d
+				break
+			}
+		}
+		if dir == "" {
+			return false, "gone"
+		}
+		f, err := openFlow(ctx, env)
+		var docs []flow.Msg
+		if err == nil {
+			docs, err = delivery.Documents(f, h.Thread)
+		}
+		i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == h.Seq })
+		var raw []byte
+		if err == nil && i >= 0 {
+			raw, err = f.Hub.Read(docs[i].Path)
+		}
+		if err != nil || i < 0 {
+			return false, ""
+		}
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq}
+		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now(), func() error { return wake.Queue(dir, e) }); errors.Is(err, delivery.ErrHeld) {
+			return false, "flagged"
+		} else if err != nil {
+			return false, ""
+		}
+		return true, ""
 	}
 }
 

@@ -72,6 +72,13 @@ import (
 // project's folder on this machine to open Claude in ("" for none). Nil:
 // the person is told what to type in their Claude.
 //
+// Reply, which rapt ui sets, hands a reply to my document that just
+// arrived to my own Claude session that drafted in the thread, with no
+// one choosing it, unless the scanner flags something in it
+// (delivery.ArriveDocument), off the UI goroutine. It reports whether it
+// did, and if not why: "gone" (no such session waits) or "flagged". Nil:
+// every reply waits for Give to agent.
+//
 // Opens, which rapt ui sets, takes the threads of my drafts whose dialog
 // in Claude Code a hook kept closed (wake.Opens): the inbox opens each
 // one's approve screen by itself, once no gate screen is open or opening,
@@ -93,6 +100,7 @@ type Deps struct {
 	Attend   func(context.Context, Attention)
 	Opens    func() []string
 	Hand     func(context.Context, Handover) (taken bool, open string)
+	Reply    func(context.Context, Handover) (ok bool, why string)
 }
 
 // Attention is what Deps.Attend tells: thread and seq, what I must do
@@ -167,6 +175,7 @@ type row struct {
 	todo                string
 	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
 	from, sum           string // that document's sender, and the SHA-256 of its file as read
+	reply               bool   // that document replies to one of mine: it came after one, from the other side of the thread
 	mate
 }
 
@@ -197,6 +206,7 @@ type snapshot struct {
 	earlier map[string]string
 	team    team
 	news    []news
+	me      string // my handle
 	err     error
 }
 
@@ -254,6 +264,8 @@ type Model struct {
 	handing  map[string]int     // the seq of each thread's answer Deps.Answer works on
 	told     map[need]bool      // the rows Deps.Attend told my session of, by thread and seq
 	giving   map[string]*giving // by thread, a document I gave that Deps.Hand has not handed yet
+	replying map[string]int     // by thread, the seq of a reply to my document Deps.Reply works on
+	held     map[string]held    // by thread, a reply to my document Deps.Reply did not hand, and why
 	note     string
 	bad      bool // note is an error
 
@@ -275,7 +287,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}, replying: map[string]int{}, held: map[string]held{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -399,6 +411,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		return s
 	}
 	me := f.Me.Handle
+	s.me = me
 	last := map[string]int{} // by thread, its last message's seq from the other side
 	latest := activity(threads, ds)
 	name := func(h string) string {
@@ -468,6 +481,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 				r.glyph, r.status, r.full = documents(t, me, name, last.Path != "" && delivery.Given(recs, last))
 				if t.State != message.StateClosed {
 					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
+					r.reply = otherSide(t, me, last.Msg.From) && slices.ContainsFunc(t.Messages, func(x message.Message) bool {
+						return x.Kind == message.KindDocument && x.From == me && x.Seq < last.Msg.Seq
+					})
 				}
 			}
 		}
@@ -753,6 +769,19 @@ func (m *Model) state(r row) row {
 	if g := m.giving[r.thread]; g != nil && r.kind == 't' {
 		r.glyph, r.status, r.full = busy, "to your agent", "Going to your agent"
 	}
+	if s, ok := m.replying[r.thread]; ok && s == r.give && r.kind == 't' {
+		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
+	}
+	if h, ok := m.held[r.thread]; ok && h.seq == r.give && r.kind == 't' && r.glyph == needs && r.status == "replied" {
+		if r.mine == "" {
+			h.why = cmp.Or(map[string]string{"gone": "none"}[h.why], h.why)
+		}
+		r.full += map[string]string{
+			"none":    " · give it to your agent",
+			"gone":    " · no Claude of yours in " + r.mine + " is waiting for rapt: give it to your agent",
+			"flagged": " · the scanner flagged it: read it, then give it to your agent",
+		}[h.why]
+	}
 	a := m.agentOf(r)
 	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
 		r.glyph, r.status, r.full = busy, "in your Claude", "Your Claude is drafting the answer"
@@ -958,6 +987,8 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.gaveMsg(msg)
 	case handMsg:
 		return m, m.handEnd(msg)
+	case replied:
+		return m, m.repliedMsg(msg)
 	case tea.KeyPressMsg:
 		if m.notice = ""; m.menu != nil {
 			cmd, press := m.menuKey(msg.String())

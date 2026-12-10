@@ -13,7 +13,7 @@
 
 <br>
 
-rapt (Repo Agent Proxy for Teammates) is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, your coding agent asks, their agent answers read-only from their own repo, and the answer reaches your agent only after your teammate has approved the exact text.
+rapt (Repo Agent Proxy for Teammates) is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, you tell your coding agent "ask Bora about the refund webhook": it writes a document from what you settled together, you approve the exact text, and it goes to Bora. Bora gives it to their own agent, which works on it in their repo and writes a reply; once Bora approves it, the reply comes back to your agent, which carries on with the work.
 
 > [!NOTE]
 > **Preview (v0.1.0):** the core flow works: register, ask, the read-only responder, both approvals and delivery to your agent, from the CLI or rapt's terminal workspace. Expect changes.
@@ -76,10 +76,12 @@ Teammates join with the `rapt hub join …` line that `hub init` prints, and an 
 ## How it works
 
 1. **Register.** You and your repo go into a shared *hub*: a git repo you bring, on any host, or a local folder to try rapt alone.
-2. **Ask.** Your agent (Claude Code for now) drafts numbered questions through rapt's MCP tools. You approve the exact text before it is sent.
-3. **Answer.** Your teammate's rapt runs their agent headless and read-only on a snapshot of their repo: the mapped branch's last commit and, while their folder is on that branch, their uncommitted work over it (changed and untracked files, and ignored `*.md` notes; `.env` files, keys and the repo's `.rapt/deny` stay out). A source on a file that isn't committed is marked `(uncommitted)`. What it can't answer goes to them.
-4. **Approve.** Nothing leaves their machine until they approve the exact answer. Every message is signed, and every step is logged.
-5. **Deliver.** You hand the answer to your agent as quoted, untrusted context. In `rapt ui`, one the scanner doesn't flag goes straight into a `claude` session waiting for it. Follow-ups continue the same thread.
+2. **Send.** In your Claude Code session, say "ask Bora …" or "send this to core-api". Your agent writes one self-contained document (what changes, the exact fields and contracts, what you ask, the open questions) and drafts it through rapt's MCP tools. You read it in rapt's inbox and approve the exact text; nothing is sent before.
+3. **Receive.** It lands in your teammate's inbox. Nothing runs on it by itself: they read it, and choose **Give to agent** to hand it to their own Claude, which checks it against their code and works on it with them.
+4. **Reply.** Their agent drafts a reply in the same thread; they approve it. Every message is signed, and every step is logged.
+5. **Back to you.** In `rapt ui`, the reply goes straight to the Claude session that wrote your document, framed as another person's text, and it carries on with the work; one the scanner flags waits for you to read it first. A thread holds any number of documents each way.
+
+Older threads of numbered questions, answered by a read-only research agent on your teammate's side, still work for now; new work uses documents.
 
 The full design, with the security model and the message format, is in [docs/design.md](docs/design.md).
 
@@ -87,7 +89,7 @@ The full design, with the security model and the message format, is in [docs/des
 
 rapt is a preview. The full lists, with the reasons, are in [design §5](docs/design.md#5-security-and-privacy). In short:
 
-- **Answers reach a waiting session unread.** In `rapt ui`, an answer to your request goes into a `claude` session of the project you asked from that waits for it, as it arrives, framed as untrusted data. Only if the scanner flags it (it looks for secrets and personal data, not prompt injection), or it holds characters a terminal does not show, does it wait for you on the deliver screen.
+- **Replies reach a waiting session unread.** In `rapt ui`, a reply to your document goes into the `claude` session that wrote it, if that session still waits for rapt, as it arrives, framed as another person's text; an answer to a question thread goes the same way. Only if the scanner flags it (it looks for secrets and personal data, not prompt injection), or it holds characters a terminal does not show, does it wait for you. A teammate's new document never reaches an agent until you give it.
 - **What a teammate's agent can see of your repo:** the mapped branch's last commit, and, while your folder is checked out on that branch, what is on disk over it: changed tracked files, untracked files git doesn't ignore, ignored files named `*.md`, and ignored files your committed `.rapt/include` names (same syntax as `.rapt/deny`). Never `.env` files, keys and the other built-in secret paths, what the committed `.rapt/deny` names, `.git`, submodules or nested repos, symlinks, files over 4 MiB, changed files with another hard link, more than 64 MiB from the folder in all, nor the decrypted bytes of a git-crypt, transcrypt or LFS file (the committed blob instead). On another branch it reads the commit only. Your folder is never written.
 - **The session's research agent** (`rapt-research`, in `rapt ui`) reads your folder itself, guarded to the same set; a file the snapshot takes from the commit (one with a filter, or over 4 MiB) it may not read. Glob can still list the names of other files (Grep of a directory is refused unless it may read every file there), and its `.git` check is literal. Its drafts carry no `agent:` field. Managed settings that turn off hooks turn off its guard too. The background responder reads a snapshot and has none of these gaps; with git older than 2.40, its `export-ignore` comes from the commit's root `.gitattributes` only, and its transcript says so.
 - **Without Claude Code's sandbox** (outside `rapt ui`'s panes, where rapt doesn't turn it on; bubblewrap missing or blocked on Linux; always on native Windows), a script your agent runs can read your signing key, an unencrypted file, and rapt's data; rapt's deny rules stop only Claude Code's file tools and the file commands it recognizes, and Claude Code's permission prompt is the guard left. `rapt integration status` says what holds on your system.

@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 // ErrNoDocuments is Documents' error for a thread that is not a thread of
@@ -97,4 +100,78 @@ func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, n
 		return flow.Msg{}, err
 	}
 	return d, Mark(Dir(f.Data), Record{Thread: thread, Seq: seq, Path: d.Path, SHA256: d.Sum, Delivered: now})
+}
+
+// ErrHeld is ArriveDocument's error for a reply its human reads first: the
+// scanner flagged something in it, or it holds a character a terminal does
+// not show.
+var ErrHeld = errors.New("its human reads it first")
+
+// ArriveDocument delivers the document at seq of thread, a reply to a
+// document of mine that someone else wrote, with raw its exact bytes and
+// sum their SHA-256 as read, to my own Claude session that drafted in the
+// thread, with no one choosing it: rapt ui calls it, only for a reply it
+// hands to such a session (docs/design.md §6). It holds the reply for its
+// human, wrapping ErrHeld, when the scanner flags anything in raw or raw
+// holds a character a terminal does not show (flow.Printable); they give
+// it to their agent in rapt. Then open syncs again: it must still be a
+// valid document of a thread of documents of mine, not closed, byte for
+// byte, after one of mine, written on the other side of the thread (the
+// opener's if I own its project, an owner's if I opened it), and not given
+// or delivered yet. Then, under the deliveries' lock, wake wakes the
+// session: if it fails, nothing is recorded. It audits
+// document.delivered_to_session, then records it as Arrived.
+func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum string, raw []byte, now time.Time, wake func() error) error {
+	if s := sha256.Sum256(raw); hex.EncodeToString(s[:]) != sum {
+		return errors.New("the bytes given are not the document's: nothing was delivered")
+	}
+	if flags := scan.Scan(string(raw)); len(flags) > 0 {
+		return fmt.Errorf("the scanner flagged %d line(s) in it, so %w: nothing was delivered", len(flags), ErrHeld)
+	}
+	if flow.Printable(string(raw)) != string(raw) {
+		return fmt.Errorf("it holds characters a terminal does not show, so %w: nothing was delivered", ErrHeld)
+	}
+	f, err := open()
+	var docs []flow.Msg
+	closed := false
+	if err == nil {
+		docs, closed, err = documents(f, thread)
+	}
+	if err == nil && closed {
+		err = fmt.Errorf("thread %s is closed", thread)
+	}
+	if err != nil {
+		return fmt.Errorf("nothing was delivered: %w", err)
+	}
+	opener := docs[0].Msg.From
+	i := slices.IndexFunc(docs, func(m flow.Msg) bool {
+		return m.Msg.Seq == seq && m.Msg.From != f.Me.Handle && m.Sum == sum && (m.Msg.From == opener) != (f.Me.Handle == opener)
+	})
+	if i < 0 || !slices.ContainsFunc(docs[:i], func(m flow.Msg) bool { return m.Msg.From == f.Me.Handle }) {
+		return fmt.Errorf("nothing was delivered: thread %s has no reply to a document of yours at seq %d, as read", thread, seq)
+	}
+	d := docs[i]
+	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
+	if err == nil {
+		defer lock.Close()
+		err = safefs.Lock(lock, safefs.LockEx)
+	}
+	var recs []Record
+	if err == nil {
+		recs, err = Of(Dir(f.Data), thread)
+	}
+	if err != nil {
+		return fmt.Errorf("nothing was delivered: %w", err)
+	}
+	if Given(recs, d) {
+		return errors.New("rapt already gave or delivered this document to your agent: nothing was delivered again")
+	}
+	if err := wake(); err != nil {
+		return fmt.Errorf("nothing was delivered: wake the session: %w", err)
+	}
+	e := audit.Entry{Event: audit.DocumentArrived, Thread: thread, MsgID: d.Msg.ID, Path: d.Path, ContentSHA256: d.Sum, Detail: fmt.Sprintf("seq %d, from %s", seq, d.Msg.From)}
+	if _, err := f.Log.Append(e); err != nil {
+		return err
+	}
+	return Mark(Dir(f.Data), Record{Thread: thread, Seq: seq, Path: d.Path, SHA256: d.Sum, Delivered: now, Arrived: true})
 }

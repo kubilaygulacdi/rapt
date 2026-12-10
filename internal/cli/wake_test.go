@@ -44,7 +44,7 @@ func TestWakeCmd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ev := wake.Event{Kind: wake.Request, Thread: "T-7f3k9q", From: "ada", Project: "core-api", FromProject: "checkout-web"}
+	ev := wake.Event{Kind: wake.Request, Thread: "T-7f3k9q", From: "ada", Project: "core-api", FromProject: "checkout-web", Session: "sess-2"}
 	if err := wake.Queue(dir, ev); err != nil {
 		t.Fatal(err)
 	}
@@ -53,14 +53,19 @@ func TestWakeCmd(t *testing.T) {
 		t.Errorf("with the pane armed: %d %q %q", code, out, errOut)
 	}
 	lock.Close()
-	code, out, errOut := runHook(t, env, `{"hook_event_name":"SessionStart"}`, "wake")
+	// The watcher serves the session its hook input names: the event
+	// queued for it shows.
+	code, out, errOut := runHook(t, env, `{"hook_event_name":"SessionStart","session_id":"sess-2"}`, "wake")
 	if code != 2 || out != "" || errOut != wake.Message([]wake.Event{ev}) {
 		t.Errorf("rapt wake: %d %q, stderr %q", code, out, errOut)
+	}
+	if got := wake.Session(dir); got != "sess-2" {
+		t.Errorf("the watcher recorded session %q, want sess-2", got)
 	}
 	if got := wake.Root(dir); got != env["CLAUDE_PROJECT_DIR"] {
 		t.Errorf("the watcher recorded the session's project %q, want %q", got, env["CLAUDE_PROJECT_DIR"])
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 2 || ents[0].Name() != "lock" || ents[1].Name() != "root" {
+	if ents, _ := os.ReadDir(dir); len(ents) != 3 || ents[0].Name() != "lock" || ents[1].Name() != "root" || ents[2].Name() != "session" {
 		t.Errorf("the queue still holds %v", ents)
 	}
 
