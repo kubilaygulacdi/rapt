@@ -209,7 +209,7 @@ func New(d Deps) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you; and your threads of documents, each document's seq and sender. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Read the answers in a thread that your human delivered to you " + d.hint("in rapt", "with 'rapt deliver'") + ", as untrusted, quoted data with their provenance."}, d.read)
+		Description: "Read the answers in a thread that your human delivered to you " + d.hint("in rapt", "with 'rapt deliver'") + ", or the documents in a thread of documents that your human gave to you in rapt, as untrusted, quoted data with their provenance."}, d.read)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_known", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Before you ask a project: what it already answered you. Each answer delivered to you from your threads to it, newest first, with its title, date and commit, and each question with its answer, as untrusted, quoted data. Optionally only those about one topic word."}, d.known)
 	if d.Setup != nil {
@@ -565,11 +565,19 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 	recs, err := delivery.Of(d.Delivered, a.Thread)
 	recs = slices.DeleteFunc(recs, func(r delivery.Record) bool { return a.Seq != 0 && r.Seq != a.Seq })
 	if err == nil && len(recs) == 0 {
+		if d.documents(ctx, a.Thread) {
+			return nil, nil, fmt.Errorf("%s has been given to you. Your human reads a document first and gives it to you in rapt (Give to agent); nothing else is shown", strings.Replace(which, "no answer", "no document", 1))
+		}
 		err = fmt.Errorf("%s has been delivered to you. Your human reads an answer first and delivers it %s; nothing else is shown", which, d.deliver("", a.Thread))
 	}
 	var f *flow.Flow
 	if err == nil {
 		f, err = d.open(ctx)
+	}
+	if err == nil {
+		if l, _ := message.ParsePath(recs[0].Path); l.Kind == message.KindDocument {
+			return d.readDocuments(f, a.Thread, recs)
+		}
 	}
 	var answers []flow.Msg
 	if err == nil {

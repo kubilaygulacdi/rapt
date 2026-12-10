@@ -499,10 +499,11 @@ func inboxCmd() *command {
 	var tui bool
 	return &command{
 		name:  "inbox",
-		short: "Sync, then list requests to your projects and answers to your requests",
+		short: "Sync, then list requests to your projects, answers to your requests and documents to you",
 		long: `Sync the hub, then list the requests and follow-ups to projects you own that
-you have not answered, in threads not closed, and the answers to your
-requests. Each message is checked: its format, its sender's signature with
+you have not answered, in threads not closed, the answers to your
+requests, and the documents to you that are their thread's latest, in
+threads not closed. Each message is checked: its format, its sender's signature with
 their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
 listed as invalid, with the reason, and never acted on.
@@ -526,14 +527,14 @@ draft waits for your OK. q quits, asking first while agents run.`,
 				return runTUI(ctx, env)
 			}
 			f, err := openFlow(ctx, env)
-			var reqs, answers, invalid []flow.Msg
+			var reqs, answers, docs, invalid []flow.Msg
 			if err == nil {
-				reqs, answers, invalid, err = f.Inbox()
+				reqs, answers, docs, invalid, err = f.Inbox()
 			}
 			for _, s := range []struct {
 				title string
 				msgs  []flow.Msg
-			}{{"Requests to your projects", reqs}, {"Answers to your requests", answers}, {"Invalid, never acted on", invalid}} {
+			}{{"Requests to your projects", reqs}, {"Answers to your requests", answers}, {"Documents to you", docs}, {"Invalid, never acted on", invalid}} {
 				if err == nil && (len(s.msgs) > 0 || s.title[0] != 'I') {
 					fmt.Fprintf(env.Stdout, "%s (%d):\n", s.title, len(s.msgs))
 				}

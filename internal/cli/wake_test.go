@@ -631,3 +631,81 @@ func TestTUIAttend(t *testing.T) {
 		t.Errorf("told %+v\nwant %+v", told, want)
 	}
 }
+
+// TestSessionHand: a document the person gave to their agent goes to their
+// claude waiting for rapt in the project on their side, first one that
+// drafted in the thread, as an event with ids only; with none waiting, it
+// says the project's folder to open a claude in.
+func TestSessionHand(t *testing.T) {
+	home := t.TempDir()
+	core, billing := repo(t, "core-api", "https://example.com/team/core-api.git"), repo(t, "billing", "https://example.com/team/billing.git")
+	paths := config.Paths{Config: filepath.Join(home, "config")}
+	for slug, dir := range map[string]string{"core-api": core, "billing": billing} {
+		if err := responder.SaveProject(paths, slug, responder.LocalProject{Path: dir, Branch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shim := filepath.Join(home, "data", "shim", "ABCDEFGHIJKLMNOPQRSTUVWX23")
+	if err := os.MkdirAll(shim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]string{}
+	for id, p := range map[string]struct {
+		root  string
+		armed bool
+	}{"1:2": {core, true}, "1:3": {core, true}, "1:4": {billing, true}, "1:5": {core, false}} {
+		dir, _ := wake.Dir(shim, id)
+		lock, err := wake.Arm(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wake.SetRoot(dir, p.root)
+		if p.armed {
+			t.Cleanup(func() { lock.Close() })
+		} else {
+			lock.Close()
+		}
+		dirs[id] = dir
+	}
+	if err := wake.Asked(dirs["1:3"], "T-d0c5aa"); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		},
+	}
+	for _, c := range []struct {
+		name    string
+		mine    string
+		claudes []string
+		to      string // "" none
+		open    string
+	}{
+		{"the pane that drafted in the thread", "core-api", []string{"1:4", "1:2", "1:3"}, "1:3", ""},
+		{"a pane of my project", "core-api", []string{"1:4", "1:2"}, "1:2", ""},
+		{"none of my project waits", "core-api", []string{"1:4", "1:5"}, "", core},
+		{"no project on my side: any", "", []string{"1:4"}, "1:4", ""},
+		{"no project, no claude", "", nil, "", ""},
+	} {
+		h := inbox.Handover{Thread: "T-d0c5aa", Seq: 2, From: "ada", By: "bora", Project: "core-api", Mine: c.mine}
+		taken, open := sessionHand(env, shim, func() []string { return c.claudes })(context.Background(), h)
+		if taken != (c.to != "") || open != c.open {
+			t.Errorf("%s: taken %v, open %q; want %v, %q", c.name, taken, open, c.to != "", c.open)
+		}
+		for id, dir := range dirs {
+			ents, _ := filepath.Glob(filepath.Join(dir, "*.event"))
+			if want := map[bool]int{true: 1}[id == c.to]; len(ents) != want {
+				t.Errorf("%s: pane %s holds %d events, want %d", c.name, id, len(ents), want)
+			}
+			for _, e := range ents {
+				b, _ := os.ReadFile(e)
+				if w := `{"kind":"document","thread":"T-d0c5aa","from":"ada","project":"core-api","seq":2,"by":"bora"}`; string(b) != w {
+					t.Errorf("%s: event %s, want %s", c.name, b, w)
+				}
+				os.Remove(e)
+			}
+		}
+	}
+}

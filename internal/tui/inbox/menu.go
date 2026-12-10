@@ -26,7 +26,8 @@ type menu struct {
 // what applies: on my draft, Approve (or, with questions left to me, its
 // answer form, or, with none, my editor), Edit and Delete; on an answer
 // arrived, Deliver; on a request to answer, Draft answer, or Stop agent
-// while one works. A draft open in my editor has Open alone.
+// while one works; on a thread of documents with one someone else wrote,
+// Give to agent. A draft open in my editor has Open alone.
 func (m *Model) items(r row) []part {
 	it := []part{{"Open", "open"}}
 	if m.editing != nil && m.editing.thread == r.thread {
@@ -45,6 +46,10 @@ func (m *Model) items(r row) []part {
 		it = append(it, part{"Delete", "delete"})
 	case 'A':
 		it = append(it, part{"Deliver", "deliver"})
+	case 't':
+		if r.give > 0 {
+			it = append(it, part{"Give to agent", "give"})
+		}
 	case 'R':
 		switch {
 		case a != nil && a.end.IsZero():

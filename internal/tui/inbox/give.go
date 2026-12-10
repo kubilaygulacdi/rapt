@@ -1,0 +1,159 @@
+package inbox
+
+import (
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+)
+
+// Give to agent (docs/design.md §6): on a thread of documents whose latest
+// document someone else wrote, the person gives it to their own agent.
+// rapt records that here (delivery.Give), never a tool the agent can call;
+// only then does rapt_read show it. In rapt ui Deps.Hand then wakes the
+// person's own Claude in the project with rapt's fixed words; if none
+// waits there, the workspace opens one in the project's folder (OpenClaude)
+// and the inbox tries again while the row says "Going to your agent", for
+// giveFor. Elsewhere the person is told what to type in their Claude.
+
+// Handover is a document given to my agent, for Deps.Hand: its thread and
+// seq, its sender, me (By), the thread's project, and the project on my
+// side ("" for none).
+type Handover struct {
+	Thread        string
+	Seq           int
+	From, By      string
+	Project, Mine string
+}
+
+// OpenClaude asks the workspace to open Claude, with rapt's rules, in a new
+// tab in the folder it names (app.Opener).
+type OpenClaude string
+
+func (o OpenClaude) ClaudeIn() string { return string(o) }
+
+// giveFor is how long the inbox keeps trying to hand a given document to
+// my Claude.
+const giveFor = 2 * time.Minute
+
+// handEvery is how often the inbox tries again to hand a given document
+// to my Claude.
+const handEvery = 2 * time.Second
+
+// giving is a given document Deps.Hand has not handed yet.
+type giving struct {
+	h      Handover
+	until  time.Time
+	opened bool      // OpenClaude was asked for
+	busy   bool      // a Hand runs
+	next   time.Time // the next try, after one that found no session
+}
+
+// gave ends a Give: what was given, or why not.
+type gave struct {
+	h   Handover
+	err error
+}
+
+// handMsg ends a Hand: whether a session took it, else the folder to open
+// Claude in.
+type handMsg struct {
+	thread string
+	taken  bool
+	open   string
+}
+
+// give records r's document as given to my agent, off the UI goroutine.
+func (m *Model) give(r row) tea.Cmd {
+	ctx, open, now := m.ctx, m.deps.Open, m.now()
+	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine}
+	m.note, m.bad = "giving "+r.title+" to your agent…", false
+	return func() tea.Msg {
+		var f *flow.Flow
+		_, err := delivery.Give(func() (*flow.Flow, error) {
+			var err error
+			f, err = open(ctx)
+			return f, err
+		}, h.Thread, h.Seq, now)
+		if f != nil {
+			h.By = f.Me.Handle
+		}
+		return gave{h, err}
+	}
+}
+
+// typeRead is the line that tells the person what to type in their Claude in
+// project for thread.
+func typeRead(thread, project string) string {
+	where := "your Claude"
+	if project != "" {
+		where += " in " + project
+	}
+	return "in " + where + ", type /rapt read " + thread
+}
+
+// gaveMsg handles the end of a Give.
+func (m *Model) gaveMsg(msg gave) tea.Cmd {
+	switch {
+	case msg.err != nil:
+		m.note, m.bad = one(msg.err.Error()), true
+		return nil
+	case m.deps.Hand == nil:
+		m.note, m.bad = "Given to your agent: "+typeRead(msg.h.Thread, msg.h.Mine)+".", false
+		return m.sync()
+	}
+	m.giving[msg.h.Thread] = &giving{h: msg.h, until: m.now().Add(giveFor)}
+	return tea.Batch(m.handOver(msg.h.Thread), m.agentTick())
+}
+
+// handOver tries Deps.Hand on thread's given document, off the UI goroutine.
+func (m *Model) handOver(thread string) tea.Cmd {
+	g := m.giving[thread]
+	if g == nil || g.busy || m.deps.Hand == nil || m.now().Before(g.next) {
+		return nil
+	}
+	g.busy = true
+	ctx, hand, h := m.ctx, m.deps.Hand, g.h
+	return func() tea.Msg {
+		taken, open := hand(ctx, h)
+		return handMsg{h.Thread, taken, open}
+	}
+}
+
+// handEnd handles the end of a Hand: done, the workspace asked to open
+// Claude once, or, past giveFor, given up.
+func (m *Model) handEnd(msg handMsg) tea.Cmd {
+	g := m.giving[msg.thread]
+	if g == nil {
+		return nil
+	}
+	g.busy, g.next = false, m.now().Add(handEvery)
+	where := map[bool]string{true: " in " + g.h.Mine}[g.h.Mine != ""]
+	switch {
+	case msg.taken:
+		delete(m.giving, msg.thread)
+		m.note, m.bad = "Given to your Claude"+where+".", false
+		return m.sync()
+	case msg.open != "" && !g.opened:
+		g.opened = true
+		m.note, m.bad = "Opening Claude"+where+"…", false
+		o := OpenClaude(msg.open)
+		return func() tea.Msg { return o }
+	case m.now().After(g.until):
+		delete(m.giving, msg.thread)
+		m.note, m.bad = "No Claude took it: "+typeRead(msg.thread, g.h.Mine)+".", true
+		return m.sync()
+	}
+	return nil
+}
+
+// retry tries Deps.Hand again on each given document not handed yet.
+func (m *Model) retry() tea.Cmd {
+	var cmds []tea.Cmd
+	for t := range m.giving {
+		cmds = append(cmds, m.handOver(t))
+	}
+	return tea.Batch(cmds...)
+}

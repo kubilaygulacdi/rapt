@@ -66,6 +66,12 @@ import (
 // my draft waits for my OK, an answer for the deliver screen, a request
 // whose agent stopped without a draft. Nil: no session is told.
 //
+// Hand, which rapt ui sets, hands a document I gave to my agent (give.go)
+// to my own Claude session in a pane of the project on my side, waking it
+// with rapt's fixed words, and reports whether one took it; if none, the
+// project's folder on this machine to open Claude in ("" for none). Nil:
+// the person is told what to type in their Claude.
+//
 // Opens, which rapt ui sets, takes the threads of my drafts whose dialog
 // in Claude Code a hook kept closed (wake.Opens): the inbox opens each
 // one's approve screen by itself, once no gate screen is open or opening,
@@ -86,6 +92,7 @@ type Deps struct {
 	Saw      func(map[string]int)
 	Attend   func(context.Context, Attention)
 	Opens    func() []string
+	Hand     func(context.Context, Handover) (taken bool, open string)
 }
 
 // Attention is what Deps.Attend tells: thread and seq, what I must do
@@ -158,6 +165,8 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	todo                string
+	give                int    // a thread of documents': the seq of its latest document someone else wrote, 0 for none
+	from                string // that document's sender
 	mate
 }
 
@@ -213,37 +222,38 @@ type Model struct {
 	snap     snapshot
 	synced   bool
 	syncing  bool
-	syncErr  string         // why the last sync failed
-	opening  bool           // a gate screen is being opened
-	auto     bool           // by itself (Deps.Opens), not by a key
-	pending  []pend         // the drafts to open by itself, in order
-	gate     *gate          // the open gate screen, or nil
-	cur      int            // the selected row
-	scroll   int            // of the thread view
-	invalid  bool           // the Invalid group is expanded
-	focused  bool           // the model has the input: its selection shows
-	thread   bool           // the selected thread is open, in a narrow box
-	cancel   bool           // the focus left while a gate screen was opening
-	queries  int            // the terminal queries (DA1) sent, one per confirm line
-	answers  int            // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	agents   []*agent       // this session's agents, in the order they started
-	routed   map[string]int // the seq of each thread's request Route gave to my own session
-	ticking  bool           // the agents' loop has a tick scheduled
-	again    bool           // sync again once the running sync ends: one was asked for meanwhile
-	question *question      // a y/n question on the last line, or nil
-	menu     *menu          // the actions menu, or nil
-	editing  *editing       // my draft open in my editor, or nil
-	help     bool           // the key list shows, until a key or a click
-	viewed   *agent         // the agent whose transcript shows, or nil
-	shown    int            // the transcript's first line shown, as last drawn
-	tail     bool           // the transcript showed its end, and keeps to it
-	full     string         // the thread that shows its exact text, not a person's view
-	spin     int            // the spinners' frame
-	seen     map[string]int // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
-	learn    bool           // nothing was kept: the first sync takes what it lists as seen
-	needing  map[need]bool  // the rows that needed me at the last look; nil before the first sync
-	handing  map[string]int // the seq of each thread's answer Deps.Answer works on
-	told     map[need]bool  // the rows Deps.Attend told my session of, by thread and seq
+	syncErr  string             // why the last sync failed
+	opening  bool               // a gate screen is being opened
+	auto     bool               // by itself (Deps.Opens), not by a key
+	pending  []pend             // the drafts to open by itself, in order
+	gate     *gate              // the open gate screen, or nil
+	cur      int                // the selected row
+	scroll   int                // of the thread view
+	invalid  bool               // the Invalid group is expanded
+	focused  bool               // the model has the input: its selection shows
+	thread   bool               // the selected thread is open, in a narrow box
+	cancel   bool               // the focus left while a gate screen was opening
+	queries  int                // the terminal queries (DA1) sent, one per confirm line
+	answers  int                // the terminal's answers to them so far, in order, and lost queries; never more than queries
+	agents   []*agent           // this session's agents, in the order they started
+	routed   map[string]int     // the seq of each thread's request Route gave to my own session
+	ticking  bool               // the agents' loop has a tick scheduled
+	again    bool               // sync again once the running sync ends: one was asked for meanwhile
+	question *question          // a y/n question on the last line, or nil
+	menu     *menu              // the actions menu, or nil
+	editing  *editing           // my draft open in my editor, or nil
+	help     bool               // the key list shows, until a key or a click
+	viewed   *agent             // the agent whose transcript shows, or nil
+	shown    int                // the transcript's first line shown, as last drawn
+	tail     bool               // the transcript showed its end, and keeps to it
+	full     string             // the thread that shows its exact text, not a person's view
+	spin     int                // the spinners' frame
+	seen     map[string]int     // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
+	learn    bool               // nothing was kept: the first sync takes what it lists as seen
+	needing  map[need]bool      // the rows that needed me at the last look; nil before the first sync
+	handing  map[string]int     // the seq of each thread's answer Deps.Answer works on
+	told     map[need]bool      // the rows Deps.Attend told my session of, by thread and seq
+	giving   map[string]*giving // by thread, a document I gave that Deps.Hand has not handed yet
 	note     string
 	bad      bool // note is an error
 
@@ -265,7 +275,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -380,7 +390,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
 	if err == nil {
-		reqs, answers, invalid, err = f.Inbox()
+		reqs, answers, _, invalid, err = f.Inbox()
 	}
 	if err == nil {
 		threads, invalid2, err = f.Status("")
@@ -448,7 +458,15 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			r.ver = last[thread]
 			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
 			if t := s.states[thread]; t.Messages[0].Kind == message.KindDocument {
-				r.glyph, r.status, r.full = documents(t, me, name)
+				var last flow.Msg // their latest document
+				for _, x := range s.views[thread] {
+					if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != me {
+						last = x
+					}
+				}
+				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
+				r.glyph, r.status, r.full = documents(t, me, name, last.Path != "" && delivery.Given(recs, last))
+				r.give, r.from = last.Msg.Seq, last.Msg.From
 			}
 		}
 		s.secs[sec] = append(s.secs[sec], r)
@@ -554,9 +572,10 @@ func settled(st message.State, asked bool, who string) (glyph int, status, full 
 // documents is the glyph and status, short and in full, of t, a thread of
 // documents, with no draft of mine, in plain words for me, by its latest
 // message of any kind: closed; mine, waiting for the other side's reply;
-// or theirs, which needs me: a note, their first document, or a reply to
-// a document of mine. name gives a handle's name.
-func documents(t message.Thread, me string, name func(string) string) (glyph int, status, full string) {
+// theirs, a document given to my agent (given); or theirs, which needs me:
+// a note, their first document, or a reply to a document of mine. name
+// gives a handle's name.
+func documents(t message.Thread, me string, name func(string) string, given bool) (glyph int, status, full string) {
 	last := t.Messages[len(t.Messages)-1]
 	mine := slices.ContainsFunc(t.Messages, func(x message.Message) bool { return x.Kind == message.KindDocument && x.From == me })
 	switch who := name(other(t, me)); {
@@ -566,6 +585,8 @@ func documents(t message.Thread, me string, name func(string) string) (glyph int
 		return busy, "waiting for " + who, "Sent · waiting for " + who + "'s reply"
 	case last.Kind != message.KindDocument:
 		return needs, "note", name(last.From) + " wrote a note"
+	case given:
+		return done, "with your agent", "With your agent"
 	case mine:
 		return needs, "replied", name(last.From) + " replied"
 	}
@@ -727,6 +748,9 @@ func (r row) pick() bool { return strings.IndexByte("h-Tp", r.kind) < 0 }
 // is a request one works on, else of my own session if Route gave it one,
 // or, for an answer, while Answer hands it to my session.
 func (m *Model) state(r row) row {
+	if g := m.giving[r.thread]; g != nil && r.kind == 't' {
+		r.glyph, r.status, r.full = busy, "to your agent", "Going to your agent"
+	}
 	a := m.agentOf(r)
 	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
 		r.glyph, r.status, r.full = busy, "in your Claude", "Your Claude is drafting the answer"
@@ -928,6 +952,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, nil
 	case editReady, edited, editSaved, deleted:
 		return m, m.editMsg(msg)
+	case gave:
+		return m, m.gaveMsg(msg)
+	case handMsg:
+		return m, m.handEnd(msg)
 	case tea.KeyPressMsg:
 		if m.notice = ""; m.menu != nil {
 			cmd, press := m.menuKey(msg.String())
@@ -1071,6 +1099,11 @@ func (m *Model) act(k string) tea.Cmd {
 	case "draft":
 		if r.kind == 'R' {
 			return m.research(r)
+		}
+	case "give":
+		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil {
+			m.saw(r)
+			return m.give(r)
 		}
 	case "stop":
 		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {

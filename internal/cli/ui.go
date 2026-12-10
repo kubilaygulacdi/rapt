@@ -142,10 +142,12 @@ rapt-research, kept inside the project.
 			}
 			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
+			d.Hand = sessionHand(env, sh.dir, claudes)
 			d.Opens = func() []string { return wake.Opens(sh.dir) } // drafts a hook kept the dialog from
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
+				Claude:  map[bool][]string{true: {sh.claude()}}[sh.claude() != ""],
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar: box, Warn: warn, Copy: clipboard(env),
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
@@ -522,6 +524,36 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 		}
 		_ = wake.Queue(dir, e)
 		return true
+	}
+}
+
+// sessionHand is rapt ui's inbox.Deps.Hand: it queues h, a document the
+// person gave to their agent in rapt, to their own claude session waiting
+// for rapt (wake.Armed, its pane's foreground job by claudes) in the
+// project on their side (any, if none): of a pane that drafted in the
+// thread first (wake.AskedFrom), else the first in the layout. The event
+// holds only ids. If none takes it, open is that project's folder on this
+// machine, to open a claude in ("" for none).
+func sessionHand(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
+	return func(ctx context.Context, h inbox.Handover) (taken bool, open string) {
+		e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By}
+		dirs := wake.AskedFrom(shim, h.Thread)
+		for _, id := range claudes() {
+			if d, ok := wake.Dir(shim, id); ok {
+				dirs = append(dirs, d)
+			}
+		}
+		for _, d := range dirs {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && (h.Mine == "" || mappedProject(ctx, env, wake.Root(d)) == h.Mine) && wake.Queue(d, e) == nil {
+				return true, ""
+			}
+		}
+		if p, err := config.Resolve(env.Getenv); err == nil && h.Mine != "" {
+			if projects, err := responder.LoadProjects(p); err == nil {
+				return false, projects[h.Mine].Path
+			}
+		}
+		return false, ""
 	}
 }
 
