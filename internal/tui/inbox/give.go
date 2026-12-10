@@ -26,6 +26,7 @@ type Handover struct {
 	Seq           int
 	From, By      string
 	Project, Mine string
+	ID, Path, Sum string // the document's id, hub path and SHA-256, for the audit log
 }
 
 // OpenClaude asks the workspace to open Claude, with rapt's rules, in a new
@@ -70,16 +71,18 @@ func (m *Model) give(r row) tea.Cmd {
 	ctx, open, now := m.ctx, m.deps.Open, m.now()
 	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine}
 	m.note, m.bad = "giving "+r.title+" to your agent…", false
+	sum := r.sum // what the row and its reading screen showed
 	return func() tea.Msg {
 		var f *flow.Flow
-		_, err := delivery.Give(func() (*flow.Flow, error) {
+		d, err := delivery.Give(func() (*flow.Flow, error) {
 			var err error
 			f, err = open(ctx)
 			return f, err
-		}, h.Thread, h.Seq, now)
+		}, h.Thread, h.Seq, sum, now)
 		if f != nil {
 			h.By = f.Me.Handle
 		}
+		h.ID, h.Path, h.Sum = d.Msg.ID, d.Path, d.Sum
 		return gave{h, err}
 	}
 }
@@ -134,7 +137,7 @@ func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	switch {
 	case msg.taken:
 		delete(m.giving, msg.thread)
-		m.note, m.bad = "Given to your Claude"+where+".", false
+		m.note, m.bad = "Your Claude"+where+" was woken to read it; if it doesn't, type /rapt read "+msg.thread+" there.", false
 		return m.sync()
 	case msg.open != "" && !g.opened:
 		g.opened = true

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/responder"
@@ -707,5 +708,18 @@ func TestSessionHand(t *testing.T) {
 				os.Remove(e)
 			}
 		}
+	}
+	// Each hand to a session is audited, naming the pane.
+	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(home, "data")})).Read()
+	var got []string
+	for _, e := range es {
+		got = append(got, string(e.Event)+" "+e.Thread+" "+e.Detail)
+	}
+	if want := []string{
+		"document.handed_to_session T-d0c5aa seq 2, to the claude of pane 1:3",
+		"document.handed_to_session T-d0c5aa seq 2, to the claude of pane 1:2",
+		"document.handed_to_session T-d0c5aa seq 2, to the claude of pane 1:4",
+	}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("audit log %q (%v), want %q", got, err, want)
 	}
 }

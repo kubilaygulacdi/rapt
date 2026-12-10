@@ -22,13 +22,19 @@ var ErrNoDocuments = errors.New("is not a thread of documents on the hub")
 // order, if it is a thread of documents I opened or whose project I own on
 // its current card.
 func Documents(f *flow.Flow, thread string) ([]flow.Msg, error) {
+	docs, _, err := documents(f, thread)
+	return docs, err
+}
+
+// documents is Documents, and whether a valid close ended the thread.
+func documents(f *flow.Flow, thread string) (docs []flow.Msg, closed bool, err error) {
 	dir, msgs, err := f.Thread(thread)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	valid := slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil })
 	if dir == "" || len(valid) == 0 || valid[0].Msg.Kind != message.KindDocument {
-		return nil, fmt.Errorf("thread %s %w", thread, ErrNoDocuments)
+		return nil, false, fmt.Errorf("thread %s %w", thread, ErrNoDocuments)
 	}
 	open := valid[0].Msg
 	var owners []string
@@ -36,9 +42,10 @@ func Documents(f *flow.Flow, thread string) ([]flow.Msg, error) {
 		owners = p.Current.Card.Owners
 	}
 	if open.From != f.Me.Handle && !slices.Contains(owners, f.Me.Handle) {
-		return nil, fmt.Errorf("thread %s is not a thread of documents you (%s) opened or whose project you own", thread, f.Me.Handle)
+		return nil, false, fmt.Errorf("thread %s is not a thread of documents you (%s) opened or whose project you own", thread, f.Me.Handle)
 	}
-	return slices.DeleteFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind != message.KindDocument }), nil
+	closed = slices.ContainsFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind == message.KindClose })
+	return slices.DeleteFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind != message.KindDocument }), closed, nil
 }
 
 // Given reports whether recs, a thread's records (Of), hold d, a document
@@ -51,15 +58,20 @@ func Given(recs []Record, d flow.Msg) bool {
 // someone else wrote, to their own agent: rapt's inbox calls it, on the
 // person's choice there, never a tool an agent can call. open syncs the
 // hub; the document must be a valid one of a thread of documents I opened
-// or whose project I own (Documents), its bytes on the hub those the
-// thread read. It audits document.given_to_agent, then records it as a
-// delivery: rapt_read then shows it to my agent, while it stays so.
-// Giving it again records it again.
-func Give(open func() (*flow.Flow, error), thread string, seq int, now time.Time) (flow.Msg, error) {
+// or whose project I own (Documents), not closed, and its file on the hub
+// the one the person saw, whose SHA-256 is sum. It audits
+// document.given_to_agent, then records it as a delivery: rapt_read then
+// shows it to my agent, while it stays so. Giving it again records it
+// again. The record is kept as the deliveries are (docs/design.md §5).
+func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, now time.Time) (flow.Msg, error) {
 	f, err := open()
 	var docs []flow.Msg
+	closed := false
 	if err == nil {
-		docs, err = Documents(f, thread)
+		docs, closed, err = documents(f, thread)
+	}
+	if err == nil && closed {
+		err = fmt.Errorf("thread %s is closed", thread)
 	}
 	if err != nil {
 		return flow.Msg{}, fmt.Errorf("nothing was given to your agent: %w", err)
@@ -69,6 +81,9 @@ func Give(open func() (*flow.Flow, error), thread string, seq int, now time.Time
 		return flow.Msg{}, fmt.Errorf("nothing was given to your agent: thread %s has no valid document at seq %d that someone else wrote", thread, seq)
 	}
 	d := docs[i]
+	if d.Sum != sum {
+		return flow.Msg{}, errors.New("nothing was given to your agent: it changed on the hub since you saw it: open it again")
+	}
 	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err == nil {
 		defer lock.Close()

@@ -18,6 +18,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
@@ -532,8 +533,10 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 // for rapt (wake.Armed, its pane's foreground job by claudes) in the
 // project on their side (any, if none): of a pane that drafted in the
 // thread first (wake.AskedFrom), else the first in the layout. The event
-// holds only ids. If none takes it, open is that project's folder on this
-// machine, to open a claude in ("" for none).
+// holds only ids; it is audited document.handed_to_session, naming the
+// pane. The session may still end before it reads it: the document stays
+// given, for 'rapt read' in another. If none takes it, open is that
+// project's folder on this machine, to open a claude in ("" for none).
 func sessionHand(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
 	return func(ctx context.Context, h inbox.Handover) (taken bool, open string) {
 		e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By}
@@ -543,12 +546,17 @@ func sessionHand(env Env, shim string, claudes func() []string) func(context.Con
 				dirs = append(dirs, d)
 			}
 		}
+		p, perr := config.Resolve(env.Getenv)
 		for _, d := range dirs {
 			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && (h.Mine == "" || mappedProject(ctx, env, wake.Root(d)) == h.Mine) && wake.Queue(d, e) == nil {
+				if perr == nil {
+					_, _ = audit.New(audit.Path(p)).Append(audit.Entry{Event: audit.DocumentToSession, Thread: h.Thread, MsgID: h.ID, Path: h.Path, ContentSHA256: h.Sum,
+						Detail: fmt.Sprintf("seq %d, to the claude of pane %s", h.Seq, wake.Pane(d))})
+				}
 				return true, ""
 			}
 		}
-		if p, err := config.Resolve(env.Getenv); err == nil && h.Mine != "" {
+		if perr == nil && h.Mine != "" {
 			if projects, err := responder.LoadProjects(p); err == nil {
 				return false, projects[h.Mine].Path
 			}

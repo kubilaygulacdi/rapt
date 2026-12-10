@@ -19,6 +19,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
@@ -564,7 +565,10 @@ func showCmd() *command {
 		short: "Show a thread's messages, each checked as in the inbox",
 		long: `Show a thread's messages, each checked as in the inbox. On a terminal it
 shows what each says in short, plain words; --full, or any output that is
-not a terminal (an agent's shell), shows each message's exact text.`,
+not a terminal (an agent's shell), shows each message's exact text. To
+output that is not a terminal, a thread of documents shows the text of a
+message someone else wrote only if it is a document you gave to your
+agent in rapt (Give to agent), as it was given.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
@@ -578,7 +582,22 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 			if err == nil && len(msgs) == 0 {
 				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", args[0])
 			}
-			brief := !full && env.OutIsTerminal != nil && env.OutIsTerminal()
+			tty := env.OutIsTerminal != nil && env.OutIsTerminal()
+			brief := !full && tty
+			// To an agent's shell, only what rapt_read would show of a
+			// thread of documents: my own messages, and the documents I
+			// gave to my agent (delivery.Given).
+			ungiven := func(flow.Msg) bool { return false }
+			if i := slices.IndexFunc(msgs, func(m flow.Msg) bool { return m.Err == nil }); !tty && i >= 0 && msgs[i].Msg.Kind == message.KindDocument {
+				p, perr := config.Resolve(env.Getenv)
+				var recs []delivery.Record
+				if perr == nil {
+					recs, perr = delivery.Of(delivery.Dir(p.Data), args[0])
+				}
+				ungiven = func(m flow.Msg) bool {
+					return m.Msg.From != f.Me.Handle && (perr != nil || m.Msg.Kind != message.KindDocument || !delivery.Given(recs, m))
+				}
+			}
 			for _, m := range msgs {
 				if brief {
 					lines := flow.BriefIn(m.Msg, msgs, func(h string) string { return h })
@@ -588,6 +607,8 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 					fmt.Fprintf(env.Stdout, "%s\n\n", strings.Join(flow.Lay(lines, width(env.Stdout)), "\n"))
 				} else if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", oneLine(m.Path), oneLine(m.Err.Error()))
+				} else if ungiven(m) {
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not given to your agent: your human gives it in rapt (Give to agent)\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
 				} else {
 					// Each line of the text after the gutter, so none passes for
 					// rapt's own "== " and "valid, signed by" lines; wrapped to a

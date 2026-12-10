@@ -165,8 +165,8 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	todo                string
-	give                int    // a thread of documents': the seq of its latest document someone else wrote, 0 for none
-	from                string // that document's sender
+	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
+	from, sum           string // that document's sender, and the SHA-256 of its file as read
 	mate
 }
 
@@ -466,7 +466,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 				}
 				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
 				r.glyph, r.status, r.full = documents(t, me, name, last.Path != "" && delivery.Given(recs, last))
-				r.give, r.from = last.Msg.Seq, last.Msg.From
+				if t.State != message.StateClosed {
+					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
+				}
 			}
 		}
 		s.secs[sec] = append(s.secs[sec], r)

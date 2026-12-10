@@ -14,7 +14,9 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -356,7 +358,11 @@ func TestGiveToAgentPane(t *testing.T) {
 	})
 	b.pick(thread, "· Ada  new")
 	b.menu(1)
-	if want := (inbox.Handover{Thread: thread, Seq: 1, From: "ada", By: "bora", Project: "core-api", Mine: "core-api"}); len(got) != 1 || got[0] != want {
+	want := inbox.Handover{Thread: thread, Seq: 1, From: "ada", By: "bora", Project: "core-api", Mine: "core-api"}
+	if len(got) == 1 {
+		want.ID, want.Path, want.Sum = got[0].ID, got[0].Path, got[0].Sum // for the audit log
+	}
+	if len(got) != 1 || got[0] != want || !strings.HasSuffix(want.Path, "/001-document.v1.md") || len(want.Sum) != 64 || want.ID == "" {
 		t.Fatalf("Hand got %+v, want %+v", got, want)
 	}
 	b.want("Opening Claude in core-api…", "· Ada  to your agent")
@@ -370,8 +376,80 @@ func TestGiveToAgentPane(t *testing.T) {
 		b.ticks = b.ticks[1:]
 		b.send(tick(b.now))
 	}
-	b.want("Given to your Claude in core-api.", "· Ada  with your agent")
+	b.want("Your Claude in core-api was woken to read it; if it doesn't, type /rapt read "+thread+" there.", "· Ada  with your agent")
 	if len(got) != 2 || len(b.claudes) != 1 {
 		t.Errorf("%d hands and %d Claudes opened, want 2 and 1", len(got), len(b.claudes))
+	}
+}
+
+// TestDocumentReadPaths: no path shows an agent a document its person did
+// not give it: rapt_read_incoming refuses a thread of documents, the
+// research subagent's rapt_request finds nothing to answer there, and
+// 'rapt show' to an agent's shell shows its seq instead of its text until
+// it is given. rapt known and rapt_known show nothing of it. A give is
+// bound to the bytes the person saw, and refused once the thread is
+// closed, whose row offers none.
+func TestDocumentReadPaths(t *testing.T) {
+	tm, core, _, _ := agentTeamOf(t)
+	thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
+	research := mcpSessionAt(t, tm, "bora", core)
+	callTool(t, research, "rapt_read_incoming", map[string]any{"thread": thread}, true,
+		"thread "+thread+" is a thread of documents: your agent reads a document only once you gave it to them in rapt (Give to agent), with rapt_read")
+	callTool(t, research, "rapt_request", map[string]any{"thread": thread}, true, "has no request or follow-up on the hub that no answer replies to")
+
+	text := "Which states do you send?"
+	out := tm.run("bora", "", exitOK, "seq 1: not given to your agent: your human gives it in rapt (Give to agent)\n", "", "show", thread)
+	if strings.Contains(out, text) {
+		t.Fatalf("rapt show to an agent's shell shows a document not given:\n%s", out)
+	}
+	if out = tm.run("bora", "", exitOK, "", "", "show", "--full", thread); strings.Contains(out, text) { // --full to an agent's shell: the same
+		t.Fatalf("rapt show --full shows a document not given:\n%s", out)
+	}
+	tm.run("ada", "", exitOK, "│ - "+text+"\n", "", "show", thread) // her own
+
+	// Give: bound to the bytes the person saw.
+	home := tm.homes["bora"]
+	env := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		}}
+	open := func() (*flow.Flow, error) { return openFlow(context.Background(), env) }
+	now := time.Now().UTC()
+	if _, err := delivery.Give(open, thread, 1, strings.Repeat("0", 64), now); err == nil || err.Error() != "nothing was given to your agent: it changed on the hub since you saw it: open it again" {
+		t.Errorf("a give of other bytes: %v", err)
+	}
+	b := newTUI(t, tm, "bora")
+	b.pick(thread, "· Ada  new")
+	b.menu(1)
+	b.want("· Ada  with your agent")
+	tm.run("bora", "", exitOK, "│ - "+text+"\n", "", "show", thread)
+	for _, args := range [][]string{{"known", "core-api"}, {"inbox"}, {"status"}} {
+		if out := tm.run("bora", "", exitOK, "", "", args...); strings.Contains(out, text) {
+			t.Errorf("rapt %s shows the document's text:\n%s", strings.Join(args, " "), out)
+		}
+	}
+	if out := callTool(t, research, "rapt_known", map[string]any{"project": "core-api"}, false, ""); strings.Contains(out, text) {
+		t.Errorf("rapt_known shows the document's text:\n%s", out)
+	}
+
+	// Closed: no Give, in the menu or in delivery.Give.
+	tm.run("ada", "", exitOK, "Drafted the close", "", "close", "--reason", "Done.", thread)
+	tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	b.now = b.now.Add(time.Minute)
+	b.poll()
+	b.pick(thread, "· Ada  closed")
+	b.keys("m")
+	b.not("Give to agent")
+	b.keys("esc")
+	f, err := open()
+	var msgs []flow.Msg
+	if err == nil {
+		_, msgs, err = f.Thread(thread)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := delivery.Give(open, thread, 1, msgs[0].Sum, now); err == nil || !strings.Contains(err.Error(), "thread "+thread+" is closed") {
+		t.Errorf("a give in a closed thread: %v", err)
 	}
 }

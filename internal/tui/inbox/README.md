@@ -50,7 +50,7 @@ Open, then only what applies to the row:
   form), **Edit**, **Delete**; with none left but not finished:
   **Finish answer** / **Rewrite answer** (my editor), **Delete**
 - an answer arrived: **Deliver**
-- a thread of documents whose latest document someone else wrote:
+- a thread of documents, not closed, with a document someone else wrote:
   **Give to agent** (it is recorded here, and in rapt ui the person's
   Claude in the project reads it; see docs/design.md §6)
 - a request to answer: **Draft answer**, or **Stop agent** while one works
