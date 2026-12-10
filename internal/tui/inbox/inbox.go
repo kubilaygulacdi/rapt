@@ -68,9 +68,10 @@ import (
 //
 // Hand, which rapt ui sets, hands a document I gave to my agent (give.go)
 // to my own Claude session in a pane of the project on my side, waking it
-// with rapt's fixed words, and reports whether one took it; if none, the
-// project's folder on this machine to open Claude in ("" for none). Nil:
-// the person is told what to type in their Claude.
+// with rapt's fixed words, and reports the pane that took it (its
+// RAPT_PANE, which then gets the focus: FocusPane); if none, the project's
+// folder on this machine to open Claude in ("" for none). Nil: the person
+// is told what to type in their Claude.
 //
 // Reply, which rapt ui sets, hands a reply to my document that just
 // arrived to my own Claude session that drafted in the thread, with no
@@ -99,7 +100,7 @@ type Deps struct {
 	Saw      func(map[string]int)
 	Attend   func(context.Context, Attention)
 	Opens    func() []string
-	Hand     func(context.Context, Handover) (taken bool, open string)
+	Hand     func(context.Context, Handover) (pane, open string)
 	Reply    func(context.Context, Handover) (ok bool, why string)
 }
 

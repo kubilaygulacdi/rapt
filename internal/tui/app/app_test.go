@@ -494,3 +494,27 @@ func TestRunner(t *testing.T) {
 		t.Fatalf("a program that can't start: %d panes, done %v", len(tb.root.leaves()), done)
 	}
 }
+
+// focusTo is a sidebar's Focuser.
+type focusTo string
+
+func (f focusTo) FocusPane() string { return string(f) }
+
+// TestFocuser: a sidebar's Focuser gives the focus to the pane it names,
+// in its tab, out of the sidebar; one that names no pane changes nothing.
+func TestFocuser(t *testing.T) {
+	a := newApp(t, "")
+	first := a.tabs[0].focus
+	if _, err := a.newTab(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	a.inbox = true
+	a.Update(focusTo("1:999"))
+	if a.cur != 1 || !a.inbox {
+		t.Fatalf("a pane that is none moved the focus: tab %d, sidebar %v", a.cur, a.inbox)
+	}
+	a.Update(focusTo(first.p.id))
+	if a.cur != 0 || a.tabs[0].focus != first || a.inbox {
+		t.Errorf("after FocusPane(%s): tab %d, sidebar %v", first.p.id, a.cur, a.inbox)
+	}
+}

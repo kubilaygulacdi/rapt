@@ -46,6 +46,7 @@ type tui struct {
 	notices []string
 	alerts  []string // each Alert: the workspace's bell
 	claudes []string // each OpenClaude: a folder the workspace opens Claude in
+	focused []string // each FocusPane: a pane the workspace gives the focus to
 	drains  int
 	noTTY   bool // the terminal check fails
 	looks   []func(time.Time) tea.Msg
@@ -137,6 +138,8 @@ func (u *tui) send(msgs ...tea.Msg) {
 			u.alerts = append(u.alerts, string(a))
 		} else if o, ok := msg.(inbox.OpenClaude); ok {
 			u.claudes = append(u.claudes, o.ClaudeIn())
+		} else if f, ok := msg.(inbox.FocusPane); ok {
+			u.focused = append(u.focused, f.FocusPane())
 		} else if r, ok := msg.(inbox.EditRun); ok { // the workspace's pane, or the terminal, runs my editor
 			argv, _, _ := r.Run()
 			err := errors.New("no editor in this test")

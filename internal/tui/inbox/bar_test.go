@@ -131,3 +131,29 @@ func TestOwners(t *testing.T) {
 		}
 	}
 }
+
+// TestRecipients: the confirm line names who receives my draft: the
+// project's owners, all of them, for the thread's opener, whether it opens
+// the thread or replies in it; the opener for an owner's reply or answer.
+func TestRecipients(t *testing.T) {
+	name := func(h string) string { return strings.ToUpper(h[:1]) + h[1:] }
+	to := message.To{Project: "core-api", Owners: []string{"bora", "cem"}}
+	open := message.Message{Kind: message.KindDocument, Seq: 1, From: "ada", To: to}
+	for _, c := range []struct {
+		name string
+		m    message.Message
+		req  message.Message
+		want string
+	}{
+		{"the opener's new thread", open, message.Message{}, "Bora and Cem (core-api)"},
+		{"the opener's new thread, read back", open, open, "Bora and Cem (core-api)"},
+		{"an owner's reply", message.Message{Kind: message.KindDocument, Seq: 2, From: "bora", To: to}, open, "Ada (core-api)"},
+		{"the opener's reply", message.Message{Kind: message.KindDocument, Seq: 3, From: "ada", To: to}, open, "Bora and Cem (core-api)"},
+		{"an owner's answer", message.Message{Kind: message.KindAnswer, Seq: 2, From: "cem", To: to}, message.Message{Kind: message.KindRequest, From: "ada", To: to}, "Ada (core-api)"},
+		{"no owners", message.Message{Kind: message.KindNote, Seq: 2, From: "ada", To: message.To{Project: "core-api"}}, message.Message{From: "ada"}, "core-api"},
+	} {
+		if got := recipients(c.m, c.req, name); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

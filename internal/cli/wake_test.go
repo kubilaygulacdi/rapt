@@ -696,9 +696,9 @@ func TestSessionHand(t *testing.T) {
 		{"no project, no claude", "", nil, "", ""},
 	} {
 		h := inbox.Handover{Thread: "T-d0c5aa", Seq: 2, From: "ada", By: "bora", Project: "core-api", Mine: c.mine}
-		taken, open := sessionHand(env, shim, func() []string { return c.claudes })(context.Background(), h)
-		if taken != (c.to != "") || open != c.open {
-			t.Errorf("%s: taken %v, open %q; want %v, %q", c.name, taken, open, c.to != "", c.open)
+		pane, open := sessionHand(env, shim, func() []string { return c.claudes })(context.Background(), h)
+		if pane != c.to || open != c.open {
+			t.Errorf("%s: pane %q, open %q; want %q, %q", c.name, pane, open, c.to, c.open)
 		}
 		for id, dir := range dirs {
 			ents, _ := filepath.Glob(filepath.Join(dir, "*.event"))

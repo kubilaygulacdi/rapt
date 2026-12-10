@@ -58,7 +58,8 @@ Open, then only what applies to the row:
 - an answer arrived: **Deliver**
 - a thread of documents, not closed, with a document someone else wrote:
   **Give to agent** (it is recorded here, and in rapt ui the person's
-  Claude in the project reads it; see docs/design.md §6)
+  Claude in the project reads it, and gets the focus; see docs/design.md
+  §6)
 - a request to answer: **Draft answer**, or **Stop agent** while one works
 - a draft open in my editor: Open only
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
@@ -344,7 +345,8 @@ func TestGiveToAgent(t *testing.T) {
 // TestGiveToAgentPane: in rapt ui, a document given to the agent goes to
 // the person's Claude in the project; with none waiting, the workspace
 // opens one in the project's folder, and the inbox hands it over once it
-// waits, the row saying so meanwhile.
+// waits, the row saying so meanwhile. The focus goes to the Claude that
+// took it only at once and while the sidebar has it, never after a retry.
 func TestGiveToAgentPane(t *testing.T) {
 	r := newReview(t)
 	tm := r.tm
@@ -352,13 +354,20 @@ func TestGiveToAgentPane(t *testing.T) {
 	var got []inbox.Handover
 	waiting := false
 	b := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
-		d.Hand = func(_ context.Context, h inbox.Handover) (bool, string) {
+		d.Hand = func(_ context.Context, h inbox.Handover) (string, string) {
 			got = append(got, h)
-			return waiting, "/home/bora/core-api"
+			if waiting {
+				return "2:3", ""
+			}
+			return "", "/home/bora/core-api"
 		}
 	})
 	b.pick(thread, "· Ada  new")
+	b.keys("enter") // the reading screen, then its menu's Give to agent
 	b.menu(1)
+	if b.m.Wide() {
+		t.Error("the reading screen stays open while Claude opens")
+	}
 	want := inbox.Handover{Thread: thread, Seq: 1, From: "ada", By: "bora", Project: "core-api", Mine: "core-api"}
 	if len(got) == 1 {
 		want.ID, want.Path, want.Sum = got[0].ID, got[0].Path, got[0].Sum // for the audit log
@@ -378,8 +387,31 @@ func TestGiveToAgentPane(t *testing.T) {
 		b.send(tick(b.now))
 	}
 	b.want("Your Claude in core-api was woken to read it; if it doesn't, type /rapt read "+thread+" there.", "· Ada  with your agent")
+	if len(b.focused) != 0 {
+		t.Errorf("a hand-over after a retry, 3 s after the Give, took the focus to %q", b.focused)
+	}
 	if len(got) != 2 || len(b.claudes) != 1 {
 		t.Errorf("%d hands and %d Claudes opened, want 2 and 1", len(got), len(b.claudes))
+	}
+
+	// Handed at once: the focus goes to that Claude, but only while the
+	// sidebar has it.
+	for _, focused := range []bool{true, false} {
+		thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
+		b.now = b.now.Add(time.Minute)
+		b.poll()
+		b.pick(thread, "· Ada  new")
+		b.keys("enter")
+		b.focused = nil
+		b.m.Focus(focused)
+		b.send(tea.KeyPressMsg{Code: 'm', Text: "m"}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if want := map[bool][]string{true: {"2:3"}}[focused]; !slices.Equal(b.focused, want) {
+			t.Errorf("sidebar focused %v: the focus went to %q, want %q", focused, b.focused, want)
+		}
+		if b.m.Wide() == focused {
+			t.Errorf("sidebar focused %v: the reading screen open %v", focused, b.m.Wide())
+		}
+		b.m.Focus(true)
 	}
 }
 
@@ -698,4 +730,19 @@ func TestRepliesInOrder(t *testing.T) {
 	if !slices.Equal(got, []int{2, 3}) {
 		t.Errorf("Reply got seqs %v, want [2 3]", got)
 	}
+}
+
+// TestReplyConfirmLine: the confirm line of an owner's reply names the
+// thread's opener, who receives it, never the owner sending it.
+func TestReplyConfirmLine(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	bora := mcpSession(t, tm, "bora")
+	thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
+	callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Re\n\nYes.\n"}, false, "saved")
+	b := newTUI(t, tm, "bora")
+	b.pick(thread, "not sent yet")
+	b.menu(1)
+	b.want("Send this to Ada (core-api)? y / n")
+	b.not("Send this to Bora")
 }
