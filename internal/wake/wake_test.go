@@ -315,3 +315,42 @@ func TestStaleEvents(t *testing.T) {
 		t.Errorf("a bad id is kept as %q (%v), want unknown", Session(dir), err)
 	}
 }
+
+// TestServeRecordsFirst: Serve records the session before the pane reads
+// armed, so an event rapt ui queues the moment it does is for that
+// session, and shows; a watcher that finds the lock held leaves its
+// records for the next try.
+func TestServeRecordsFirst(t *testing.T) {
+	dir, lock := armed(t) // the previous session's watcher
+	if err := SetSession(dir, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if _, err := Serve(dir, root, "sess-2"); !errors.Is(err, ErrArmed) {
+		t.Fatalf("Serve with the lock held: %v, want ErrArmed", err)
+	}
+	if Session(dir) != "sess-2" || Root(dir) != root {
+		t.Errorf("records %q, %q; want sess-2 and %q", Session(dir), Root(dir), root)
+	}
+	lock.Close()
+
+	// rapt ui queues as soon as the pane reads armed.
+	queued := make(chan error, 1)
+	go func() {
+		for !Armed(dir) {
+			time.Sleep(time.Millisecond)
+		}
+		queued <- Queue(dir, Event{Kind: Replied, Thread: "T-d0c5aa", From: "bora", Project: "core-api", Seq: 2})
+	}()
+	l, err := Serve(dir, root, "sess-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := <-queued; err != nil {
+		t.Fatal(err)
+	}
+	if got := take(dir); len(got) != 1 || got[0].Session != "sess-3" {
+		t.Errorf("take = %+v, want the event for sess-3", got)
+	}
+}

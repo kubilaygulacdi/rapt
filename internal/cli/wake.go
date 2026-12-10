@@ -73,7 +73,11 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 			if err != nil || !ok {
 				return nil // not a claude of a rapt ui pane
 			}
-			lock, err := wake.Arm(dir)
+			// rapt ui routes to this session by its project, and queues
+			// only for this session: one queued for an earlier session of
+			// the pane is not shown. Both are recorded before the pane
+			// reads armed (wake.Serve).
+			lock, err := wake.Serve(dir, env.Getenv("CLAUDE_PROJECT_DIR"), <-session)
 			if errors.Is(err, wake.ErrArmed) {
 				return nil
 			}
@@ -81,13 +85,6 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 				return fmt.Errorf("arm the pane's queue: %w", err)
 			}
 			defer lock.Close()
-			// rapt ui routes a request to this session by its project, and
-			// queues only for this session: one queued for an earlier
-			// session of the pane is not shown.
-			_ = wake.SetRoot(dir, env.Getenv("CLAUDE_PROJECT_DIR"))
-			if err := wake.SetSession(dir, <-session); err != nil {
-				return nil
-			}
 			es, err := wake.Wait(ctx, dir, time.Second, parentAlive(runtime.GOOS, os.Getppid, term.Created))
 			if err != nil {
 				return nil

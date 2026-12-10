@@ -193,6 +193,33 @@ func Arm(dir string) (*os.File, error) {
 	return f, nil
 }
 
+// Serve makes the queue dir as Arm does, records root, the project
+// directory of the session it serves (SetRoot; one that is not absolute
+// is left out), and session, that session's id (SetSession), and only
+// then arms it (Arm): a pane that reads armed has its session recorded, so
+// rapt ui never queues an event for the session before it. If another
+// watcher holds the lock (ErrArmed), the records stay: the session there
+// is this one's, or ends within a poll.
+func Serve(dir, root, session string) (*os.File, error) {
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	if err := safefs.CheckDir(dir, os.Getuid(), 0o077, false); err != nil {
+		return nil, err
+	}
+	if filepath.IsAbs(root) {
+		if err := SetRoot(dir, root); err != nil {
+			return nil, err
+		}
+	}
+	if err := SetSession(dir, session); err != nil {
+		return nil, err
+	}
+	return Arm(dir)
+}
+
 // retry is how long Arm waits before it tries a held lock again.
 var retry = 200 * time.Millisecond
 
