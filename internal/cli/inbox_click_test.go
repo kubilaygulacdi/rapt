@@ -264,3 +264,16 @@ func TestTUINewRows(t *testing.T) {
 		t.Fatalf("opened: %d rows bold, want 0:\n%s", n, u.view())
 	}
 }
+
+// TestShowAskedToAgent: 'rapt show' to an agent's shell never prints a
+// request someone else asked: its seq, and that its person reads it in
+// rapt; the asker's own shell shows it.
+func TestShowAskedToAgent(t *testing.T) {
+	tm, _, _, ask := agentTeam(t)
+	thread := ask(reqBody)
+	out := tm.run("bora", "", exitOK, "seq 1: not shown to your agent: your human reads it in rapt and replies with a document\n", "", "show", "--full", thread)
+	if strings.Contains(out, "Where does a refund change state?") {
+		t.Errorf("bora's agent reads the request:\n%s", out)
+	}
+	tm.run("ada", "", exitOK, "**Q1.** Where does a refund change state?", "", "show", thread)
+}
