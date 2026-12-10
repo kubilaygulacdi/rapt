@@ -20,7 +20,8 @@ import (
 )
 
 // The MCP side of the gate, in the source, as allow-lists (reviews of PR
-// #11): the server drafts through flow.Ask and flow.FollowupTo and reads (a
+// #11): the server drafts through flow.Ask, flow.FollowupTo and
+// flow.Document and reads (a
 // thread asked of my project too, flow.Flow.Incoming); it never signs,
 // sends, approves, delivers, replies, edits a draft, writes a file, runs a
 // program or opens a connection. The package is type-checked:
@@ -43,7 +44,7 @@ var (
 		"github.com/kubilaygulacdi/rapt/internal/message", "github.com/kubilaygulacdi/rapt/internal/version"}
 	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Known", "delivery.Of", "delivery.Learned.Age", "flow.Item.Word", "message.ValidSlug", "message.ValidThreadID",
 		"flow.CorrectsIn", "flow.Says",
-		"flow.Flow.Ask", "flow.Flow.FollowupTo", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
+		"flow.Flow.Ask", "flow.Flow.FollowupTo", "flow.Flow.Document", "flow.Flow.About", "message.Title", "message.Message.Opens", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",
 		"Name", "Version", "Instructions", "Annotations", "Description", "ReadOnlyHint", "Text"}

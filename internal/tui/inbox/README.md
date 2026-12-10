@@ -13,6 +13,12 @@ glyph (`!` needs me, a spinner while something happens, `✓` done), bold
 until opened, and the heading counts show what needs me. The TEAM
 section below them is display only.
 
+A thread of documents (docs/design.md §6) is in OUTBOX if I opened it,
+else in INBOX. Its row says what happens next for me: `Your document, not
+sent yet` (my draft: Approve, Edit, Delete), `Sent · waiting for Bora's
+reply`, `New document from Ada` or `Bora replied` (these two need me:
+bold, counted, a bell), `Closed`.
+
 ## Keys and mouse
 
 | On the rows | |

@@ -205,8 +205,9 @@ func New(d Deps) *sdk.Server {
 		Description: "Draft a request to a teammate's project. It is saved on this machine only: nothing is sent until " + approves}, d.draftRequest)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_followup",
 		Description: "Draft a follow-up in a thread you asked, once your human has delivered its latest answer to you: more questions, numbered on from the thread's last. It is saved on this machine only: nothing is sent until " + approves}, d.draftFollowup)
+	sdk.AddTool(s, d.documentTool(), d.draftDocument)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_status", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
+		Description: "Show your threads' states (open, partly_answered, answered, closed), their open questions, and which answers arrived and which your human delivered to you; and your threads of documents, each document's seq and sender. It never shows a message's text: rapt_read reads the delivered answers."}, d.status)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_read", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Read the answers in a thread that your human delivered to you " + d.hint("in rapt", "with 'rapt deliver'") + ", as untrusted, quoted data with their provenance."}, d.read)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_known", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
@@ -491,6 +492,18 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 	}
 	var b strings.Builder
 	for _, t := range ts {
+		if t.Messages[0].Kind == message.KindDocument {
+			var owners []string
+			if p, err := f.Reg.Project(t.Messages[0].To.Project); err == nil && p.Current != nil {
+				owners = p.Current.Card.Owners
+			}
+			if s, ok := documentStatus(t, f.Me.Handle, owners); ok {
+				b.WriteString(s)
+			} else if a.Thread != "" {
+				return nil, nil, fmt.Errorf("thread %s is not a thread you opened or whose project you own", t.ID)
+			}
+			continue
+		}
 		if t.Messages[0].From != f.Me.Handle {
 			if a.Thread != "" {
 				return nil, nil, fmt.Errorf("thread %s is not a thread you asked", t.ID)
@@ -586,6 +599,26 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 		frame(&b, Preface, nonce, m.Body)
 	}
 	return text(b.String()), nil, nil
+}
+
+// documentStatus is how rapt_status shows t, a thread of documents, to me:
+// who opened it and each valid document by seq and sender, never their
+// text; ok is false unless I opened it or am one of owners, its project's
+// owners on its current card.
+func documentStatus(t message.Thread, me string, owners []string) (s string, ok bool) {
+	open := t.Messages[0]
+	if open.From != me && !slices.Contains(owners, me) {
+		return "", false
+	}
+	by := map[bool]string{true: "you", false: open.From}[open.From == me]
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %s  documents with %s, opened by %s\n", t.ID, t.State, open.To.Project, by)
+	for _, m := range t.Messages {
+		if m.Kind == message.KindDocument {
+			fmt.Fprintf(&b, "  seq %d: %s\n", m.Seq, map[bool]string{true: "your document", false: "a document from " + m.From}[m.From == me])
+		}
+	}
+	return b.String(), true
 }
 
 // anAnswer is how rapt_status names m, an answer among msgs, its thread's

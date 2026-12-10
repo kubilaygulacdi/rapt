@@ -447,6 +447,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		if kind == 't' {
 			r.ver = last[thread]
 			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
+			if t := s.states[thread]; t.Messages[0].Kind == message.KindDocument {
+				r.glyph, r.status, r.full = documents(t, me, name)
+			}
 		}
 		s.secs[sec] = append(s.secs[sec], r)
 		return &s.secs[sec][len(s.secs[sec])-1]
@@ -462,6 +465,10 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			}
 		case err != nil:
 			if item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error())) != nil {
+				s.drafts[d.Thread] = d
+			}
+		case d.Kind == message.KindDocument:
+			if item('D', d.Thread, d.Seq, d, needs, "not sent yet", "Your document, not sent yet") != nil {
 				s.drafts[d.Thread] = d
 			}
 		default:
@@ -542,6 +549,27 @@ func settled(st message.State, asked bool, who string) (glyph int, status, full 
 		return done, "in your Claude", "In your Claude"
 	}
 	return done, "answered", "You answered it"
+}
+
+// documents is the glyph and status, short and in full, of t, a thread of
+// documents, with no draft of mine, in plain words for me, by its latest
+// message of any kind: closed; mine, waiting for the other side's reply;
+// or theirs, which needs me: a note, their first document, or a reply to
+// a document of mine. name gives a handle's name.
+func documents(t message.Thread, me string, name func(string) string) (glyph int, status, full string) {
+	last := t.Messages[len(t.Messages)-1]
+	mine := slices.ContainsFunc(t.Messages, func(x message.Message) bool { return x.Kind == message.KindDocument && x.From == me })
+	switch who := name(other(t, me)); {
+	case t.State == message.StateClosed:
+		return done, "closed", "Closed"
+	case last.From == me:
+		return busy, "waiting for " + who, "Sent · waiting for " + who + "'s reply"
+	case last.Kind != message.KindDocument:
+		return needs, "note", name(last.From) + " wrote a note"
+	case mine:
+		return needs, "replied", name(last.From) + " replied"
+	}
+	return needs, "new", "New document from " + name(last.From)
 }
 
 // unfinished is the status, short and in full, of d, my draft answer that
@@ -630,6 +658,11 @@ func (s snapshot) notice(t message.Thread, x message.Message, me string) string 
 		return fmt.Sprintf("%s answered: %s", who, ti)
 	case message.KindClose:
 		return fmt.Sprintf("%s closed the thread: %s", who, ti)
+	case message.KindDocument:
+		if x.Opens() {
+			return fmt.Sprintf("New document from %s: %s", who, ti)
+		}
+		return fmt.Sprintf("%s replied: %s", who, ti)
 	}
 	return fmt.Sprintf("Note from %s: %s", who, ti)
 }

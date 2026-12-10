@@ -14,7 +14,7 @@ type State string
 
 // The hub-visible thread states.
 const (
-	StateOpen     State = "open"            // the latest questions wait for an answer
+	StateOpen     State = "open"            // the latest questions wait for an answer; a thread of documents, until closed
 	StatePartly   State = "partly_answered" // answered, but questions are still open
 	StateAnswered State = "answered"        // every question is settled
 	StateClosed   State = "closed"          // a close message ended the thread
@@ -39,7 +39,9 @@ func (t Thread) NextQuestion() int { return t.Asked + 1 }
 // NewThread checks one thread's parsed messages, every version in any order,
 // and computes its state.
 //
-//   - Seqs run 1, 2, 3… without gaps; seq 1, and only seq 1, is a request.
+//   - Seqs run 1, 2, 3… without gaps; seq 1, and only seq 1, is a request
+//     or a document that opens the thread. A thread a document opens holds
+//     documents, notes and a close; one a request opens, no document.
 //   - A seq's versions run 1, 2, 3…, each superseding the previous version's
 //     id, with the same kind and sender. The highest version wins.
 //   - Questions are numbered across the thread: each request or follow-up
@@ -98,8 +100,11 @@ func newThread(id string, msgs []Message) (Thread, error) {
 			m = cur
 		}
 
-		if (seq == 1) != (m.Kind == KindRequest) {
-			return Thread{}, fmt.Errorf("seq %d is a %s; a thread has one request, at seq 1", seq, m.Kind)
+		if (seq == 1) != m.Opens() {
+			return Thread{}, fmt.Errorf("seq %d is a %s; a thread has one request or one document that opens it, at seq 1", seq, m.Kind)
+		}
+		if seq > 1 && (m.Kind == KindDocument) != (t.Messages[0].Kind == KindDocument) && m.Kind != KindNote && m.Kind != KindClose {
+			return Thread{}, fmt.Errorf("seq %d is %s in a thread opened by %s", seq, m.Kind.A(), t.Messages[0].Kind.A())
 		}
 		if s, ok := seqOf[m.InReplyTo]; m.InReplyTo != "" && (!ok || s >= seq) {
 			return Thread{}, fmt.Errorf("seq %d replies to %s, which is not an earlier message of the thread", seq, m.InReplyTo)
@@ -130,6 +135,8 @@ func newThread(id string, msgs []Message) (Thread, error) {
 	switch {
 	case closed:
 		t.State = StateClosed
+	case t.Messages[0].Kind == KindDocument: // documents ask no numbered questions
+		t.State = StateOpen
 	case waiting:
 		t.State = StateOpen
 	case len(t.Open) > 0:
