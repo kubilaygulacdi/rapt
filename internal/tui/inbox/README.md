@@ -18,7 +18,12 @@ else in INBOX. Its row says what happens next for me: `Your document, not
 sent yet` (my draft: Approve, Edit, Delete), `Sent · waiting for Bora's
 reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`
 (these need me: bold, counted, a bell), `Going to your agent` and `With
-your agent` (given to my agent), `Closed`.
+your agent` (given to my agent), `Closed`. In rapt ui a reply to my
+document goes by itself to my Claude that drafted in the thread (`Going
+to your Claude`, then `With your agent`); if it can't, the row says why:
+`Bora replied · the Claude that sent yours is closed: give it to your
+agent`, or `· the scanner flagged it: read it, then give it to your
+agent`.
 
 ## Keys and mouse
 

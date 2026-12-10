@@ -160,3 +160,48 @@ func (m *Model) retry() tea.Cmd {
 	}
 	return tea.Batch(cmds...)
 }
+
+// A reply to my document that just arrived goes by itself to my own
+// Claude that drafted in the thread (Deps.Reply), unless the scanner
+// flags it or that session is gone: then its row says why, and Give to
+// agent hands it over.
+
+// held is why a reply to my document waits for me: "gone", the session
+// that drafted in the thread is not there; "flagged", the scanner flagged
+// it or it holds a character a terminal does not show.
+type held struct {
+	seq int
+	why string
+}
+
+// replied ends a Reply.
+type replied struct {
+	thread string
+	seq    int
+	ok     bool
+	why    string
+}
+
+// reply hands r's document, a reply to mine, to my session through
+// Deps.Reply, off the UI goroutine.
+func (m *Model) reply(r row) tea.Cmd {
+	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine, Sum: r.sum}
+	m.replying[r.thread] = r.give
+	ctx, reply := m.ctx, m.deps.Reply
+	return func() tea.Msg {
+		ok, why := reply(ctx, h)
+		return replied{h.Thread, h.Seq, ok, why}
+	}
+}
+
+// repliedMsg handles the end of a Reply: its row shows it with my agent
+// once synced, or why it waits.
+func (m *Model) repliedMsg(msg replied) tea.Cmd {
+	delete(m.replying, msg.thread)
+	if msg.ok {
+		delete(m.held, msg.thread)
+		return m.sync()
+	}
+	m.held[msg.thread] = held{msg.seq, msg.why}
+	return nil
+}

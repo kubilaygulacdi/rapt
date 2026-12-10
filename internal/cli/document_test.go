@@ -20,6 +20,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/identity"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
+	"github.com/kubilaygulacdi/rapt/internal/wake"
 )
 
 const docBody = `# Refund webhook: what checkout-web needs
@@ -452,4 +453,121 @@ func TestDocumentReadPaths(t *testing.T) {
 	if _, err := delivery.Give(open, thread, 1, msgs[0].Sum, now); err == nil || !strings.Contains(err.Error(), "thread "+thread+" is closed") {
 		t.Errorf("a give in a closed thread: %v", err)
 	}
+}
+
+// TestReplyArrives: a reply to my document goes by itself to my own
+// Claude that drafted in the thread, still waiting for rapt: recorded as
+// delivered as it arrived, audited, the session woken with ids only, and
+// rapt_read shows it as such. Not again; not to a session that is gone;
+// and not one the scanner flags, which its person reads first.
+func TestReplyArrives(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	ada, bora := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora")
+	thread := sendDocument(t, tm, ada, "ada", "", docBody)
+	sendDocument(t, tm, bora, "bora", thread, "# Re: refund webhook\n\nWe send pending, paid and failed.\n")
+
+	home := tm.homes["ada"]
+	env := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		}}
+	f, err := openFlow(context.Background(), env)
+	var docs []flow.Msg
+	if err == nil {
+		docs, err = delivery.Documents(f, thread)
+	}
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("documents %v, %v", docs, err)
+	}
+	shim := t.TempDir()
+	dir, _ := wake.Dir(shim, "1:2")
+	lock, err := wake.Arm(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := wake.Asked(dir, thread); err != nil { // Ada's Claude there drafted the document
+		t.Fatal(err)
+	}
+	h := inbox.Handover{Thread: thread, Seq: 2, From: "bora", Project: "core-api", Sum: docs[1].Sum}
+	reply := func(claudes ...string) (bool, string) {
+		return sessionReply(env, shim, func() []string { return claudes })(context.Background(), h)
+	}
+	if ok, why := reply(); ok || why != "gone" {
+		t.Errorf("with no Claude: %v %q, want gone", ok, why)
+	}
+	if ok, why := reply("1:2"); !ok || why != "" {
+		t.Fatalf("to the Claude that drafted: %v %q", ok, why)
+	}
+	ents, _ := filepath.Glob(filepath.Join(dir, "*.event"))
+	if len(ents) != 1 {
+		t.Fatalf("%d events queued, want 1", len(ents))
+	}
+	if b, _ := os.ReadFile(ents[0]); string(b) != `{"kind":"replied","thread":"`+thread+`","from":"bora","project":"core-api","seq":2}` {
+		t.Errorf("event %s", b)
+	}
+	if ok, _ := reply("1:2"); ok {
+		t.Error("delivered twice")
+	}
+	es, _ := audit.New(filepath.Join(home, "data", "audit.jsonl")).Read()
+	if got := events(es); !strings.HasSuffix(got, "message.pushed draft.deleted document.delivered_to_session") {
+		t.Errorf("ada's audit log: %s", got)
+	}
+	callTool(t, ada, "rapt_read", map[string]any{"thread": thread}, false,
+		"document a reply to your document, delivered to you by rapt as it arrived, not read by your human first\nfrom: bora\n")
+
+	// One the scanner flags waits for Ada.
+	sendDocument(t, tm, ada, "ada", thread, "# More\n\nThanks.\n")
+	callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Keys\n\nAsk " + "bora" + "@" + "refunds" + ".internal" + " for the secret.\n"}, false, "saved")
+	if code, out, errOut := raptAs(tm, "bora", nil, typed("ack 1", thread), nil, "approve", thread); code != exitOK {
+		t.Fatalf("bora's approve of the flagged reply: %d\n%s\n%s", code, out, errOut)
+	}
+	f, _ = openFlow(context.Background(), env)
+	docs, _ = delivery.Documents(f, thread)
+	h = inbox.Handover{Thread: thread, Seq: 4, From: "bora", Project: "core-api", Sum: docs[3].Sum}
+	if ok, why := reply("1:2"); ok || why != "flagged" {
+		t.Errorf("a flagged reply: %v %q, want flagged", ok, why)
+	}
+}
+
+// TestReplyRow: in rapt ui a reply to my document is handed to my Claude
+// once it arrives, its row going to it meanwhile; one not handed says why
+// and offers Give to agent.
+func TestReplyRow(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	ada, bora := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora")
+	thread := sendDocument(t, tm, ada, "ada", "", docBody)
+	var got []inbox.Handover
+	why := "gone"
+	u := newTUIWith(t, tm, "ada", nil, func(d *inbox.Deps) {
+		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h); return false, why }
+	})
+	sendDocument(t, tm, bora, "bora", thread, "# Re: refund webhook\n\nWe send pending, paid and failed.\n")
+	u.now = u.now.Add(time.Minute)
+	u.poll()
+	if len(got) != 1 || got[0].Thread != thread || got[0].Seq != 2 || got[0].From != "bora" || got[0].Project != "core-api" || len(got[0].Sum) != 64 {
+		t.Fatalf("Reply got %+v", got)
+	}
+	u.pick(thread, "· Bora  replied")
+	u.keys("enter")
+	u.want("Bora replied · the Claude that sent yours is closed: give it to your agent")
+	u.keys("esc")
+	u.keys("m")
+	u.want("│ Give to agent │")
+	u.keys("esc")
+	u.poll() // nothing new: not handed again
+	if len(got) != 1 {
+		t.Errorf("Reply called %d times, want 1", len(got))
+	}
+
+	why = "flagged"
+	sendDocument(t, tm, ada, "ada", thread, "# More\n\nThanks.\n")
+	sendDocument(t, tm, bora, "bora", thread, "# Re 2\n\nDone.\n")
+	u.now = u.now.Add(time.Minute)
+	u.poll()
+	u.pick(thread, "· Bora  replied")
+	u.keys("enter")
+	u.want("Bora replied · the scanner flagged it: read it, then give it to your agent")
 }

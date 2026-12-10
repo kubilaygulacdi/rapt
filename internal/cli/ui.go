@@ -144,6 +144,7 @@ rapt-research, kept inside the project.
 			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
 			d.Hand = sessionHand(env, sh.dir, claudes)
+			d.Reply = sessionReply(env, sh.dir, claudes)
 			d.Opens = func() []string { return wake.Opens(sh.dir) } // drafts a hook kept the dialog from
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
@@ -562,6 +563,50 @@ func sessionHand(env Env, shim string, claudes func() []string) func(context.Con
 			}
 		}
 		return false, ""
+	}
+}
+
+// sessionReply is rapt ui's inbox.Deps.Reply: it hands h, a reply to my
+// document that just arrived, to my own claude session that drafted in the
+// thread (wake.AskedFrom), still waiting for rapt (wake.Armed, its pane's
+// foreground job by claudes) and still in the project on my side, with no
+// one choosing it: delivery.ArriveDocument records it, unless the scanner
+// flags something in it, and the session is woken with rapt's fixed words,
+// ids only. Else why: "gone", no such session; "flagged", its human reads
+// it first; "" for any other failure.
+func sessionReply(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
+	return func(ctx context.Context, h inbox.Handover) (bool, string) {
+		dir := ""
+		for _, d := range wake.AskedFrom(shim, h.Thread) {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && (h.Mine == "" || mappedProject(ctx, env, wake.Root(d)) == h.Mine) {
+				dir = d
+				break
+			}
+		}
+		if dir == "" {
+			return false, "gone"
+		}
+		f, err := openFlow(ctx, env)
+		var docs []flow.Msg
+		if err == nil {
+			docs, err = delivery.Documents(f, h.Thread)
+		}
+		i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == h.Seq })
+		var raw []byte
+		if err == nil && i >= 0 {
+			raw, err = f.Hub.Read(docs[i].Path)
+		}
+		if err != nil || i < 0 {
+			return false, ""
+		}
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now()); errors.Is(err, delivery.ErrHeld) {
+			return false, "flagged"
+		} else if err != nil {
+			return false, ""
+		}
+		_ = wake.Queue(dir, wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq})
+		return true, ""
 	}
 }
 
