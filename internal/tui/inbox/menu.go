@@ -67,8 +67,10 @@ func gateItems(g *gate) []part {
 }
 
 // openMenu opens the menu of r's actions with its corner at x, y.
+// None opens while a gate screen is open or opening: a row's actions
+// never act under one.
 func (m *Model) openMenu(r row, x, y int) {
-	if !r.item() || r.thread == "" {
+	if !r.item() || r.thread == "" || m.gate != nil || m.opening {
 		return
 	}
 	m.menu = &menu{thread: r.thread, seq: r.seq, items: m.items(r), x: x, y: y}
@@ -179,6 +181,8 @@ func (m *Model) choose(k string) (cmd tea.Cmd, press string) {
 			return nil, ""
 		}
 		return nil, k
+	} else if m.gate != nil || m.opening { // a row's action, never under a gate screen
+		return nil, ""
 	}
 	i := -1
 	for n, r := range m.rows() {

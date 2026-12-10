@@ -585,6 +585,14 @@ func title(req message.Message) string {
 // handle, as one printable line.
 func (s snapshot) name(handle string) string { return one(cmp.Or(s.names[handle], handle)) }
 
+// now is the clock's time, Deps.Now's if set.
+func (m *Model) now() time.Time {
+	if m.deps.Now != nil {
+		return m.deps.Now()
+	}
+	return time.Now()
+}
+
 // name is handle's display name (snapshot.name).
 func (m *Model) name(handle string) string { return m.snap.name(handle) }
 
@@ -993,6 +1001,9 @@ func (m *Model) key(k string) tea.Cmd {
 // answer's form; edit or delete my draft; start or stop an agent on a
 // request.
 func (m *Model) act(k string) tea.Cmd {
+	if m.gate != nil || m.opening { // never under a gate screen, open or opening
+		return nil
+	}
 	r := m.selected()
 	switch k {
 	case "open":
@@ -1020,9 +1031,9 @@ func (m *Model) act(k string) tea.Cmd {
 			m.saw(r)
 			return m.startEdit(r.thread, r.seq, r.title)
 		}
-	case "delete":
-		if r.kind == 'D' {
-			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(r.thread, r.seq) }}
+	case "delete": // the draft the row shows, and only as it was read
+		if seen, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
+			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
 		}
 	case "draft":
 		if r.kind == 'R' {

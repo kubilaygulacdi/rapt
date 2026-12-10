@@ -137,6 +137,7 @@ func (u *tui) send(msgs ...tea.Msg) {
 			if u.editor != nil {
 				err = u.editor(argv[len(argv)-1])
 			}
+			u.now = u.now.Add(time.Minute) // a person edits: the editor did not return at once
 			msgs = append(msgs, r.Done(err))
 		} else if msg != nil {
 			if _, cmd := u.m.Update(msg); cmd != nil {

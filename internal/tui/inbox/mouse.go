@@ -114,7 +114,7 @@ func (m *Model) wheel(c tea.Mouse) tea.Cmd {
 	case g != nil:
 		if g.mode == 0 && m.w >= gateW && m.h >= gateH { // its view notes the last line seen
 			g.top = max(g.top+3*d, 0)
-			return m.wanted(g)
+			return m.wanted(g, false)
 		}
 	case c.X >= m.side() || m.thread && m.side() == m.w:
 		m.scroll = max(m.scroll+3*d, 0)

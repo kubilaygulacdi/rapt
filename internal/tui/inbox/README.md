@@ -46,6 +46,9 @@ Open, then only what applies to the row:
 - a request to answer: **Draft answer**, or **Stop agent** while one works
 - a draft open in my editor: Open only
 
+No row's menu opens, and no row's action runs, while a gate screen is open
+or opening; a menu open when one opens closes.
+
 On a gate screen (approve or deliver) a right click, or m, opens its own
 menu: Approve (or Deliver), Full text / Short view, Edit, Delete, Back.
 
@@ -58,7 +61,8 @@ flag is acknowledged and the last line of the view has been on screen;
 when the short view leaves lines out (`flow.Unshown`), the exact bytes
 show first, from their top, and the confirm line comes once their last
 line has been on screen (scrolling to the end shows it). The confirm line
-is `Send this to Bora (core-api)? y / n  [ Yes ] [ No ]`; only y, or a
+is `Send this to Bora (core-api)? y / n  [ Yes ] [ No ]`, naming everyone it
+reaches (`Bora and Cem`, `Bora and 2 others`); only y, or a
 click on Yes, sends, and only after the terminal answered the query sent
 with that line (keys typed ahead are drained first). No button on the
 gate screen sends. The a (d) key on the gate screen asks as Approve
@@ -68,7 +72,9 @@ gate screen sends. The a (d) key on the gate screen asks as Approve
 
 `Delete this draft? y / n  [ Yes ] [ No ]`: y or a click on Yes deletes
 the draft through the drafts store, audited (`draft.deleted`), holding the
-thread's approve lock; anything else keeps it. Nothing is sent.
+thread's approve lock, and only as it was read: one that changed since
+(an agent's edit, a new version) stays, and the note says so. Anything
+else keeps it. Nothing is sent.
 
 ## Edit
 
@@ -98,8 +104,12 @@ and `**A<n>.** [status]` markers: rapt reads the questions and answers
 from them again. On exit rapt saves the text as the draft
 (`flow.Edit`, audited `draft.edited`); text it can't read (no question
 marker, over the size limit) or an editor that exits with an error keeps
-the earlier draft and says why. What is sent is still only what is then
-approved.
+the earlier draft and says why. An editor that returns within 2 s with
+nothing changed (as notepad on Windows 11 does with a window already open)
+gets the note `Your editor returned at once; nothing was changed. Set
+EDITOR to an editor that waits (for example code --wait).`, and an edit
+that starts removes `.edit-*.md` files over a day old left by one. What is
+sent is still only what is then approved.
 
 ## The reading screen
 

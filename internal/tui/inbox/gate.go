@@ -196,9 +196,23 @@ func (g *gate) short(m message.Message) {
 	case g.deliver:
 		g.to = g.f.Name(m.From)
 	case len(m.To.Owners) > 0:
-		g.to = g.f.Name(m.To.Owners[0]) + " (" + m.To.Project + ")"
+		g.to = owners(m.To.Owners, g.f.Name) + " (" + m.To.Project + ")"
 	default:
 		g.to = m.To.Project
+	}
+}
+
+// owners names everyone a message to a project's owners reaches, short
+// enough for the confirm line: "Bora", "Bora and Cem", "Bora and 2
+// others".
+func owners(handles []string, name func(string) string) string {
+	switch n := len(handles); {
+	case n == 1:
+		return name(handles[0])
+	case n == 2:
+		return name(handles[0]) + " and " + name(handles[1])
+	default:
+		return fmt.Sprintf("%s and %d others", name(handles[0]), n-1)
 	}
 }
 
@@ -238,7 +252,13 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		}
 	case opened:
 		auto := m.auto
-		m.opening, m.auto, m.gate = false, false, msg.g
+		if m.opening, m.auto = false, false; g != nil { // one is open already: it stays, and this one never shows
+			if msg.g != nil {
+				msg.g.unlock()
+			}
+			return nil
+		}
+		m.gate, m.menu = msg.g, nil   // a row's menu never stays over a gate
 		if msg.g != nil && m.cancel { // never takes over: its lock goes too
 			m.closeGate("Not opened: you left the inbox while it opened. Open it again here.", nil)
 			return m.sync()
@@ -352,7 +372,7 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		if g.mode = 0; key == "y" {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
 		}
-		return m.wanted(g)
+		return m.wanted(g, key == "y")
 	case confirming: // y sends; any other key stops, but before the answer only esc
 		answered := m.answers >= g.fence
 		switch key {
@@ -402,9 +422,9 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		}
 	case "r": // delete: the confirm line asks y or n
 		if !g.deliver {
-			th, seq := g.out.Msg.Thread, g.out.Msg.Seq
+			seen := g.out.Msg
 			m.closeGate("", nil)
-			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(th, seq) }}
+			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
 			return m.sync()
 		}
 	case "e":
@@ -418,7 +438,7 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	g.top = max(min(g.top, len(lines)-(m.h-footer)), 0)
-	return m.wanted(g)
+	return m.wanted(g, key == "space")
 }
 
 // send asks g for its confirm line, as Approve or Deliver does: it shows
@@ -456,16 +476,21 @@ func (m *Model) send(g *gate) tea.Cmd {
 }
 
 // wanted goes on with g's ask for the confirm line (send) after a key or
-// the wheel: once the last flag is acknowledged, to the exact bytes if the
-// short view leaves lines out, and to the confirm line once the view's
-// last line has been on screen.
-func (m *Model) wanted(g *gate) tea.Cmd {
+// the wheel: to the confirm line once the view's last line has been on
+// screen and nothing is left out unread; and, when acked (the key
+// acknowledged flags) and every flag is, to the exact bytes if the short
+// view leaves lines out. Scrolling the short view never jumps there: it
+// scrolls.
+func (m *Model) wanted(g *gate, acked bool) tea.Cmd {
 	if !g.want || g.mode != 0 || m.w < gateW || m.h < gateH {
 		return nil
 	}
 	lines, _ := g.lines(m.w)
 	g.window(len(lines), m.h-footer)
-	if slices.Contains(g.acked, false) || g.untold(m.w) == 0 && !g.seen[g.which()] {
+	switch {
+	case slices.Contains(g.acked, false):
+		return nil
+	case g.untold(m.w) > 0 && !acked, g.untold(m.w) == 0 && !g.seen[g.which()]:
 		return nil
 	}
 	return m.send(g)

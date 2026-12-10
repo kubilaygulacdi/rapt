@@ -113,3 +113,21 @@ func TestFormLines(t *testing.T) {
 		t.Errorf("the blanks are not one space:\n%s", got)
 	}
 }
+
+// TestOwners: the confirm line names everyone a message reaches: one
+// owner, two, or the first and how many others.
+func TestOwners(t *testing.T) {
+	name := func(h string) string { return strings.ToUpper(h[:1]) + h[1:] }
+	for _, c := range []struct {
+		handles []string
+		want    string
+	}{
+		{[]string{"bora"}, "Bora"},
+		{[]string{"bora", "cem"}, "Bora and Cem"},
+		{[]string{"bora", "cem", "dan"}, "Bora and 2 others"},
+	} {
+		if got := owners(c.handles, name); got != c.want {
+			t.Errorf("%v: %q, want %q", c.handles, got, c.want)
+		}
+	}
+}

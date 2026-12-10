@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -36,7 +38,18 @@ type editing struct {
 	dr     message.Message
 	file   string
 	unlock func()
+	start  time.Time // when my editor started
 }
+
+// quickEditor is how soon an editor that returns with nothing changed
+// returned at once, as an editor does that hands the file to a window of
+// its own already open (notepad on Windows 11): it never waited for me.
+const quickEditor = 2 * time.Second
+
+// staleEdit is how old a file of an edit left behind is before an edit
+// that starts removes it: one whose editor returned at once and saved it
+// later.
+const staleEdit = 24 * time.Hour
 
 // done releases what e holds: the lock and the file.
 func (e *editing) done() {
@@ -101,6 +114,7 @@ func (m *Model) startEdit(thread string, seq int, title string) tea.Cmd {
 		if err != nil {
 			return editReady{err: err}
 		}
+		sweepEdits(f.Data, time.Now())
 		e := &editing{thread: thread, seq: seq, title: title, f: f, unlock: unlock}
 		var argv []string
 		if e.dr, err = f.DraftAt(thread, seq); err == nil {
@@ -114,6 +128,24 @@ func (m *Model) startEdit(thread string, seq int, title string) tea.Cmd {
 			return editReady{err: err}
 		}
 		return editReady{e: e, argv: argv}
+	}
+}
+
+// same reports whether a and b are the same draft, byte for byte.
+func same(a, b message.Message) bool {
+	x, err := message.Render(a)
+	y, err2 := message.Render(b)
+	return err == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+// sweepEdits removes the files of edits left behind in dir, those over
+// staleEdit old: rapt's own names only, regular files only.
+func sweepEdits(dir string, now time.Time) {
+	old, _ := filepath.Glob(filepath.Join(dir, ".edit-*.md"))
+	for _, p := range old {
+		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() && now.Sub(st.ModTime()) > staleEdit {
+			os.Remove(p)
+		}
 	}
 }
 
@@ -142,6 +174,7 @@ func (m *Model) editMsg(msg tea.Msg) tea.Cmd {
 			m.note, m.bad = msg.err.Error(), true
 			return nil
 		}
+		msg.e.start = m.now()
 		m.editing, m.thread = msg.e, false
 		m.note, m.bad = "Editing "+msg.e.title+" in your editor: save and quit it to keep your changes.", false
 		run := EditRun{argv: msg.argv, dir: msg.e.f.Data, name: "edit " + msg.e.thread, e: msg.e}
@@ -150,9 +183,9 @@ func (m *Model) editMsg(msg tea.Msg) tea.Cmd {
 		if msg.e != m.editing {
 			return nil
 		}
-		e, err := msg.e, msg.err
+		e, err, took := msg.e, msg.err, m.now().Sub(msg.e.start)
 		return func() tea.Msg {
-			note, serr := saveEdit(e, err)
+			note, serr := saveEdit(e, err, took)
 			return editSaved{note, serr}
 		}
 	case editSaved:
@@ -175,7 +208,9 @@ func (m *Model) editMsg(msg tea.Msg) tea.Cmd {
 // saveEdit makes e's file, as my editor left it, the draft, unless the
 // editor failed, nothing changed, the draft changed meanwhile, or rapt
 // can't read the text; then it releases the lock and removes the file.
-func saveEdit(e *editing, run error) (note string, err error) {
+// took is how long the editor ran: one that returned at once with nothing
+// changed never waited for me, and the note says how to set one that does.
+func saveEdit(e *editing, run error, took time.Duration) (note string, err error) {
 	defer e.done()
 	if run != nil {
 		return "", fmt.Errorf("your editor stopped with an error (%v): the draft is as it was", run)
@@ -185,7 +220,9 @@ func saveEdit(e *editing, run error) (note string, err error) {
 		return "", fmt.Errorf("read your edit: %w; the draft is as it was", err)
 	}
 	b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) // as a Windows editor may save it
-	if string(b) == e.dr.Body {
+	if string(b) == e.dr.Body && took < quickEditor {
+		return "", errors.New("Your editor returned at once; nothing was changed. Set EDITOR to an editor that waits (for example code --wait).")
+	} else if string(b) == e.dr.Body {
 		return "No change: the draft is as it was.", nil
 	}
 	was, err := message.Render(e.dr)
@@ -194,7 +231,7 @@ func saveEdit(e *editing, run error) (note string, err error) {
 	}
 	if now, err := e.f.DraftAt(e.thread, e.seq); err != nil {
 		return "", fmt.Errorf("your edit was not saved: %w", err)
-	} else if b2, err := message.Render(now); err != nil || !bytes.Equal(b2, was) {
+	} else if !same(now, e.dr) {
 		return "", errors.New("your edit was not saved: the draft changed while you edited it")
 	}
 	dr, err := e.f.Edit(e.dr, append(was[:len(was)-len(e.dr.Body):len(was)-len(e.dr.Body)], b...))
@@ -220,11 +257,14 @@ type deleted struct {
 	err  error
 }
 
-// deleteDraft deletes my draft at seq in thread, after y on its confirm
+// deleteDraft deletes seen, my draft as I saw it, after y on its confirm
 // line: with the thread's approve lock, so nothing sends it meanwhile,
-// through the drafts store, which audits it. Nothing is sent.
-func (m *Model) deleteDraft(thread string, seq int) tea.Cmd {
+// through the drafts store, which audits it, and only if it is still the
+// draft at its seq, byte for byte: a draft that changed since (a new
+// version, an agent's edit) stays, and the note says so. Nothing is sent.
+func (m *Model) deleteDraft(seen message.Message) tea.Cmd {
 	ctx, d := m.ctx, m.deps
+	thread, seq := seen.Thread, seen.Seq
 	return func() tea.Msg {
 		f, err := d.Open(ctx)
 		if err != nil {
@@ -236,6 +276,9 @@ func (m *Model) deleteDraft(thread string, seq int) tea.Cmd {
 		}
 		defer unlock()
 		dr, err := f.DraftAt(thread, seq)
+		if err == nil && !same(dr, seen) {
+			err = errors.New("Nothing was deleted: the draft changed since you saw it. Open it again.")
+		}
 		if err == nil {
 			err = f.Drafts.Delete(dr.Thread, dr.Seq, dr.Version)
 		}

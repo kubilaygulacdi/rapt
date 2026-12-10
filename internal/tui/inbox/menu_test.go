@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -74,6 +75,7 @@ func TestMenuItems(t *testing.T) {
 // Up, Down, Enter and Esc do the same. Open shows the reading screen.
 func TestMenuMouse(t *testing.T) {
 	m := sidebar()
+	m.snap.drafts = map[string]message.Message{"T-3": {Thread: "T-3", Seq: 1}}
 	m.SetSize(60, 20)
 	right := func(x, y int) { m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseRight}) }
 	left := func(x, y int) { m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft}) }
@@ -167,6 +169,7 @@ func drafted(t *testing.T, f *flow.Flow) (*Model, message.Message) {
 	m := New(context.Background(), Deps{Open: func(context.Context) (*flow.Flow, error) { return f, nil }, Now: func() time.Time { return clock }})
 	m.synced, m.focused = true, true
 	m.snap.secs[0] = []row{{kind: 'D', thread: dr.Thread, seq: dr.Seq, title: "Refund webhook", project: "core-api", who: "Bora", glyph: needs}}
+	m.snap.drafts = map[string]message.Message{dr.Thread: dr}
 	m.SetSize(80, 12)
 	m.cur = 2 // below the Inbox's and the Outbox's headings
 	return m, dr
@@ -238,25 +241,30 @@ func TestEditRoundTrip(t *testing.T) {
 		name string
 		edit func(body string) string
 		fail error // the editor's exit
+		took time.Duration
 		body func(old string) string
 		note string
 		bad  bool
 	}{
 		{"an edit", func(b string) string { return strings.Replace(b, "\nc\n", "\nMore context.\n", 1) },
-			nil, func(b string) string { return strings.Replace(b, "\nc\n", "\nMore context.\n", 1) }, "Saved your edit of Refund webhook.", false},
+			nil, 0, func(b string) string { return strings.Replace(b, "\nc\n", "\nMore context.\n", 1) }, "Saved your edit of Refund webhook.", false},
 		{"CRLF line ends", func(b string) string {
 			return strings.ReplaceAll(strings.Replace(b, "\nc\n", "\nWindows.\n", 1), "\n", "\r\n")
-		}, nil, func(b string) string { return strings.Replace(b, "\nc\n", "\nWindows.\n", 1) }, "Saved your edit", false},
-		{"no change", func(b string) string { return b }, nil, func(b string) string { return b }, "No change: the draft is as it was.", false},
+		}, nil, 0, func(b string) string { return strings.Replace(b, "\nc\n", "\nWindows.\n", 1) }, "Saved your edit", false},
+		{"no change", func(b string) string { return b }, nil, 0, func(b string) string { return b }, "No change: the draft is as it was.", false},
+		{"an editor that returned at once", func(b string) string { return b }, nil, time.Second, func(b string) string { return b },
+			"Your editor returned at once; nothing was changed. Set EDITOR to an editor that waits (for example code --wait).", true},
 		{"no question left", func(b string) string { return strings.Replace(b, "**Q1.** Why?", "Why?", 1) },
-			nil, func(b string) string { return b }, "your edit was not saved, the draft is as it was: the text has no **Q<n>.** line", true},
+			nil, 0, func(b string) string { return b }, "your edit was not saved, the draft is as it was: the text has no **Q<n>.** line", true},
 		{"over the size limit", func(b string) string { return b + strings.Repeat("x", message.MaxSize) },
-			nil, func(b string) string { return b }, "your edit was not saved, the draft is as it was", true},
-		{"the editor failed", func(b string) string { return "gone" }, errors.New("exit status 1"),
+			nil, 0, func(b string) string { return b }, "your edit was not saved, the draft is as it was", true},
+		{"the editor failed", func(b string) string { return "gone" }, errors.New("exit status 1"), 0,
 			func(b string) string { return b }, "your editor stopped with an error (exit status 1): the draft is as it was", true},
 	} {
 		f := fakeFlow(t)
 		m, dr := drafted(t, f)
+		at := clock
+		m.deps.Now = func() time.Time { return at }
 		var file string
 		m.deps.Editor = func(p string) ([]string, error) { file = p; return []string{"fake-editor", p}, nil }
 		cmd := m.act("edit")
@@ -284,6 +292,7 @@ func TestEditRoundTrip(t *testing.T) {
 		if err := os.WriteFile(file, []byte(c.edit(dr.Body)), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		at = clock.Add(cmp.Or(c.took, time.Minute)) // how long the editor ran
 		_, cmd = m.Update(run.Done(c.fail))
 		m.Update(cmd())
 		if !strings.Contains(m.note, c.note) || m.bad != c.bad || m.editing != nil {

@@ -117,12 +117,13 @@ const pendFor = time.Minute
 
 // openPending opens the approve screen of the first draft to open by
 // itself (Deps.Opens) whose row shows, as Enter on that row would, once no
-// gate screen is open or opening and no question waits for a key. The
+// gate screen is open or opening, no question waits for a key and no
+// actions menu is open. The
 // keys typed ahead, as in a Claude pane, are dropped first, and keys count
 // only once they stop for a moment (mode 'h', as when the answer form
 // hands over). A draft with answers left to me doesn't open by itself.
 func (m *Model) openPending() tea.Cmd {
-	if len(m.pending) == 0 || !m.synced || m.gate != nil || m.opening || m.question != nil {
+	if len(m.pending) == 0 || !m.synced || m.gate != nil || m.opening || m.question != nil || m.menu != nil {
 		return nil
 	}
 	now := m.deps.Now()
