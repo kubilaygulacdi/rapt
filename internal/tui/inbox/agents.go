@@ -364,7 +364,7 @@ func (m *Model) ticked() tea.Cmd {
 		m.launch()
 		sync = m.sync()
 	}
-	return tea.Batch(sync, m.agentTick())
+	return tea.Batch(sync, m.retry(), m.agentTick())
 }
 
 // stopAgents stops every agent, running or waiting, and waits for them to

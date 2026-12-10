@@ -1120,15 +1120,17 @@ func state(valid []message.Message) (message.Thread, error) {
 // read at all is listed invalid too, so it never stops the rest. It audits
 // request.received and answer.received once per hub path and content, and
 // document.received for each valid document someone else wrote in a thread
-// of documents I opened or whose project I own.
-func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
+// of documents I opened or whose project I own. documents are those of
+// them that are their thread's latest document, in threads not closed:
+// waiting for me.
+func (f *Flow) Inbox() (requests, answers, documents, invalid []Msg, err error) {
 	entries, err := f.Log.Read()
 	if errors.As(err, new(audit.Breaks)) {
 		err = nil // a broken chain still names the messages it logged
 	}
 	byID, invalid, lerr := f.folders()
 	if err = cmp.Or(err, lerr); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	seen := map[string]bool{}
 	for _, e := range entries {
@@ -1139,7 +1141,7 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 	for i, id := range ids {
 		if i%passThreads == 0 {
 			if p, err = f.load(passDirs(byID, ids[i:min(len(ids), i+passThreads)])); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 		dir, msgs, err := p.thread(id, byID[id])
@@ -1149,6 +1151,7 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 		}
 		valid := checked(msgs)
 		closed := slices.ContainsFunc(valid, func(x message.Message) bool { return x.Kind == message.KindClose })
+		latest := latestDocument(valid) // a thread of documents' latest document
 		mine := func(kind message.Kind, p string) bool {
 			return slices.ContainsFunc(msgs, func(x Msg) bool {
 				return x.Err == nil && x.Msg.Kind == kind && x.Msg.From == f.Me.Handle && (p == "" || x.Path == p)
@@ -1168,18 +1171,20 @@ func (f *Flow) Inbox() (requests, answers, invalid []Msg, err error) {
 				answers, ev = append(answers, m), audit.AnswerReceived
 			case m.Msg.Kind == message.KindDocument && m.Msg.From != f.Me.Handle && len(valid) > 0 && valid[0].Kind == message.KindDocument &&
 				(valid[0].From == f.Me.Handle || slices.Contains(owners, f.Me.Handle)):
-				ev = audit.DocumentReceived
+				if ev = audit.DocumentReceived; m.Msg.ID == latest && !closed {
+					documents = append(documents, m)
+				}
 			}
 			if key := string(ev) + " " + m.Path + " " + m.Sum; ev != "" && !seen[key] {
 				e := audit.Entry{Event: ev, Thread: m.Msg.Thread, MsgID: m.Msg.ID, Path: m.Path, ContentSHA256: m.Sum, Detail: "from " + m.Msg.From + ", signature checked"}
 				if _, err := f.Log.Append(e); err != nil {
-					return nil, nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 				seen[key] = true
 			}
 		}
 	}
-	return requests, answers, invalid, nil
+	return requests, answers, documents, invalid, nil
 }
 
 // nextSeq is the first seq no name in dir claims, valid or not, so a junk

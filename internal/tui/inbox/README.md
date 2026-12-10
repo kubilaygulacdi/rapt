@@ -16,8 +16,9 @@ section below them is display only.
 A thread of documents (docs/design.md §6) is in OUTBOX if I opened it,
 else in INBOX. Its row says what happens next for me: `Your document, not
 sent yet` (my draft: Approve, Edit, Delete), `Sent · waiting for Bora's
-reply`, `New document from Ada` or `Bora replied` (these two need me:
-bold, counted, a bell), `Closed`.
+reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`
+(these need me: bold, counted, a bell), `Going to your agent` and `With
+your agent` (given to my agent), `Closed`.
 
 ## Keys and mouse
 
@@ -49,6 +50,9 @@ Open, then only what applies to the row:
   form), **Edit**, **Delete**; with none left but not finished:
   **Finish answer** / **Rewrite answer** (my editor), **Delete**
 - an answer arrived: **Deliver**
+- a thread of documents, not closed, with a document someone else wrote:
+  **Give to agent** (it is recorded here, and in rapt ui the person's
+  Claude in the project reads it; see docs/design.md §6)
 - a request to answer: **Draft answer**, or **Stop agent** while one works
 - a draft open in my editor: Open only
 

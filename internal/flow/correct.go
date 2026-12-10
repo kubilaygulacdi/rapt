@@ -288,7 +288,8 @@ func kindOf(valid []message.Message, id string) string {
 // request asks a project I own now: what my own agent may read of a thread
 // asked of me (rapt_read_incoming). mine is false, and msgs nil, for a
 // thread whose project I don't own; err is a read's, which can quote the
-// hub.
+// hub. A thread of documents is refused: an agent reads a document only
+// once its person gave it in rapt, through rapt_read (docs/design.md §6).
 func (f *Flow) Incoming(thread string) (msgs []Msg, mine bool, err error) {
 	if !message.ValidThreadID(thread) {
 		return nil, false, fmt.Errorf("%.20q is not a thread id", thread)
@@ -296,6 +297,9 @@ func (f *Flow) Incoming(thread string) (msgs []Msg, mine bool, err error) {
 	dir, msgs, err := f.Thread(thread)
 	if err == nil && dir == "" {
 		err = fmt.Errorf("thread %s has no valid request on the hub", thread)
+	}
+	if err == nil && checked(msgs)[0].Kind == message.KindDocument {
+		err = fmt.Errorf("thread %s is a thread of documents: your agent reads a document only once you gave it to them in rapt (Give to agent), with rapt_read", thread)
 	}
 	var owners []string
 	if err == nil {

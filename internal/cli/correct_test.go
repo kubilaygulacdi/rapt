@@ -103,7 +103,7 @@ func TestCorrection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, answers, invalid, err := f.Inbox()
+	_, answers, _, invalid, err := f.Inbox()
 	if err != nil || len(invalid) > 0 || len(answers) != 2 {
 		t.Fatalf("ada's inbox: answers %d, invalid %v (%v)", len(answers), invalid, err)
 	}

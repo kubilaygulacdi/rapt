@@ -525,8 +525,16 @@ func TestDocuments(t *testing.T) {
 		{"bora", []message.Message{doc(1, "ada"), {Kind: message.KindNote, Seq: 2, From: "ada"}}, message.StateOpen, needs, "note", "Ada wrote a note"},
 	} {
 		th := message.Thread{Messages: c.msgs, State: c.state}
-		if g, s, f := documents(th, c.me, name); g != c.glyph || s != c.status || f != c.full {
+		if g, s, f := documents(th, c.me, name, false); g != c.glyph || s != c.status || f != c.full {
 			t.Errorf("%s, %d messages: %d %q %q, want %d %q %q", c.me, len(c.msgs), g, s, f, c.glyph, c.status, c.full)
+		}
+		// Given to my agent: their latest document no longer needs me.
+		want := [3]any{c.glyph, c.status, c.full}
+		if last := c.msgs[len(c.msgs)-1]; c.glyph == needs && last.Kind == message.KindDocument {
+			want = [3]any{done, "with your agent", "With your agent"}
+		}
+		if g, s, f := documents(th, c.me, name, true); [3]any{g, s, f} != want {
+			t.Errorf("given, %s, %d messages: %d %q %q, want %v", c.me, len(c.msgs), g, s, f, want)
 		}
 	}
 	var s snapshot

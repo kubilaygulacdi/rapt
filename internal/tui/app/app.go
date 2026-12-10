@@ -133,6 +133,13 @@ type Runner interface {
 	Done(err error) tea.Msg
 }
 
+// Opener is a message a sidebar's Cmd may return to open Claude with
+// rapt's rules (Config.Claude) in a new tab in the folder ClaudeIn names,
+// as the inbox does when no Claude of a project waits for a document the
+// person gave to their agent. The tab gets the focus. Without
+// Config.Claude, nothing opens.
+type Opener interface{ ClaudeIn() string }
+
 // escTaker is a sidebar that takes Esc itself while something of its own
 // is open, as the inbox's actions menu or a y/n line: Esc closes that,
 // and leaves the focus where it is.
@@ -146,6 +153,7 @@ type needer interface{ Needs() int }
 // Config is what the workspace runs.
 type Config struct {
 	Argv    []string                // what a new pane runs
+	Claude  []string                // Claude with rapt's rules, for an Opener; nil: none
 	Dir     string                  // the first tab's directory
 	Env     []string                // the panes' environment; each also gets RAPT_PANE
 	Name    func(dir string) string // a tab's title: the project slug or the dir's name
@@ -228,12 +236,22 @@ func New(c Config) (*App, error) {
 	return a, nil
 }
 
-func (a *App) newTab(dir string) (tea.Cmd, error) {
+func (a *App) newTab(dir string) (tea.Cmd, error) { return a.newTabArgv(dir, nil) }
+
+// newTabArgv opens a new tab in dir running argv, the new pane's command
+// (Config.Argv if nil), with the focus.
+func (a *App) newTabArgv(dir string, argv []string) (tea.Cmd, error) {
 	a.ids++
 	t := &tab{dir: dir, name: a.cfg.Name(dir), root: &node{}, id: a.ids}
 	t.focus = t.root
 	a.tabs = append(a.tabs, t)
-	cmd, err := a.start(t, t.root)
+	var cmd tea.Cmd
+	var err error
+	if argv == nil {
+		cmd, err = a.start(t, t.root)
+	} else {
+		cmd, err = a.startArgv(t, t.root, argv, dir, filepath.Base(argv[0]))
+	}
 	if err != nil {
 		a.tabs = a.tabs[:len(a.tabs)-1]
 		return nil, err
@@ -434,6 +452,16 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case Runner:
 		return a, a.run(msg)
+	case Opener:
+		if dir := msg.ClaudeIn(); len(a.cfg.Claude) > 0 && dir != "" {
+			cmd, err := a.newTabArgv(dir, a.cfg.Claude)
+			if err != nil {
+				return a, a.say(fmt.Sprintf("Could not open Claude in %s: %v", dir, err), noticeFor)
+			}
+			a.inbox = false
+			return a, cmd
+		}
+		return a, nil
 	case Noticer:
 		return a, a.say(msg.Notice(), noticeFor)
 	case Alerter:

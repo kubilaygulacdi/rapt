@@ -18,9 +18,12 @@ import (
 // after their human typed the thread id on their terminal (Deliver); rapt
 // ui's session router records one for an answer it hands to the
 // requester's own session waiting for it, which the scanner flags nothing
-// in (Arrive). Mark is used only in hand, hand only in Deliver and Arrive,
-// Deliver only in those two, and Arrive only in that router, tests aside,
-// even as a value, and no file dot-imports this package. In internal/tui/inbox, confirm, which delivers the gate's
+// in (Arrive). A document is recorded as given to the person's agent only
+// by the inbox's give, on their choice of Give to agent (Give). Mark is
+// used only in hand and Give, hand only in Deliver and Arrive, Deliver only
+// in those two, Arrive only in that router, and Give only in the inbox's
+// give, tests aside, even as a value, and no file dot-imports this
+// package. In internal/tui/inbox, confirm, which delivers the gate's
 // bytes, is used only in gateKey, the key handler, which only Update calls,
 // and only Update builds a key press, a click on a button as its key, and
 // calls Update with it; what lets
@@ -66,7 +69,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 						got[u] = append(got[u], where)
 					}
 				}
-				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive"} {
+				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive", "Give"} {
 					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
 						got[name] = append(got[name], where)
 					} else if id, ok := n.(*ast.Ident); ok && id.Name == name && where != "internal/delivery."+name && filepath.ToSlash(dir) == "internal/delivery" {
@@ -81,7 +84,8 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]string{"Mark": {"internal/delivery.hand"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
+	want := map[string][]string{"Mark": {"internal/delivery.hand", "internal/delivery.Give"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
+		"Give":    {"internal/tui/inbox.give"},
 		"Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, "Arrive": {"internal/cli.sessionAnswer"}, ".": nil,
 		"confirm": {"internal/tui/inbox.gateKey"}, "gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
 	for k, v := range gateWant {
