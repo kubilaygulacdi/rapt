@@ -88,13 +88,6 @@ func TestFillNotFound(t *testing.T) {
 	if got := Fill(body, map[int]Human{1: {Text: "Next Monday.\nAsk Bora."}, 2: {Text: "Ada."}}); got != strings.Replace(all, "Q2\n", "None.\n", 1) {
 		t.Errorf("Fill, both =\n%s", got)
 	}
-	m := message.Message{Kind: message.KindAnswer, Body: body + "\n**A4.** [needs_human]\n**A5.** [by_human] Mine.\n"}
-	if got := Unanswered(m); !reflect.DeepEqual(got, []int{1, 2, 4}) {
-		t.Errorf("Unanswered = %v", got)
-	}
-	if got := Unanswered(message.Message{Kind: message.KindRequest, Body: body}); got != nil {
-		t.Errorf("Unanswered of a request = %v", got)
-	}
 }
 
 func TestNeeds(t *testing.T) {
@@ -138,32 +131,5 @@ func TestTyped(t *testing.T) {
 		if got := Typed(in); got != want {
 			t.Errorf("Typed(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-// TestReplaceAnswer: an answer the agent checks again takes the place of
-// the old block, up to the next answer or section; Still open and Sources
-// used follow it.
-func TestReplaceAnswer(t *testing.T) {
-	block := renderAnswer(AgentAnswer{ID: "Q2", Status: "answered", Answer: "In b.go.", Sources: []string{"b.go:4", "a.go:9"}}, "def5678")
-	got := cite(stillOpen(replaceAnswer(fillBody, 2, block), nil, []int{2}), 2, []string{"b.go:4", "a.go:9"})
-	want := strings.Replace(fillBody, "**A2.** [needs_human]\nTODO(rapt) A2: the agent's note: Only the owner knows.\nTODO(rapt) A2: change [needs_human] to [by_human] and write your own answer after it.\n\n",
-		"**A2.** [answered] In b.go.\n  Sources: b.go:4@def5678, a.go:9@def5678\n\n", 1)
-	want = strings.Replace(want, "- a.go (A1)\n", "- a.go (A1, A2)\n- b.go (A2)\n", 1)
-	if got != want {
-		t.Errorf("replaced:\n%s\nwant\n%s", got, want)
-	}
-	// A not_found one goes on Still open; the last answer before Still
-	// open is replaced up to it; a list that was None gets the file.
-	block = renderAnswer(AgentAnswer{ID: "Q3", Status: "not_found", Answer: "Not in deploy/.", Sources: []string{"deploy/x.yml:1"}}, "def5678")
-	none := strings.Replace(fillBody, "- a.go (A1)\n", "None.\n", 1)
-	got = cite(stillOpen(replaceAnswer(none, 3, block), []int{3}, nil), 3, []string{"deploy/x.yml:1"})
-	for _, w := range []string{"Each at commit abc1234.\n\n- deploy/x.yml (A3)\n\n## Read first", "**A3.** [not_found] Not in deploy/.\n  Sources: deploy/x.yml:1@def5678\n\n## Still open\n\nQ3\n"} {
-		if !strings.Contains(got, w) {
-			t.Errorf("no %q in:\n%s", w, got)
-		}
-	}
-	if strings.Contains(got, "the agent gave no answer") {
-		t.Errorf("the old block stays:\n%s", got)
 	}
 }

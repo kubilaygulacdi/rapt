@@ -416,19 +416,14 @@ func TestGiveToAgentPane(t *testing.T) {
 }
 
 // TestDocumentReadPaths: no path shows an agent a document its person did
-// not give it: rapt_read_incoming refuses a thread of documents, the
-// research subagent's rapt_request finds nothing to answer there, and
-// 'rapt show' to an agent's shell shows its seq instead of its text until
+// not give it: 'rapt show' to an agent's shell shows its seq instead of its text until
 // it is given. rapt known and rapt_known show nothing of it. A give is
 // bound to the bytes the person saw, and refused once the thread is
 // closed, whose row offers none.
 func TestDocumentReadPaths(t *testing.T) {
 	tm, core, _, _ := agentTeamOf(t)
 	thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
-	research := mcpSessionAt(t, tm, "bora", core)
-	callTool(t, research, "rapt_read_incoming", map[string]any{"thread": thread}, true,
-		"thread "+thread+" is a thread of documents: your agent reads a document only once you gave it to them in rapt (Give to agent), with rapt_read")
-	callTool(t, research, "rapt_request", map[string]any{"thread": thread}, true, "has no request or follow-up on the hub that no answer replies to")
+	pane := mcpSessionAt(t, tm, "bora", core)
 
 	text := "Which states do you send?"
 	out := tm.run("bora", "", exitOK, "seq 1: not given to your agent: your human gives it in rapt (Give to agent)\n", "", "show", thread)
@@ -461,7 +456,7 @@ func TestDocumentReadPaths(t *testing.T) {
 			t.Errorf("rapt %s shows the document's text:\n%s", strings.Join(args, " "), out)
 		}
 	}
-	if out := callTool(t, research, "rapt_known", map[string]any{"project": "core-api"}, false, ""); strings.Contains(out, text) {
+	if out := callTool(t, pane, "rapt_known", map[string]any{"project": "core-api"}, false, ""); strings.Contains(out, text) {
 		t.Errorf("rapt_known shows the document's text:\n%s", out)
 	}
 

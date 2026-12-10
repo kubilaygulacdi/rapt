@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,15 @@ func thread3() (req, ans message.Message, corr string) {
 		To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: at, Questions: []int{1, 2}, Body: "**Q1.** Where?\n**Q2.** What?\n"}
 	ans = message.Message{ID: message.NewID(at.Add(time.Hour)), Thread: req.Thread, Kind: message.KindAnswer, Seq: 2, Version: 1, From: "bora",
 		To: req.To, Created: at.Add(time.Hour), InReplyTo: req.ID, Answers: map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound}}
-	c := Correction{Of: ans, Asked: req, Qs: []int{1}, Why: "Wrong file."}
-	return req, ans, CorrectionBody(c, "abcdef1234", []AgentAnswer{{ID: "Q1", Status: "answered", Answer: "In job.go.", Sources: []string{"job.go:4"}}})
+	return req, ans, correctionBody(ans, req, []int{1}, "Wrong file.", "abcdef1234", []AgentAnswer{{ID: "Q1", Status: "answered", Answer: "In job.go.", Sources: []string{"job.go:4"}}})
+}
+
+// correctionBody is a corrected answer's body, as rapt drafted one: of
+// the answer of, to qs of asked, with why, from answers at commit.
+func correctionBody(of, asked message.Message, qs []int, why, commit string, answers []AgentAnswer) string {
+	asked.Questions = qs
+	title, rest, _ := strings.Cut(AnswerBody(asked, commit, answers, ""), "\n\n")
+	return fmt.Sprintf("%s\n\n## %s\n\n%s\nWhy: %s\n\n%s", title, CorrectionHead, CorrectionLine(of.Seq, qs), why, rest)
 }
 
 // TestCorrectionGate: the gate's check of an answer against its thread.
@@ -38,7 +46,7 @@ func TestCorrectionGate(t *testing.T) {
 	}
 	only1 := ans // an answer that answered Q1 alone
 	only1.Answers = map[int]message.AnswerStatus{1: message.Answered}
-	both := CorrectionBody(Correction{Of: ans, Asked: req, Qs: []int{1, 2}, Why: "Both wrong."}, "abcdef1234", []AgentAnswer{
+	both := correctionBody(ans, req, []int{1, 2}, "Both wrong.", "abcdef1234", []AgentAnswer{
 		{ID: "Q1", Status: "answered", Answer: "In job.go.", Sources: []string{"job.go:4"}}, {ID: "Q2", Status: "answered", Answer: "None.", Sources: []string{"job.go:5"}}})
 	followup := message.Message{ID: message.NewID(at.Add(-time.Minute)), Thread: req.Thread, Kind: message.KindFollowup, Seq: 3, From: "ada", InReplyTo: ans.ID, Questions: []int{3}}
 	for _, c := range []struct {

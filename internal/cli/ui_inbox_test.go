@@ -84,7 +84,7 @@ func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...s
 		return peek(ctx)
 	}
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
-		if d == inbox.AgentEvery || d == inbox.SpinEvery {
+		if d == inbox.SpinEvery {
 			return tea.Tick(d, f)
 		}
 		return nil

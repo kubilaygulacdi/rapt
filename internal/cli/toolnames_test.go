@@ -13,9 +13,9 @@ import (
 )
 
 // TestPaneToolNames: every MCP tool name a pane's claude is given (the
-// allow list and the guard's matcher in its settings, and the research
-// agent's tools) names a server in its MCP config and a tool that server
-// offers: 'rapt mcp --research', whose research tools need Incoming.
+// allow list in its settings) names a server in its MCP config and a tool
+// that server offers: 'rapt mcp --pane'. It has no PreToolUse hook and no
+// subagent of rapt's.
 func TestPaneToolNames(t *testing.T) {
 	flags := map[string]string{}
 	for _, f := range claudeFlags("/opt/rapt/bin/rapt", "") {
@@ -29,20 +29,20 @@ func TestPaneToolNames(t *testing.T) {
 		Permissions struct{ Allow []string }
 		Hooks       struct{ PreToolUse []struct{ Matcher string } }
 	}
-	var agents map[string]struct{ Tools []string }
-	for k, v := range map[string]any{"--mcp-config": &cfg, "--settings": &settings, "--agents": &agents} {
+	for k, v := range map[string]any{"--mcp-config": &cfg, "--settings": &settings} {
 		if err := json.Unmarshal([]byte(flags[k]), v); err != nil {
 			t.Fatalf("%s: %v", k, err)
 		}
 	}
-	if s, ok := cfg.Servers["rapt"]; len(cfg.Servers) != 1 || !ok || !slices.Equal(s.Args, []string{"mcp", "--research"}) {
-		t.Fatalf("the pane's MCP config is %+v, want rapt mcp --research only", cfg.Servers)
+	if _, ok := flags["--agents"]; ok || len(settings.Hooks.PreToolUse) > 0 {
+		t.Errorf("the pane's claude gets --agents (%v) or a PreToolUse hook (%v)", ok, settings.Hooks.PreToolUse)
+	}
+	if s, ok := cfg.Servers["rapt"]; len(cfg.Servers) != 1 || !ok || !slices.Equal(s.Args, []string{"mcp", "--pane"}) {
+		t.Fatalf("the pane's MCP config is %+v, want rapt mcp --pane only", cfg.Servers)
 	}
 
 	st, ct := sdk.NewInMemoryTransports()
-	ss, err := raptmcp.New(raptmcp.Deps{Incoming: func(context.Context, string) (raptmcp.Incoming, error) {
-		return raptmcp.Incoming{}, nil
-	}}).Connect(context.Background(), st, nil)
+	ss, err := raptmcp.New(raptmcp.Deps{Pane: true}).Connect(context.Background(), st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,22 +62,16 @@ func TestPaneToolNames(t *testing.T) {
 	}
 
 	names := slices.Clone(settings.Permissions.Allow)
-	for _, h := range settings.Hooks.PreToolUse {
-		names = append(names, strings.Split(h.Matcher, "|")...)
-	}
-	for _, a := range agents {
-		names = append(names, a.Tools...)
-	}
 	checked := 0
 	for _, n := range names {
 		if strings.HasPrefix(n, "mcp__") {
 			checked++
 			if !offered[n] {
-				t.Errorf("the pane's claude is given %s, which rapt mcp --research does not offer", n)
+				t.Errorf("the pane's claude is given %s, which rapt mcp --pane does not offer", n)
 			}
 		}
 	}
-	if checked < 4 {
+	if checked != 2 {
 		t.Errorf("only %d MCP tool names found in %q", checked, names)
 	}
 }

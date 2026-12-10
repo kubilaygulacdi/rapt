@@ -29,7 +29,7 @@ func setupSession(t *testing.T, vars map[string]string, wd string, pane bool, op
 	outR, outW := io.Pipe()
 	args := []string{"mcp"}
 	if pane {
-		args = append(args, "--research")
+		args = append(args, "--pane")
 	}
 	done := make(chan int, 1)
 	var errOut bytes.Buffer

@@ -60,7 +60,8 @@ Open, then only what applies to the row:
   **Give to agent** (it is recorded here, and in rapt ui the person's
   Claude in the project reads it, and gets the focus; see docs/design.md
   §6)
-- a request to answer: **Draft answer**, or **Stop agent** while one works
+- a request an older rapt asked: Open only; its row says to reply with a
+  document, which opens a thread of its own
 - a draft open in my editor: Open only
 
 No row's menu opens, and no row's action runs, while a gate screen is open

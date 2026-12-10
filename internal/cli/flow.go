@@ -515,11 +515,9 @@ while something happens, ✓ done; bold until you open it. Arrows select;
 enter or a click opens a row on the reading screen, each message in
 full; m or a right click opens its actions: Approve and Deliver, with the
 rules of 'rapt approve' and 'rapt deliver', Edit (your $VISUAL or
-$EDITOR), Delete, Draft answer. It checks the hub every few seconds and
-says what arrived ("New request from Ada: Refund webhook"). Draft answer
-runs 'rapt reply --agent' on a request in the background; its row spins,
-its reading screen shows what it does, live, and Stop agent stops it; its
-draft waits for your OK. q quits, asking first while agents run.`,
+$EDITOR), Delete, Give to agent. It checks the hub every few seconds and
+says what arrived ("New document from Ada: Refund webhook"). A request an
+older rapt asked shows read only: reply with a document. q quits.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
@@ -568,7 +566,8 @@ shows what each says in short, plain words; --full, or any output that is
 not a terminal (an agent's shell), shows each message's exact text. To
 output that is not a terminal, a thread of documents shows the text of a
 message someone else wrote only if it is a document you gave to your
-agent in rapt (Give to agent), as it was given.`,
+agent in rapt (Give to agent), as it was given, and of a question thread
+never a request or follow-up someone else asked.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
@@ -587,6 +586,12 @@ agent in rapt (Give to agent), as it was given.`,
 			// To an agent's shell, only what rapt_read would show of a
 			// thread of documents: my own messages, and the documents I
 			// gave to my agent (delivery.Given).
+			// And of a question thread, never a request or follow-up
+			// someone else asked: its person reads it in rapt and replies
+			// with a document.
+			asked := func(m flow.Msg) bool {
+				return !tty && m.Err == nil && m.Msg.From != f.Me.Handle && (m.Msg.Kind == message.KindRequest || m.Msg.Kind == message.KindFollowup)
+			}
 			ungiven := func(flow.Msg) bool { return false }
 			if i := slices.IndexFunc(msgs, func(m flow.Msg) bool { return m.Err == nil }); !tty && i >= 0 && msgs[i].Msg.Kind == message.KindDocument {
 				p, perr := config.Resolve(env.Getenv)
@@ -607,6 +612,8 @@ agent in rapt (Give to agent), as it was given.`,
 					fmt.Fprintf(env.Stdout, "%s\n\n", strings.Join(flow.Lay(lines, width(env.Stdout)), "\n"))
 				} else if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", oneLine(m.Path), oneLine(m.Err.Error()))
+				} else if asked(m) {
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not shown to your agent: your human reads it in rapt and replies with a document\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
 				} else if ungiven(m) {
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not given to your agent: your human gives it in rapt (Give to agent)\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
 				} else {

@@ -20,12 +20,11 @@ import (
 
 func TestPaneArgv(t *testing.T) {
 	const exe, settings = "/opt/rapt/bin/rapt", `{"sandbox":{"enabled":true}}`
-	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp","--research"]}}}`
-	agents := "--agents=" + researchAgent(exe)
-	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + wakeSettings(exe, settings), agents}; !slices.Equal(flags, want) {
+	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp","--pane"]}}}`
+	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + wakeSettings(exe, settings)}; !slices.Equal(flags, want) {
 		t.Errorf("flags %q, want %q", flags, want)
 	}
-	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp, "--settings=" + wakeSettings(exe, ""), agents}) {
+	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp, "--settings=" + wakeSettings(exe, "")}) {
 		t.Errorf("flags without settings %q", got)
 	}
 	const shim = "/data/shim/1/claude"
@@ -56,7 +55,7 @@ func TestPaneArgv(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(mcp, "--mcp-config=")), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.MCPServers["rapt"]; len(cfg.MCPServers) != 1 || s.Command != exe || !slices.Equal(s.Args, []string{"mcp", "--research"}) {
+	if s := cfg.MCPServers["rapt"]; len(cfg.MCPServers) != 1 || s.Command != exe || !slices.Equal(s.Args, []string{"mcp", "--pane"}) {
 		t.Errorf("the MCP config is %+v", cfg)
 	}
 }

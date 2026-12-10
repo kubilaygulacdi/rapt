@@ -45,8 +45,7 @@ type researched struct {
 	runErr  error
 }
 
-// research is the pipeline of 'rapt reply --agent', which r in the inbox
-// runs too: the responder answers the message of thread an answer replies
+// research is the pipeline of 'rapt reply --agent': the responder answers the message of thread an answer replies
 // to, from the tip of its project's mapped branch, and its answer becomes
 // my draft. Nothing is sent. It writes nothing on env's streams: its own
 // lines go to note and the agent's events to event, on its goroutine.

@@ -32,39 +32,29 @@ var skill string
 var gateNow = time.Now
 
 func mcpCmd() *command {
-	var research bool
+	var pane bool
 	return &command{
 		name:  "mcp",
 		short: "Serve rapt's MCP tools to your coding agent on stdin and stdout",
 		long: `Serve rapt's MCP tools to your coding agent on stdin and stdout:
-rapt_directory lists the hub, rapt_draft_request and rapt_draft_followup
-draft a request or a follow-up on this machine, rapt_status shows your
-threads' states without any message's text, rapt_read reads the answers
-you delivered to the agent, and rapt_known lists all a project answered it
-so far. rapt_setup walks rapt's one-time setup (/rapt): each step asks you
+rapt_directory lists the hub, rapt_draft_document drafts a document to a
+teammate's project or a reply in a thread of documents, on this machine,
+rapt_status shows your threads without any message's text, rapt_read reads
+the documents you gave to the agent and the replies and answers delivered
+to it, and rapt_known lists what a project answered it in question threads.
+rapt_draft_request and rapt_draft_followup still draft in older question
+threads. rapt_setup walks rapt's one-time setup (/rapt): each step asks you
 in a Claude Code form, and acts only on your answers there; it never
-approves a person or a project. No tool sends, approves or delivers: you do
-that with 'rapt approve' and 'rapt deliver', in your own terminal. 'rapt
---skill' prints the agent's guide; 'rapt integration install claude'
-registers this server for Claude Code.
+approves a person or a project. No tool sends, approves, gives or
+delivers: you do that in rapt, or with 'rapt approve' and 'rapt deliver' in
+your own terminal. 'rapt --skill' prints the agent's guide; 'rapt
+integration install claude' registers this server for Claude Code.
 
---research, which only rapt ui's claude gets, adds the tools of its
-read-only rapt-research subagent, which rapt's hook lets only that
-subagent call: rapt_request reads an incoming request to the repo's
-project and rapt_draft_answer saves a draft answer to it; rapt_draft_status
-tells, in rapt's words, whether one waits and what it leaves to you, which
-the session asks you about: you type your answer in rapt's own dialog
-(rapt_answer_left), or it sends the question back to the subagent with
-a hint you typed (rapt_recheck), or asks the subagent, once per question,
-to propose how your side could do or provide it (rapt_propose), which
-goes into the draft only if you choose to send it. rapt_correct keeps a
-correction of an answer you sent, with your reason, and the subagent
-researches it again and drafts the corrected answer, which you approve as
-any answer. rapt_read_incoming, the subagent's too, reads a thread asked of
-your project when the session starts it to tell what was asked and what you
-answered.`,
+--pane, which only rapt ui's claude gets, words the tools for a person who
+approves in rapt's inbox beside the session, and records which session
+drafted in a thread, so a reply comes back to it.`,
 		flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&research, "research", false, "add the research subagent's tools (rapt ui's claude only)")
+			fs.BoolVar(&pane, "pane", false, "serve a rapt ui pane's claude")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
@@ -79,64 +69,22 @@ answered.`,
 				Ref:       func(ctx context.Context) (message.Ref, error) { return repoRef(ctx, env, "") },
 				Delivered: delivery.Dir(p.Data),
 				Now:       now,
-				Pane:      research, // only rapt ui's claude gets --research
+				Pane:      pane, // only rapt ui's claude gets --pane
 			}
-			if research {
-				d.Incoming = func(ctx context.Context, thread string) (raptmcp.Incoming, error) {
-					in, _, _, err := incoming(ctx, env, thread)
-					return in, err
-				}
-				d.Draft = func(ctx context.Context, thread string, answers []flow.AgentAnswer) (message.Message, error) {
-					m, err := draftAnswer(ctx, env, thread, answers)
-					if err == nil {
-						markDrafted(env, m)
-					}
-					return m, err
-				}
-				d.Plan = func(ctx context.Context, thread string, seq int, qs []int, why string) (flow.Correction, error) {
-					return planCorrection(ctx, env, thread, seq, qs, why)
-				}
-				d.Waiting = func(ctx context.Context, thread string) (bool, error) { return draftWaiting(ctx, env, thread) }
-				d.Deleted = func(_ context.Context, thread string) (string, error) { return draftDeleted(p, thread) }
-				d.Left = func(ctx context.Context, thread string) ([]raptmcp.Left, error) { return draftLeft(ctx, env, thread) }
-				d.DontKnow = func(ctx context.Context, thread string, n int) (message.Message, []int, error) {
-					return answerLeft(ctx, env, thread, n, "", true, "", "")
-				}
-				d.Recheck = func(ctx context.Context, thread string, a flow.AgentAnswer) (message.Message, error) {
-					m, err := recheckAnswer(ctx, env, thread, a)
-					if err == nil {
-						markDrafted(env, m)
-					}
-					return m, err
-				}
-				d.Propose = func(ctx context.Context, thread string, a flow.AgentAnswer) error {
-					return saveProposal(ctx, env, thread, a)
-				}
-				d.AskProposal = func(ctx context.Context, thread string, n int) error { return askProposal(ctx, env, thread, n) }
-				d.UseProposal = func(ctx context.Context, thread string, n int) (message.Message, []int, error) {
-					m, still, err := useProposal(ctx, env, thread, n)
-					if err == nil {
-						markDrafted(env, m)
-					}
-					return m, still, err
-				}
+			if pane {
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
 			}
 			// The gate only for a rapt ui pane's claude that has it as this
 			// starts: a pane on Windows, of a workspace started before it was
 			// on, or of a claude started with flags of the person's keeps the
 			// plain words, as with the gate off.
-			if session := gateSession(env, p); research && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
+			if session := gateSession(env, p); pane && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
 				if why, _ := session(); why == "" {
 					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session, Now: gateNow, Show: func(thread string) { markOpen(env, thread) }}
-					g.Write = func(ctx context.Context, thread string, n int, text, draft, answers string) (message.Message, []int, error) {
-						return answerLeft(ctx, env, thread, n, text, false, draft, answers)
-					}
-					d.Type = g.Type
 					d.Ask, d.Resume = g.Ask, g.Resume
 				}
 			}
-			steps := &setupSteps{env: env, pane: research}
+			steps := &setupSteps{env: env, pane: pane}
 			// What is set up is read from the hub: an error of that, a sync's, is
 			// framed as data for the agent.
 			next := func(ctx context.Context, a setup.Args) (*setup.Step, setup.Done, error) {

@@ -33,28 +33,22 @@ func keysOf(items []part) []string {
 
 // TestMenuItems: a row's menu has Open, then only what applies to it.
 func TestMenuItems(t *testing.T) {
-	running := &agent{thread: "T-5", seq: 1, start: clock, done: make(chan struct{})}
 	for _, c := range []struct {
 		name    string
 		r       row
-		agent   *agent
 		editing bool
 		want    []string
 		words   []string
 	}{
-		{"my draft, ready", row{kind: 'D', thread: "T-1", seq: 1}, nil, false, []string{"open", "approve", "edit", "delete"}, []string{"Open", "Approve", "Edit", "Delete"}},
-		{"my draft answer, questions left", row{kind: 'D', thread: "T-1", seq: 2, todo: "Answer Q6", form: true}, nil, false, []string{"open", "answer", "edit", "delete"}, []string{"Open", "Answer Q6", "Edit", "Delete"}},
-		{"my draft answer, not finished", row{kind: 'D', thread: "T-1", seq: 2, todo: "Finish answer"}, nil, false, []string{"open", "edit", "delete"}, []string{"Open", "Finish answer", "Delete"}},
-		{"my draft, in my editor", row{kind: 'D', thread: "T-1", seq: 1}, nil, true, []string{"open"}, []string{"Open"}},
-		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, nil, false, []string{"open", "deliver"}, []string{"Open", "Deliver"}},
-		{"a request", row{kind: 'R', thread: "T-5", seq: 1}, nil, false, []string{"open", "draft"}, []string{"Open", "Draft answer"}},
-		{"a request an agent works on", row{kind: 'R', thread: "T-5", seq: 1}, running, false, []string{"open", "stop"}, []string{"Open", "Stop agent"}},
-		{"a thread", row{kind: 't', thread: "T-1"}, nil, false, []string{"open"}, []string{"Open"}},
+		{"my draft, ready", row{kind: 'D', thread: "T-1", seq: 1}, false, []string{"open", "approve", "edit", "delete"}, []string{"Open", "Approve", "Edit", "Delete"}},
+		{"my draft answer, questions left", row{kind: 'D', thread: "T-1", seq: 2, todo: "Answer Q6", form: true}, false, []string{"open", "answer", "edit", "delete"}, []string{"Open", "Answer Q6", "Edit", "Delete"}},
+		{"my draft answer, not finished", row{kind: 'D', thread: "T-1", seq: 2, todo: "Finish answer"}, false, []string{"open", "edit", "delete"}, []string{"Open", "Finish answer", "Delete"}},
+		{"my draft, in my editor", row{kind: 'D', thread: "T-1", seq: 1}, true, []string{"open"}, []string{"Open"}},
+		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, false, []string{"open", "deliver"}, []string{"Open", "Deliver"}},
+		{"a request an older rapt asked", row{kind: 'R', thread: "T-5", seq: 1}, false, []string{"open"}, []string{"Open"}},
+		{"a thread", row{kind: 't', thread: "T-1"}, false, []string{"open"}, []string{"Open"}},
 	} {
 		m := New(context.Background(), Deps{})
-		if c.agent != nil {
-			m.agents = []*agent{c.agent}
-		}
 		if c.editing {
 			m.editing = &editing{thread: c.r.thread}
 		}

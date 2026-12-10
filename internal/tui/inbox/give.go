@@ -122,7 +122,7 @@ func (m *Model) gaveMsg(msg gave) tea.Cmd {
 		return m.sync()
 	}
 	m.giving[msg.h.Thread] = &giving{h: msg.h, at: m.now(), until: m.now().Add(giveFor)}
-	return tea.Batch(m.handOver(msg.h.Thread), m.agentTick())
+	return tea.Batch(m.handOver(msg.h.Thread), m.spinTick())
 }
 
 // handOver tries Deps.Hand on thread's given document, off the UI goroutine.

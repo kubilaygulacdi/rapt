@@ -68,16 +68,13 @@ newest first. Arrows select, enter or a click opens a row
 on the reading screen; m or a right click opens its
 actions: Approve or Deliver (the confirm line comes once
 all of it was read), Edit (your editor, in a pane beside
-these), Delete (y / n), Draft answer, which runs an agent
-in the background: its row spins, its reading screen
-shows what it does, live. Its draft waits for your OK.
-Quitting while agents run asks first.
+these), Delete (y / n), Give to agent (a document,
+to your claude of its project). A request an older rapt
+asked shows read only: reply with a document.
 
-A new request goes by itself to claude in a pane of its
-project, if one runs there: its row says "in your
-session", and claude researches it in a read-only helper.
-With none, an agent starts on it. Either draft waits for
-your OK. An answer to what claude asked from a pane goes
+A reply to a document claude drafted in a pane goes into
+that session as it arrives, unless rapt's scanner flags
+something in it. An answer to what claude asked from a pane goes
 into that session as it arrives, unread by you, unless
 rapt's scanner flags something in it: then deliver it
 yourself. One to a request you wrote with 'rapt ask' goes
@@ -601,9 +598,6 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		a.prefix = false
 		if k == "q" {
 			a.ask, a.yes = "quit? the open inbox screen sends nothing", func() tea.Cmd { return tea.Quit }
-			if n := a.agents(); n > 0 {
-				a.ask = fmt.Sprintf("quit and stop %d running agent(s)? the open inbox screen sends nothing", n)
-			}
 		}
 		return nil
 	case a.prefix:
@@ -645,9 +639,6 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 		t.zoom = !t.zoom
 	case k == "x":
 		a.ask, a.yes = fmt.Sprintf("close %s?", t.focus.p.name), a.closePane
-		if n := a.agents(); n > 0 && len(a.panes()) == 1 {
-			a.ask = fmt.Sprintf("close %s, quit and stop %d running agent(s)?", t.focus.p.name, n)
-		}
 	case k == "c":
 		cmd, err = a.newTab(t.dir)
 	case k == "s":
@@ -658,14 +649,9 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 		a.help = true
 	case k == "q":
 		a.yes = func() tea.Cmd { return tea.Quit }
-		switch n, g := a.running(), a.agents(); {
-		case n > 0 && g > 0:
-			a.ask = fmt.Sprintf("quit and stop %d running command(s) and %d agent(s)?", n, g)
-		case n > 0:
+		if n := a.running(); n > 0 {
 			a.ask = fmt.Sprintf("quit and stop %d running command(s)?", n)
-		case g > 0:
-			a.ask = fmt.Sprintf("quit and stop %d running agent(s)?", g)
-		default:
+		} else {
 			return tea.Quit
 		}
 	case k == "r":
@@ -686,15 +672,6 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 func (a *App) takesEsc() bool {
 	s, ok := a.sidebar.(escTaker)
 	return ok && s.TakesEsc()
-}
-
-// agents is how many agents the sidebar runs, if it runs any (the inbox's
-// Running): quitting stops them, so it asks first.
-func (a *App) agents() int {
-	if s, ok := a.sidebar.(interface{ Running() int }); ok {
-		return s.Running()
-	}
-	return 0
 }
 
 func (a *App) running() int {

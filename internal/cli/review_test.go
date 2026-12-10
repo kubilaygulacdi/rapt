@@ -171,9 +171,9 @@ func TestHiddenText(t *testing.T) {
 	m := message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindRequest, Seq: 1, Version: 1, From: "ada",
 		To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: now, Questions: []int{1, 2},
 		Body: strings.Replace(reqBody, "core-api\n", "core-api"+smuggle("key")+"\n", 1)}
-	r.tm.push(r.signed(r.tm.ids["ada"], m), nil) // as a client without the check would
-	for _, args := range [][]string{{"show", m.Thread}, {"inbox"}} {
-		out := r.tm.run("bora", "", exitOK, "core-api<U+E015B><U+E0155>", "", args...)
+	r.tm.push(r.signed(r.tm.ids["ada"], m), nil)                                               // as a client without the check would
+	for who, args := range map[string][]string{"ada": {"show", m.Thread}, "bora": {"inbox"}} { // the asker's shell shows its text
+		out := r.tm.run(who, "", exitOK, "core-api<U+E015B><U+E0155>", "", args...)
 		if strings.ContainsRune(out, 0xE015B) {
 			t.Errorf("rapt %s printed a variation selector raw:\n%s", args[0], out)
 		}
@@ -556,7 +556,7 @@ func TestTabs(t *testing.T) {
 		t.Errorf("approve shows %q and %q, drawn %q and %q: a bit the person cannot see", spaces, tab, spacesDrawn, tabDrawn)
 	}
 	thread, _, _ := r.send(strings.Replace(reqBody, "Cite file:line.", "\tCite file:line.", 1))
-	r.tm.run("bora", "", exitOK, "\n"+flow.Gutter+"→       Cite file:line.\n", "", "show", thread)
+	r.tm.run("ada", "", exitOK, "\n"+flow.Gutter+"→       Cite file:line.\n", "", "show", thread)
 }
 
 // TestLongNameFreeze (final check of PR #10): junk with very long names
