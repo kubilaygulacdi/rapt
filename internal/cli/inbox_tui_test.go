@@ -44,6 +44,7 @@ type tui struct {
 	peekErr error
 	waits   []time.Duration
 	notices []string
+	alerts  []string // each Alert: the workspace's bell
 	drains  int
 	noTTY   bool // the terminal check fails
 	looks   []func(time.Time) tea.Msg
@@ -131,6 +132,8 @@ func (u *tui) send(msgs ...tea.Msg) {
 			msgs = append(msgs, uv.PrimaryDeviceAttributesEvent{62, 22})
 		} else if n, ok := msg.(inbox.Notice); ok {
 			u.notices = append(u.notices, string(n))
+		} else if a, ok := msg.(inbox.Alert); ok {
+			u.alerts = append(u.alerts, string(a))
 		} else if r, ok := msg.(inbox.EditRun); ok { // the workspace's pane, or the terminal, runs my editor
 			argv, _, _ := r.Run()
 			err := errors.New("no editor in this test")

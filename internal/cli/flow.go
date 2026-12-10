@@ -609,7 +609,8 @@ func statusCmd() *command {
 		args:  "[<thread>]",
 		short: "Show the state and open questions of your threads",
 		long: `Sync the hub, then show each thread you asked in or own the project of: its
-state (open, partly_answered, answered or closed) and its open questions.
+state (open, partly_answered, answered or closed) and its open questions;
+for a thread of documents, who opened it and how many documents it holds.
 With a thread, show that thread, and each open question's latest status.
 The state is computed from the thread's valid messages only; a thread whose
 state can't be computed is listed invalid, with the reason.`,
@@ -635,7 +636,17 @@ state can't be computed is listed invalid, with the reason.`,
 						fmt.Fprintf(&b, "  Q%d  %s\n", q, cmp.Or(string(t.Status[q]), "not answered yet"))
 					}
 				}
-				first := t.Messages[0]
+				first, last := t.Messages[0], t.Messages[len(t.Messages)-1]
+				if first.Kind == message.KindDocument {
+					n := 0
+					for _, m := range t.Messages {
+						if m.Kind == message.KindDocument {
+							n, last = n+1, m
+						}
+					}
+					fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s wrote to %s  documents: %d, the latest from %s\n", t.ID, t.State, first.From, first.To.Project, n, last.From)))
+					continue
+				}
 				fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s asked %s  open: %s\n%s", t.ID, t.State, first.From, first.To.Project, strings.Join(open, " "), b.String())))
 			}
 			if len(invalid) > 0 {

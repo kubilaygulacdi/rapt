@@ -496,3 +496,49 @@ func TestItem(t *testing.T) {
 		t.Errorf("line %q", l)
 	}
 }
+
+// TestDocuments: a thread of documents with no draft of mine says what
+// happens next for me: closed; my document sent, waiting for their reply;
+// their first document, or their reply to mine, which needs me.
+func TestDocuments(t *testing.T) {
+	to := message.To{Project: "core-api", Owners: []string{"bora"}}
+	doc := func(seq int, from string) message.Message {
+		return message.Message{Kind: message.KindDocument, Seq: seq, From: from, To: to}
+	}
+	name := func(h string) string { return map[string]string{"ada": "Ada", "bora": "Bora"}[h] }
+	for _, c := range []struct {
+		me           string
+		msgs         []message.Message
+		state        message.State
+		glyph        int
+		status, full string
+	}{
+		{"ada", []message.Message{doc(1, "ada")}, message.StateOpen, busy, "waiting for Bora", "Sent · waiting for Bora's reply"},
+		{"bora", []message.Message{doc(1, "ada")}, message.StateOpen, needs, "new", "New document from Ada"},
+		{"ada", []message.Message{doc(1, "ada"), doc(2, "bora")}, message.StateOpen, needs, "replied", "Bora replied"},
+		{"bora", []message.Message{doc(1, "ada"), doc(2, "bora")}, message.StateOpen, busy, "waiting for Ada", "Sent · waiting for Ada's reply"},
+		{"bora", []message.Message{doc(1, "ada"), doc(2, "bora"), doc(3, "ada")}, message.StateOpen, needs, "replied", "Ada replied"},
+		{"ada", []message.Message{doc(1, "ada"), {Kind: message.KindClose, Seq: 2, From: "bora"}}, message.StateClosed, done, "closed", "Closed"},
+	} {
+		th := message.Thread{Messages: c.msgs, State: c.state}
+		if g, s, f := documents(th, c.me, name); g != c.glyph || s != c.status || f != c.full {
+			t.Errorf("%s, %d messages: %d %q %q, want %d %q %q", c.me, len(c.msgs), g, s, f, c.glyph, c.status, c.full)
+		}
+	}
+	var s snapshot
+	th := message.Thread{Messages: []message.Message{doc(1, "ada"), doc(2, "bora")}}
+	th.Messages[0].Body, th.Messages[1].Body = "# Refund webhook\n", "# Re\n"
+	for _, c := range []struct {
+		me  string
+		x   message.Message
+		out string
+	}{
+		{"bora", th.Messages[0], "New document from ada: Refund webhook"},
+		{"ada", th.Messages[1], "bora replied: Refund webhook"},
+		{"ada", th.Messages[0], "Your document to bora was sent"},
+	} {
+		if got := s.notice(th, c.x, c.me); got != c.out {
+			t.Errorf("notice = %q, want %q", got, c.out)
+		}
+	}
+}

@@ -172,7 +172,7 @@ func TestThreadRules(t *testing.T) {
 		new(msg(11, message.KindNote, "bora", "", "Late.\n")): "the thread was closed at seq 10",
 		new(msg(13, message.KindNote, "ada", "", "Gap.\n")):   "its seq 13 comes after seq 12, which no file of the thread holds",
 		&other:  "its questions start at Q2, not Q1",
-		&orphan: "the thread has no valid request before it",
+		&orphan: "the thread has no valid request or document that opens it before it",
 	} {
 		for p, b := range r.signed(r.tm.ids[m.From], *m) {
 			files[p] = b

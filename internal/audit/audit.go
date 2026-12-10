@@ -56,6 +56,7 @@ const (
 	AnswerDeliveredToAgent   Event = "answer.delivered_to_agent"   // the requester handed an answer to their agent
 	AnswerDeliveredToSession Event = "answer.delivered_to_session" // rapt ui handed an answer, nothing flagged, to the requester's session waiting for it
 	AnswerReceived           Event = "answer.received"             // an answer to my request arrived, signature checked
+	DocumentReceived         Event = "document.received"           // a document to me arrived in a thread of documents, signature checked
 	DraftDeleted             Event = "draft.deleted"               // content_sha256: the bytes deleted
 	ChainBroken              Event = "audit.chain_broken"          // written by Append only, see Append
 )
@@ -64,6 +65,7 @@ const (
 var appendable = []Event{
 	RequestReceived, ResponderStarted, ResponderTool, ResponderFinished, DraftCreated, DraftEdited, FlagAcknowledged,
 	MessageApproved, MessagePushed, AnswerDeliveredToAgent, AnswerDeliveredToSession, AnswerReceived, DraftDeleted,
+	DocumentReceived,
 }
 
 // Genesis is the prev_hash of a chain's first entry.

@@ -42,7 +42,8 @@ func newPane(thread string, t message.Thread, msgs []flow.Msg, draft *message.Me
 			p.lines = append(p.lines, faint.Styled(fit(one(earlier), w)))
 		}
 	case len(t.Messages) > 0:
-		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s asked %s", t.ID, t.State, t.Messages[0].From, t.Messages[0].To.Project))
+		verb := map[bool]string{true: "wrote to", false: "asked"}[t.Messages[0].Kind == message.KindDocument]
+		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s %s %s", t.ID, t.State, t.Messages[0].From, verb, t.Messages[0].To.Project))
 		for q := 1; q <= t.Asked; q++ {
 			p.lines = append(p.lines, fmt.Sprintf("  Q%d  %s", q, cmp.Or(string(t.Status[q]), "not answered yet")))
 		}

@@ -481,7 +481,8 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 			}
 		}
 		// A message's place in its thread folder is its seq and version: a
-		// name there under another kind, whatever its mode, takes it too.
+		// name there under another kind, whatever its mode, takes it too, a
+		// kind a newer rapt wrote as well.
 		// Names lists the same names, so the flow never picks such a seq.
 		for _, p := range paths {
 			l, err := message.ParsePath(p)
@@ -494,7 +495,7 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 			}
 			for _, n := range names {
 				n = path.Dir(p) + "/" + n
-				if o, err := message.ParsePath(n); err == nil && n != p && o.Seq == l.Seq && o.Version == l.Version {
+				if o, err := message.ParsePath(n); (err == nil || errors.Is(err, message.ErrNewer)) && n != p && o.Seq == l.Seq && o.Version == l.Version {
 					return "", &PathTakenError{Path: n}
 				}
 			}
