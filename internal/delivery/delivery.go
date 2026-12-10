@@ -191,7 +191,7 @@ func Deliver(open func() (*flow.Flow, error), a flow.Msg, typed string, now time
 	if typed != a.Msg.Thread {
 		return fmt.Errorf("you typed %.20q, not %s: nothing was delivered", typed, a.Msg.Thread)
 	}
-	return hand(open, a, false, now)
+	return hand(open, a, false, now, nil)
 }
 
 // Arrive delivers a, the answer Pick returned with raw, its exact bytes, to
@@ -200,10 +200,11 @@ func Deliver(open func() (*flow.Flow, error), a flow.Msg, typed string, now time
 // for its human, who delivers it on the deliver screen, when the scanner
 // flags anything in raw or raw holds a character a terminal does not show
 // (flow.Printable). Then, as Deliver: open syncs again, and a must still be
-// a valid answer to my request, byte for byte, and not delivered yet. It
-// audits answer.delivered_to_session, then records the delivery as
-// Arrived.
-func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Time) error {
+// a valid answer to my request, byte for byte, and not delivered yet.
+// Then, under the deliveries' lock, wake wakes the session: if it fails,
+// nothing is recorded. It audits answer.delivered_to_session, then
+// records the delivery as Arrived.
+func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Time, wake func() error) error {
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != a.Sum {
 		return errors.New("the bytes given are not the answer's: nothing was delivered")
 	}
@@ -213,15 +214,16 @@ func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Ti
 	if flow.Printable(string(raw)) != string(raw) {
 		return errors.New("it holds characters a terminal does not show, so its human delivers it: nothing was delivered")
 	}
-	return hand(open, a, true, now)
+	return hand(open, a, true, now, wake)
 }
 
 // hand records the delivery of a, by Arrive if arrived, else by Deliver,
 // after checking it is still a valid answer to my request on the hub, byte
 // for byte, and auditing it: the one caller of Mark. Under a lock, so the
 // two can't both deliver it: Arrive refuses an answer delivered already,
-// and Deliver one Arrive delivered.
-func hand(open func() (*flow.Flow, error), a flow.Msg, arrived bool, now time.Time) error {
+// and Deliver one Arrive delivered. wake, if set, runs there before the
+// audit and the record, which it stops if it fails.
+func hand(open func() (*flow.Flow, error), a flow.Msg, arrived bool, now time.Time, wake func() error) error {
 	thread := a.Msg.Thread
 	f, err := open()
 	var answers []flow.Msg
@@ -248,6 +250,11 @@ func hand(open func() (*flow.Flow, error), a flow.Msg, arrived bool, now time.Ti
 	}
 	if i := slices.IndexFunc(recs, func(r Record) bool { return r.Path == a.Path && r.SHA256 == a.Sum }); i >= 0 && (arrived || recs[i].Arrived) {
 		return errors.New("rapt already delivered this answer to your agent: nothing was delivered again")
+	}
+	if wake != nil {
+		if err := wake(); err != nil {
+			return fmt.Errorf("nothing was delivered: wake the session: %w", err)
+		}
 	}
 	ev := audit.AnswerDeliveredToAgent
 	if arrived {

@@ -68,9 +68,7 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 				}
 				return nil
 			}
-			if env.Stdin != nil { // Claude Code's hook input: not needed
-				go io.Copy(io.Discard, env.Stdin)
-			}
+			session := hookSession(env.Stdin)
 			dir, ok := paneQueue(env, p)
 			if err != nil || !ok {
 				return nil // not a claude of a rapt ui pane
@@ -83,8 +81,13 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 				return fmt.Errorf("arm the pane's queue: %w", err)
 			}
 			defer lock.Close()
-			// rapt ui routes a request to this session by its project.
+			// rapt ui routes a request to this session by its project, and
+			// queues only for this session: one queued for an earlier
+			// session of the pane is not shown.
 			_ = wake.SetRoot(dir, env.Getenv("CLAUDE_PROJECT_DIR"))
+			if err := wake.SetSession(dir, <-session); err != nil {
+				return nil
+			}
 			es, err := wake.Wait(ctx, dir, time.Second, parentAlive(runtime.GOOS, os.Getppid, term.Created))
 			if err != nil {
 				return nil
@@ -93,6 +96,35 @@ responder's snapshot leaves out (rapt's secret paths and the project's
 			return exitWith(2)
 		},
 	}
+}
+
+// hookSession reads Claude Code's hook input on in, JSON with the
+// session's id, and sends that id, "" if it has none or in gives none
+// within a second (in is no hook's pipe).
+func hookSession(in io.Reader) <-chan string {
+	c := make(chan string, 1)
+	if in == nil {
+		c <- ""
+		return c
+	}
+	got := make(chan string, 1)
+	go func() {
+		var h struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(io.LimitReader(in, 1<<20)).Decode(&h)
+		got <- h.SessionID
+		io.Copy(io.Discard, in)
+	}()
+	go func() {
+		select {
+		case s := <-got:
+			c <- s
+		case <-time.After(time.Second):
+			c <- ""
+		}
+	}()
+	return c
 }
 
 // parentAlive reports whether the watcher's parent, its claude, still

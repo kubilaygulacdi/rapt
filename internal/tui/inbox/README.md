@@ -21,8 +21,9 @@ reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`
 your agent` (given to my agent), `Closed`. In rapt ui a reply to my
 document goes by itself to my Claude that drafted in the thread (`Going
 to your Claude`, then `With your agent`); if it can't, the row says why:
-`Bora replied · the Claude that sent yours is closed: give it to your
-agent`, or `· the scanner flagged it: read it, then give it to your
+`Bora replied · no Claude of yours in checkout-web is waiting for rapt:
+give it to your agent`, `· give it to your agent` (no project on my
+side), or `· the scanner flagged it: read it, then give it to your
 agent`.
 
 ## Keys and mouse

@@ -203,7 +203,7 @@ func New(d Deps) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_directory", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "List the hub's members (handle, name) and projects (slug, description, owners, whether you may ask it or send it a document)."}, d.directory)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_request",
-		Description: "Draft a request to a teammate's project. It is saved on this machine only: nothing is sent until " + approves}, d.draftRequest)
+		Description: "For older question threads only: to ask a teammate's project anything new, write a document with rapt_draft_document instead. Draft a request of numbered questions to a teammate's project. It is saved on this machine only: nothing is sent until " + approves}, d.draftRequest)
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_draft_followup",
 		Description: "Draft a follow-up in a thread you asked, once your human has delivered its latest answer to you: more questions, numbered on from the thread's last. It is saved on this machine only: nothing is sent until " + approves}, d.draftFollowup)
 	sdk.AddTool(s, d.documentTool(), d.draftDocument)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // Give to agent (docs/design.md §6): on a thread of documents whose latest
@@ -182,15 +183,48 @@ type replied struct {
 	why    string
 }
 
-// reply hands r's document, a reply to mine, to my session through
-// Deps.Reply, off the UI goroutine.
-func (m *Model) reply(r row) tea.Cmd {
-	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine, Sum: r.sum}
-	m.replying[r.thread] = r.give
+// otherSide reports whether from is on the other side of t, a thread of
+// documents, from me: its opener's if I am not it, else an owner's.
+func otherSide(t message.Thread, me, from string) bool {
+	opener := t.Messages[0].From
+	return (from == opener) != (me == opener)
+}
+
+// unread are the replies to my document in r's thread that the read
+// before did not hold (seen, by thread and seq): the documents from the
+// other side after my latest one, in seq order.
+func (m *Model) unread(r row, seen map[news]bool, me string) []Handover {
+	t := m.snap.states[r.thread]
+	mine := 0
+	for _, x := range t.Messages {
+		if x.Kind == message.KindDocument && x.From == me {
+			mine = x.Seq
+		}
+	}
+	var hs []Handover
+	for _, x := range m.snap.views[r.thread] {
+		d := x.Msg
+		if x.Err == nil && d.Kind == message.KindDocument && d.Seq > mine && otherSide(t, me, d.From) && !seen[news{r.thread, d.Seq, ""}] {
+			hs = append(hs, Handover{Thread: r.thread, Seq: d.Seq, From: d.From, Project: t.Messages[0].To.Project, Mine: r.mine, Sum: x.Sum})
+		}
+	}
+	return hs
+}
+
+// reply hands hs, replies to my document in one thread, each in seq
+// order, to my session through Deps.Reply, off the UI goroutine; it stops
+// at the first one not handed.
+func (m *Model) reply(hs []Handover) tea.Cmd {
+	thread, last := hs[0].Thread, hs[len(hs)-1].Seq
+	m.replying[thread] = last
 	ctx, reply := m.ctx, m.deps.Reply
 	return func() tea.Msg {
-		ok, why := reply(ctx, h)
-		return replied{h.Thread, h.Seq, ok, why}
+		for _, h := range hs {
+			if ok, why := reply(ctx, h); !ok {
+				return replied{thread, last, false, why}
+			}
+		}
+		return replied{thread, last, true, ""}
 	}
 }
 

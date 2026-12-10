@@ -175,7 +175,7 @@ type row struct {
 	todo                string
 	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
 	from, sum           string // that document's sender, and the SHA-256 of its file as read
-	reply               bool   // that document replies to one of mine: it came after one
+	reply               bool   // that document replies to one of mine: it came after one, from the other side of the thread
 	mate
 }
 
@@ -206,6 +206,7 @@ type snapshot struct {
 	earlier map[string]string
 	team    team
 	news    []news
+	me      string // my handle
 	err     error
 }
 
@@ -410,6 +411,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		return s
 	}
 	me := f.Me.Handle
+	s.me = me
 	last := map[string]int{} // by thread, its last message's seq from the other side
 	latest := activity(threads, ds)
 	name := func(h string) string {
@@ -479,7 +481,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 				r.glyph, r.status, r.full = documents(t, me, name, last.Path != "" && delivery.Given(recs, last))
 				if t.State != message.StateClosed {
 					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
-					r.reply = slices.ContainsFunc(t.Messages, func(x message.Message) bool {
+					r.reply = otherSide(t, me, last.Msg.From) && slices.ContainsFunc(t.Messages, func(x message.Message) bool {
 						return x.Kind == message.KindDocument && x.From == me && x.Seq < last.Msg.Seq
 					})
 				}
@@ -771,8 +773,12 @@ func (m *Model) state(r row) row {
 		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
 	}
 	if h, ok := m.held[r.thread]; ok && h.seq == r.give && r.kind == 't' && r.glyph == needs && r.status == "replied" {
+		if r.mine == "" {
+			h.why = cmp.Or(map[string]string{"gone": "none"}[h.why], h.why)
+		}
 		r.full += map[string]string{
-			"gone":    " · the Claude that sent yours is closed: give it to your agent",
+			"none":    " · give it to your agent",
+			"gone":    " · no Claude of yours in " + r.mine + " is waiting for rapt: give it to your agent",
 			"flagged": " · the scanner flagged it: read it, then give it to your agent",
 		}[h.why]
 	}

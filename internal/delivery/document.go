@@ -116,9 +116,12 @@ var ErrHeld = errors.New("its human reads it first")
 // holds a character a terminal does not show (flow.Printable); they give
 // it to their agent in rapt. Then open syncs again: it must still be a
 // valid document of a thread of documents of mine, not closed, byte for
-// byte, after one of mine, and not given or delivered yet. It audits
+// byte, after one of mine, written on the other side of the thread (the
+// opener's if I own its project, an owner's if I opened it), and not given
+// or delivered yet. Then, under the deliveries' lock, wake wakes the
+// session: if it fails, nothing is recorded. It audits
 // document.delivered_to_session, then records it as Arrived.
-func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum string, raw []byte, now time.Time) error {
+func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum string, raw []byte, now time.Time, wake func() error) error {
 	if s := sha256.Sum256(raw); hex.EncodeToString(s[:]) != sum {
 		return errors.New("the bytes given are not the document's: nothing was delivered")
 	}
@@ -140,7 +143,10 @@ func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum
 	if err != nil {
 		return fmt.Errorf("nothing was delivered: %w", err)
 	}
-	i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == seq && m.Msg.From != f.Me.Handle && m.Sum == sum })
+	opener := docs[0].Msg.From
+	i := slices.IndexFunc(docs, func(m flow.Msg) bool {
+		return m.Msg.Seq == seq && m.Msg.From != f.Me.Handle && m.Sum == sum && (m.Msg.From == opener) != (f.Me.Handle == opener)
+	})
 	if i < 0 || !slices.ContainsFunc(docs[:i], func(m flow.Msg) bool { return m.Msg.From == f.Me.Handle }) {
 		return fmt.Errorf("nothing was delivered: thread %s has no reply to a document of yours at seq %d, as read", thread, seq)
 	}
@@ -159,6 +165,9 @@ func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum
 	}
 	if Given(recs, d) {
 		return errors.New("rapt already gave or delivered this document to your agent: nothing was delivered again")
+	}
+	if err := wake(); err != nil {
+		return fmt.Errorf("nothing was delivered: wake the session: %w", err)
 	}
 	e := audit.Entry{Event: audit.DocumentArrived, Thread: thread, MsgID: d.Msg.ID, Path: d.Path, ContentSHA256: d.Sum, Detail: fmt.Sprintf("seq %d, from %s", seq, d.Msg.From)}
 	if _, err := f.Log.Append(e); err != nil {

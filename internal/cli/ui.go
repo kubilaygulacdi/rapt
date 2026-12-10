@@ -514,8 +514,7 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 				dir = d
 			}
 		}
-		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
-		if dir == "" || delivery.Arrive(open, a, raw, now()) != nil {
+		if dir == "" {
 			return false
 		}
 		e := wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project}
@@ -524,8 +523,10 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 				e.Corrects = of.Seq
 			}
 		}
-		_ = wake.Queue(dir, e)
-		return true
+		// Woken first, under the deliveries' lock: nothing is recorded
+		// for a session rapt could not wake.
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		return delivery.Arrive(open, a, raw, now(), func() error { return wake.Queue(dir, e) }) == nil
 	}
 }
 
@@ -570,15 +571,19 @@ func sessionHand(env Env, shim string, claudes func() []string) func(context.Con
 // document that just arrived, to my own claude session that drafted in the
 // thread (wake.AskedFrom), still waiting for rapt (wake.Armed, its pane's
 // foreground job by claudes) and still in the project on my side, with no
-// one choosing it: delivery.ArriveDocument records it, unless the scanner
-// flags something in it, and the session is woken with rapt's fixed words,
-// ids only. Else why: "gone", no such session; "flagged", its human reads
-// it first; "" for any other failure.
+// one choosing it: the session is woken with rapt's fixed words, ids only,
+// and delivery.ArriveDocument records it, unless the scanner flags
+// something in it. Else why: "none", no project on my side, so no session
+// it could be in; "gone", no such session waits; "flagged", its human
+// reads it first; "" for any other failure.
 func sessionReply(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
 	return func(ctx context.Context, h inbox.Handover) (bool, string) {
+		if h.Mine == "" {
+			return false, "none"
+		}
 		dir := ""
 		for _, d := range wake.AskedFrom(shim, h.Thread) {
-			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && (h.Mine == "" || mappedProject(ctx, env, wake.Root(d)) == h.Mine) {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && mappedProject(ctx, env, wake.Root(d)) == h.Mine {
 				dir = d
 				break
 			}
@@ -600,12 +605,12 @@ func sessionReply(env Env, shim string, claudes func() []string) func(context.Co
 			return false, ""
 		}
 		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
-		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now()); errors.Is(err, delivery.ErrHeld) {
+		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq}
+		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now(), func() error { return wake.Queue(dir, e) }); errors.Is(err, delivery.ErrHeld) {
 			return false, "flagged"
 		} else if err != nil {
 			return false, ""
 		}
-		_ = wake.Queue(dir, wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq})
 		return true, ""
 	}
 }

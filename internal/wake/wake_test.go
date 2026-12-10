@@ -288,3 +288,30 @@ func TestAsked(t *testing.T) {
 		}
 	}
 }
+
+// TestStaleEvents: an event queued for a session of the pane that ended is
+// never shown to the next one; one queued for the session now is.
+func TestStaleEvents(t *testing.T) {
+	dir, _ := armed(t)
+	if err := SetSession(dir, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	old := Event{Kind: Replied, Thread: "T-d0c5aa", From: "bora", Project: "core-api", Seq: 2}
+	if err := Queue(dir, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSession(dir, "sess-2"); err != nil { // a new claude in the pane
+		t.Fatal(err)
+	}
+	now := Event{Kind: Replied, Thread: "T-d0c5aa", From: "bora", Project: "core-api", Seq: 3}
+	if err := Queue(dir, now); err != nil {
+		t.Fatal(err)
+	}
+	now.Session = "sess-2"
+	if got := take(dir); !slices.Equal(got, []Event{now}) {
+		t.Errorf("take = %+v, want only %+v", got, now)
+	}
+	if err := SetSession(dir, "not a session; rm -rf"); err != nil || Session(dir) != "" {
+		t.Errorf("a bad id is kept as %q (%v), want unknown", Session(dir), err)
+	}
+}

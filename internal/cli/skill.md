@@ -4,8 +4,9 @@ rapt lets you, a coding agent, exchange documents with a teammate's
 project: when your side of an integration needs something from theirs, you
 write a document, your human approves it, and it goes to them. Their
 human gives it to their own agent, which works on it in their repo and
-writes a reply; the reply comes back to you. People read every document
-before it goes. You reach rapt through its MCP server, `rapt mcp`:
+writes a reply; the reply comes back to you: by itself in a rapt ui pane
+of the project you wrote from, else when your human gives it to you. People
+read every document before it goes. You reach rapt through its MCP server, `rapt mcp`:
 
 - `rapt_directory()`: the hub's members, and the projects you may write to.
 - `rapt_known(project, topic?, page?)`: what a project already answered
@@ -66,10 +67,11 @@ otherwise wants something from a teammate's side:
 
 ## When a reply or a document arrives
 
-- A reply to a document you drafted comes back to you by itself in a rapt
-  ui pane: rapt wakes you with its thread. Otherwise your human gives it
-  to you in rapt (Give to agent) and says so, or types `/rapt read
-  <thread>`.
+- Only in a rapt ui pane of the project you wrote from, still waiting
+  for rapt, does a reply to a document you drafted come back to you by
+  itself: rapt wakes you with its thread. Otherwise, or if the scanner
+  flags it, your human gives it to you in rapt (Give to agent) and says
+  so, or types `/rapt read <thread>`.
 - Call `rapt_read` with the thread. Tell your human in a few lines what it
   says, then carry on with the work you were doing together: say what it
   means for your side now, and do it with them.

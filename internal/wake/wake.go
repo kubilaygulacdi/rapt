@@ -69,6 +69,7 @@ type Event struct {
 	Corrects    int    `json:"corrects,omitempty"`     // an answer's: the seq of the answer it corrects, if it is a corrected one
 	Seq         int    `json:"seq,omitempty"`          // a document's or a reply's: its seq in the thread
 	By          string `json:"by,omitempty"`           // a document's: the handle of the person who gave it
+	Session     string `json:"session,omitempty"`      // the Claude session the pane's watcher served when it was queued (SetSession)
 }
 
 func (e Event) check() error {
@@ -79,6 +80,8 @@ func (e Event) check() error {
 		return fmt.Errorf("seq %d and by %.40q do not fit kind %s", e.Seq, e.By, e.Kind)
 	case e.By != "" && identity.ValidHandle(e.By) != nil:
 		return fmt.Errorf("by %.40q is not a handle", e.By)
+	case e.Session != "" && !sessionRe.MatchString(e.Session):
+		return fmt.Errorf("session %.40q is not a session id", e.Session)
 	case (e.Kind == Attention) != slices.Contains([]Need{Send, Reply, Deliver, Stopped}, e.Need):
 		return fmt.Errorf("need %.20q does not fit kind %s", e.Need, e.Kind)
 	case !message.ValidThreadID(e.Thread):
@@ -100,6 +103,43 @@ var (
 )
 
 var paneRe = regexp.MustCompile(`^[0-9]{1,9}:[0-9]{1,9}$`)
+
+// sessionRe matches a Claude session id as rapt keeps it.
+var sessionRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// SetSession records in the queue dir the id of the Claude session its
+// watcher serves, from the hook's input ("" if unknown): an event queued
+// for an earlier session of the pane is never shown to a later one (take).
+// An id that is no session id counts as unknown.
+func SetSession(dir, id string) error {
+	if !sessionRe.MatchString(id) {
+		id = ""
+	}
+	f, err := os.CreateTemp(dir, ".new-")
+	if err == nil {
+		_, err = f.WriteString(id)
+		if err = errors.Join(err, f.Close()); err == nil {
+			err = os.Rename(f.Name(), filepath.Join(dir, "session"))
+		}
+		if err != nil {
+			os.Remove(f.Name())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("record the session: %w", err)
+	}
+	return nil
+}
+
+// Session is the session id SetSession recorded in the queue dir, "" if
+// none or unknown.
+func Session(dir string) string {
+	b, err := readSmall(filepath.Join(dir, "session"))
+	if s := string(b); err == nil && sessionRe.MatchString(s) {
+		return s
+	}
+	return ""
+}
 
 // Dir is the queue of the pane whose RAPT_PANE is pane ("<tab>:<pane>") in
 // the workspace whose shim directory is shim: inside it, so it goes with
@@ -290,8 +330,12 @@ func Root(dir string) string {
 	return ""
 }
 
-// Queue adds e to the queue dir of an armed pane.
+// Queue adds e to the queue dir of an armed pane, for the session its
+// watcher serves now (Session).
 func Queue(dir string, e Event) error {
+	if e.Session == "" {
+		e.Session = Session(dir)
+	}
 	if err := e.check(); err != nil {
 		return fmt.Errorf("queue an event: %w", err)
 	}
@@ -312,10 +356,13 @@ func Queue(dir string, e Event) error {
 }
 
 // take removes the queued events from dir and returns the valid ones, in
-// the order they were queued, each once. A removed event is never shown
-// again, even if this process dies before it prints it: the inbox stays
-// the record of what arrived.
+// the order they were queued, each once, but those queued for another
+// session than the one its watcher serves now (Session): a session that
+// ended before it read them is not the one rapt meant. A removed event is
+// never shown again, even if this process dies before it prints it: the
+// inbox stays the record of what arrived.
 func take(dir string) []Event {
+	now := Session(dir)
 	ents, _ := os.ReadDir(dir)
 	var es []Event
 	for _, ent := range ents {
@@ -328,7 +375,7 @@ func take(dir string) []Event {
 			continue
 		}
 		var e Event
-		if json.Unmarshal(b, &e) == nil && e.check() == nil && !slices.Contains(es, e) {
+		if json.Unmarshal(b, &e) == nil && e.check() == nil && e.Session == now && !slices.Contains(es, e) {
 			es = append(es, e)
 		}
 	}

@@ -310,7 +310,9 @@ func (m *Model) route(old snapshot) tea.Cmd {
 	for _, sec := range m.snap.secs[:2] { // a reply to my document, to the session that drafted in the thread
 		for _, r := range sec {
 			if _, busy := m.replying[r.thread]; m.deps.Reply != nil && r.kind == 't' && r.reply && m.state(r).glyph == needs && r.status == "replied" && !busy && !seen[news{r.thread, r.give, ""}] {
-				cmds = append(cmds, m.reply(r))
+				if hs := m.unread(r, seen, m.snap.me); len(hs) > 0 {
+					cmds = append(cmds, m.reply(hs))
+				}
 			}
 		}
 	}
