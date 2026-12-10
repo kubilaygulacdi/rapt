@@ -140,6 +140,12 @@ type Runner interface {
 // Config.Claude, nothing opens.
 type Opener interface{ ClaudeIn() string }
 
+// Focuser is a message a sidebar's Cmd may return to give the focus to the
+// pane whose RAPT_PANE FocusPane names, in whichever tab it is, as the
+// inbox does once it handed a document to that pane's claude. None: nothing
+// changes.
+type Focuser interface{ FocusPane() string }
+
 // escTaker is a sidebar that takes Esc itself while something of its own
 // is open, as the inbox's actions menu or a y/n line: Esc closes that,
 // and leaves the focus where it is.
@@ -237,6 +243,20 @@ func New(c Config) (*App, error) {
 }
 
 func (a *App) newTab(dir string) (tea.Cmd, error) { return a.newTabArgv(dir, nil) }
+
+// focusPane gives the focus to the pane whose RAPT_PANE is id, in its tab,
+// out of the sidebar; none with it: nothing changes.
+func (a *App) focusPane(id string) {
+	for i, t := range a.tabs {
+		for _, n := range t.root.leaves() {
+			if n.p != nil && n.p.id == id {
+				a.cur, t.focus, a.inbox = i, n, false
+				a.relayout()
+				return
+			}
+		}
+	}
+}
 
 // newTabArgv opens a new tab in dir running argv, the new pane's command
 // (Config.Argv if nil), with the focus.
@@ -452,6 +472,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case Runner:
 		return a, a.run(msg)
+	case Focuser:
+		a.focusPane(msg.FocusPane())
+		return a, nil
 	case Opener:
 		if dir := msg.ClaudeIn(); len(a.cfg.Claude) > 0 && dir != "" {
 			cmd, err := a.newTabArgv(dir, a.cfg.Claude)

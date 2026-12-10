@@ -352,13 +352,20 @@ func TestGiveToAgentPane(t *testing.T) {
 	var got []inbox.Handover
 	waiting := false
 	b := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
-		d.Hand = func(_ context.Context, h inbox.Handover) (bool, string) {
+		d.Hand = func(_ context.Context, h inbox.Handover) (string, string) {
 			got = append(got, h)
-			return waiting, "/home/bora/core-api"
+			if waiting {
+				return "2:3", ""
+			}
+			return "", "/home/bora/core-api"
 		}
 	})
 	b.pick(thread, "· Ada  new")
+	b.keys("enter") // the reading screen, then its menu's Give to agent
 	b.menu(1)
+	if b.m.Wide() {
+		t.Error("the reading screen stays open while Claude opens")
+	}
 	want := inbox.Handover{Thread: thread, Seq: 1, From: "ada", By: "bora", Project: "core-api", Mine: "core-api"}
 	if len(got) == 1 {
 		want.ID, want.Path, want.Sum = got[0].ID, got[0].Path, got[0].Sum // for the audit log
@@ -378,6 +385,9 @@ func TestGiveToAgentPane(t *testing.T) {
 		b.send(tick(b.now))
 	}
 	b.want("Your Claude in core-api was woken to read it; if it doesn't, type /rapt read "+thread+" there.", "· Ada  with your agent")
+	if !slices.Equal(b.focused, []string{"2:3"}) {
+		t.Errorf("the focus went to %q, want the pane that took it, 2:3", b.focused)
+	}
 	if len(got) != 2 || len(b.claudes) != 1 {
 		t.Errorf("%d hands and %d Claudes opened, want 2 and 1", len(got), len(b.claudes))
 	}
@@ -698,4 +708,19 @@ func TestRepliesInOrder(t *testing.T) {
 	if !slices.Equal(got, []int{2, 3}) {
 		t.Errorf("Reply got seqs %v, want [2 3]", got)
 	}
+}
+
+// TestReplyConfirmLine: the confirm line of an owner's reply names the
+// thread's opener, who receives it, never the owner sending it.
+func TestReplyConfirmLine(t *testing.T) {
+	r := newReview(t)
+	tm := r.tm
+	bora := mcpSession(t, tm, "bora")
+	thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
+	callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Re\n\nYes.\n"}, false, "saved")
+	b := newTUI(t, tm, "bora")
+	b.pick(thread, "not sent yet")
+	b.menu(1)
+	b.want("Send this to Ada (core-api)? y / n")
+	b.not("Send this to Bora")
 }

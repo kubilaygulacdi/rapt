@@ -190,16 +190,28 @@ func (g *gate) show(dr message.Message) error {
 // and the questions its thread on the hub has.
 func (g *gate) short(m message.Message) {
 	_, msgs, _ := g.f.Thread(m.Thread)
-	_, asked := flow.About(m, msgs)
+	req, asked := flow.About(m, msgs)
 	g.ask, g.sum = flow.AskIn(m, msgs, g.deliver, g.f.Name), flow.Summary(m, asked, g.f.Name)
-	switch {
-	case g.deliver:
+	if g.deliver {
 		g.to = g.f.Name(m.From)
-	case len(m.To.Owners) > 0:
-		g.to = owners(m.To.Owners, g.f.Name) + " (" + m.To.Project + ")"
-	default:
-		g.to = m.To.Project
+		return
 	}
+	g.to = recipients(m, req, g.f.Name)
+}
+
+// recipients names who m, my draft in the thread req opened (req zero, or
+// m itself, when m opens it), reaches, for the confirm line: the thread's
+// opener for an owner's message, its project's owners, all of them, for
+// the opener's; then the project.
+func recipients(m, req message.Message, name func(string) string) string {
+	opener := cmp.Or(req.From, m.From)
+	switch {
+	case m.From != opener:
+		return name(opener) + " (" + m.To.Project + ")"
+	case len(m.To.Owners) > 0:
+		return owners(m.To.Owners, name) + " (" + m.To.Project + ")"
+	}
+	return m.To.Project
 }
 
 // owners names everyone a message to a project's owners reaches, short

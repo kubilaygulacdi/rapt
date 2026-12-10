@@ -537,10 +537,11 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 // thread first (wake.AskedFrom), else the first in the layout. The event
 // holds only ids; it is audited document.handed_to_session, naming the
 // pane. The session may still end before it reads it: the document stays
-// given, for 'rapt read' in another. If none takes it, open is that
-// project's folder on this machine, to open a claude in ("" for none).
-func sessionHand(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
-	return func(ctx context.Context, h inbox.Handover) (taken bool, open string) {
+// given, for 'rapt read' in another. pane is the RAPT_PANE of the one that
+// took it; if none, open is that project's folder on this machine, to open
+// a claude in ("" for none).
+func sessionHand(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (string, string) {
+	return func(ctx context.Context, h inbox.Handover) (pane, open string) {
 		e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By}
 		dirs := wake.AskedFrom(shim, h.Thread)
 		for _, id := range claudes() {
@@ -555,15 +556,15 @@ func sessionHand(env Env, shim string, claudes func() []string) func(context.Con
 					_, _ = audit.New(audit.Path(p)).Append(audit.Entry{Event: audit.DocumentToSession, Thread: h.Thread, MsgID: h.ID, Path: h.Path, ContentSHA256: h.Sum,
 						Detail: fmt.Sprintf("seq %d, to the claude of pane %s", h.Seq, wake.Pane(d))})
 				}
-				return true, ""
+				return wake.Pane(d), ""
 			}
 		}
 		if perr == nil && h.Mine != "" {
 			if projects, err := responder.LoadProjects(p); err == nil {
-				return false, projects[h.Mine].Path
+				return "", projects[h.Mine].Path
 			}
 		}
-		return false, ""
+		return "", ""
 	}
 }
 

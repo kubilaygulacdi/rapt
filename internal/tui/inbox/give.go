@@ -59,13 +59,20 @@ type gave struct {
 	err error
 }
 
-// handMsg ends a Hand: whether a session took it, else the folder to open
-// Claude in.
+// handMsg ends a Hand: the pane whose session took it, else the folder
+// to open Claude in.
 type handMsg struct {
 	thread string
-	taken  bool
+	pane   string
 	open   string
 }
+
+// FocusPane asks the workspace to give the focus to the pane whose
+// RAPT_PANE it names (app.Focuser): the Claude a document was handed to,
+// so the person's next words go to it.
+type FocusPane string
+
+func (f FocusPane) FocusPane() string { return string(f) }
 
 // give records r's document as given to my agent, off the UI goroutine.
 func (m *Model) give(r row) tea.Cmd {
@@ -121,13 +128,15 @@ func (m *Model) handOver(thread string) tea.Cmd {
 	g.busy = true
 	ctx, hand, h := m.ctx, m.deps.Hand, g.h
 	return func() tea.Msg {
-		taken, open := hand(ctx, h)
-		return handMsg{h.Thread, taken, open}
+		pane, open := hand(ctx, h)
+		return handMsg{h.Thread, pane, open}
 	}
 }
 
-// handEnd handles the end of a Hand: done, the workspace asked to open
-// Claude once, or, past giveFor, given up.
+// handEnd handles the end of a Hand: done, the focus going to that pane;
+// the workspace asked to open Claude once, which takes the focus; or, past
+// giveFor, given up. Either way the reading screen closes: the person
+// talks to their Claude next.
 func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	g := m.giving[msg.thread]
 	if g == nil {
@@ -136,13 +145,16 @@ func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	g.busy, g.next = false, m.now().Add(handEvery)
 	where := map[bool]string{true: " in " + g.h.Mine}[g.h.Mine != ""]
 	switch {
-	case msg.taken:
+	case msg.pane != "":
 		delete(m.giving, msg.thread)
 		m.note, m.bad = "Your Claude"+where+" was woken to read it; if it doesn't, type /rapt read "+msg.thread+" there.", false
-		return m.sync()
+		m.thread, m.menu = false, nil // the person talks to their Claude next
+		f := FocusPane(msg.pane)
+		return tea.Batch(m.sync(), func() tea.Msg { return f })
 	case msg.open != "" && !g.opened:
 		g.opened = true
 		m.note, m.bad = "Opening Claude"+where+"…", false
+		m.thread, m.menu = false, nil
 		o := OpenClaude(msg.open)
 		return func() tea.Msg { return o }
 	case m.now().After(g.until):
