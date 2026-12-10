@@ -44,9 +44,15 @@ const giveFor = 2 * time.Minute
 // to my Claude.
 const handEvery = 2 * time.Second
 
+// focusFor is how soon after the Give a hand-over takes the focus to that
+// Claude: a later one, after a retry, would take it from whatever the
+// person is typing in by then.
+const focusFor = 2 * time.Second
+
 // giving is a given document Deps.Hand has not handed yet.
 type giving struct {
 	h      Handover
+	at     time.Time // when it was given
 	until  time.Time
 	opened bool      // OpenClaude was asked for
 	busy   bool      // a Hand runs
@@ -115,7 +121,7 @@ func (m *Model) gaveMsg(msg gave) tea.Cmd {
 		m.note, m.bad = "Given to your agent: "+typeRead(msg.h.Thread, msg.h.Mine)+".", false
 		return m.sync()
 	}
-	m.giving[msg.h.Thread] = &giving{h: msg.h, until: m.now().Add(giveFor)}
+	m.giving[msg.h.Thread] = &giving{h: msg.h, at: m.now(), until: m.now().Add(giveFor)}
 	return tea.Batch(m.handOver(msg.h.Thread), m.agentTick())
 }
 
@@ -133,10 +139,11 @@ func (m *Model) handOver(thread string) tea.Cmd {
 	}
 }
 
-// handEnd handles the end of a Hand: done, the focus going to that pane;
-// the workspace asked to open Claude once, which takes the focus; or, past
-// giveFor, given up. Either way the reading screen closes: the person
-// talks to their Claude next.
+// handEnd handles the end of a Hand: done, the focus going to that pane
+// and the reading screen closing, but only while the sidebar still has the
+// focus and within focusFor of the Give, else the note alone; the
+// workspace asked to open Claude once, right after the Give, which takes
+// the focus; or, past giveFor, given up.
 func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	g := m.giving[msg.thread]
 	if g == nil {
@@ -148,6 +155,9 @@ func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	case msg.pane != "":
 		delete(m.giving, msg.thread)
 		m.note, m.bad = "Your Claude"+where+" was woken to read it; if it doesn't, type /rapt read "+msg.thread+" there.", false
+		if !m.focused || m.now().Sub(g.at) > focusFor {
+			return m.sync() // the person is elsewhere by now: the note only
+		}
 		m.thread, m.menu = false, nil // the person talks to their Claude next
 		f := FocusPane(msg.pane)
 		return tea.Batch(m.sync(), func() tea.Msg { return f })

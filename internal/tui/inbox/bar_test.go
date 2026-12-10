@@ -138,7 +138,7 @@ func TestOwners(t *testing.T) {
 func TestRecipients(t *testing.T) {
 	name := func(h string) string { return strings.ToUpper(h[:1]) + h[1:] }
 	to := message.To{Project: "core-api", Owners: []string{"bora", "cem"}}
-	open := message.Message{Kind: message.KindDocument, Seq: 1, From: "kubilay", To: to}
+	open := message.Message{Kind: message.KindDocument, Seq: 1, From: "ada", To: to}
 	for _, c := range []struct {
 		name string
 		m    message.Message
@@ -147,8 +147,8 @@ func TestRecipients(t *testing.T) {
 	}{
 		{"the opener's new thread", open, message.Message{}, "Bora and Cem (core-api)"},
 		{"the opener's new thread, read back", open, open, "Bora and Cem (core-api)"},
-		{"an owner's reply", message.Message{Kind: message.KindDocument, Seq: 2, From: "bora", To: to}, open, "Kubilay (core-api)"},
-		{"the opener's reply", message.Message{Kind: message.KindDocument, Seq: 3, From: "kubilay", To: to}, open, "Bora and Cem (core-api)"},
+		{"an owner's reply", message.Message{Kind: message.KindDocument, Seq: 2, From: "bora", To: to}, open, "Ada (core-api)"},
+		{"the opener's reply", message.Message{Kind: message.KindDocument, Seq: 3, From: "ada", To: to}, open, "Bora and Cem (core-api)"},
 		{"an owner's answer", message.Message{Kind: message.KindAnswer, Seq: 2, From: "cem", To: to}, message.Message{Kind: message.KindRequest, From: "ada", To: to}, "Ada (core-api)"},
 		{"no owners", message.Message{Kind: message.KindNote, Seq: 2, From: "ada", To: message.To{Project: "core-api"}}, message.Message{From: "ada"}, "core-api"},
 	} {

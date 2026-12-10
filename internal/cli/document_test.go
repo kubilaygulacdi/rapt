@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
@@ -344,7 +345,8 @@ func TestGiveToAgent(t *testing.T) {
 // TestGiveToAgentPane: in rapt ui, a document given to the agent goes to
 // the person's Claude in the project; with none waiting, the workspace
 // opens one in the project's folder, and the inbox hands it over once it
-// waits, the row saying so meanwhile.
+// waits, the row saying so meanwhile. The focus goes to the Claude that
+// took it only at once and while the sidebar has it, never after a retry.
 func TestGiveToAgentPane(t *testing.T) {
 	r := newReview(t)
 	tm := r.tm
@@ -385,11 +387,31 @@ func TestGiveToAgentPane(t *testing.T) {
 		b.send(tick(b.now))
 	}
 	b.want("Your Claude in core-api was woken to read it; if it doesn't, type /rapt read "+thread+" there.", "· Ada  with your agent")
-	if !slices.Equal(b.focused, []string{"2:3"}) {
-		t.Errorf("the focus went to %q, want the pane that took it, 2:3", b.focused)
+	if len(b.focused) != 0 {
+		t.Errorf("a hand-over after a retry, 3 s after the Give, took the focus to %q", b.focused)
 	}
 	if len(got) != 2 || len(b.claudes) != 1 {
 		t.Errorf("%d hands and %d Claudes opened, want 2 and 1", len(got), len(b.claudes))
+	}
+
+	// Handed at once: the focus goes to that Claude, but only while the
+	// sidebar has it.
+	for _, focused := range []bool{true, false} {
+		thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
+		b.now = b.now.Add(time.Minute)
+		b.poll()
+		b.pick(thread, "· Ada  new")
+		b.keys("enter")
+		b.focused = nil
+		b.m.Focus(focused)
+		b.send(tea.KeyPressMsg{Code: 'm', Text: "m"}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if want := map[bool][]string{true: {"2:3"}}[focused]; !slices.Equal(b.focused, want) {
+			t.Errorf("sidebar focused %v: the focus went to %q, want %q", focused, b.focused, want)
+		}
+		if b.m.Wide() == focused {
+			t.Errorf("sidebar focused %v: the reading screen open %v", focused, b.m.Wide())
+		}
+		b.m.Focus(true)
 	}
 }
 
