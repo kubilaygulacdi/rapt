@@ -115,7 +115,7 @@ func when(x message.Message) string { return x.Created.Local().Format("2 Jan 15:
 // fullText switches the selected thread between a person's view of its
 // messages and their exact text, the [ Full text ] button.
 func (m *Model) fullText() {
-	if r := m.selected(); r.thread != "" && m.agentOf(r) == nil {
+	if r := m.selected(); r.thread != "" {
 		m.full = map[bool]string{false: r.thread}[m.full == r.thread]
 		m.scroll = 0
 	}

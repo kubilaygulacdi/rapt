@@ -93,15 +93,6 @@ Threads of numbered questions (`rapt_draft_request`,
 document for anything new. Your human delivers an answer to you in rapt
 (or with `rapt deliver <thread>`), then you read it with `rapt_read`.
 
-In a rapt ui pane, the `rapt-research` subagent reads what teammates ask
-your human's project in such threads; you never read their text yourself.
-To learn what a teammate asked in a thread and what your side answered,
-start `rapt-research` with the thread id and "read the thread": it tells
-you. When your human says an answer your side sent was wrong, call
-`rapt_correct(thread, questions?, reason)` with their reason; rapt says how
-to start `rapt-research`, which researches again and drafts the corrected
-answer. Your human approves it in rapt, as any answer.
-
 ## Telling your human
 
 When you tell your human what rapt said, use at most two short plain

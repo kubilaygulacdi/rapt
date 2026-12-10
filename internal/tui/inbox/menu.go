@@ -25,15 +25,15 @@ type menu struct {
 // items are the actions of r, a thread's row, by its state: Open, then
 // what applies: on my draft, Approve (or, with questions left to me, its
 // answer form, or, with none, my editor), Edit and Delete; on an answer
-// arrived, Deliver; on a request to answer, Draft answer, or Stop agent
-// while one works; on a thread of documents with one someone else wrote,
-// Give to agent. A draft open in my editor has Open alone.
+// arrived, Deliver; on a thread of documents with one someone else wrote,
+// Give to agent; on a request an older rapt asked, Open alone. A draft
+// open in my editor has Open alone.
 func (m *Model) items(r row) []part {
 	it := []part{{"Open", "open"}}
 	if m.editing != nil && m.editing.thread == r.thread {
 		return it
 	}
-	switch a := m.agentOf(r); r.kind {
+	switch r.kind {
 	case 'D':
 		switch {
 		case r.todo == "":
@@ -49,13 +49,6 @@ func (m *Model) items(r row) []part {
 	case 't':
 		if r.give > 0 {
 			it = append(it, part{"Give to agent", "give"})
-		}
-	case 'R':
-		switch {
-		case a != nil && a.end.IsZero():
-			it = append(it, part{"Stop agent", "stop"})
-		case a == nil || a.state() != "draft ready":
-			it = append(it, part{"Draft answer", "draft"})
 		}
 	}
 	return it

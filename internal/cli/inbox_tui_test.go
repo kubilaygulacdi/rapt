@@ -101,7 +101,7 @@ func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness, mods ...
 			u.looks = append(u.looks, f)
 		} else if d == inbox.QuietAfter {
 			u.quiets = append(u.quiets, f)
-		} else if d == inbox.AgentEvery || d == inbox.SpinEvery {
+		} else if d == inbox.SpinEvery {
 			u.ticks = append(u.ticks, f)
 		} else if d >= inbox.Every {
 			u.waits = append(u.waits, d)

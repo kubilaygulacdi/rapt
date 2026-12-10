@@ -203,27 +203,27 @@ func TestTUIClickRows(t *testing.T) {
 	u.not("  deliver")
 }
 
-// TestTUIRequestMenu: Enter on a request to answer opens it on the
-// reading screen, with no buttons; its actions are Open and Draft answer.
-// A typed letter does nothing, on the rows or there.
+// TestTUIRequestMenu: a request an older rapt asked shows read only: Enter
+// opens it on the reading screen, with no buttons, its row says to reply
+// with a document, and its only action is Open. A typed letter does
+// nothing, on the rows or there.
 func TestTUIRequestMenu(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	u := newTUI(t, tm, "bora")
-	u.pick(thread, "new")
+	u.pick(thread, "asked")
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("── Ada · request · ", "m actions · esc back")
-	u.not("[ Draft answer ]")
+	u.want("── Ada · request · ", "m actions · esc back", "Ada asked in a question thread: reply with a document")
 	u.keys(letters...)
-	if u.m.Running() > 0 || u.m.Gated() || !u.m.Wide() {
-		t.Fatalf("a letter acted: %d agents, gated %v, reading %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Wide(), u.view())
+	if u.m.Gated() || !u.m.Wide() {
+		t.Fatalf("a letter acted: gated %v, reading %v:\n%s", u.m.Gated(), u.m.Wide(), u.view())
 	}
 	u.keys("m")
-	u.want("│ Open         │", "│ Draft answer │")
+	u.want("│ Open │")
+	u.not("Draft answer")
 	u.keys("esc")
-	u.not("│ Draft answer │")
 	u.keys("esc")
 	if u.m.Wide() {
 		t.Fatal("esc left the reading screen open")

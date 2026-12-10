@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -100,8 +98,8 @@ var clock = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 
 // sidebar is an inbox with a row of each kind and state: in Asked my
 // draft, an answer to deliver, a thread waiting for an answer and one
-// answered; in For me a request an agent works on, one whose agent failed,
-// one with none, and one answered. Their latest activity (row.at) orders
+// answered; in For me three requests older rapts asked, read only, and
+// one answered. Their latest activity (row.at) orders
 // them, newest first: T-5, T-8, T-6, T-7 in the Inbox, T-2, T-3, T-1, T-4
 // in the Outbox.
 func sidebar() *Model {
@@ -118,14 +116,11 @@ func sidebar() *Model {
 		r('A', "T-4", "Refund states for the refund page", "Bora", needs, "deliver", "Answer arrived: deliver it to your Claude"),
 	}
 	m.snap.secs[1] = []row{
-		r('R', "T-5", "Refund page", "Ada", needs, "new", "New request: draft an answer"),
-		r('R', "T-6", "Order ids", "Ada", needs, "new", "New request: draft an answer"),
-		r('R', "T-7", "Coupons", "Ada", needs, "new", "New follow-up: draft an answer"),
+		r('R', "T-5", "Refund page", "Ada", needs, "asked", "Ada asked in a question thread: reply with a document"),
+		r('R', "T-6", "Order ids", "Ada", needs, "asked", "Ada asked in a question thread: reply with a document"),
+		r('R', "T-7", "Coupons", "Ada", needs, "asked", "Ada asked in a question thread: reply with a document"),
 		r('t', "T-8", "Taxes", "Ada", done, "answered", "You answered it"),
 	}
-	failed := &agent{thread: "T-6", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "failed: no draft", done: make(chan struct{})}
-	close(failed.done)
-	m.agents = []*agent{{thread: "T-5", seq: 1, start: clock, done: make(chan struct{})}, failed}
 	return m
 }
 
@@ -141,8 +136,8 @@ func TestRows(t *testing.T) {
 	m.cur = 7 // Payment retries
 	lines := strings.Split(m.View().Content, "\n")
 	want := []string{
-		"INBOX (2)",
-		" ⠋ core-api · Refund page · Ada",
+		"INBOX (3)",
+		" ! core-api · Refund page · Ada",
 		" ✓ core-api · Taxes · Ada",
 		" ! core-api · Order ids · Ada",
 		" ! core-api · Coupons · Ada",
@@ -173,7 +168,7 @@ func TestRows(t *testing.T) {
 	// A tick turns the spinners; nothing else changes.
 	m.ticked()
 	turned := ansi.Strip(m.View().Content)
-	if !strings.Contains(turned, " ⠙ core-api · Refund webhook") || !strings.Contains(turned, " ⠙ core-api · Refund page") || strings.Count(turned, "⠋") > 0 {
+	if !strings.Contains(turned, " ⠙ core-api · Refund webhook") || strings.Count(turned, "⠋") > 0 {
 		t.Errorf("after a turn:\n%s", turned)
 	}
 }
@@ -184,23 +179,23 @@ func TestRows(t *testing.T) {
 func TestRowsNarrow(t *testing.T) {
 	m := sidebar()
 	m.SetSize(30, 16)
-	m.cur = 3 // Order ids, whose agent failed
+	m.cur = 3 // Order ids, asked by an older rapt
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
-		"INBOX (2)                     \n",
+		"INBOX (3)                     \n",
 		" ! core-api · Order ids · Ada \n",
-		" ⠋ core-api · Refund p… · Ada \n",
+		" ! core-api · Refund p… · Ada \n",
 		"OUTBOX (2)                    \n",
 		" ! core-api · Payment… · Bora \n",
 		" ⠋ core-api · Refund … · Bora \n",
-		"Agent failed: no draft\n",
+		"Ada asked in a question\nthread: reply with a document\n",
 		"synced 00:00:00 · ↑↓ select ·\nenter open · m actions · ?\nkeys",
 	} {
 		if !strings.Contains(v, w) {
 			t.Errorf("the sidebar lacks %q:\n%s", w, v)
 		}
 	}
-	for _, n := range []string{"check and send", "waiting for Bora", "agent failed"} {
+	for _, n := range []string{"check and send", "waiting for Bora", "Ada  asked"} {
 		if strings.Contains(v, n) {
 			t.Errorf("a 30-column row shows its status %q:\n%s", n, v)
 		}
@@ -208,30 +203,20 @@ func TestRowsNarrow(t *testing.T) {
 }
 
 // TestRowsKeep: the selection stays on its thread when the rows' order
-// changes: an agent that starts on a request leaves the order as it was,
-// and a sync that brings newer messages moves those threads up, the
-// selection with its own.
+// changes: a turn of the spinners leaves the order as it was, and a sync
+// that brings newer messages moves those threads up, the selection with
+// its own.
 func TestRowsKeep(t *testing.T) {
 	m := sidebar()
-	m.deps.Research = func(ctx context.Context, _ string, _ func(string), _ func(harness.Event)) (message.Message, string, error) {
-		<-ctx.Done()
-		return message.Message{}, "", ctx.Err()
-	}
 	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
 	m.SetSize(30, 20)
 	m.cur = 4 // Coupons, the oldest of the Inbox
 	if th, _ := m.Selected(); th != "T-7" {
 		t.Fatalf("selected %s, want T-7", th)
 	}
-	m.research(m.selected())
-	if th, _ := m.Selected(); th != "T-7" || m.cur != 4 {
-		t.Fatalf("after the agent started, selected %s at %d, want T-7 at 4", th, m.cur)
-	}
-	m.agents[len(m.agents)-1].stop()
-	<-m.agents[len(m.agents)-1].done
 	m.ticked()
 	if th, _ := m.Selected(); th != "T-7" || m.cur != 4 {
-		t.Fatalf("after the agent stopped, selected %s at %d, want T-7 at 4", th, m.cur)
+		t.Fatalf("after a turn, selected %s at %d, want T-7 at 4", th, m.cur)
 	}
 	s := m.snap
 	s.secs = [3][]row{slices.Clone(m.snap.secs[0]), slices.Clone(m.snap.secs[1])}
@@ -298,126 +283,19 @@ func TestNewestFirst(t *testing.T) {
 	}
 }
 
-// TestAgentCap: at most MaxAgents agents run at once; one more waits on its
-// row, "agent queued", starts when a run ends, and [ Stop ] takes one off
-// the queue without a run. One whose request got a draft meanwhile never
-// starts.
-func TestAgentCap(t *testing.T) {
-	m := sidebar()
-	m.agents = nil
-	var mu sync.Mutex
-	started := map[string]bool{}
-	m.deps.Research = func(ctx context.Context, thread string, _ func(string), _ func(harness.Event)) (message.Message, string, error) {
-		mu.Lock()
-		started[thread] = true
-		mu.Unlock()
-		<-ctx.Done()
-		return message.Message{}, "", ctx.Err()
-	}
-	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
-	m.SetSize(80, 20)
-	reqs := m.snap.secs[1][:3] // T-5, T-6, T-7
-	for _, r := range reqs {
-		m.research(r)
-	}
-	if n := m.Running(); n != MaxAgents {
-		t.Fatalf("Running() = %d after 3 requests, want %d", n, MaxAgents)
-	}
-	agentOf := func(thread string) *agent {
-		i := slices.IndexFunc(m.agents, func(a *agent) bool { return a.thread == thread })
-		return m.agents[i]
-	}
-	if got := m.state(reqs[2]); got.status != "agent queued" || got.full != "Agent queued: at most 2 run at once; it starts when one ends" || got.glyph != busy {
-		t.Errorf("the third request's row: %d %q %q, want it queued", got.glyph, got.status, got.full)
-	}
-
-	first := agentOf("T-5")
-	m.stopAgent(first)
-	<-first.done
-	m.ticked()
-	if n, q := m.Running(), agentOf("T-7"); n != MaxAgents || q.queued {
-		t.Fatalf("after a run ended: Running() = %d, T-7 queued %v; want %d and started", n, q.queued, MaxAgents)
-	}
-
-	t9 := row{kind: 'R', thread: "T-9", seq: 1, project: "core-api"}
-	m.snap.secs[1] = append(m.snap.secs[1], t9)
-	m.research(t9)
-	q := agentOf("T-9")
-	if !q.queued {
-		t.Fatal("a request over the cap started")
-	}
-	m.stopAgent(q)
-	if q.queued || q.end.IsZero() || q.state() != "stopped: by you" {
-		t.Errorf("a queued agent stopped: queued %v, end %v, state %q", q.queued, q.end, q.state())
-	}
-
-	// T-10 waits; its request gets a draft of mine, in my own Claude, then a run ends.
-	t10 := row{kind: 'R', thread: "T-10", seq: 1, project: "core-api"}
-	m.snap.secs[1] = append(m.snap.secs[1], t10)
-	m.research(t10)
-	if !agentOf("T-10").queued {
-		t.Fatal("a request over the cap started")
-	}
-	m.snap.secs[1][len(m.snap.secs[1])-1].kind = 'D'
-	second := agentOf("T-6")
-	m.stopAgent(second)
-	<-second.done
-	m.ticked()
-	if slices.ContainsFunc(m.agents, func(a *agent) bool { return a.thread == "T-10" }) {
-		t.Error("an agent queued for a request that has a draft now is still there")
-	}
-
-	m.stopAgents()
-	mu.Lock()
-	defer mu.Unlock()
-	if started["T-9"] || started["T-10"] {
-		t.Errorf("queued agents ran: %v", started)
-	}
-}
-
-// TestSpinTick: the spinners turn every AgentEvery while an agent of this
-// session runs, every SpinEvery while only a thread waits, and not at all
-// when no row spins.
+// TestSpinTick: the spinners turn every SpinEvery while a row spins, one
+// tick at a time, and not at all when no row spins.
 func TestSpinTick(t *testing.T) {
 	m := sidebar()
 	var got []time.Duration
 	m.deps.Tick = func(d time.Duration, _ func(time.Time) tea.Msg) tea.Cmd { got = append(got, d); return nil }
-	m.agentTick()
-	m.agentTick() // one at a time
-	m.ticking, m.agents = false, nil
-	m.agentTick()
+	m.spinTick()
+	m.spinTick() // one at a time
 	m.ticking = false
 	m.snap.secs[0], m.snap.secs[1] = m.snap.secs[0][:1], nil // only Order export: done
-	m.agentTick()
-	if want := []time.Duration{AgentEvery, SpinEvery}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	m.spinTick()
+	if want := []time.Duration{SpinEvery}; !slices.Equal(got, want) {
 		t.Errorf("ticks %v, want %v", got, want)
-	}
-}
-
-// TestRoutedState: a request Route gave to my own session spins, "in your
-// session", "researching in your session" in full, until an agent works
-// on it or its draft lands; a follow-up after it in the thread is new
-// again.
-func TestRoutedState(t *testing.T) {
-	m := sidebar()
-	m.routed["T-7"], m.routed["T-5"] = 1, 1
-	left := &agent{thread: "T-9", seq: 1, start: clock, end: clock.Add(5 * time.Second), status: "draft ready", done: make(chan struct{}),
-		draft: message.Message{Kind: message.KindAnswer, Thread: "T-9", Seq: 2, Body: "**A1.** [needs_human]\n"}}
-	m.agents = append(m.agents, left)
-	for _, c := range []struct {
-		r            row
-		glyph        int
-		status, full string
-	}{
-		{m.snap.secs[1][2], busy, "in your Claude", "Your Claude is drafting the answer"}, // T-7
-		{m.snap.secs[1][0], busy, "drafting 0:08", "core-api's agent is drafting · 0:08"}, // T-5: its agent first
-		{row{kind: 'R', thread: "T-7", seq: 2, status: "new", full: "New follow-up: draft an answer"}, needs, "new", "New follow-up: draft an answer"},
-		{row{kind: 'R', thread: "T-9", seq: 1, glyph: needs}, needs, "answer Q1", "Q1 needs your answer"}, // its agent's draft left Q1 to me
-		{row{kind: 'D', thread: "T-7", seq: 2, glyph: needs, status: "check and send"}, needs, "check and send", ""},
-	} {
-		if got := m.state(c.r); got.glyph != c.glyph || got.status != c.status || got.full != c.full {
-			t.Errorf("%s seq %d: %d %q %q, want %d %q %q", c.r.thread, c.r.seq, got.glyph, got.status, got.full, c.glyph, c.status, c.full)
-		}
 	}
 }
 

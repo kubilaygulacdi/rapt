@@ -37,6 +37,6 @@ func TestTUIEarlier(t *testing.T) {
 	bora := newTUI(t, tm, "bora")
 	bora.m.SetSize(160, 400)
 	bora.pick(second, "")
-	bora.want("│New request: draft an answer · " + second)
+	bora.want("│Ada asked in a question thread: reply with a document · " + second)
 	bora.not("Earlier with")
 }

@@ -23,7 +23,6 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -37,18 +36,6 @@ import (
 // Edit (edit.go): $VISUAL, $EDITOR, else this system's; nil: no editing
 // here. Tick schedules the background loop's next check (tea.Tick if nil), and Now is
 // the clock.
-//
-// Research runs the responder on thread's request as 'rapt reply --agent'
-// does, off the UI goroutine: rapt's own lines go to note and the agent's
-// events to event as they come. It returns the draft it saved, and why the
-// agent's run stopped short of an answer if it did (that draft has none).
-// Cancelling ctx stops it with no draft. Nil: r does nothing.
-//
-// Route, which rapt ui sets, gives a request or follow-up to my project
-// that just arrived to my own Claude session in a pane of that project, if
-// one waits for rapt there, and reports whether one took it: its row then
-// says so. One that none takes gets an agent at once, as [ Draft answer ]
-// starts it. Nil: nothing starts by itself.
 //
 // Answer, which rapt ui sets too, hands an answer to my request that just
 // arrived to my own Claude session waiting for it, with no deliver screen,
@@ -86,22 +73,20 @@ import (
 // as if I pressed Enter on its row, with the keys typed ahead dropped.
 // Nil: none opens by itself.
 type Deps struct {
-	Open     func(context.Context) (*flow.Flow, error)
-	Peek     func(context.Context) (string, error)
-	Check    func() error
-	Drain    func() error
-	Editor   func(file string) (argv []string, err error)
-	Tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
-	Now      func() time.Time
-	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
-	Route    func(message.Message) bool
-	Answer   func(ctx context.Context, thread string, seq int) bool
-	Seen     func() (seen map[string]int, ok bool)
-	Saw      func(map[string]int)
-	Attend   func(context.Context, Attention)
-	Opens    func() []string
-	Hand     func(context.Context, Handover) (pane, open string)
-	Reply    func(context.Context, Handover) (ok bool, why string)
+	Open   func(context.Context) (*flow.Flow, error)
+	Peek   func(context.Context) (string, error)
+	Check  func() error
+	Drain  func() error
+	Editor func(file string) (argv []string, err error)
+	Tick   func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	Now    func() time.Time
+	Answer func(ctx context.Context, thread string, seq int) bool
+	Seen   func() (seen map[string]int, ok bool)
+	Saw    func(map[string]int)
+	Attend func(context.Context, Attention)
+	Opens  func() []string
+	Hand   func(context.Context, Handover) (pane, open string)
+	Reply  func(context.Context, Handover) (ok bool, why string)
 }
 
 // Attention is what Deps.Attend tells: thread and seq, what I must do
@@ -181,8 +166,8 @@ type row struct {
 }
 
 // The glyphs, in the order the rows of a section go: ! what needs me, a
-// spinner while something happens (an agent works, the other side
-// answers), ✓ what is done.
+// spinner while something happens (something goes to my agent, the
+// other side answers), ✓ what is done.
 const (
 	needs = iota
 	busy
@@ -246,17 +231,12 @@ type Model struct {
 	cancel   bool               // the focus left while a gate screen was opening
 	queries  int                // the terminal queries (DA1) sent, one per confirm line
 	answers  int                // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	agents   []*agent           // this session's agents, in the order they started
-	routed   map[string]int     // the seq of each thread's request Route gave to my own session
-	ticking  bool               // the agents' loop has a tick scheduled
+	ticking  bool               // the spinners' loop has a tick scheduled
 	again    bool               // sync again once the running sync ends: one was asked for meanwhile
 	question *question          // a y/n question on the last line, or nil
 	menu     *menu              // the actions menu, or nil
 	editing  *editing           // my draft open in my editor, or nil
 	help     bool               // the key list shows, until a key or a click
-	viewed   *agent             // the agent whose transcript shows, or nil
-	shown    int                // the transcript's first line shown, as last drawn
-	tail     bool               // the transcript showed its end, and keeps to it
 	full     string             // the thread that shows its exact text, not a person's view
 	spin     int                // the spinners' frame
 	seen     map[string]int     // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
@@ -288,7 +268,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}, replying: map[string]int{}, held: map[string]held{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}, replying: map[string]int{}, held: map[string]held{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -330,15 +310,13 @@ func (m *Model) Wide() bool { return m.gate != nil || m.thread }
 func (m *Model) Takeover() bool { return m.gate != nil }
 
 // Close releases the approve lock an open gate screen or an edit holds,
-// removes the edit's file, and stops the agents that still run, waiting
-// for them to end.
+// and removes the edit's file.
 func (m *Model) Close() {
 	m.closeGate("", nil)
 	if m.editing != nil {
 		m.editing.done()
 		m.editing = nil
 	}
-	m.stopAgents()
 }
 
 func (m *Model) Init() tea.Cmd { return m.load(true) }
@@ -527,7 +505,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 	}
 	for _, r := range reqs {
-		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "new", "New "+map[bool]string{false: "request", true: "follow-up"}[r.Msg.Kind == message.KindFollowup]+": draft an answer")
+		// Asked by an older rapt: read here, answered with a document, in
+		// a thread of its own.
+		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "asked", name(r.Msg.From)+" asked in a question thread: reply with a document")
 	}
 	for _, t := range threads {
 		item('t', t.ID, 0, t.Messages[0], 0, "", "")
@@ -763,9 +743,9 @@ func (r row) item() bool { return strings.IndexByte("hix-Tp", r.kind) < 0 }
 // section's.
 func (r row) pick() bool { return strings.IndexByte("h-Tp", r.kind) < 0 }
 
-// state is r with the glyph and status of the agent working on it, if it
-// is a request one works on, else of my own session if Route gave it one,
-// or, for an answer, while Answer hands it to my session.
+// state is r with the glyph and status of what works on it now: a document
+// I gave going to my agent, a reply to mine going to my Claude, or why it
+// did not, and an answer while Answer hands it to my session.
 func (m *Model) state(r row) row {
 	if g := m.giving[r.thread]; g != nil && r.kind == 't' {
 		r.glyph, r.status, r.full = busy, "to your agent", "Going to your agent"
@@ -783,30 +763,8 @@ func (m *Model) state(r row) row {
 			"flagged": " · the scanner flagged it: read it, then give it to your agent",
 		}[h.why]
 	}
-	a := m.agentOf(r)
-	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
-		r.glyph, r.status, r.full = busy, "in your Claude", "Your Claude is drafting the answer"
-	}
 	if s, ok := m.handing[r.thread]; ok && s == r.seq && r.kind == 'A' {
 		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
-	}
-	if a == nil || r.kind != 'R' {
-		return r
-	}
-	switch s := a.state(); {
-	case s == "waiting":
-		r.glyph, r.status, r.full = busy, "agent queued", fmt.Sprintf("Agent queued: at most %d run at once; it starts when one ends", MaxAgents)
-	case s == "running":
-		r.glyph, r.status, r.full = busy, "drafting "+m.elapsed(a), r.project+"'s agent is drafting · "+m.elapsed(a)
-	case s == "draft ready":
-		r.status, r.full = "check and send", "Ready: check and send"
-		a.mu.Lock()
-		if _, todo := flow.Left(a.draft); todo {
-			r.status, r.full, _ = unfinished(a.draft)
-		}
-		a.mu.Unlock()
-	default: // "failed: …" or "stopped: …"
-		r.status, r.full = "agent "+strings.TrimSuffix(strings.Fields(s)[0], ":"), "Agent "+one(s)
 	}
 	return r
 }
@@ -964,7 +922,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if !first {
 			cmd = tea.Batch(cmd, m.route(old))
 		}
-		cmd = tea.Batch(cmd, m.agentTick()) // its spinners turn
+		cmd = tea.Batch(cmd, m.spinTick()) // its spinners turn
 		// The same row, else one of the same thread: its draft, once an
 		// agent's lands.
 		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
@@ -974,7 +932,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.move(1)
 		}
 		return m, cmd
-	case agentTicked:
+	case spinTicked:
 		return m, m.ticked()
 	case handed:
 		if msg.ok {
@@ -1130,18 +1088,10 @@ func (m *Model) act(k string) tea.Cmd {
 		if seen, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
 			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
 		}
-	case "draft":
-		if r.kind == 'R' {
-			return m.research(r)
-		}
 	case "give":
 		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil {
 			m.saw(r)
 			return m.give(r)
-		}
-	case "stop":
-		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {
-			m.question = &question{"Stop the agent for " + r.title + "?", func() tea.Cmd { m.stopAgent(a); return nil }}
 		}
 	}
 	return nil
@@ -1151,9 +1101,7 @@ func (m *Model) act(k string) tea.Cmd {
 // most n of them, w columns wide; for an invalid message, its path and why
 // it is invalid.
 func (m *Model) threadView(r row, top, n, w int) []string {
-	if a := m.agentOf(r); a != nil {
-		return m.transcript(a, top, n, w)
-	} else if m.viewed = nil; r.kind == 'x' {
+	if r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
 	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
@@ -1207,8 +1155,6 @@ func (m *Model) view() string {
 		}
 	} else if side < m.w && m.cur < len(rows) {
 		right = m.threadView(rows[m.cur], m.scroll, body, m.w-side-1)
-	} else {
-		m.viewed = nil // a transcript opens at its end
 	}
 	top := m.top(body)
 	status := m.cols(rows, side-1)

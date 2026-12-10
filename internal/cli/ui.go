@@ -66,8 +66,7 @@ says whether it runs. A line in the status bar says so once only where
 rapt's deny rules don't fully hold.
 Each pane's RAPT_PANE is <tab>:<pane>, two numbers unique in this
 workspace. Its claude also gets a hook, 'rapt wake', through which rapt can
-wake that session when something arrives for it, and a read-only subagent,
-rapt-research, kept inside the project.
+wake that session when something arrives for it.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -131,8 +130,8 @@ rapt-research, kept inside the project.
 			defer sh.remove() // after the panes stop
 			argv, penv := sh.start(paneArgv(args, sh.claude()), paneShell(runtime.GOOS, env.Getenv), env.Environ())
 			pinned, _ := filepath.EvalSymlinks(real) // "" for none
-			// A new request goes to the person's own claude session in a
-			// pane of its project, if one waits for rapt, else to an agent.
+			// What arrives for the person's own claude sessions goes to them
+			// (an answer, a reply to a document, a document they gave).
 			var a *app.App
 			d := tuiDeps(env, term)
 			claudes := func() []string {
@@ -141,7 +140,7 @@ rapt-research, kept inside the project.
 				}
 				return a.Claudes()
 			}
-			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
+			d.Answer = sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
 			d.Hand = sessionHand(env, sh.dir, claudes)
 			d.Reply = sessionReply(env, sh.dir, claudes)
@@ -402,17 +401,17 @@ func winClaude(p term.Proc, exe string) bool {
 
 // claudeFlags give a claude this rapt binary's MCP server, its settings,
 // rapt's rules (integration.Claude.Session, "" for none) with rapt wake's
-// hooks (wakeSettings), and its research agent, inline, for that process
-// only. The --flag=value form keeps the variadic flag from taking claude's
-// later arguments as more configs. A second --settings or --agents the
-// person gives claude replaces these, as Claude Code 2.1.328 does.
+// hooks (wakeSettings), inline, for that process only. The --flag=value
+// form keeps the variadic flag from taking claude's later arguments as more
+// configs. A second --settings the person gives claude replaces these, as
+// Claude Code 2.1.328 does.
 func claudeFlags(exe, settings string) []string {
 	type server struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
-	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp", "--research"}}}})
-	return []string{"--mcp-config=" + string(cfg), "--settings=" + wakeSettings(exe, settings), "--agents=" + researchAgent(exe)}
+	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp", "--pane"}}}})
+	return []string{"--mcp-config=" + string(cfg), "--settings=" + wakeSettings(exe, settings)}
 }
 
 // paneArgv is args, with claude as the shim's claude, which gives it
@@ -613,26 +612,6 @@ func sessionReply(env Env, shim string, claudes func() []string) func(context.Co
 			return false, ""
 		}
 		return true, ""
-	}
-}
-
-// sessionRoute is rapt ui's inbox.Deps.Route: it queues m, a request or
-// follow-up to my project that just arrived, for the claude session of a
-// pane of this workspace that waits for rapt (wake.Armed) in m's project,
-// the first in the layout whose foreground job is that claude (claudes). It
-// reports whether one took it.
-func sessionRoute(ctx context.Context, env Env, shim string, claudes func() []string) func(message.Message) bool {
-	return func(m message.Message) bool {
-		e := wake.Event{Kind: wake.Request, Thread: m.Thread, From: m.From, Project: m.To.Project, FromProject: m.Ref.Project}
-		for _, id := range claudes() {
-			dir, ok := wake.Dir(shim, id)
-			if root := wake.Root(dir); ok && root != "" && wake.Armed(dir) && mappedProject(ctx, env, root) == m.To.Project {
-				if wake.Queue(dir, e) == nil {
-					return true
-				}
-			}
-		}
-		return false
 	}
 }
 

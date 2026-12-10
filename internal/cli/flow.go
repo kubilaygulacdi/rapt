@@ -515,11 +515,9 @@ while something happens, ✓ done; bold until you open it. Arrows select;
 enter or a click opens a row on the reading screen, each message in
 full; m or a right click opens its actions: Approve and Deliver, with the
 rules of 'rapt approve' and 'rapt deliver', Edit (your $VISUAL or
-$EDITOR), Delete, Draft answer. It checks the hub every few seconds and
-says what arrived ("New request from Ada: Refund webhook"). Draft answer
-runs 'rapt reply --agent' on a request in the background; its row spins,
-its reading screen shows what it does, live, and Stop agent stops it; its
-draft waits for your OK. q quits, asking first while agents run.`,
+$EDITOR), Delete, Give to agent. It checks the hub every few seconds and
+says what arrived ("New document from Ada: Refund webhook"). A request an
+older rapt asked shows read only: reply with a document. q quits.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {

@@ -242,35 +242,10 @@ func TestAnswerBodyDetail(t *testing.T) {
 	}
 }
 
-// TestProposal: an agent's proposal is labeled once, whatever the agent
-// wrote, and renders as an [answered] block any reader of the format reads.
-func TestProposal(t *testing.T) {
-	for _, c := range []struct{ answer, want string }{
-		{"We could add it in advance().", "Proposal (not a commitment): We could add it in advance()."},
-		{"  Proposal (not a commitment):   We could add it.\n", "Proposal (not a commitment): We could add it."},
-		{"Proposal (not a commitment): Proposal (not a commitment): x", "Proposal (not a commitment): Proposal (not a commitment): x"},
-		{"proposal: we could.", "Proposal (not a commitment): proposal: we could."},
-	} {
-		a := Proposal(AgentAnswer{ID: "Q2", Status: "answered", Answer: c.answer, Sources: []string{"src/a.go:3"}})
-		if a.Answer != c.want {
-			t.Errorf("Proposal(%q) = %q, want %q", c.answer, a.Answer, c.want)
-		}
-	}
-	a := Proposal(AgentAnswer{ID: "Q2", Status: "answered", Answer: "We could.\nIn a day.", Sources: []string{"src/a.go:3"}, Detail: "Where: src/a.go:3"})
-	want := "**A2.** [answered] Proposal (not a commitment): We could.\n    In a day.\n  Sources: src/a.go:3@4d5e6f7\n  Detail:\n    Where: src/a.go:3\n"
-	if got := Block(a, commit); got != want {
-		t.Errorf("Block = %q, want %q", got, want)
-	}
-	if body := AnswerBody(asked, commit, []AgentAnswer{a}, ""); !strings.Contains(body, want+"\n") {
-		t.Errorf("AnswerBody renders it otherwise:\n%s", body)
-	}
-}
-
 // TestAnswerBodyUncommitted: a source the responder marked uncommitted, on
 // a file it read from the project's working folder, is at no commit: it
 // keeps its mark, the commit line counts its files, and the short view
-// shows the mark and counts none of it as text left out. A recheck counts
-// again.
+// shows the mark and counts none of it as text left out.
 func TestAnswerBodyUncommitted(t *testing.T) {
 	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Questions: []int{1, 2}}
 	answers := []AgentAnswer{
@@ -299,14 +274,5 @@ func TestAnswerBodyUncommitted(t *testing.T) {
 	}
 	if got := laid(sum, 200); !strings.Contains(got, "sources: src/x.go (uncommitted), src/y.go, notes/plan.md (uncommitted)") {
 		t.Errorf("the short view:\n%s", got)
-	}
-	// A recheck that drops the last uncommitted source of a file counts again.
-	re := recount(replaceAnswer(body, 2, renderAnswer(AgentAnswer{ID: "Q2", Status: "answered", Answer: "In job.go.", Sources: []string{"src/y.go:4"}}, "4d5e6f7")))
-	if !strings.Contains(re, "\nEach at commit 4d5e6f7, plus uncommitted changes in 1 file.\n") {
-		t.Errorf("recount:\n%s", re)
-	}
-	re = recount(replaceAnswer(re, 1, renderAnswer(AgentAnswer{ID: "Q1", Status: "answered", Answer: "In job.go.", Sources: []string{"src/y.go:4"}}, "4d5e6f7")))
-	if !strings.Contains(re, "\nEach at commit 4d5e6f7.\n") {
-		t.Errorf("recount to none:\n%s", re)
 	}
 }

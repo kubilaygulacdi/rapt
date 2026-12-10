@@ -370,20 +370,6 @@ func renderAnswer(a AgentAnswer, short string) string {
 
 const detailHead = "  Detail:"
 
-// ProposalLabel starts the text of an answer the person's agent proposed
-// for a question only the person could answer, and the person chose to
-// send: how this side could do what the asker asks, never a commitment or
-// a yes. It is part of an [answered] answer's text, so every reader of the
-// format, an older one too, shows it.
-const ProposalLabel = "Proposal (not a commitment): "
-
-// Proposal is a, the agent's proposal, with its text labeled ProposalLabel
-// once.
-func Proposal(a AgentAnswer) AgentAnswer {
-	a.Answer = ProposalLabel + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(a.Answer), ProposalLabel))
-	return a
-}
-
 // Block is a's block in an answer's markdown, as AnswerBody and Recheck
 // render it, its sources at commit: its lines, each ending in a line end,
 // without the blank line after them.

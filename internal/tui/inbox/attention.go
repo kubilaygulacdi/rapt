@@ -66,7 +66,7 @@ func (m *Model) alert() tea.Cmd {
 		for _, r := range sec {
 			if r = m.state(r); r.item() && r.glyph == needs {
 				k := need{r.thread, r.kind, r.seq}
-				if now[k] = true; old != nil && !old[k] && !m.quiet(r) {
+				if now[k] = true; old != nil && !old[k] {
 					text = append(text, r.project+": "+r.full)
 					cmds = append(cmds, m.attend(r, i == 1))
 				}
@@ -80,27 +80,11 @@ func (m *Model) alert() tea.Cmd {
 	return tea.Batch(append(cmds, func() tea.Msg { return a })...)
 }
 
-// quiet reports whether r needs me for what I know already: a request
-// whose agent's draft is ready, which lands as its own row, or whose agent
-// I stopped.
-func (m *Model) quiet(r row) bool {
-	a := m.agentOf(r)
-	if r.kind != 'R' || a == nil || a.end.IsZero() {
-		return false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.stopped || a.status == "draft ready"
-}
-
 // attend tells my session, through Deps.Attend, that r, which newly needs
 // me, waits for me in rapt, once per thread and seq: my draft (in the
-// Inbox, in), an answer to deliver, a request whose agent stopped.
+// Inbox, in), an answer to deliver.
 func (m *Model) attend(r row, in bool) tea.Cmd {
 	n := map[byte]string{'D': map[bool]string{false: "send", true: "reply"}[in], 'A': "deliver"}[r.kind]
-	if a := m.agentOf(r); r.kind == 'R' && a != nil && !a.end.IsZero() {
-		n = "stopped" // failed, or stopped short of a draft (quiet)
-	}
 	k := need{thread: r.thread, seq: r.seq}
 	if n == "" || m.told[k] || m.deps.Attend == nil {
 		return nil
