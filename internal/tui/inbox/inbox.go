@@ -966,6 +966,8 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		switch c := msg.Mouse(); {
+		case m.gate != nil && m.gate.dialog():
+			return m, m.dialogClick(c)
 		case m.menu != nil:
 			cmd, press := m.menuClick(c)
 			if press != "" && m.gate != nil { // the gate's actions: its key, pressed on the terminal
@@ -987,6 +989,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case tea.MouseWheelMsg:
 		if m.menu == nil {
 			return m, m.wheel(msg.Mouse())
+		}
+	case tea.MouseMotionMsg:
+		if m.menu != nil {
+			m.menu.hover(msg.Mouse(), m.w, m.h)
 		}
 	default:
 		return m, m.gateMsg(msg)
@@ -1104,12 +1110,20 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
 }
 
+// View is the box's lines, the actions menu over them while it is open.
+// Its mouse mode asks for every motion of the pointer while the menu is
+// open, for its hover, and is left unset otherwise: the workspace's, or
+// the terminal's for rapt inbox --tui, reports clicks.
 func (m *Model) View() tea.View {
 	v := m.view()
 	if m.menu != nil {
 		v = m.menu.over(v, m.w, m.h)
 	}
-	return tea.NewView(v)
+	tv := tea.NewView(v)
+	if m.menu != nil {
+		tv.MouseMode = tea.MouseModeAllMotion
+	}
+	return tv
 }
 
 // view is the box's lines: the gate screen, the key list, or the rows with

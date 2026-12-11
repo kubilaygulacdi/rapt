@@ -26,11 +26,13 @@ import (
 // (flow.Ask, the lines with a scanner flag in full, flow.Summary), or with
 // full as they are. Their size and SHA-256 stay on screen. No button on it
 // sends: Approve (or Deliver) in its actions menu, or the a (d) key, asks
-// for the confirm line, which shows once the last line of the view shown
-// has been on screen and every scanner flag is acknowledged (want keeps
-// the ask while I read on: reaching the end shows it). Only y there, or a
-// click on its [ Yes ], sends or delivers them, and only once the terminal
-// has answered the query sent with that line (fence). When
+// to confirm, which shows once the last line of the view shown has been on
+// screen and every scanner flag is acknowledged (want keeps the ask while
+// I read on: reaching the end shows it). Deliver's confirm is the last
+// line: y there, or a click on its [ Yes ], delivers. Approve's is a
+// dialog centered over the screen (dialog.go): only a click on its
+// [ Yes ] sends, no key. Either counts only once the terminal has answered
+// the query sent with it (fence). When
 // the short view leaves out lines of the message (flow.Unshown), they
 // confirm only once the exact bytes' last line has been on screen too: a
 // changed draft is a new gate, which shows them again. A Cmd never changes
@@ -51,7 +53,7 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 'b' busy
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming (the confirm line or dialog), 'b' busy
 	want    bool    // the confirm line was asked for: it shows once the text is read (send)
 	to      string  // who confirming sends to, or delivers from: "Bora (core-api)"
 	gen     int     // the drain in progress
@@ -59,7 +61,8 @@ type gate struct {
 	note    string
 }
 
-// confirming is a gate's mode while it shows the confirm line. Only gateMsg
+// confirming is a gate's mode while it shows the confirm line, or
+// approve's dialog. Only gateMsg
 // sets it, on the drain's end (a source guard).
 const confirming = 'c'
 
@@ -327,7 +330,13 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 			g.acked = slices.Repeat([]bool{true}, len(g.acked))
 		}
 		return m.wanted(g, key == "y")
-	case confirming: // y sends; any other key stops, but before the answer only esc
+	case confirming: // y delivers (confirm); any other key stops, but before the answer only esc
+		if g.dialog() { // approve's dialog: no key sends; esc closes it, as its No does
+			if key == "esc" {
+				g.mode = 0
+			}
+			return nil
+		}
 		answered := m.answers >= g.fence
 		switch key {
 		case "y":
@@ -492,24 +501,32 @@ func why(n int) string {
 // which is the view g shows: 0 the short view, 1 the exact bytes.
 func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
 
-// confirm sends or delivers g's bytes, after the terminal check, through
-// the functions 'rapt approve' and 'rapt deliver' use. Here y on the
-// confirm line is the human's confirmation, so they get g's own thread id:
-// the typed id is the CLI's, where an agent may share the terminal. A
-// draft someone else's message pushed past comes back renumbered, to be
-// read and confirmed again.
+// confirm delivers g's bytes, the deliver screen's, after the terminal
+// check, through the function 'rapt deliver' uses. Here y on the confirm
+// line is the human's confirmation, so it gets g's own thread id: the
+// typed id is the CLI's, where an agent may share the terminal. It never
+// sends: approve's is approveGate, behind its dialog's [ Yes ].
 func (m *Model) confirm(g *gate) tea.Cmd {
-	ctx, d := m.ctx, m.deps
-	if g.deliver {
-		a := g.ans
-		return func() tea.Msg {
-			err := d.Check()
-			if err == nil {
-				err = delivery.Deliver(func() (*flow.Flow, error) { return d.Open(ctx) }, a, a.Msg.Thread, d.Now())
-			}
-			return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: rapt: answer for %s from %s is ready — call rapt_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
-		}
+	ctx, d, a := m.ctx, m.deps, g.ans
+	if !g.deliver {
+		return nil
 	}
+	return func() tea.Msg {
+		err := d.Check()
+		if err == nil {
+			err = delivery.Deliver(func() (*flow.Flow, error) { return d.Open(ctx) }, a, a.Msg.Thread, d.Now())
+		}
+		return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: rapt: answer for %s from %s is ready — call rapt_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
+	}
+}
+
+// approveGate sends g's bytes, the approve screen's, after the terminal
+// check, through the function 'rapt approve' uses, with g's own thread id
+// as confirm does. Only a click on its dialog's [ Yes ] calls it
+// (dialogClick). A draft someone else's message pushed past comes back
+// renumbered, to be read and confirmed again.
+func (m *Model) approveGate(g *gate) tea.Cmd {
+	ctx, d := m.ctx, m.deps
 	// Approve audits each flag acknowledged once the draft checks out.
 	o := g.out
 	for _, fl := range g.flags {
@@ -541,7 +558,7 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 
 // keys is g's key list, its [ ? keys ] button.
 func (g *gate) keys() []string {
-	send, rest := "  a              approve: once all is read, the confirm line asks y or n", []string{
+	send, rest := "  a              approve: once all is read, a dialog asks; only a click on its Yes sends", []string{
 		"  e              edit the draft in your editor",
 		"  r              delete the draft: the confirm line asks y or n"}
 	if g.deliver {
@@ -631,6 +648,9 @@ func (g *gate) bar(answered bool, w int) bar {
 	case '?':
 		return bar{{"Any key closes this list.", ""}}
 	case confirming:
+		if g.dialog() {
+			return bar{{"Approve: only a click on Yes in the dialog sends · esc closes it", ""}}
+		}
 		ask = one(ask) + " y / n"
 		if !answered {
 			return bar{{ask + " …", ""}}
@@ -683,6 +703,10 @@ func (g *gate) view(w, h int, answered bool) string {
 	out := make([]string, 0, h)
 	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, last) {
 		out = append(out, fit(l, w))
+	}
+	if g.dialog() {
+		box, x, y, _ := g.box(w, h, answered)
+		return overlay(strings.Join(out, "\n"), box, x, y, w)
 	}
 	return strings.Join(out, "\n")
 }

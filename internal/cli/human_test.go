@@ -88,10 +88,13 @@ func TestTUIFullText(t *testing.T) {
 	u.not("valid, signed by")
 }
 
-// shortView shows the open gate's short view, its confirm line stopped:
-// Approve or Deliver may have opened the exact bytes, or shown the line.
+// shortView shows the open gate's short view, its confirm stopped:
+// Approve or Deliver may have opened the exact bytes, or shown approve's
+// dialog or deliver's confirm line, which Esc closes.
 func (u *tui) shortView() {
-	u.keys("n")
+	if v := u.view(); strings.Contains(v, yesNo) || strings.Contains(v, "? y / n") {
+		u.keys("esc")
+	}
 	if strings.Contains(u.view(), "Each line follows") {
 		u.keys("f")
 	}
@@ -156,7 +159,7 @@ func TestTUIGateHostile(t *testing.T) {
 func TestTUIGateFullText(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	ask := "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]"
+	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40) // a person's view fits; the exact bytes do not
 	u.pick(thread, "! core-api")

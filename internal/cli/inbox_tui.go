@@ -139,6 +139,9 @@ func (s fullScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (s fullScreen) View() tea.View {
 	v := s.Model.View()
-	v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
+	v.AltScreen = true
+	if v.MouseMode != tea.MouseModeAllMotion { // all motion while the actions menu is open, for its hover
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	return v
 }

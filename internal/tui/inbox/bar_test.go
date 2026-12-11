@@ -34,10 +34,10 @@ func TestBarAt(t *testing.T) {
 	}
 }
 
-// TestConfirmBar (review of #29): the confirm line asks, in plain words,
-// "y / n", and has [ Yes ] and [ No ] once the terminal answered its
-// query, and only if both fit; else it has no buttons, and the keys still
-// work.
+// TestConfirmBar (review of #29): deliver's confirm line asks, in plain
+// words, "y / n", and has [ Yes ] and [ No ] once the terminal answered
+// its query, and only if both fit; else it has no buttons, and the keys
+// still work. Approve's last line, under its dialog, has no button at all.
 func TestConfirmBar(t *testing.T) {
 	keys := func(b bar, w int) (out string) {
 		for x := -2; x < w+2; x++ {
@@ -50,8 +50,6 @@ func TestConfirmBar(t *testing.T) {
 		ask string
 	}{
 		{&gate{deliver: true, mode: confirming, to: "Bora", ans: flow.Msg{Msg: message.Message{Thread: "T-7f3k9q", Seq: 2, From: "bora"}}}, "Deliver this answer from Bora to your Claude? y / n"},
-		{&gate{mode: confirming, to: "Bora (core-api)"}, "Send this to Bora (core-api)? y / n"},
-		{&gate{mode: confirming, out: flow.Outgoing{Msg: message.Message{To: message.To{Project: "core-api"}}}}, "Send this to core-api? y / n"},
 	} {
 		ask := g.ask
 		for _, c := range []struct {
@@ -72,6 +70,13 @@ func TestConfirmBar(t *testing.T) {
 			}
 			if shown := ansi.Truncate(b.String(), c.w, "…"); c.keys != "" && !strings.HasSuffix(shown, "[ No ]") {
 				t.Errorf("%d columns show %q: a button with a key is cut", c.w, shown)
+			}
+		}
+	}
+	for _, answered := range []bool{false, true} {
+		for _, w := range []int{120, 71, 30} {
+			if b := (&gate{mode: confirming, to: "Bora (core-api)"}).bar(answered, w); keys(b, w) != "" {
+				t.Errorf("approve's last line, answered %v, %d columns, has buttons: %q", answered, w, b.String())
 			}
 		}
 	}

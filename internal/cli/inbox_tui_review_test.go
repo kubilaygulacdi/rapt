@@ -130,7 +130,7 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	u.m.SetSize(120, 40)
 	u.pick(thread, "! core-api")
 	u.menu(1)
-	readToEnd(t, u, "a", "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]", tail)
+	readToEnd(t, u, "a", yesNo, tail)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
 		t.Fatalf("y before the confirm line sent:\n%s", files)
 	}
@@ -213,8 +213,8 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	u.menu(1)
 	u.want("0 of 60 scanner flags acknowledged")
 	u.keys("A", "y") // every flag: then the full text, here all on screen, and the confirm line
-	u.want("60 of 60 scanner flags acknowledged", "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]")
-	u.keys("y")
+	u.want("60 of 60 scanner flags acknowledged", "Send this to Bora (core-api)?", yesNo)
+	u.click("[ Yes ]", false)
 	u.want("Sent threads/")
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
 	acked, approved := 0, ""
@@ -246,7 +246,7 @@ func TestReview17DeleteAsks(t *testing.T) {
 		t.Fatalf("typed letters acted:\n%s", u.view())
 	}
 	u.menu(1)
-	u.keys("n", "r")
+	u.keys("esc", "r") // the dialog closed, then Delete
 	u.want("Delete this draft? y / n  [ Yes ] [ No ]")
 	u.keys("n")
 	if draftOf(t, r.tm, "ada", thread) == "" {
@@ -288,14 +288,15 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 	u.pick(thread, "! core-api")
 	u.menu(1)
 	u.want("0 of 3 scanner flags acknowledged")
-	u.keys("A", "y") // the confirm line follows
-	u.want("[ Yes ] [ No ]")
-	u.keys("n")
-	u.not("[ Yes ] [ No ]")
+	u.keys("A", "y") // the dialog follows
+	u.want(yesNo)
+	u.keys("esc")
+	u.not(yesNo)
 	if evs := audited(); len(evs) > 0 {
-		t.Errorf("n on the confirm line audited %v", evs)
+		t.Errorf("esc on the dialog audited %v", evs)
 	}
-	u.keys("a", "y")
+	u.keys("a")
+	u.click("[ Yes ]", false)
 	u.want("Sent threads/")
 	if evs, want := audited(), []audit.Event{audit.FlagAcknowledged, audit.FlagAcknowledged, audit.FlagAcknowledged, audit.MessageApproved}; !slices.Equal(evs, want) {
 		t.Errorf("the approval audited %v, want %v", evs, want)

@@ -122,11 +122,11 @@ func TestDocuments(t *testing.T) {
 	u.want("Your document, not sent yet", "Which states do you send, and how often?")
 	u.keys("esc")
 	u.menu(1)
-	ask := "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]"
-	u.want("rapt will sign and push exactly these bytes as threads/", "│ kind: document\n", "│ - Which states do you send, and how often?\n", "0 of 0 scanner flags acknowledged", ask)
+	ask := "Send this to Bora (core-api)?"
+	u.want("rapt will sign and push exactly these bytes as threads/", "│ kind: document\n", "│ - Which states do you send, and how often?\n", "0 of 0 scanner flags acknowledged", ask, yesNo)
 	callTool(t, ada, "rapt_draft_document", map[string]any{"thread": thread, "body": docBody}, true,
 		"no draft was made: the draft in thread "+thread+" is being sent or edited right now; try again in a moment")
-	u.keys("y")
+	u.click("[ Yes ]", false)
 	if !regexp.MustCompile(`Sent threads/\d{4}/` + thread + `/001-document\.v1\.md \(hub commit`).MatchString(u.view()) {
 		t.Fatalf("not sent:\n%s", u.view())
 	}
@@ -743,6 +743,6 @@ func TestReplyConfirmLine(t *testing.T) {
 	b := newTUI(t, tm, "bora")
 	b.pick(thread, "not sent yet")
 	b.menu(1)
-	b.want("Send this to Ada (core-api)? y / n")
+	b.want("Send this to Ada (core-api)?", yesNo)
 	b.not("Send this to Bora")
 }

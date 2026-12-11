@@ -63,7 +63,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
 				inbox := filepath.ToSlash(dir) == "internal/tui/inbox"
-				if sel, ok := n.(*ast.SelectorExpr); ok && inbox && slices.Contains([]string{"confirm", "gateKey", "gateMsg"}, sel.Sel.Name) {
+				if sel, ok := n.(*ast.SelectorExpr); ok && inbox && slices.Contains([]string{"confirm", "approveGate", "dialogClick", "gateKey", "gateMsg"}, sel.Sel.Name) {
 					got[sel.Sel.Name] = append(got[sel.Sel.Name], where)
 				}
 				for _, u := range gateUses(n) {
@@ -89,7 +89,8 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	want := map[string][]string{"Mark": {"internal/delivery.hand", "internal/delivery.Give", "internal/delivery.ArriveDocument"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
 		"Give": {"internal/tui/inbox.give"}, "ArriveDocument": {"internal/cli.sessionReply"},
 		"Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, "Arrive": {"internal/cli.sessionAnswer"}, ".": nil,
-		"confirm": {"internal/tui/inbox.gateKey"}, "gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
+		"confirm": {"internal/tui/inbox.gateKey"}, "approveGate": {"internal/tui/inbox.dialogClick"}, "dialogClick": {"internal/tui/inbox.Update"},
+		"gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
 	for k, v := range gateWant {
 		want[k] = v
 	}

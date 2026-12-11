@@ -46,6 +46,10 @@ func (u *tui) selected() string {
 
 func click(x, y int) tea.Msg { return tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft} }
 
+// yesNo is the buttons of approve's dialog, once the terminal answered its
+// query.
+const yesNo = "[ Yes ]   [ No ]"
+
 // click clicks label, as at finds it.
 func (u *tui) click(label string, last bool) {
 	u.t.Helper()
@@ -80,14 +84,14 @@ func (u *tui) rightClick(label string, last bool) {
 // TestTUIClickApprove: a right click on my draft opens its actions; a
 // click on Approve opens the approve screen. Its short view leaves lines
 // out, so the exact bytes show from their top; the wheel scrolls them, and
-// reaching their last line shows the confirm line, sending nothing.
-// [ Yes ] shows only once the terminal answered the line's query, so a
-// click there before does nothing; [ No ] stops the line; a double click
-// on [ Yes ] sends once.
+// reaching their last line shows approve's dialog, sending nothing.
+// [ Yes ] shows only once the terminal answered the dialog's query, so a
+// click there before does nothing; [ No ] closes it; a double click on
+// [ Yes ] sends once.
 func TestTUIClickApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
-	ask := "Send this to Bora (core-api)? y / n"
+	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
 	u.pick(thread, "! core-api")
@@ -105,37 +109,40 @@ func TestTUIClickApprove(t *testing.T) {
 		u.wheel(60, 10, tea.MouseWheelDown)
 	}
 
-	// The last line on screen shows the confirm line; nothing is sent.
-	u.want("LAST-LINE", ask+"  [ Yes ] [ No ]")
+	// The last line on screen shows the dialog; nothing is sent.
+	u.want("LAST-LINE", ask, yesNo)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") || u.drains != 1 {
-		t.Fatalf("the confirm line sent (%d drains):\n%s", u.drains, files)
+		t.Fatalf("the dialog sent (%d drains):\n%s", u.drains, files)
 	}
+	yx, yy := u.at("[ Yes ]", false)
 	u.click("[ No ]", true)
 	u.not(ask)
 	u.want("[ Short view ] [ Back ] [ ? keys ]")
 
 	// A click where [ Yes ] goes, before the terminal answered, does nothing.
 	_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	y := click(ansi.StringWidth(ask)+4, 39)
+	y := click(yx, yy)
 	if _, cmd := u.m.Update(y); cmd != nil {
 		t.Fatal("a click while the drain ran did something")
 	}
 	_, fence := u.m.Update(drain())
-	u.want(ask + " …")
+	u.want(ask, "…")
+	u.not(yesNo)
 	if _, cmd := u.m.Update(y); cmd != nil {
 		t.Fatal("a click before the terminal answered did something")
 	}
+	u.want("Nothing was sent: that click came before this question showed. Click Yes again.")
 	u.send(fence())
-	u.want(ask + "  [ Yes ] [ No ]")
+	u.want(ask, yesNo)
 
 	// Only the press acts: a release, or a drag (which selects text in the
 	// shell), over [ Yes ] does nothing.
-	for _, m := range []tea.Msg{tea.MouseReleaseMsg{X: y.(tea.MouseClickMsg).X, Y: 39, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: y.(tea.MouseClickMsg).X, Y: 39, Button: tea.MouseLeft}} {
+	for _, m := range []tea.Msg{tea.MouseReleaseMsg{X: yx, Y: yy, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: yx, Y: yy, Button: tea.MouseLeft}} {
 		if _, cmd := u.m.Update(m); cmd != nil {
 			t.Fatalf("%T over [ Yes ] did something", m)
 		}
 	}
-	u.want(ask + "  [ Yes ] [ No ]")
+	u.want(ask, yesNo)
 
 	// A double click on [ Yes ] sends once.
 	_, first := u.m.Update(y)
