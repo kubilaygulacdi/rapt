@@ -139,15 +139,16 @@ and the pending or invalid versions above it, which are never used.`,
 	}
 }
 
-// loadTeam syncs the hub and loads its people.
+// loadTeam syncs the hub and loads its people. A sync's or load's error
+// is the hub's (fromHub).
 func loadTeam(ctx context.Context, env Env) (*hub.Git, *registry.Registry, error) {
 	g, err := openHub(env)
-	if err == nil {
-		err = g.Sync(ctx)
-	}
 	if err != nil {
 		return nil, nil, err
 	}
+	if err = g.Sync(ctx); err != nil {
+		return nil, nil, fromHub(err)
+	}
 	r, err := registry.Load(g, g.Config().Pin)
-	return g, r, err
+	return g, r, fromHub(err)
 }

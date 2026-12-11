@@ -482,7 +482,7 @@ older rapt asked shows read only: reply with a document. q quits.`,
 					}
 				}
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }
@@ -498,9 +498,13 @@ func toAgent(env Env) bool { return env.OutIsTerminal == nil || !env.OutIsTermin
 const hubText = "not shown to your agent: your human reads them in rapt, or in their own terminal"
 
 // given reports whether m, someone's message, was given or delivered to my
-// agent as it is on the hub (delivery.Given); false if the records can't
-// be read.
+// agent as it is on the hub (delivery.Given): a document or an answer,
+// never a request or follow-up someone else asked; false if the records
+// can't be read.
 func given(f *flow.Flow, m flow.Msg) bool {
+	if m.Msg.Kind != message.KindDocument && m.Msg.Kind != message.KindAnswer {
+		return false
+	}
 	recs, err := delivery.Of(delivery.Dir(f.Data), m.Msg.Thread)
 	return err == nil && delivery.Given(recs, m)
 }
@@ -599,7 +603,7 @@ invalid file's name or why it is invalid.`,
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Screen(flow.Printable(m.Msg.Body), w))
 				}
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }
@@ -663,7 +667,7 @@ output that is not a terminal (an agent's shell) is only counted.`,
 				}
 				fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }

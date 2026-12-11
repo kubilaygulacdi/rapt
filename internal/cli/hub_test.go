@@ -37,11 +37,11 @@ func runTTY(t *testing.T, home string, typed io.Reader, args ...string) (code in
 	return runIn(t, home, "", typed, args...)
 }
 
-// runIn is runTTY in the working directory wd; "" is none.
 // outTerm is whether runIn's stdout is a terminal (a person's), not an
 // agent's shell: false unless a test's runTerm sets it for one run.
 var outTerm bool
 
+// runIn is runTTY in the working directory wd; "" is none.
 func runIn(t *testing.T, home, wd string, typed io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
