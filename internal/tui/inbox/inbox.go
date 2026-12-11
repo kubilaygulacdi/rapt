@@ -136,21 +136,20 @@ func (a Alert) Alert() string { return string(a) }
 // A thread has one item, the first of those it has. An item shows its
 // project, its thread's title and the other person, and its state: a
 // glyph's (needs, busy or done) and its status, what happens next for me,
-// short and in full; all printable already. todo is the main button's
-// words of my draft answer not finished yet, which opens its form or my
-// editor:
-// "Answer Q6"; "" for none. label is a heading's or an invalid
+// short and in full; all printable already. todo is what is left to do in
+// my draft answer not finished yet, which Approve refuses and Edit
+// finishes in my editor: "answer Q6"; "" for none. label is a heading's or an invalid
 // message's text. ver is the seq of its latest state new to me: its own
 // seq, or a thread's last message from the other side; 0 for none. other
 // is the other side's handle, mine the project on my side, as Attention
 // has them. at is its thread's latest activity: its newest message on the
-// hub or draft of mine, which orders the rows, newest first. form: my
-// draft answer has questions left to me, which todo opens in the answer
-// form (else in my editor).
+// hub or draft of mine, which orders the rows, newest first. old: my draft
+// is a request or follow-up an older rapt drafted, which never goes out
+// (flow.OlderDraft): Delete is its one action.
 type row struct {
 	kind                byte
 	at                  time.Time
-	form                bool
+	old                 bool
 	label               string
 	title, who, project string
 	glyph               int
@@ -472,10 +471,15 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	// A thread may hold two of my drafts: only the first gets its row.
 	for _, d := range ds {
 		switch err := f.Unfinished(d); {
+		case flow.OlderDraft(d) != nil:
+			if r := item('D', d.Thread, d.Seq, d, needs, "delete it", "Drafted by an older rapt: delete it and draft a document instead"); r != nil {
+				r.todo, r.old = "delete it", true
+				s.drafts[d.Thread] = d
+			}
 		case errors.Is(err, flow.ErrPending):
-			status, full, todo := unfinished(d)
+			status, full := unfinished(d)
 			if r := item('D', d.Thread, d.Seq, d, needs, status, full); r != nil {
-				r.todo, r.form = todo, len(flow.Needs(d)) > 0
+				r.todo = status
 				s.drafts[d.Thread] = d
 			}
 		case err != nil:
@@ -593,24 +597,21 @@ func documents(t message.Thread, me string, name func(string) string, given bool
 }
 
 // unfinished is the status, short and in full, of d, my draft answer that
-// is not finished (flow.Unfinished), and the words of the main button that
-// opens its form or my editor: the questions left to me, or, with none, the
-// agent's note it holds.
-func unfinished(d message.Message) (status, full, todo string) {
-	left, todo2 := flow.Left(d)
+// is not finished (flow.Pending): the questions left to me, if it names
+// them.
+func unfinished(d message.Message) (status, full string) {
+	left, _ := flow.Left(d)
 	var qs []string
 	for _, q := range left {
 		qs = append(qs, fmt.Sprint("Q", q))
 	}
 	switch n := len(qs); {
 	case n == 1:
-		return "answer " + qs[0], qs[0] + " needs your answer", "Answer " + qs[0]
+		return "answer " + qs[0], qs[0] + " needs your answer"
 	case n > 1:
-		return "answer " + strings.Join(qs, ", "), strings.Join(qs[:n-1], ", ") + " and " + qs[n-1] + " need your answer", "Answer " + strings.Join(qs, ", ")
-	case todo2:
-		return "finish answer", "Your answer is not finished", "Finish answer"
+		return "answer " + strings.Join(qs, ", "), strings.Join(qs[:n-1], ", ") + " and " + qs[n-1] + " need your answer"
 	}
-	return "rewrite answer", "Your answer repeats the agent's note, which never goes out", "Rewrite answer"
+	return "finish answer", "Your answer is not finished"
 }
 
 // title is what a row calls req's thread: its "# " title line, else its
@@ -1050,9 +1051,8 @@ func (m *Model) key(k string) tea.Cmd {
 
 // act does what an item of the actions menu (items) does on the selected
 // row: open it on the reading screen; open the approve or deliver screen,
-// which shows the confirm line once all of it was read; open my draft
-// answer's form; edit or delete my draft; start or stop an agent on a
-// request.
+// which shows the confirm line once all of it was read; edit or delete my
+// draft; give a document to my agent.
 func (m *Model) act(k string) tea.Cmd {
 	if m.gate != nil || m.opening { // never under a gate screen, open or opening
 		return nil
@@ -1072,12 +1072,6 @@ func (m *Model) act(k string) tea.Cmd {
 			m.saw(r)
 			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
 			return m.open(r.kind == 'A', r.thread, r.seq, 'a')
-		}
-	case "answer": // my draft answer's form, or my editor
-		if r.kind == 'D' && r.todo != "" && !m.opening {
-			m.saw(r)
-			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
-			return m.open(false, r.thread, r.seq, 'q')
 		}
 	case "edit":
 		if r.kind == 'D' {

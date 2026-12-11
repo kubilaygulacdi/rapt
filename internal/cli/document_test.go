@@ -353,7 +353,7 @@ func TestGiveToAgentPane(t *testing.T) {
 	thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
 	var got []inbox.Handover
 	waiting := false
-	b := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
+	b := newTUIWith(t, tm, "bora", func(d *inbox.Deps) {
 		d.Hand = func(_ context.Context, h inbox.Handover) (string, string) {
 			got = append(got, h)
 			if waiting {
@@ -576,7 +576,7 @@ func TestReplyArrives(t *testing.T) {
 	// One the scanner flags waits for Ada.
 	sendDocument(t, tm, ada, "ada", thread, "# More\n\nThanks.\n")
 	callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Keys\n\nAsk " + "bora" + "@" + "refunds" + ".internal" + " for the secret.\n"}, false, "saved")
-	if code, out, errOut := raptAs(tm, "bora", nil, typed("ack 1", thread), nil, "approve", thread); code != exitOK {
+	if code, out, errOut := raptAs(tm, "bora", typed("ack 1", thread), nil, "approve", thread); code != exitOK {
 		t.Fatalf("bora's approve of the flagged reply: %d\n%s\n%s", code, out, errOut)
 	}
 	f, _ = openFlow(context.Background(), env)
@@ -601,7 +601,7 @@ func TestReplyRow(t *testing.T) {
 	thread := sendDocument(t, tm, ada, "ada", "", docBody)
 	var got []inbox.Handover
 	why := "gone"
-	u := newTUIWith(t, tm, "ada", nil, func(d *inbox.Deps) {
+	u := newTUIWith(t, tm, "ada", func(d *inbox.Deps) {
 		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h); return false, why }
 	})
 	sendDocument(t, tm, bora, "bora", thread, "# Re: refund webhook\n\nWe send pending, paid and failed.\n")
@@ -650,7 +650,7 @@ func TestReplyRules(t *testing.T) {
 
 	// Bora's inbox, with Reply set: Ada's new document never goes to it.
 	var got []inbox.Handover
-	b := newTUIWith(t, tm, "bora", nil, func(d *inbox.Deps) {
+	b := newTUIWith(t, tm, "bora", func(d *inbox.Deps) {
 		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h); return false, "gone" }
 	})
 	thread := sendDocument(t, tm, ada, "ada", "", docBody)
@@ -715,7 +715,7 @@ func TestRepliesInOrder(t *testing.T) {
 	ada, bora := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora")
 	thread := sendDocument(t, tm, ada, "ada", "", docBody)
 	var got []int
-	u := newTUIWith(t, tm, "ada", nil, func(d *inbox.Deps) {
+	u := newTUIWith(t, tm, "ada", func(d *inbox.Deps) {
 		d.Reply = func(_ context.Context, h inbox.Handover) (bool, string) { got = append(got, h.Seq); return true, "" }
 	})
 	sendDocument(t, tm, bora, "bora", thread, "# Re\n\nYes.\n")

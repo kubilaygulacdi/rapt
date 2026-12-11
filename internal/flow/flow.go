@@ -72,80 +72,6 @@ var (
 	aLine = regexp.MustCompile(`(?m)^\*\*A([0-9]+)\.\*\* \[(answered|not_found|by_human|needs_human)\]`)
 )
 
-// Ask drafts a request to slug from body, markdown with **Q<n>.** lines;
-// ref is the asker's repo, if it is a project.
-func (f *Flow) Ask(slug, body string, ref message.Ref, now time.Time) (message.Message, error) {
-	return f.save(message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindRequest,
-		Seq: 1, Version: 1, From: f.Me.Handle, To: message.To{Project: slug}, Created: now, Ref: ref, Body: body})
-}
-
-// Reply drafts an answer from body, markdown with **A<n>.** [status] lines,
-// to the latest request or follow-up of thread no valid answer replies to;
-// refOf gives a project's ref on this machine.
-func (f *Flow) Reply(thread, body string, now time.Time, refOf func(slug string) (message.Ref, error)) (message.Message, error) {
-	m, valid, err := f.next(thread, message.KindAnswer, body, now)
-	if m.InReplyTo = unanswered(valid).ID; err == nil && m.InReplyTo == "" {
-		err = fmt.Errorf("thread %s has no request or follow-up on the hub that no answer replies to", thread)
-	}
-	if err == nil {
-		m.Ref, err = refOf(m.To.Project)
-	}
-	if err != nil {
-		return m, err
-	}
-	return f.save(m)
-}
-
-// unanswered is the latest request or follow-up of valid that no answer
-// of valid replies to, the one an answer replies to; zero if none.
-func unanswered(valid []message.Message) (q message.Message) {
-	for _, x := range valid {
-		answered := slices.ContainsFunc(valid, func(a message.Message) bool { return a.Kind == message.KindAnswer && a.InReplyTo == x.ID })
-		if (x.Kind == message.KindRequest || x.Kind == message.KindFollowup) && !answered {
-			q = x
-		}
-	}
-	return q
-}
-
-// Asked returns the message of thread an answer of mine would reply to, as
-// Reply picks it, if I own its project.
-func (f *Flow) Asked(thread string) (message.Message, error) {
-	_, msgs, err := f.Thread(thread)
-	q := unanswered(checked(msgs))
-	var owners []string
-	if err == nil && q.ID == "" {
-		err = fmt.Errorf("thread %s has no request or follow-up on the hub that no answer replies to", thread)
-	}
-	if err == nil {
-		owners, err = f.owners(q.To.Project)
-	}
-	if err == nil && !slices.Contains(owners, f.Me.Handle) {
-		err = fmt.Errorf("you (%s) are not an owner of %s", f.Me.Handle, q.To.Project)
-	}
-	return q, err
-}
-
-// Followup drafts a follow-up from body, markdown with **Q<n>.** lines
-// numbered on from thread's last question, in reply to its latest valid
-// answer; ref is the asker's repo, if it is a project.
-func (f *Flow) Followup(thread, body string, ref message.Ref, now time.Time) (message.Message, error) {
-	m, valid, err := f.next(thread, message.KindFollowup, body, now)
-	for _, x := range valid {
-		if x.Kind == message.KindAnswer {
-			m.InReplyTo = x.ID
-		}
-	}
-	if err == nil && m.InReplyTo == "" {
-		err = fmt.Errorf("thread %s has no valid answer to follow up on", thread)
-	}
-	if err != nil {
-		return m, err
-	}
-	m.Ref = ref
-	return f.save(m)
-}
-
 // Note drafts a note, free text, in thread.
 func (f *Flow) Note(thread, body string, now time.Time) (message.Message, error) {
 	return f.plain(thread, message.KindNote, body, now)
@@ -154,27 +80,6 @@ func (f *Flow) Note(thread, body string, now time.Time) (message.Message, error)
 // Close drafts the close of thread, with reason as its text.
 func (f *Flow) Close(thread, reason string, now time.Time) (message.Message, error) {
 	return f.plain(thread, message.KindClose, cmp.Or(strings.TrimSpace(reason), "Closed.")+"\n", now)
-}
-
-// FollowupTo is Followup for a caller that checked answer, the id of the
-// thread's latest valid answer, on an earlier read: it refuses unless the
-// answer the follow-up replies to, from the read that drafts it, is still
-// answer, so one read decides both.
-func (f *Flow) FollowupTo(thread, answer, body string, ref message.Ref, now time.Time) (message.Message, error) {
-	m, valid, err := f.next(thread, message.KindFollowup, body, now)
-	for _, x := range valid {
-		if x.Kind == message.KindAnswer {
-			m.InReplyTo = x.ID
-		}
-	}
-	if err == nil && m.InReplyTo != answer {
-		err = fmt.Errorf("the latest answer in thread %s is no longer the one checked, %s: a newer one arrived", thread, answer)
-	}
-	if err != nil {
-		return m, err
-	}
-	m.Ref = ref
-	return f.save(m)
 }
 
 func (f *Flow) plain(thread string, kind message.Kind, body string, now time.Time) (message.Message, error) {
@@ -256,7 +161,7 @@ func (f *Flow) DraftAt(thread string, seq int) (message.Message, error) {
 	case len(ds) == 0 && seq != 0:
 		err = fmt.Errorf("you have no draft at seq %d in thread %s", seq, thread)
 	case len(ds) == 0:
-		err = fmt.Errorf("you have 0 drafts in thread %s (see 'rapt ask', 'reply', 'followup', 'note' and 'close')", thread)
+		err = fmt.Errorf("you have 0 drafts in thread %s (see rapt_draft_document, 'rapt note' and 'rapt close')", thread)
 	case len(ds) > 1:
 		var s []string
 		for _, d := range ds {
@@ -386,6 +291,16 @@ func (f *Flow) Renumber(m message.Message) (message.Message, error) {
 	return f.Drafts.Move(m, next)
 }
 
+// OlderDraft is why m, my draft, never goes out if it is a request or a
+// follow-up: an older rapt drafted it, and it would start or go on with a
+// question thread that rapt now only reads. Nil for any other draft.
+func OlderDraft(m message.Message) error {
+	if m.Kind != message.KindRequest && m.Kind != message.KindFollowup {
+		return nil
+	}
+	return fmt.Errorf("this %s was drafted by an older rapt: delete it and draft a document instead", m.Kind)
+}
+
 // Prepare checks that m, my draft, may go to the hub now, at the thread's
 // next seq, and returns the exact bytes to show, sign and push. It refuses
 // bytes that Printable would change, so what the user sees is what is
@@ -398,6 +313,8 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 	}
 	switch {
 	case err != nil:
+	case m.Kind == message.KindRequest || m.Kind == message.KindFollowup:
+		err = OlderDraft(m)
 	case m.From != f.Me.Handle:
 		err = fmt.Errorf("the draft is from %s, not you", m.From)
 	case m.Opens() && len(msgs) > 0:

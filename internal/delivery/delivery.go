@@ -1,5 +1,5 @@
 // Package delivery records the answers a requester delivered to their own
-// coding agent (docs/design.md §1 step 10, §5). Two ways mark one: Deliver,
+// coding agent (docs/design.md §5). Two ways mark one: Deliver,
 // after the human typed the thread id on their terminal ('rapt deliver',
 // the inbox's deliver screen); and Arrive, when rapt ui hands an answer
 // that the scanner flags nothing in to the requester's own Claude session

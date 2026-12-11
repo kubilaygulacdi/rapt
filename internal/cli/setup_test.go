@@ -270,9 +270,9 @@ func TestSetup(t *testing.T) {
 	if code, out, errOut := runIn(t, ada["RAPT_HOME"], "", nil, "project", "approve", "--fingerprint", boraID.PublicKey().Fingerprint(), "core-api"); code != exitOK {
 		t.Fatal(out, errOut)
 	}
-	out = callTool(t, cs, "rapt_draft_request", goodArgs, false, "")
+	out = callTool(t, cs, "rapt_draft_document", map[string]any{"project": "core-api", "body": "# Refund webhook\n\nWhat a call carries.\n"}, false, "")
 	thread := regexp.MustCompile(`T-[a-z0-9]+`).FindString(out)
-	out = call(cs, h, nil, "rapt_setup", nil, "Waiting for you in rapt's inbox (1): "+thread+" to core-api: Ready: check and send.")
+	out = call(cs, h, nil, "rapt_setup", nil, "Waiting for you in rapt's inbox (1): "+thread+" to core-api: Your document, not sent yet.")
 	if strings.Contains(out, "Refund") {
 		t.Errorf("rapt_setup shows the request's text:\n%s", out)
 	}

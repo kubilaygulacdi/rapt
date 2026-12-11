@@ -17,8 +17,8 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
 )
 
 // realTempDir is t.TempDir() with its symlinks resolved, as git and rapt
@@ -73,7 +73,7 @@ func TestProjectFlow(t *testing.T) {
 	mapping := filepath.Join(tm.homes["bora"], "config", "projects.json")
 	out := tm.run("bora", "", exitOK, "", "", "register", "project", "--description", "Payments and refunds API")
 	check(t, "register stdout", out, "Proposed projects/core-api/v1.json (owners bora, allow team). An admin approves you first, with 'rapt team approve bora',\nthen it, with 'rapt project approve core-api'; give them your fingerprint, "+tm.fp("bora")+".\n")
-	check(t, "register stdout", out, "Mapped core-api to "+core+` (branch "main") in `+mapping+"; this file stays on this machine.\n")
+	check(t, "register stdout", out, "Mapped core-api to "+core+" in "+mapping+"; this file stays on this machine.\n")
 	tm.run("bora", "", exitOK, "already says this; nothing was published", "", "register", "project")
 	out = tm.run("ada", "", exitOK, "SLUG", "", "project", "list")
 	if got := row(t, out, "core-api", "waiting"); len(got) < 5 || !slices.Equal(got[:5], []string{"core-api", "waiting", "v1", "bora", "team"}) {
@@ -82,8 +82,8 @@ func TestProjectFlow(t *testing.T) {
 	tm.run("ada", "", exitError, "", "bora's claim to core-api waits for you to approve bora first, with 'rapt team approve bora'", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
 	tm.run("ada", "", exitOK, "", "", "team", "approve", "--fingerprint", tm.fp("bora"), "bora")
 	tm.run("bora", "", exitOK, "already says this; nothing was published", "", "register", "project")
-	m, err := responder.LoadProjects(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")})
-	if want := map[string]responder.LocalProject{"core-api": {Path: core, Branch: "main"}}; err != nil || !maps.Equal(m, want) {
+	m, err := projects.LoadProjects(config.Paths{Config: filepath.Join(tm.homes["bora"], "config")})
+	if want := map[string]projects.LocalProject{"core-api": {Path: core}}; err != nil || !maps.Equal(m, want) {
 		t.Errorf("bora's mapping = %v, %v; want %v", m, err, want)
 	}
 

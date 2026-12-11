@@ -61,21 +61,13 @@ func (r *review) file(content string) string {
 	return p
 }
 
-// ask has Ada draft a request to core-api and returns its thread.
-func (r *review) ask(body string) string {
-	return threadRe.FindString(r.tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", r.file(body), "core-api"))
-}
+// ask has Ada draft a document to core-api and returns its thread.
+func (r *review) ask(body string) string { return r.tm.draftDocument("ada", "core-api", body) }
 
-// send has Ada ask core-api and send it through the gate.
+// send has Ada's request to core-api on the hub, as an older rapt sent
+// it.
 func (r *review) send(body string) (thread, path string, m message.Message) {
-	thread = r.ask(body)
-	out := r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	path = sentRe.FindStringSubmatch(out)[1]
-	m, err := message.Parse([]byte(gitIn(r.t, r.tm.remote, "cat-file", "blob", "main:"+path)))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return thread, path, m
+	return r.tm.askedBy("ada", "core-api", body)
 }
 
 // signed is m and its author .sig, signed by by, at m's hub path.
@@ -150,8 +142,9 @@ func smuggle(s string) string {
 	return b.String()
 }
 
-// TestHiddenText: ask, reply and approve refuse text a terminal shows as
-// nothing, and show and inbox mark it in a message another client sent.
+// TestHiddenText: drafting a document refuses text a terminal shows as
+// nothing, as approve does, and show and inbox mark it in a message
+// another client sent.
 func TestHiddenText(t *testing.T) {
 	r := newReview(t)
 	for name, body := range map[string]string{
@@ -161,11 +154,10 @@ func TestHiddenText(t *testing.T) {
 		"trailing spaces and tabs": strings.Replace(reqBody, "change state?\n", "change state? \t\t \t \t\t\n", 1),
 		"khitan filler":            strings.Replace(reqBody, "change state?", "change state?\U00016fe4", 1),
 	} {
-		r.tm.run("ada", "", exitError, "", "line 30 holds U+", "ask", "--file", r.file(body), "core-api")
-		t.Logf("%s: refused", name)
+		if _, err := r.tm.flowOf("ada").Document("core-api", "", body, message.Ref{}, now()); err == nil || !strings.Contains(err.Error(), " holds U+") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	thread, _, _ := r.send(reqBody)
-	r.tm.run("bora", "", exitError, "", "which a terminal does not show as written", "reply", "--file", r.file(strings.Replace(ansBody, "yet.", "yet. ", 1)), thread)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	m := message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindRequest, Seq: 1, Version: 1, From: "ada",
@@ -265,7 +257,7 @@ func TestApproveDraftChanged(t *testing.T) {
 // benign rewrites Ada's draft in thread to reqBody, as an agent can.
 func benign(t *testing.T, r *review, thread string) {
 	t.Helper()
-	draft := filepath.Join(r.tm.homes["ada"], "data", "drafts", thread, "001-request.v1.md")
+	draft := filepath.Join(r.tm.homes["ada"], "data", "drafts", thread, "001-document.v1.md")
 	raw, err := os.ReadFile(draft)
 	m, perr := message.Parse(raw)
 	if err != nil || perr != nil {
@@ -306,11 +298,10 @@ func TestApproveReadsTheTTY(t *testing.T) {
 // thread.
 func TestThreadBlocked(t *testing.T) {
 	r := newReview(t)
-	ans := r.file(ansBody)
 	t.Run("a junk file in the thread", func(t *testing.T) {
 		thread, path, _ := r.send(reqBody)
 		r.tm.push(map[string][]byte{filepath.Dir(path) + "/notes.md": []byte("x\n")}, nil)
-		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, thread)
+		r.tm.draftReply("bora", thread, ansBody)
 	})
 	t.Run("a junk folder in another year", func(t *testing.T) {
 		thread, _, _ := r.send(reqBody)
@@ -318,13 +309,13 @@ func TestThreadBlocked(t *testing.T) {
 		out := r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
 		check(t, "show", out, "== threads/2099/"+thread+"/x.md\nINVALID, never acted on: ")
 		check(t, "show", out, "== threads/2000/"+thread+"/001-request.v1.md\nINVALID, never acted on: ")
-		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, thread)
+		r.tm.draftReply("bora", thread, ansBody)
 		r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
 	})
 	t.Run("a squatted answer path", func(t *testing.T) {
 		thread, path, _ := r.send(reqBody)
 		r.tm.push(map[string][]byte{filepath.Dir(path) + "/002-answer.v1.md": []byte("x\n"), filepath.Dir(path) + "/003-note.v1.md.sig": []byte("x\n")}, nil)
-		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", ans, thread)
+		r.tm.draftReply("bora", thread, ansBody)
 		r.tm.run("bora", thread+"\n", exitOK, "/004-answer.v1.md (hub commit", "", "approve", thread)
 		r.tm.run("ada", "", exitOK, "Answers to your requests (2):", "", "inbox")
 	})
@@ -338,7 +329,7 @@ func TestSecondRequest(t *testing.T) {
 	r := newReview(t)
 	for i, why := range []string{"is 001-request.v1.md's, which the hub added first", "corrections are not supported yet"} {
 		thread, _, adas := r.send(reqBody)
-		r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+		r.tm.draftReply("bora", thread, ansBody)
 		r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 		carols := adas
 		carols.Version, carols.Supersedes, carols.From, carols.Created = 2, adas.ID, "carol", time.Now().UTC().Truncate(time.Second)
@@ -393,7 +384,7 @@ func TestSentThenWarning(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 	code, out, stderr := runIn(t, r.tm.homes["ada"], "", strings.NewReader(thread+"\n"), "approve", thread)
 	if code != exitOK || !strings.Contains(out, "Sent threads/") || !strings.Contains(stderr, "rapt approve: warning: the message was sent, but ") ||
-		!strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
+		!strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
 		t.Errorf("approve exited %d; stdout:\n%s\nstderr: %s", code, out, stderr)
 	}
 }
@@ -405,7 +396,7 @@ func TestSentThenWarning(t *testing.T) {
 func TestYearHijack(t *testing.T) {
 	r := newReview(t)
 	thread, p, adas := r.send(reqBody)
-	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.draftReply("bora", thread, ansBody)
 	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 
 	hijack, files := r.hijack(adas)
@@ -441,7 +432,7 @@ func (r *review) hijack(adas message.Message) (string, map[string][]byte) {
 func TestYearHijackByMerge(t *testing.T) {
 	r := newReview(t)
 	thread, p, adas := r.send(reqBody)
-	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.draftReply("bora", thread, ansBody)
 	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 	_, files := r.hijack(adas)
 

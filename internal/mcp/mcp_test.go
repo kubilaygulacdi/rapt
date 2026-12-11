@@ -32,7 +32,7 @@ func TestPaneHints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		all := []string{cs.InitializeResult().Instructions, d.approve("T-7f3k9q")}
+		all := []string{cs.InitializeResult().Instructions}
 		for _, tl := range tools.Tools {
 			all = append(all, tl.Description)
 		}
@@ -41,10 +41,10 @@ func TestPaneHints(t *testing.T) {
 		got := strings.Join(all, "\n")
 		cs.Close()
 		ss.Wait()
-		want, not := []string{"approves it in rapt's inbox", "It waits for your human in rapt's Outbox. Tell your human in at most two short plain lines, with no headings, no sources, no file paths and no commands.",
+		want, not := []string{"approves and sends it in rapt's inbox", "your human approves it in rapt.",
 			"delivers it to you in rapt's Outbox; nothing else is shown", "delivered to you in rapt,"}, []string{"rapt approve", "rapt deliver", "terminal"}
 		if !pane {
-			want, not = []string{"runs 'rapt approve <thread>' in their own terminal", "Ask your human to run 'rapt approve T-7f3k9q' in their own terminal.",
+			want, not = []string{"runs 'rapt approve <thread>' in their own terminal", "in rapt, or with 'rapt approve'.",
 				"delivers it with 'rapt deliver T-7f3k9q'; nothing else is shown", "with 'rapt deliver --seq 2 T-7f3k9q'"}, []string{"Outbox", "one line"}
 		}
 		for _, w := range want {

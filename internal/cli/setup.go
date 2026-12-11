@@ -27,8 +27,8 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/registry"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -142,7 +142,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 	default:
 		facts["member"] = "yes"
 	}
-	projects, err := responder.LoadProjects(p)
+	mapped, err := projects.LoadProjects(p)
 	if err != nil {
 		return nil, setup.Done{}, err
 	}
@@ -166,7 +166,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 		d.Facts = facts
 		return d
 	}
-	for slug, lp := range projects {
+	for slug, lp := range mapped {
 		if top == "" || lp.Path != top {
 			continue
 		}
@@ -190,7 +190,7 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 	switch {
 	case top == "":
 		return nil, finish(), nil
-	case !register && len(projects) > 0 || declined:
+	case !register && len(mapped) > 0 || declined:
 		facts["project_state"] = "not registered"
 		return nil, finish(), nil
 	}
@@ -650,7 +650,7 @@ func (s *setupSteps) originOf(ctx context.Context, top string) string {
 // unreadable mapping counts as mine; a hub it can't open is an error.
 func (s *setupSteps) mine(ctx context.Context, slug string) (bool, error) {
 	if p, err := config.Resolve(s.env.Getenv); err == nil {
-		if projects, err := responder.LoadProjects(p); err != nil || projects[slug] != (responder.LocalProject{}) {
+		if mapped, err := projects.LoadProjects(p); err != nil || mapped[slug] != (projects.LocalProject{}) {
 			return true, nil
 		}
 	}

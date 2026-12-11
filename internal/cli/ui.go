@@ -25,7 +25,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/message"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -461,10 +461,10 @@ func projectName(ctx context.Context, env Env, dir string) string {
 // if none.
 func mappedProject(ctx context.Context, env Env, dir string) string {
 	if p, err := config.Resolve(env.Getenv); err == nil {
-		projects, _ := responder.LoadProjects(p)
+		mapped, _ := projects.LoadProjects(p)
 		top, _ := repoTop(ctx, env, dir)
-		for _, s := range slices.Sorted(maps.Keys(projects)) {
-			if top != "" && projects[s].Path == top {
+		for _, s := range slices.Sorted(maps.Keys(mapped)) {
+			if top != "" && mapped[s].Path == top {
 				return s
 			}
 		}
@@ -559,8 +559,8 @@ func sessionHand(env Env, shim string, claudes func() []string) func(context.Con
 			}
 		}
 		if perr == nil && h.Mine != "" {
-			if projects, err := responder.LoadProjects(p); err == nil {
-				return "", projects[h.Mine].Path
+			if mapped, err := projects.LoadProjects(p); err == nil {
+				return "", mapped[h.Mine].Path
 			}
 		}
 		return "", ""

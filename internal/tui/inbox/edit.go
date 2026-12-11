@@ -245,7 +245,7 @@ func saveEdit(e *editing, run error, took time.Duration) (note string, err error
 		}
 	}
 	if left, todo := flow.Left(dr); dr.Kind == message.KindAnswer && (len(left) > 0 || todo) {
-		_, full, _ := unfinished(dr)
+		_, full := unfinished(dr)
 		note += " Still to do: " + full + "."
 	}
 	return note, nil

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // at is the cell in the middle of label on the screen: on the last line
@@ -157,17 +158,13 @@ func TestTUIClickApprove(t *testing.T) {
 // line shows once the text was read, and [ Yes ] delivers.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
-	req := filepath.Join(t.TempDir(), "req.md")
-	if err := os.WriteFile(req, []byte(reqBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api")
+	tm.draftDocument("ada", "core-api", reqBody)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
-	u.pick("", "check and send")
+	u.pick("", "not sent yet")
 	x, y := u.at("  deliver", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "check and send") {
+	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
@@ -184,7 +181,7 @@ func TestTUIClickRows(t *testing.T) {
 	u.want(head)
 	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
-	if sel := u.selected(); !strings.Contains(sel, "check and send") {
+	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
 		t.Fatalf("the wheel up selected %q", sel)
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
@@ -276,4 +273,53 @@ func TestShowAskedToAgent(t *testing.T) {
 		t.Errorf("bora's agent reads the request:\n%s", out)
 	}
 	tm.run("ada", "", exitOK, "**Q1.** Where does a refund change state?", "", "show", thread)
+}
+
+// TestShowAnswerToAgent: 'rapt show' to Ada's agent's shell prints Bora's
+// answer, and his note, in a question thread an older rapt asked only by
+// seq until Ada delivers the answer: then the answer as delivered, the
+// note still never. Bora's own shell shows his answer.
+func TestShowAnswerToAgent(t *testing.T) {
+	tm, thread, _, _ := reviewThread(t)
+	tm.legacy("bora", message.Message{Thread: thread, Kind: message.KindNote, To: message.To{Project: "core-api"}, Body: "A NOTE OF BORA'S.\n"})
+	tm.run("bora", thread+"\n", exitOK, "/003-note.v1.md (hub commit", "", "approve", thread)
+	out := tm.run("ada", "", exitOK, "seq 2: not delivered to your agent: your human delivers it in rapt\n", "", "show", "--full", thread)
+	check(t, "ada's show", out, "seq 3: not shown to your agent: your human reads it in rapt\n")
+	check(t, "ada's show", out, flow.Gutter+"**Q1.** Where does a refund change state?") // her own request
+	if strings.Contains(out, "In advance()") || strings.Contains(out, "A NOTE") {
+		t.Errorf("ada's agent reads an answer not delivered, or the note:\n%s", out)
+	}
+	tm.run("ada", thread+"\n", exitOK, "Delivered seq 2 of "+thread, "", "deliver", thread)
+	out = tm.run("ada", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
+	if strings.Contains(out, "A NOTE") {
+		t.Errorf("ada's agent reads the note:\n%s", out)
+	}
+	tm.run("bora", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
+}
+
+// TestOlderDraftRefused: a request an older rapt left as Ada's draft never
+// goes out: 'rapt approve' refuses it, saying to delete it and draft a
+// document, and keeps it; her row says so, and its actions are Open and
+// Delete, never Approve or Edit. Delete takes it.
+func TestOlderDraftRefused(t *testing.T) {
+	r := newReview(t)
+	thread := r.tm.draftAsk("ada", "core-api", reqBody)
+	r.tm.run("ada", thread+"\n", exitError, "", "this request was drafted by an older rapt: delete it and draft a document instead", "approve", thread)
+	if draftOf(t, r.tm, "ada", thread) == "" || strings.Contains(hubFiles(t, r.tm), "threads/") {
+		t.Fatal("the refused draft went, or reached the hub")
+	}
+	u := newTUI(t, r.tm, "ada")
+	u.pick(thread, "delete it")
+	u.keys("enter")
+	u.want("│Drafted by an older rapt: delete it and draft a document instead · " + thread)
+	u.keys("m")
+	u.want("│ Open   │", "│ Delete │")
+	u.not("Approve", "│ Edit")
+	u.keys("down", "enter")
+	u.want("Delete this draft? y / n")
+	u.keys("y")
+	u.want("Deleted your draft at seq 1 of " + thread + "; nothing was sent.")
+	if draftOf(t, r.tm, "ada", thread) != "" {
+		t.Fatal("the draft is still there")
+	}
 }

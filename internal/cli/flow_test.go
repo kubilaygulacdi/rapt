@@ -82,10 +82,11 @@ var (
 	sentRe   = regexp.MustCompile(`Sent (\S+) \(hub commit`)
 )
 
-// TestFlow is the first end-to-end flow on a local bare hub: Ada asks
-// core-api, Bora's project, and sends the request through the gate; Bora
-// sees it in her inbox, answers and sends that through the gate; Ada sees
-// the answer. Forged messages are listed as invalid.
+// TestFlow is the first end-to-end flow on a local bare hub: Ada sends a
+// document to core-api, Bora's project, through the gate; in a question
+// thread an older rapt asked, Bora sees the request in her inbox and sends
+// her answer through the gate; Ada sees the answer. Forged messages are
+// listed as invalid.
 func TestFlow(t *testing.T) {
 	tm := newTeam(t, "ada", "bora", "carol")
 	tm.run("ada", "", exitOK, "", "", "hub", "init", tm.remote)
@@ -105,16 +106,9 @@ func TestFlow(t *testing.T) {
 		}
 		return p
 	}
-	req, ans := file("req.md", reqBody), file("ans.md", ansBody)
 
-	// Ada drafts the request: nothing reaches the hub.
-	tm.run("ada", "", exitUsage, "", "want one argument, <project>, and --file", "ask", "core-api")
-	tm.run("carol", "", exitError, "", "carol is not on project core-api's allow list", "ask", "--file", req, "core-api")
-	tm.run("ada", "", exitError, "", "line 18 holds U+202E, which a terminal does not show as written", "ask", "--file", file("bidi.md", strings.Replace(reqBody, "polls", "polls\u202e", 1)), "core-api")
-	out := tm.run("ada", "", exitOK, "Drafted the request in thread T-", "", "ask", "--file", req, "core-api")
-	t.Logf("ada: rapt ask --file req.md core-api\n%s", out)
-	thread := threadRe.FindString(out)
-	check(t, "ask stdout", out, "Nothing was sent; review it with 'rapt approve "+thread+"'.\n")
+	// Ada's document, drafted: nothing reaches the hub.
+	doc := tm.draftDocument("ada", "core-api", reqBody)
 	noThreads := func() {
 		t.Helper()
 		if files := hubFiles(t, tm); strings.Contains(files, "threads/") {
@@ -125,54 +119,57 @@ func TestFlow(t *testing.T) {
 
 	// The gate: no terminal, no --yes, the front matter is rapt's, and
 	// anything but the thread id stops it.
-	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'rapt approve "+thread+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", thread)
-	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", thread)
+	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'rapt approve "+doc+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", doc)
+	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", doc)
 	clobber, addQ3 := file("clobber", "#!/bin/sh\necho hi >\"$1\"\n"), file("add-q3", "#!/bin/sh\necho '**Q3.** Is the refund job retried?' >>\"$1\"\n")
-	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
+	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", doc)
 	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is rapt's")
-	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--full", "--edit", thread)
-	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
+	code2, out, stderr := runWith(tm, "ada", doc[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--full", "--edit", doc)
+	if code != exitError || code2 != exitError || !strings.Contains(out, "kind: document\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
 		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
 	}
 	check(t, "approve stderr", stderr, "nothing was sent and the draft is kept")
 	noThreads()
 
 	// Typing the thread id sends exactly the bytes shown.
-	out = tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	t.Logf("ada: rapt approve %s (typed %s)\n%s", thread, thread, out)
+	out = tm.run("ada", doc+"\n", exitOK, "Sent threads/", "", "approve", doc)
+	t.Logf("ada: rapt approve %s (typed %s)\n%s", doc, doc, out)
 	shown := sent(t, tm, out)
-	tm.run("ada", thread+"\n", exitError, "", "you have 0 drafts in thread "+thread, "approve", thread)
+	tm.run("ada", doc+"\n", exitError, "", "you have 0 drafts in thread "+doc, "approve", doc)
 	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
 	sum := sha256.Sum256([]byte(shown))
 	if events(entries) != "draft.created draft.edited message.approved message.pushed draft.deleted" || err != nil || entries[2].ContentSHA256 != hex.EncodeToString(sum[:]) {
 		t.Errorf("ada's audit log: %s, %v; %+v", events(entries), err, entries)
 	}
 
-	// Bora sees the request, answers it and sends the answer the same way.
+	// Ada's request, as an older rapt sent it: Bora sees it, answers it and
+	// sends the answer through the gate.
+	thread, _, _ := tm.askedBy("ada", "core-api", reqBody)
 	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
 	t.Logf("bora: rapt inbox\n%s", out)
-	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
+	check(t, "bora's inbox", out, `, Q1-Q2  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	tm.run("bora", "", exitOK, "", "", "inbox")
-	tm.run("ada", "", exitError, "", "core-api is not mapped to a repo on this machine", "reply", "--file", ans, thread)
-	tm.run("bora", "", exitError, "", "thread T-zzzzzz has no valid request or document that opens it on the hub", "reply", "--file", ans, "T-zzzzzz")
-	out = tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread, "", "reply", "--file", ans, thread)
-	t.Logf("bora: rapt reply --file ans.md %s\n%s", thread, out)
+	tm.draftReply("bora", thread, ansBody)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
 	t.Logf("bora: rapt approve %s (typed %s)\n%s", thread, thread, out)
 	sent(t, tm, out)
 	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
 	entries, _ = audit.New(filepath.Join(tm.homes["bora"], "data", "audit.jsonl")).Read()
-	if got := events(entries); got != "request.received draft.created message.approved message.pushed draft.deleted" {
-		t.Errorf("bora's audit log: %s", got)
+	// The two arrivals in the order the inbox read their threads, which
+	// their random ids decide.
+	got := strings.Fields(events(entries))
+	if len(got) != 6 || !slices.Equal(slices.Sorted(slices.Values(got[:2])), []string{"document.received", "request.received"}) ||
+		strings.Join(got[2:], " ") != "draft.created message.approved message.pushed draft.deleted" {
+		t.Errorf("bora's audit log: %s", strings.Join(got, " "))
 	}
 
 	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
 	out = tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
 	t.Logf("ada: rapt inbox\n%s", out)
 	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
-	for _, name := range []string{"ada", "bora"} {
-		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread)
-		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
+	for name, text := range map[string]string{"ada": "\nseq 2: not delivered to your agent: your human delivers it in rapt\n", "bora": "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
+		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread) // to an agent's shell: Ada's has not had it delivered
+		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", text} {
 			check(t, name+"'s show", out, want)
 		}
 	}

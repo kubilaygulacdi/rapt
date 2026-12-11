@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -38,16 +37,15 @@ type ui struct {
 
 func newUI(t *testing.T, tm *team, name string, argv ...string) *ui {
 	t.Helper()
-	return newUIWith(t, tm, name, nil, argv...)
+	return newUIWith(t, tm, name, argv...)
 }
 
-// newUIWith is newUI with h as the responder harness r runs; the agents'
-// loop ticks on the real clock.
-func newUIWith(t *testing.T, tm *team, name string, h harness.Harness, argv ...string) *ui {
+// newUIWith is newUI; the loop ticks on the real clock.
+func newUIWith(t *testing.T, tm *team, name string, argv ...string) *ui {
 	t.Helper()
 	home := tm.homes[name]
 	env := Env{
-		Stdout: io.Discard, Stderr: io.Discard, Harness: h,
+		Stdout: io.Discard, Stderr: io.Discard,
 		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
@@ -341,8 +339,8 @@ func TestUIApprove(t *testing.T) {
 	shown := u.until("Send this to Bora (core-api)? y / n  [ Yes ] [ No ]")
 	u.keys("y")
 	u.until("· Sent")
-	u.until("Your request to Bora was sent") // the sync after it, at once
-	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-request.v1.md`).FindString(hubFiles(t, r.tm)))
+	u.until("Your document to Bora was sent") // the sync after it, at once
+	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-document.v1.md`).FindString(hubFiles(t, r.tm)))
 	if s := uiSizeRe.FindStringSubmatch(shown); s == nil || s[1] != fmt.Sprint(len(blob)) || s[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
 		t.Errorf("the screen showed %q; the hub has %d bytes, sha256 %x:\n%s", s, len(blob), sha256.Sum256([]byte(blob)), shown)
 	}
@@ -385,7 +383,7 @@ func TestUIInboxSmoke(t *testing.T) {
 	t.Logf("rapt ui:\n%s", wait("! core-api · Refund"))
 	run("send-keys", "-t", "rapt", "C-p", "i")
 	run("send-keys", "-t", "rapt", "Enter")
-	t.Logf("reading screen:\n%s", wait("── Your request, not sent yet"))
+	t.Logf("reading screen:\n%s", wait("── Your document, not sent yet"))
 	run("send-keys", "-t", "rapt", "m")
 	t.Logf("menu:\n%s", wait("│ Approve │"))
 	run("send-keys", "-t", "rapt", "Down", "Enter")
@@ -398,8 +396,8 @@ func TestUIInboxSmoke(t *testing.T) {
 	wait("quit and stop 1")
 	run("send-keys", "-t", "rapt", "y")
 	wait("EXIT=0")
-	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
-		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
+	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
+		t.Errorf("the hub lacks the document:\n%s", hubFiles(t, r.tm))
 	}
 }
 

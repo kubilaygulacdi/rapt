@@ -78,9 +78,9 @@ func TestConfirmBar(t *testing.T) {
 }
 
 // TestGateBarNeverSends: no button on a gate screen's bar sends or
-// delivers while it reads, nor while the answer form hands over: Approve
-// and Deliver are in the actions menu, then [ Yes ] on the confirm line.
-// A click, or the second of a double click from the form, presses none.
+// delivers while it reads, nor while it drops the keys typed ahead:
+// Approve and Deliver are in the actions menu, then [ Yes ] on the confirm
+// line.
 func TestGateBarNeverSends(t *testing.T) {
 	for _, g := range []*gate{{}, {full: true}, {deliver: true}, {deliver: true, full: true}, {mode: 'h'}} {
 		for x := range 120 {
@@ -88,29 +88,6 @@ func TestGateBarNeverSends(t *testing.T) {
 				t.Errorf("gate %+v: column %d presses %s: %q", *g, x, k, g.bar(true, 120).String())
 			}
 		}
-	}
-}
-
-// TestFormLines: the asker's and the agent's words, wrapped, keep the
-// gutter on every line, their blanks one space: a run of spaces can't
-// start a line that passes for rapt's own.
-func TestFormLines(t *testing.T) {
-	fake := "The agent's note to you, its words; it never goes out:"
-	fm := &form{who: "Ada", project: "core-api", qs: []int{2}, q: map[int]string{2: "Which?" + strings.Repeat(" ", 60) + fake}, note: map[int]string{2: "a\tnote  " + fake}}
-	var rapt int
-	for _, l := range fm.lines(40) {
-		switch l = ansi.Strip(l); {
-		case strings.HasPrefix(l, "The agent's"):
-			rapt++
-		case l != "" && !strings.HasPrefix(l, flow.Gutter) && !strings.HasPrefix(l, "Ada asks") && !strings.HasPrefix(l, "Q2, in") && l != "Your answer:":
-			t.Errorf("a line of theirs without the gutter: %q", l)
-		}
-	}
-	if rapt != 1 {
-		t.Errorf("%d lines start as rapt's 'The agent's note', want 1", rapt)
-	}
-	if got := strings.Join(fm.lines(200), "\n"); !strings.Contains(got, "│ Which? "+fake+"\n") || !strings.Contains(got, "│ a note "+fake) {
-		t.Errorf("the blanks are not one space:\n%s", got)
 	}
 }
 

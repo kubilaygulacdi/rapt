@@ -60,7 +60,7 @@ func TestCorrectionGate(t *testing.T) {
 		{"second plain answer", draft("plain\n", 1), []message.Message{req, ans}, "bora answered that request already, at seq 2: this draft would land as a second answer to it"},
 		{"says it corrects, corrects nothing", draft(body, 1), []message.Message{req}, "says it corrects an answer, but no answer of the thread replies to what it replies to"},
 		{"wrong questions", draft(body, 1, 2), []message.Message{req, ans}, `must name the answer it corrects, seq 2, and the questions it answers: "This corrects the answer at seq 2 to Q1, Q2."`},
-		{"a follow-up waits", draft(body, 1), []message.Message{req, ans, followup}, "the followup at seq 3 waits for an answer: answer it first"},
+		{"a follow-up waits", draft(body, 1), []message.Message{req, ans, followup}, "the followup at seq 3 waits for an answer: a correction goes only when nothing waits"},
 		{"both questions", draft(both, 1, 2), []message.Message{req, ans}, ""},
 		{"a question that answer never answered", draft(both, 1, 2), []message.Message{req, only1},
 			"it answers Q1, Q2, but the answer at seq 2 it corrects answered only Q1: a correction answers only questions that answer did"},

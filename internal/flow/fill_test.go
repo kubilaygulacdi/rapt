@@ -3,7 +3,6 @@ package flow
 import (
 	"maps"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/kubilaygulacdi/rapt/internal/message"
@@ -37,58 +36,6 @@ TODO(rapt) A3: the agent gave no answer.
 
 None.
 `
-
-func TestFill(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		mine    map[int]Human
-		answers string
-		open    string
-	}{
-		{"by human", map[int]Human{2: {Text: "Yes.\n\n## Not a heading\n**A9.** [answered] no"}, 3: {Text: "No."}},
-			"**A2.** [by_human] Yes.\n\n    ## Not a heading\n    **A9.** [answered] no\n\n**A3.** [by_human] No.\n\n", "None.\n"},
-		{"don't know", map[int]Human{2: {DontKnow: true}, 3: {DontKnow: true, Text: "Looked in a.go."}},
-			"**A2.** [not_found]\n\n**A3.** [not_found] Looked in a.go.\n\n", "Q2, Q3\n"},
-	} {
-		got := Fill(fillBody, c.mine)
-		want := strings.Replace(fillBody, fillBody[strings.Index(fillBody, "**A2.**"):strings.Index(fillBody, "## Still open")], c.answers, 1)
-		want = strings.Replace(want, "None.\n", c.open, 1)
-		if got != want {
-			t.Errorf("%s: Fill =\n%s\nwant\n%s", c.name, got, want)
-		}
-	}
-	// Still open keeps what it held, in order, once each.
-	if got := Fill(strings.Replace(fillBody, "None.", "Q3, Q1", 1), map[int]Human{2: {DontKnow: true}, 3: {DontKnow: true}}); !strings.HasSuffix(got, "## Still open\n\nQ1, Q2, Q3\n") {
-		t.Errorf("Still open:\n%s", got)
-	}
-	// A stopped run's TODO(rapt) head goes, with the blank line after it.
-	stopped := strings.Replace(fillBody, "## Sources used", "TODO(rapt): the agent's run stopped (timeout).\n\n## Sources used", 1)
-	if got := Fill(stopped, map[int]Human{2: {Text: "a"}, 3: {Text: "b"}}); strings.Contains(got, "TODO") || strings.Contains(got, "\n\n\n") {
-		t.Errorf("stopped:\n%s", got)
-	}
-	// Every line Left counts is filled, in place of its old text; an answer
-	// not in mine and one with the human's text stay.
-	edited := "**A1.** [by_human]\n\n**A2.** [by_human]  The agent gave no answer.\n\n**A3.** [needs_human] half\n    more\n\n**A4.** [needs_human]\n\n**A5.** [by_human] Mine.\n"
-	want := "**A1.** [by_human] x\n\n**A2.** [not_found]\n\n**A3.** [by_human] y\n\n**A4.** [needs_human]\n\n**A5.** [by_human] Mine.\n"
-	if got := Fill(edited, map[int]Human{1: {Text: "x"}, 2: {DontKnow: true}, 3: {Text: "y"}}); got != want {
-		t.Errorf("edited: Fill =\n%s\nwant\n%s", got, want)
-	}
-}
-
-// TestFillNotFound: a [not_found] answer the person writes becomes
-// [by_human] with their text, in place of the agent's line, sources and
-// detail, and leaves Still open; one they leave out stays as it was.
-func TestFillNotFound(t *testing.T) {
-	body := "## Answers\n\n**A1.** [not_found] (not found) No deploy config.\n  Sources: a.go:1@abc1234\n  Detail:\n    looked in\n\n    deploy/\n\n**A2.** [not_found] No staging docs.\n\n**A3.** [answered] Yes.\n\n## Still open\n\nQ1, Q2\n"
-	want := "## Answers\n\n**A1.** [by_human] Next Monday.\n    Ask Bora.\n\n**A2.** [not_found] No staging docs.\n\n**A3.** [answered] Yes.\n\n## Still open\n\nQ2\n"
-	if got := Fill(body, map[int]Human{1: {Text: "Next Monday.\nAsk Bora."}, 2: {}}); got != want {
-		t.Errorf("Fill =\n%s\nwant\n%s", got, want)
-	}
-	all := strings.Replace(want, "**A2.** [not_found] No staging docs.", "**A2.** [by_human] Ada.", 1)
-	if got := Fill(body, map[int]Human{1: {Text: "Next Monday.\nAsk Bora."}, 2: {Text: "Ada."}}); got != strings.Replace(all, "Q2\n", "None.\n", 1) {
-		t.Errorf("Fill, both =\n%s", got)
-	}
-}
 
 func TestNeeds(t *testing.T) {
 	for _, body := range []string{

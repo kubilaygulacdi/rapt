@@ -17,7 +17,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 )
 
 // Env is what a command may use of the outside world. Tests pass buffers and
@@ -47,8 +46,6 @@ type Env struct {
 	// Getwd is the working directory: os.Getwd in production. Commands
 	// that work on "the repo you are in" use it.
 	Getwd func() (string, error)
-	// Harness is the agent 'rapt reply --agent' runs; nil is Claude Code.
-	Harness harness.Harness
 }
 
 // Exit codes.

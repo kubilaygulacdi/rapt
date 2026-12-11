@@ -3,7 +3,7 @@
 // and macOS a command may get a process group of its own, which signals
 // reach as a whole. Windows has no process groups and no SIGTERM: there
 // every command goes into a job object of its own, and ending the job, or
-// rapt exiting, ends the whole tree (docs/design.md §2.5).
+// rapt exiting, ends the whole tree (docs/design.md §2.2, §3.2).
 package proctree
 
 import (

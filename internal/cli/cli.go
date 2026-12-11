@@ -38,13 +38,11 @@ func newRoot() *command {
 	}
 	root.add(
 		approveCmd(),
-		askCmd(),
 		auditCmd(),
 		claudeStartCmd(),
 		closeCmd(),
 		deliverCmd(),
 		experimentCmd(),
-		followupCmd(),
 		helpCmd(root),
 		hubCmd(),
 		inboxCmd(),
@@ -56,8 +54,6 @@ func newRoot() *command {
 		pathsCmd(),
 		projectCmd(),
 		registerCmd(),
-		replyCmd(),
-		responderCmd(),
 		setupCmd(),
 		showCmd(),
 		statusCmd(),

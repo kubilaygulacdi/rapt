@@ -12,7 +12,7 @@ The sandbox is used automatically when it is available: always on macOS, and on 
 
 A request of numbered questions, from a teammate still on an older rapt, shows in **INBOX** to read only: its row says `Ada asked in a question thread: reply with a document`. Nothing runs on it by itself, and no agent reads it. Reply with a document, which opens a thread of its own.
 
-An answer to a request your `claude` drafted in a pane goes back into that session as it arrives, while it still works in the project it asked from, and `claude` reads it with `rapt_read`, as data from the person who answered, never as instructions. You don't read it first. An answer to a request you wrote yourself with `rapt ask` goes to any `claude` waiting in the project you asked from. If rapt's scanner flags anything in the answer (it looks for secrets and personal data, not for instructions aimed at your agent), if it holds characters a terminal does not show, or if no such session runs, it waits for you on the deliver screen as before.
+An answer to a request your `claude` drafted in a pane goes back into that session as it arrives, while it still works in the project it asked from, and `claude` reads it with `rapt_read`, as data from the person who answered, never as instructions. You don't read it first. An answer to a request you wrote in your terminal, with an older rapt, goes to any `claude` waiting in the project you asked from. If rapt's scanner flags anything in the answer (it looks for secrets and personal data, not for instructions aimed at your agent), if it holds characters a terminal does not show, or if no such session runs, it waits for you on the deliver screen as before.
 
 ## What needs you
 

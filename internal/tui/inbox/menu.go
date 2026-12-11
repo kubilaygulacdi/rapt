@@ -23,8 +23,9 @@ type menu struct {
 }
 
 // items are the actions of r, a thread's row, by its state: Open, then
-// what applies: on my draft, Approve (or, with questions left to me, its
-// answer form, or, with none, my editor), Edit and Delete; on an answer
+// what applies: on my draft, Approve (not on a draft answer not finished:
+// Edit finishes it in my editor), Edit and Delete, and on a request or
+// follow-up an older rapt drafted, Delete alone; on an answer
 // arrived, Deliver; on a thread of documents with one someone else wrote,
 // Give to agent; on a request an older rapt asked, Open alone. A draft
 // open in my editor has Open alone.
@@ -36,14 +37,12 @@ func (m *Model) items(r row) []part {
 	switch r.kind {
 	case 'D':
 		switch {
+		case r.old:
+			return append(it, part{"Delete", "delete"})
 		case r.todo == "":
-			it = append(it, part{"Approve", "approve"}, part{"Edit", "edit"})
-		case r.form:
-			it = append(it, part{r.todo, "answer"}, part{"Edit", "edit"})
-		default: // Finish answer, Rewrite answer: in my editor
-			it = append(it, part{r.todo, "edit"})
+			it = append(it, part{"Approve", "approve"})
 		}
-		it = append(it, part{"Delete", "delete"})
+		it = append(it, part{"Edit", "edit"}, part{"Delete", "delete"})
 	case 'A':
 		it = append(it, part{"Deliver", "deliver"})
 	case 't':

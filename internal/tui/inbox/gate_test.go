@@ -66,8 +66,7 @@ func TestGateLongAnswer(t *testing.T) {
 	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Body: "**Q1.** Where does a refund change state?\n", Questions: []int{1}}
 	secret := `Set token = "x9Kq2mVb7LpR4tZw8NcY3hJd" in the job's environment, as the deploy notes for core-api say, before you run it.`
-	body := flow.AnswerBody(q, "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a", []flow.AgentAnswer{{ID: "Q1", Status: "answered",
-		Answer: "In refunds.Advance. It is called from the job.\n\n" + strings.Repeat("More on the job. ", 20) + "\n\n" + secret, Sources: []string{"internal/refunds/state.go:24"}}}, "")
+	body := oldAnswer("In refunds.Advance. It is called from the job.\n\n" + strings.Repeat("More on the job. ", 20) + "\n\n" + secret)
 	m := message.Message{ID: message.NewID(now), Thread: "T-7f3k9q", Kind: message.KindAnswer, Seq: 2, Version: 1, From: "bora", To: message.To{Project: "core-api", Owners: []string{"bora"}},
 		Created: now, Ref: message.Ref{Project: "core-api", Commit: "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a"}, InReplyTo: message.NewID(now), Answers: map[int]message.AnswerStatus{1: message.Answered}, Body: body}
 	b, err := message.Render(m)
@@ -107,7 +106,7 @@ func answer(t *testing.T, text string) (message.Message, []byte, message.Message
 	q := message.Message{Thread: "T-7f3k9q", Kind: message.KindRequest, Body: "**Q1.** Where does a refund change state?\n", Questions: []int{1}}
 	m := message.Message{ID: message.NewID(now), Thread: "T-7f3k9q", Kind: message.KindAnswer, Seq: 2, Version: 1, From: "bora", To: message.To{Project: "core-api", Owners: []string{"bora"}},
 		Created: now, Ref: message.Ref{Project: "core-api", Commit: "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a"}, InReplyTo: message.NewID(now), Answers: map[int]message.AnswerStatus{1: message.Answered},
-		Body: flow.AnswerBody(q, "4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a", []flow.AgentAnswer{{ID: "Q1", Status: "answered", Answer: text, Sources: []string{"internal/refunds/state.go:24"}}}, "")}
+		Body: oldAnswer(text)}
 	b, err := message.Render(m)
 	if err != nil {
 		t.Fatal(err)
@@ -204,4 +203,20 @@ func TestGateFullFirst(t *testing.T) {
 			}
 		}
 	}
+}
+
+// oldAnswer is the answer to Q1 of T-7f3k9q that an older rapt's responder
+// wrote saying text, from internal/refunds/state.go:24 at commit 4d5e6f7:
+// each line of text after its first indented four spaces, without
+// trailing blanks.
+func oldAnswer(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for i := 1; i < len(lines); i++ {
+		if lines[i] = strings.TrimRight(lines[i], " \t"); lines[i] != "" {
+			lines[i] = "    " + lines[i]
+		}
+	}
+	return "# Answers to Q1 of T-7f3k9q\n\n## Sources used\n\nEach at commit 4d5e6f7.\n\n- internal/refunds/state.go (A1)\n\n## Read first\n\n" +
+		"- internal/refunds/state.go, cited by 1 of the answers\n\n## Answers\n\n**A1.** [answered] " + strings.Join(lines, "\n") +
+		"\n  Sources: internal/refunds/state.go:24@4d5e6f7\n\n## Still open\n\nNone.\n"
 }
