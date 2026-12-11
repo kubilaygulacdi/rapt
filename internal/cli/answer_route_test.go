@@ -62,7 +62,7 @@ func TestSessionAnswer(t *testing.T) {
 	// Ada's agent in pane 1:3 drafted the request with an older rapt, whose
 	// rapt mcp recorded the pane, as it records a document's.
 	cs := mcpSessionAt(t, r.tm, "ada", web, map[string]string{"RAPT_SHIM": token, "RAPT_PANE": "1:3"})
-	asked := r.tm.draftAsk("ada", "core-api", "# Refund webhook\n\n## Context\n\nWe poll.\n\n## What we plan\n\nA webhook.\n\n## What we need from core-api\n\nWhere states change.\n\n"+
+	asked := r.tm.ask("ada", "core-api", "# Refund webhook\n\n## Context\n\nWe poll.\n\n## What we plan\n\nA webhook.\n\n## What we need from core-api\n\nWhere states change.\n\n"+
 		"## Questions\n\n**Q1.** Where does a refund change state?\n\n## Rules for the answering agent\n\nNone beyond rapt's mandatory rules.\n\n## Answer format\n\nShort.\n")
 	if err := cmp.Or(wake.Asked(dirs["1:3"], asked), wake.Drafted(dirs["1:3"], asked, 1)); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,6 @@ func TestSessionAnswer(t *testing.T) {
 		}
 		r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 	}
-	r.tm.run("ada", asked+"\n", exitOK, "Sent threads/", "", "approve", asked)
 	answerTo(asked, strings.Replace(ansBody, "**A2.** [not_found] There is no field list yet.\n", "", 1))
 	byProject, _, _ := r.send(reqBody)
 	answerTo(byProject, ansBody)

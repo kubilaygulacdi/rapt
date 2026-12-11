@@ -61,20 +61,13 @@ func (r *review) file(content string) string {
 	return p
 }
 
-// ask has Ada draft a request to core-api, as an older rapt did, and
-// returns its thread.
-func (r *review) ask(body string) string { return r.tm.draftAsk("ada", "core-api", body) }
+// ask has Ada draft a document to core-api and returns its thread.
+func (r *review) ask(body string) string { return r.tm.draftDocument("ada", "core-api", body) }
 
-// send has Ada ask core-api and send it through the gate.
+// send has Ada's request to core-api on the hub, as an older rapt sent
+// it.
 func (r *review) send(body string) (thread, path string, m message.Message) {
-	thread = r.ask(body)
-	out := r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	path = sentRe.FindStringSubmatch(out)[1]
-	m, err := message.Parse([]byte(gitIn(r.t, r.tm.remote, "cat-file", "blob", "main:"+path)))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return thread, path, m
+	return r.tm.askedBy("ada", "core-api", body)
 }
 
 // signed is m and its author .sig, signed by by, at m's hub path.
@@ -264,7 +257,7 @@ func TestApproveDraftChanged(t *testing.T) {
 // benign rewrites Ada's draft in thread to reqBody, as an agent can.
 func benign(t *testing.T, r *review, thread string) {
 	t.Helper()
-	draft := filepath.Join(r.tm.homes["ada"], "data", "drafts", thread, "001-request.v1.md")
+	draft := filepath.Join(r.tm.homes["ada"], "data", "drafts", thread, "001-document.v1.md")
 	raw, err := os.ReadFile(draft)
 	m, perr := message.Parse(raw)
 	if err != nil || perr != nil {
@@ -391,7 +384,7 @@ func TestSentThenWarning(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 	code, out, stderr := runIn(t, r.tm.homes["ada"], "", strings.NewReader(thread+"\n"), "approve", thread)
 	if code != exitOK || !strings.Contains(out, "Sent threads/") || !strings.Contains(stderr, "rapt approve: warning: the message was sent, but ") ||
-		!strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
+		!strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
 		t.Errorf("approve exited %d; stdout:\n%s\nstderr: %s", code, out, stderr)
 	}
 }

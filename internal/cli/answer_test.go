@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +17,6 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
-	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
@@ -147,23 +147,37 @@ func wantAll(t *testing.T, name, got string, want ...string) {
 }
 
 // agentDraft saves Bora's draft answer in thread as an older rapt's agent
-// left it, at commit: Q1 answered, Q2 with status and text; stopped, a
-// run that gave no answer, with every question left to Bora.
-func agentDraft(tm *team, thread, commit, status, text string, stopped bool) message.Message {
+// left it, at commit: Q1 answered, Q2 left to Bora with the agent's note,
+// kept on her machine as that rapt kept it; stopped, a run that gave no
+// answer, with every question left to her.
+func agentDraft(tm *team, thread, commit, note string, stopped bool) message.Message {
 	tm.t.Helper()
 	_, msgs, err := tm.flowOf("bora").Thread(thread)
 	if err != nil {
 		tm.t.Fatal(err)
 	}
-	answers := []flow.AgentAnswer{
-		{ID: "Q1", Status: "answered", Answer: "In advance(), which every state change goes through.", Sources: []string{"src/refunds/job.go:40"}},
-		{ID: "Q2", Status: status, Answer: text, Sources: []string{"src/refunds/model.go:3"}},
+	short := commit[:7]
+	todo := func(n int) string {
+		return fmt.Sprintf("TODO(rapt) A%d: change [needs_human] to [by_human] and write your own answer after it, or change it to [not_found] and add Q%d to Still open; then delete these TODO(rapt) lines.\n", n, n)
 	}
-	why := ""
+	body := "# Answers to Q1-Q2 of " + thread + "\n\n## Sources used\n\nEach at commit " + short + ".\n\n- src/refunds/job.go (A1)\n\n## Read first\n\n" +
+		"- src/refunds/job.go, cited by 1 of the answers\n\n## Answers\n\n**A1.** [answered] In advance(), which every state change goes through.\n  Sources: src/refunds/job.go:40@" + short + "\n\n" +
+		"**A2.** [needs_human]\nTODO(rapt) A2: the agent's note: " + note + "\nTODO(rapt) A2: the agent's sources: src/refunds/model.go:3@" + short + "\n" + todo(2) + "\n## Still open\n\nNone.\n"
 	if stopped {
-		answers, why = nil, "the agent's run ended with error_max_budget_usd"
+		body = "# Answers to Q1-Q2 of " + thread + "\n\nTODO(rapt): the agent's run stopped (the agent's run ended with error_max_budget_usd) and gave no answer. Answer each question yourself, or discard this draft and run 'rapt reply --agent " + thread + "' again.\n\n" +
+			"## Sources used\n\nEach at commit " + short + ".\n\nNone.\n\n## Read first\n\nNone.\n\n## Answers\n\n" +
+			"**A1.** [needs_human]\nTODO(rapt) A1: the agent gave no answer.\n" + todo(1) + "\n**A2.** [needs_human]\nTODO(rapt) A2: the agent gave no answer.\n" + todo(2) + "\n## Still open\n\nNone.\n"
+	} else {
+		notes := filepath.Join(tm.homes["bora"], "data", "agent-notes", thread, msgs[len(msgs)-1].Msg.ID+".json")
+		b, _ := json.Marshal([]map[string]any{{"a": 2, "note": note}})
+		if err := os.MkdirAll(filepath.Dir(notes), 0o700); err != nil {
+			tm.t.Fatal(err)
+		}
+		if err := os.WriteFile(notes, b, 0o600); err != nil {
+			tm.t.Fatal(err)
+		}
 	}
-	return tm.draftReply("bora", thread, flow.AnswerBody(msgs[len(msgs)-1].Msg, commit, answers, why))
+	return tm.draftReply("bora", thread, body)
 }
 
 // TestApproveScannerFlags: approve shows each scanner flag after its line,
@@ -176,7 +190,7 @@ func TestApproveScannerFlags(t *testing.T) {
 	body := strings.Replace(reqBody, "Cite file:line.\n", fmt.Sprintf("Cite file:line.\n\n    api_key = %q\n    token = %q\n", keys[0], keys[1]), 1)
 	req := filepath.Join(t.TempDir(), "req.md")
 	writeRepo(t, filepath.Dir(req), map[string]string{"add": fmt.Sprintf("#!/bin/sh\necho '    secret = %q' >>\"$1\"\n", keys[2])})
-	thread := tm.draftAsk("ada", "core-api", body)
+	thread := tm.draftDocument("ada", "core-api", body)
 	if n := len(scan.Scan(draftOf(t, tm, "ada", thread))); n != 2 {
 		t.Fatalf("the scanner flags %d places, want 2", n)
 	}
@@ -228,13 +242,15 @@ func TestApproveScannerFlags(t *testing.T) {
 // TestReviewNeedsHumanTextSentAsByHuman: an owner who follows the
 // TODO(rapt) lines of a draft answer an older rapt's agent left
 // mechanically (marks the answer [by_human] and turns the TODO lines into
-// text, or copies rapt's placeholder after [by_human]) never sends text
-// they did not write as their answer.
+// text, or copies the agent's note or rapt's placeholder after
+// [by_human]) never sends text they did not write as their answer.
 func TestReviewNeedsHumanTextSentAsByHuman(t *testing.T) {
 	const note = "Before I answer: model.go also has the internal hold reason codes; may I list them for Ada?"
 	const tail = ` "$1" >"$1.new" && mv "$1.new" "$1"` + "\n"
 	follow := `#!/bin/sh
 sed -e '/^TODO(rapt): /d' -e 's/^TODO(rapt) A\([0-9]*\): .*/Answer \1, written by Bora./' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]/\1 [by_human]/'` + tail
+	copyNote := `#!/bin/sh
+sed -e '/^TODO(rapt)/d' -e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] ` + note + `/'` + tail
 	copyPlaceholder := `#!/bin/sh
 sed -e '/^TODO(rapt)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_human] The agent gave no answer./'` + tail
 	for _, tt := range []struct {
@@ -244,18 +260,55 @@ sed -e '/^TODO(rapt)/d' -e 's/^\(\*\*A[0-9]*\.\*\*\) \[needs_human\]$/\1 [by_hum
 	}{
 		{"agent note", follow, false, "left for you: A2."},
 		{"stopped placeholder", follow, true, "left for you: A1, A2."},
+		{"note copied", copyNote, false, "the text holds the agent's note to you on A2: write your own answer"},
 		{"placeholder copied", copyPlaceholder, true, "left for you: A1, A2."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tm, _, tip, ask := agentTeam(t)
 			thread := ask(reqBody)
-			agentDraft(tm, thread, tip, "needs_human", note, tt.stopped)
+			agentDraft(tm, thread, tip, note, tt.stopped)
 			dir := t.TempDir()
 			editor := filepath.Join(dir, "editor")
 			writeRepo(t, dir, map[string]string{"editor": tt.editor})
 			code, stdout, stderr := raptAs(tm, "bora", typed(thread), map[string]string{"EDITOR": editor}, "approve", "--edit", thread)
 			if code == exitOK {
 				t.Fatalf("approve sent text Bora never wrote as her answer:\n%s", sent(t, tm, stdout))
+			}
+			if !strings.Contains(stderr, tt.why) || strings.Contains(hubFiles(t, tm), "002-answer") {
+				t.Errorf("approve: code %d, stderr %q, want %q", code, stderr, tt.why)
+			}
+		})
+	}
+}
+
+// TestReviewNoteVariants: an edit that carries an older rapt's agent's
+// needs_human note, kept on the owner's machine, into the answer in any other shape than an exact copy (with a
+// suffix, without its punctuation, joined onto the status line, on its own
+// line, in another section) is refused at approve as well.
+func TestReviewNoteVariants(t *testing.T) {
+	const note = "Before I answer: model.go also has the internal hold reason codes; may I list them for Ada?"
+	const tail = ` "$1" >"$1.new" && mv "$1.new" "$1"` + "\n"
+	const holds = "the text holds the agent's note to you on A2: write your own answer"
+	flip := `-e 's/^\*\*A2\.\*\* \[needs_human\]$/**A2.** [by_human] `
+	for _, tt := range []struct{ name, script, why string }{
+		{"suffix", `sed -e '/^TODO(rapt)/d' ` + flip + note + ` Yes./'`, holds},
+		{"punctuation", `sed -e '/^TODO(rapt)/d' ` + flip + strings.TrimSuffix(note, "?") + `/'`, holds},
+		// vim J on the status line and the note line, then the other TODO lines deleted
+		{"joined TODO line", `sed -e '/^TODO(rapt) A2: the agent.s sources/d' -e '/^TODO(rapt) A2: change/d' -e '/^\*\*A2\.\*\* \[needs_human\]$/{N;s/\[needs_human\]\n/[by_human] /;}'`, "left for you: A2."},
+		// own one-line answer, note kept on the next line with its prefix removed
+		{"next line", `sed -e '/^TODO(rapt) A2: the agent.s sources/d' -e '/^TODO(rapt) A2: change/d' -e 's/^TODO(rapt) A2: the agent.s note: //' ` + flip + `Yes:/'`, holds},
+		// note moved to Still open, own answer typed
+		{"other section", `sed -e '/^TODO(rapt)/d' ` + flip + `Yes./' -e 's/^## Still open$/## Still open\n\n` + note + `/'`, holds},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tm, _, tip, ask := agentTeam(t)
+			thread := ask(reqBody)
+			agentDraft(tm, thread, tip, note, false)
+			dir := t.TempDir()
+			writeRepo(t, dir, map[string]string{"ed": "#!/bin/sh\n" + tt.script + tail})
+			code, stdout, stderr := raptAs(tm, "bora", typed(thread), map[string]string{"EDITOR": filepath.Join(dir, "ed")}, "approve", "--edit", thread)
+			if code == exitOK {
+				t.Fatalf("sent with the agent's note:\n%s", sent(t, tm, stdout))
 			}
 			if !strings.Contains(stderr, tt.why) || strings.Contains(hubFiles(t, tm), "002-answer") {
 				t.Errorf("approve: code %d, stderr %q, want %q", code, stderr, tt.why)

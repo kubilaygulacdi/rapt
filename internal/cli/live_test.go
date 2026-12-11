@@ -80,11 +80,11 @@ func TestTUISendSyncs(t *testing.T) {
 	opens, waits := u.opens, len(u.waits)
 	u.menu(1) // all of it fits: the confirm line at once
 	u.keys("y")
-	u.want("Sent threads/", "Your request to Bora was sent", "waiting for Bora")
-	if v := u.view(); strings.Index(v, "check and send") > strings.Index(v, "waiting for Bora") {
+	u.want("Sent threads/", "Your document to Bora was sent", "waiting for Bora")
+	if v := u.view(); strings.Index(v, "· Bora  not sent yet") > strings.Index(v, "· Bora  waiting for Bora") {
 		t.Errorf("the newer draft is not first:\n%s", v)
 	}
-	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your request to Bora was sent"}) {
+	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your document to Bora was sent"}) {
 		t.Errorf("the send read %d times (want 2: the gate, the sync), ticked %d times, noticed %q", u.opens-opens, len(u.waits)-waits, u.notices)
 	}
 }

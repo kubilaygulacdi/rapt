@@ -1,8 +1,11 @@
 package flow
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -224,5 +227,66 @@ func TestAnswerBodyUncommitted(t *testing.T) {
 	}
 	if got := laid(sum, 200); !strings.Contains(got, "sources: src/x.go (uncommitted), src/y.go, notes/plan.md (uncommitted)") {
 		t.Errorf("the short view:\n%s", got)
+	}
+}
+
+// TestNoteIn: an older rapt's responder kept the agent's needs_human notes
+// on this machine; an answer to the same message whose body holds one, in
+// any case, spacing or punctuation and in any section, is refused, as
+// Prepare refuses it. A note under 12 letters and digits is not looked for.
+func TestNoteIn(t *testing.T) {
+	f := &Flow{Data: t.TempDir()}
+	q := message.Message{ID: "01JC9Z6V3K8R2ZQ4W7P5N1M0XA", Thread: "T-7f3k9q"}
+	const note = "Before I answer: may I list the hold reason codes for Ada?"
+	notes := []agentNote{{2, note}, {3, "Ask Bora."}, {2, "A second run asks something else entirely."}}
+	b, _ := json.Marshal(notes)
+	if err := os.MkdirAll(filepath.Dir(f.notesFile(q.Thread, q.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.notesFile(q.Thread, q.ID), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, body, inReplyTo string
+		want                  string // "" for none
+	}{
+		{"own answer", "**A2.** [by_human] Yes, list them.\n", q.ID, ""},
+		{"note", "**A2.** [by_human] " + note + "\n", q.ID, "on A2"},
+		{"case, spacing, punctuation", "**A2.** [by_human] before I ANSWER may i list\n    the hold-reason codes for ada Yes.\n", q.ID, "on A2"},
+		{"other section", "**A2.** [by_human] Yes.\n\n## Still open\n\n" + note + "\n", q.ID, "on A2"},
+		{"second run's note", "## Still open\n\nA second run asks something else, entirely!\n", q.ID, "on A2"},
+		{"answered text is no note", "**A1.** [by_human] A long answer that is not a note at all.\n", q.ID, ""},
+		{"short note not looked for", "**A3.** [by_human] Ask Bora.\n", q.ID, ""},
+		{"another message's answer", "**A2.** [by_human] " + note + "\n", "01JC9Z6V3K8R2ZQ4W7P5N1M0XB", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := f.NoteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: tt.inReplyTo, Body: tt.body})
+			if tt.want == "" && err != nil || tt.want != "" && (!errors.Is(err, ErrPending) || !strings.Contains(err.Error(), "the text holds the agent's note to you "+tt.want)) {
+				t.Errorf("NoteIn = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	if err := os.WriteFile(filepath.Join(f.Data, "agent-notes", q.Thread, q.ID+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.NoteIn(message.Message{Thread: q.Thread, Kind: message.KindAnswer, InReplyTo: q.ID, Body: "x\n"}); err == nil || !strings.Contains(err.Error(), "read the agent's notes") {
+		t.Errorf("NoteIn with unreadable notes = %v, want a failure", err)
+	}
+}
+
+// TestOlderDraft: a request or follow-up an older rapt left as a draft
+// never goes out (Prepare refuses it with OlderDraft, saying to delete it
+// and draft a document; cli's TestOlderDraftRefused runs it). Other kinds
+// pass.
+func TestOlderDraft(t *testing.T) {
+	for kind, want := range map[message.Kind]string{
+		message.KindRequest:  "this request was drafted by an older rapt: delete it and draft a document instead",
+		message.KindFollowup: "this followup was drafted by an older rapt: delete it and draft a document instead",
+		message.KindAnswer:   "", message.KindDocument: "", message.KindNote: "",
+	} {
+		err := OlderDraft(message.Message{Kind: kind})
+		if (want == "") != (err == nil) || err != nil && err.Error() != want {
+			t.Errorf("%s: %v, want %q", kind, err, want)
+		}
 	}
 }

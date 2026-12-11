@@ -82,9 +82,9 @@ var (
 	sentRe   = regexp.MustCompile(`Sent (\S+) \(hub commit`)
 )
 
-// TestFlow is the first end-to-end flow on a local bare hub, in a
-// question thread an older rapt drafted: Ada sends her request to core-api,
-// Bora's project, through the gate; Bora sees it in her inbox and sends
+// TestFlow is the first end-to-end flow on a local bare hub: Ada sends a
+// document to core-api, Bora's project, through the gate; in a question
+// thread an older rapt asked, Bora sees the request in her inbox and sends
 // her answer through the gate; Ada sees the answer. Forged messages are
 // listed as invalid.
 func TestFlow(t *testing.T) {
@@ -107,8 +107,8 @@ func TestFlow(t *testing.T) {
 		return p
 	}
 
-	// Ada's request, drafted: nothing reaches the hub.
-	thread := tm.draftAsk("ada", "core-api", reqBody)
+	// Ada's document, drafted: nothing reaches the hub.
+	doc := tm.draftDocument("ada", "core-api", reqBody)
 	noThreads := func() {
 		t.Helper()
 		if files := hubFiles(t, tm); strings.Contains(files, "threads/") {
@@ -119,33 +119,35 @@ func TestFlow(t *testing.T) {
 
 	// The gate: no terminal, no --yes, the front matter is rapt's, and
 	// anything but the thread id stops it.
-	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'rapt approve "+thread+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", thread)
-	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", thread)
+	tm.run("ada", "", exitError, "", "approve shows the draft and reads your confirmation only on the terminal it runs in the foreground of, and this process has no controlling terminal: run 'rapt approve "+doc+"' yourself in a terminal, not through an agent or a '!' shell. Nothing was sent", "approve", doc)
+	tm.run("ada", "", exitUsage, "", "flag provided but not defined: -yes", "approve", "--yes", doc)
 	clobber, addQ3 := file("clobber", "#!/bin/sh\necho hi >\"$1\"\n"), file("add-q3", "#!/bin/sh\necho '**Q3.** Is the refund job retried?' >>\"$1\"\n")
-	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", thread)
+	code, _, stderr := runWith(tm, "ada", "", map[string]string{"EDITOR": clobber}, "approve", "--edit", doc)
 	check(t, "approve --edit stderr", stderr, "the front matter, between the --- lines, is rapt's")
-	code2, out, stderr := runWith(tm, "ada", thread[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--full", "--edit", thread)
-	if code != exitError || code2 != exitError || !strings.Contains(out, "questions: [Q1, Q2, Q3]\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
+	code2, out, stderr := runWith(tm, "ada", doc[:5]+"\n", map[string]string{"EDITOR": addQ3, "PAGER": "cat"}, "approve", "--full", "--edit", doc)
+	if code != exitError || code2 != exitError || !strings.Contains(out, "kind: document\n") || !strings.Contains(out, "\n"+flow.Gutter+"**Q3.** Is the refund job retried?\n") {
 		t.Fatalf("approve --edit: codes %d, %d; stdout:\n%s", code, code2, out)
 	}
 	check(t, "approve stderr", stderr, "nothing was sent and the draft is kept")
 	noThreads()
 
 	// Typing the thread id sends exactly the bytes shown.
-	out = tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	t.Logf("ada: rapt approve %s (typed %s)\n%s", thread, thread, out)
+	out = tm.run("ada", doc+"\n", exitOK, "Sent threads/", "", "approve", doc)
+	t.Logf("ada: rapt approve %s (typed %s)\n%s", doc, doc, out)
 	shown := sent(t, tm, out)
-	tm.run("ada", thread+"\n", exitError, "", "you have 0 drafts in thread "+thread, "approve", thread)
+	tm.run("ada", doc+"\n", exitError, "", "you have 0 drafts in thread "+doc, "approve", doc)
 	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
 	sum := sha256.Sum256([]byte(shown))
 	if events(entries) != "draft.created draft.edited message.approved message.pushed draft.deleted" || err != nil || entries[2].ContentSHA256 != hex.EncodeToString(sum[:]) {
 		t.Errorf("ada's audit log: %s, %v; %+v", events(entries), err, entries)
 	}
 
-	// Bora sees the request, answers it and sends the answer the same way.
+	// Ada's request, as an older rapt sent it: Bora sees it, answers it and
+	// sends the answer through the gate.
+	thread, _, _ := tm.askedBy("ada", "core-api", reqBody)
 	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
 	t.Logf("bora: rapt inbox\n%s", out)
-	check(t, "bora's inbox", out, `, Q1-Q3  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
+	check(t, "bora's inbox", out, `, Q1-Q2  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.draftReply("bora", thread, ansBody)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
@@ -153,7 +155,7 @@ func TestFlow(t *testing.T) {
 	sent(t, tm, out)
 	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
 	entries, _ = audit.New(filepath.Join(tm.homes["bora"], "data", "audit.jsonl")).Read()
-	if got := events(entries); got != "request.received draft.created message.approved message.pushed draft.deleted" {
+	if got := events(entries); got != "document.received request.received draft.created message.approved message.pushed draft.deleted" {
 		t.Errorf("bora's audit log: %s", got)
 	}
 

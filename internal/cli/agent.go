@@ -65,7 +65,7 @@ drafted in a thread, so a reply comes back to it.`,
 			}
 			d := raptmcp.Deps{
 				Open:      func(ctx context.Context) (*flow.Flow, error) { return openFlow(ctx, env) },
-				Ref:       func(ctx context.Context) (message.Ref, error) { return repoRef(ctx, env, "") },
+				Ref:       func(ctx context.Context) (message.Ref, error) { return repoRef(ctx, env) },
 				Delivered: delivery.Dir(p.Data),
 				Now:       now,
 				Pane:      pane, // only rapt ui's claude gets --pane

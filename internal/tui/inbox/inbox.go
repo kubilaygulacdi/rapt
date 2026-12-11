@@ -143,10 +143,13 @@ func (a Alert) Alert() string { return string(a) }
 // seq, or a thread's last message from the other side; 0 for none. other
 // is the other side's handle, mine the project on my side, as Attention
 // has them. at is its thread's latest activity: its newest message on the
-// hub or draft of mine, which orders the rows, newest first.
+// hub or draft of mine, which orders the rows, newest first. old: my draft
+// is a request or follow-up an older rapt drafted, which never goes out
+// (flow.OlderDraft): Delete is its one action.
 type row struct {
 	kind                byte
 	at                  time.Time
+	old                 bool
 	label               string
 	title, who, project string
 	glyph               int
@@ -467,7 +470,12 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	}
 	// A thread may hold two of my drafts: only the first gets its row.
 	for _, d := range ds {
-		switch err := flow.Pending(d); {
+		switch err := f.Unfinished(d); {
+		case flow.OlderDraft(d) != nil:
+			if r := item('D', d.Thread, d.Seq, d, needs, "delete it", "Drafted by an older rapt: delete it and draft a document instead"); r != nil {
+				r.todo, r.old = "delete it", true
+				s.drafts[d.Thread] = d
+			}
 		case errors.Is(err, flow.ErrPending):
 			status, full := unfinished(d)
 			if r := item('D', d.Thread, d.Seq, d, needs, status, full); r != nil {

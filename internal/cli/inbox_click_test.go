@@ -158,13 +158,13 @@ func TestTUIClickApprove(t *testing.T) {
 // line shows once the text was read, and [ Yes ] delivers.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
-	tm.draftAsk("ada", "core-api", reqBody)
+	tm.draftDocument("ada", "core-api", reqBody)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
-	u.pick("", "check and send")
+	u.pick("", "not sent yet")
 	x, y := u.at("  deliver", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "check and send") {
+	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
@@ -181,7 +181,7 @@ func TestTUIClickRows(t *testing.T) {
 	u.want(head)
 	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
-	if sel := u.selected(); !strings.Contains(sel, "check and send") {
+	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
 		t.Fatalf("the wheel up selected %q", sel)
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
@@ -295,4 +295,31 @@ func TestShowAnswerToAgent(t *testing.T) {
 		t.Errorf("ada's agent reads the note:\n%s", out)
 	}
 	tm.run("bora", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
+}
+
+// TestOlderDraftRefused: a request an older rapt left as Ada's draft never
+// goes out: 'rapt approve' refuses it, saying to delete it and draft a
+// document, and keeps it; her row says so, and its actions are Open and
+// Delete, never Approve or Edit. Delete takes it.
+func TestOlderDraftRefused(t *testing.T) {
+	r := newReview(t)
+	thread := r.tm.draftAsk("ada", "core-api", reqBody)
+	r.tm.run("ada", thread+"\n", exitError, "", "this request was drafted by an older rapt: delete it and draft a document instead", "approve", thread)
+	if draftOf(t, r.tm, "ada", thread) == "" || strings.Contains(hubFiles(t, r.tm), "threads/") {
+		t.Fatal("the refused draft went, or reached the hub")
+	}
+	u := newTUI(t, r.tm, "ada")
+	u.pick(thread, "delete it")
+	u.keys("enter")
+	u.want("│Drafted by an older rapt: delete it and draft a document instead · " + thread)
+	u.keys("m")
+	u.want("│ Open   │", "│ Delete │")
+	u.not("Approve", "│ Edit")
+	u.keys("down", "enter")
+	u.want("Delete this draft? y / n")
+	u.keys("y")
+	u.want("Deleted your draft at seq 1 of " + thread + "; nothing was sent.")
+	if draftOf(t, r.tm, "ada", thread) != "" {
+		t.Fatal("the draft is still there")
+	}
 }

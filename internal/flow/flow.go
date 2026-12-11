@@ -291,6 +291,16 @@ func (f *Flow) Renumber(m message.Message) (message.Message, error) {
 	return f.Drafts.Move(m, next)
 }
 
+// OlderDraft is why m, my draft, never goes out if it is a request or a
+// follow-up: an older rapt drafted it, and it would start or go on with a
+// question thread that rapt now only reads. Nil for any other draft.
+func OlderDraft(m message.Message) error {
+	if m.Kind != message.KindRequest && m.Kind != message.KindFollowup {
+		return nil
+	}
+	return fmt.Errorf("this %s was drafted by an older rapt: delete it and draft a document instead", m.Kind)
+}
+
 // Prepare checks that m, my draft, may go to the hub now, at the thread's
 // next seq, and returns the exact bytes to show, sign and push. It refuses
 // bytes that Printable would change, so what the user sees is what is
@@ -303,6 +313,8 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 	}
 	switch {
 	case err != nil:
+	case m.Kind == message.KindRequest || m.Kind == message.KindFollowup:
+		err = OlderDraft(m)
 	case m.From != f.Me.Handle:
 		err = fmt.Errorf("the draft is from %s, not you", m.From)
 	case m.Opens() && len(msgs) > 0:
@@ -334,7 +346,7 @@ func (f *Flow) Prepare(m message.Message) (Outgoing, error) {
 		r, _ := utf8.DecodeRune(b[i:])
 		return Outgoing{}, fmt.Errorf("line %d holds %U, which a terminal does not show as written (an invisible character, or a space or tab that ends a line): remove it", bytes.Count(b[:i], []byte("\n"))+1, r)
 	}
-	if err := Pending(m); err != nil {
+	if err := f.Unfinished(m); err != nil {
 		return Outgoing{}, fmt.Errorf("the draft may not be sent yet: %w", err)
 	}
 	return Outgoing{Msg: m, Path: dir + "/" + path.Base(message.LocationOf(0, m).Path()), Bytes: b}, nil

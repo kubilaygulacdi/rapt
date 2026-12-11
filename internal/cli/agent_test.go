@@ -95,12 +95,9 @@ func TestMCP(t *testing.T) {
 	check(t, "ada's directory", out, "\nmember ada: Ada\nmember bora: Bora\nmember carol: Carol\nRAPT-DATA-")
 	callTool(t, carol, "rapt_directory", nil, false, "- core-api; owners bora; you may ask it: no, carol is not on project core-api's allow list\n")
 
-	// A request an older rapt drafted: sent only through the gate.
-	thread := tm.draftAsk("ada", "core-api", mcpBody)
-	if files := hubFiles(t, tm); strings.Contains(files, "threads/") {
-		t.Fatalf("the hub has messages before approve:\n%s", files)
-	}
-	blob := sent(t, tm, tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread))
+	// A request an older rapt sent.
+	thread, p, _ := tm.askedBy("ada", "core-api", mcpBody)
+	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+p)
 	if !strings.HasSuffix(blob, "\n---\n"+mcpBody) {
 		t.Errorf("the request on the hub is\n%s\nwant its body\n%s", blob, mcpBody)
 	}
@@ -283,8 +280,8 @@ func reviewThread(t *testing.T) (*team, string, string, string) {
 	tm.wd["bora"] = core
 	tm.run("bora", "", exitOK, "", "", "register", "project", "--allow", "ada,bora", "--description", "Refunds and payments.")
 	tm.run("ada", "", exitOK, "Approved core-api v1.", "", "project", "approve", "--fingerprint", tm.fp("bora"), "core-api")
-	thread := tm.draftAsk("ada", "core-api", mcpBody)
-	blob := sent(t, tm, tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread))
+	thread, p, _ := tm.askedBy("ada", "core-api", mcpBody)
+	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+p)
 	tm.draftReply("bora", thread, ansBody)
 	tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
 	return tm, thread, blob, core

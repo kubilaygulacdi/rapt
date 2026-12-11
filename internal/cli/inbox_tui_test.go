@@ -298,7 +298,7 @@ var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "
 // sizeRe finds the gate's size and SHA-256 lines.
 var sizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\nsha256 ([0-9a-f]{64})\n`)
 
-// TestTUIApprove: Ada drafts a request with a scanner flag. Her inbox lists
+// TestTUIApprove: Ada drafts a document with a scanner flag. Her inbox lists
 // it in the Outbox; Enter opens it on the reading screen, never the approve
 // screen. Approve, in its actions menu, opens the approve screen on its
 // short view and the flag inline, and shows no confirm line until the flag
@@ -311,23 +311,23 @@ func TestTUIApprove(t *testing.T) {
 	thread := r.ask(flagged)
 	ask := "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]"
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-… · Bora  check and send", "INBOX", "synced 12:00:00")
+	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-we… · Bora  not sent yet", "INBOX", "synced 12:00:00")
 
 	// Enter reads it; Approve is in the menu. Unacknowledged flags block it.
 	u.pick(thread, "! core-api")
 	u.keys("enter")
-	u.want("Your request, not sent yet", "Q1. Where does a refund change state?")
+	u.want("Your document, not sent yet", "Q1. Where does a refund change state?")
 	if u.m.Gated() {
 		t.Fatal("Enter opened the approve screen")
 	}
 	u.keys("esc")
 	u.menu(1)
-	u.want("\nEach line with a scanner flag, in full:\n", "\n  1. Where does a refund change state?\n", "[ Full text ] shows all ",
+	u.want("\nEach line with a scanner flag, in full:\n", "\n  Refund webhook: checkout-web and core-api …\n", "[ Full text ] shows all ",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged", "Acknowledge every flag first")
 	u.keys("a", "y")
 	u.not(ask)
 	u.m.SetSize(160, 7) // the flag is off screen: space goes to it first
-	u.keys("end", "space")
+	u.keys("space")
 	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
 	u.m.SetSize(160, 400)
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
@@ -391,7 +391,7 @@ func TestTUIApprove(t *testing.T) {
 		t.Errorf("the screen showed:\n%s\nthe hub has:\n%s", shown, blob)
 	}
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
-	if err != nil || !strings.Contains(fmt.Sprint(es), "flag.acknowledged") || !strings.Contains(fmt.Sprint(es), "email line 35") ||
+	if err != nil || !strings.Contains(fmt.Sprint(es), "flag.acknowledged") || !strings.Contains(fmt.Sprint(es), "email line 34") ||
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
@@ -531,7 +531,7 @@ func TestTUISmoke(t *testing.T) {
 	}
 	t.Logf("sidebar:\n%s", wait("! core-api"))
 	run("send-keys", "-t", "rapt", "Enter") // the reading screen
-	t.Logf("reading screen:\n%s", wait("Your request, not sent yet"))
+	t.Logf("reading screen:\n%s", wait("Your document, not sent yet"))
 	run("send-keys", "-t", "rapt", "m")
 	t.Logf("menu:\n%s", wait("│ Approve │"))
 	run("send-keys", "-t", "rapt", "Down", "Enter")
@@ -544,8 +544,8 @@ func TestTUISmoke(t *testing.T) {
 	wait("Sent threads/")
 	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")
-	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
-		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
+	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
+		t.Errorf("the hub lacks the document:\n%s", hubFiles(t, r.tm))
 	}
 }
 

@@ -132,7 +132,7 @@ func correction(m message.Message, valid []message.Message) error {
 	case earlier.ID == "" && !says:
 		return nil
 	case !says:
-		return fmt.Errorf("%s answered that %s already, at seq %d: this draft would land as a second answer to it. Discard it; to correct that answer, ask your agent to correct it", earlier.From, cmp.Or(kindOf(valid, m.InReplyTo), "message"), earlier.Seq)
+		return fmt.Errorf("%s answered that %s already, at seq %d: this draft would land as a second answer to it. Discard it; to say more, draft a document", earlier.From, cmp.Or(kindOf(valid, m.InReplyTo), "message"), earlier.Seq)
 	case !ok && earlier.ID == "":
 		return fmt.Errorf("its %q section says it corrects an answer, but no answer of the thread replies to what it replies to", "## "+CorrectionHead)
 	case !ok && slices.ContainsFunc(slices.Collect(maps.Keys(m.Answers)), func(q int) bool { _, a := earlier.Answers[q]; return !a }):
@@ -141,7 +141,7 @@ func correction(m message.Message, valid []message.Message) error {
 		return fmt.Errorf("its %q section must name the answer it corrects, seq %d, and the questions it answers: %q", "## "+CorrectionHead, earlier.Seq, CorrectionLine(earlier.Seq, slices.Sorted(maps.Keys(m.Answers))))
 	}
 	if q := unanswered(valid); q.ID != "" {
-		return fmt.Errorf("the %s at seq %d waits for an answer: answer it first; a correction goes only when nothing waits", q.Kind, q.Seq)
+		return fmt.Errorf("the %s at seq %d waits for an answer: a correction goes only when nothing waits. Discard it; to say more, draft a document", q.Kind, q.Seq)
 	}
 	return nil
 }

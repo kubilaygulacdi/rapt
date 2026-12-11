@@ -55,6 +55,9 @@ Open, then only what applies to the row:
 - my draft answer not finished (one an older rapt's agent left, with
   questions left to me): **Edit** (my editor), **Delete**; Approve once
   it is finished
+- my draft request or follow-up an older rapt left: **Delete** only; its
+  row says `Drafted by an older rapt: delete it and draft a document
+  instead`, and `rapt approve` refuses it the same way
 - an answer arrived: **Deliver**
 - a thread of documents, not closed, with a document someone else wrote:
   **Give to agent** (it is recorded here, and in rapt ui the person's

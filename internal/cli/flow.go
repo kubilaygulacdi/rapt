@@ -642,36 +642,32 @@ func openFlow(ctx context.Context, env Env) (*flow.Flow, error) {
 	return &flow.Flow{Hub: g, Reg: r, Me: id, Drafts: drafts.New(drafts.Dir(o.Paths), log), Log: log, Data: o.Paths.Data}, nil
 }
 
-// repoRef is the ref of slug's repo as mapped on this machine: the slug and
-// its HEAD commit. With slug "" it is that of the repo the working
-// directory is in, or none if that is no mapped project.
-func repoRef(ctx context.Context, env Env, slug string) (message.Ref, error) {
+// repoRef is the ref of the repo the working directory is in, if it is a
+// project mapped on this machine: its slug and HEAD commit; none if not.
+func repoRef(ctx context.Context, env Env) (message.Ref, error) {
 	p, err := config.Resolve(env.Getenv)
 	mapped := map[string]projects.LocalProject{}
 	if err == nil {
 		mapped, err = projects.LoadProjects(p)
 	}
-	optional, top := slug == "", ""
-	if env.Getwd != nil && optional {
+	top := ""
+	if env.Getwd != nil {
 		if wd, werr := env.Getwd(); werr == nil {
 			top, _ = repoTop(ctx, env, wd)
 		}
 	}
+	slug := ""
 	for _, s := range slices.Sorted(maps.Keys(mapped)) {
-		if slug == "" && top != "" && mapped[s].Path == top {
+		if top != "" && mapped[s].Path == top {
 			slug = s
 		}
 	}
-	l, ok := mapped[slug]
-	switch {
-	case err != nil || !ok && optional:
+	if err != nil || slug == "" {
 		return message.Ref{}, err
-	case !ok:
-		return message.Ref{}, fmt.Errorf("%s is not mapped to a repo on this machine: run 'rapt register project' in it", slug)
 	}
-	head, err := repoGit(ctx, env, l.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := repoGit(ctx, env, top, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return message.Ref{}, fmt.Errorf("read the HEAD commit of %s in %s: %w", slug, l.Path, err)
+		return message.Ref{}, fmt.Errorf("read the HEAD commit of %s in %s: %w", slug, top, err)
 	}
 	return message.Ref{Project: slug, Commit: head}, nil
 }

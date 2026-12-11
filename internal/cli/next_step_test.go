@@ -16,7 +16,7 @@ import (
 func TestTUINextStep(t *testing.T) {
 	tm, _, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
-	agentDraft(tm, thread, tip, "needs_human", "Which fields may leave core-api is the owners' call.", false)
+	agentDraft(tm, thread, tip, "Which fields may leave core-api is the owners' call.", false)
 	before := draftOf(t, tm, "bora", thread)
 	edits, write := 0, false
 	bora := newTUI(t, tm, "bora")
@@ -66,7 +66,7 @@ func TestTUITwoUnfinished(t *testing.T) {
 	tm, _, tip, ask := agentTeam(t)
 	thread := ask(reqBody)
 	for range 2 {
-		agentDraft(tm, thread, tip, "needs_human", "Which fields may leave core-api is the owners' call.", false)
+		agentDraft(tm, thread, tip, "Which fields may leave core-api is the owners' call.", false)
 	}
 	u := newTUI(t, tm, "bora")
 	u.want("· Ada  answer Q2")

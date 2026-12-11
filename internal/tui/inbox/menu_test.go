@@ -42,6 +42,7 @@ func TestMenuItems(t *testing.T) {
 	}{
 		{"my draft, ready", row{kind: 'D', thread: "T-1", seq: 1}, false, []string{"open", "approve", "edit", "delete"}, []string{"Open", "Approve", "Edit", "Delete"}},
 		{"my draft answer, not finished", row{kind: 'D', thread: "T-1", seq: 2, todo: "answer Q6"}, false, []string{"open", "edit", "delete"}, []string{"Open", "Edit", "Delete"}},
+		{"my request an older rapt drafted", row{kind: 'D', thread: "T-1", seq: 1, todo: "delete it", old: true}, false, []string{"open", "delete"}, []string{"Open", "Delete"}},
 		{"my draft, in my editor", row{kind: 'D', thread: "T-1", seq: 1}, true, []string{"open"}, []string{"Open"}},
 		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, false, []string{"open", "deliver"}, []string{"Open", "Deliver"}},
 		{"a request an older rapt asked", row{kind: 'R', thread: "T-5", seq: 1}, false, []string{"open"}, []string{"Open"}},
