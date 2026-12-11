@@ -733,16 +733,29 @@ func TestRepliesInOrder(t *testing.T) {
 }
 
 // TestReplyConfirmLine: the confirm line of an owner's reply names the
-// thread's opener, who receives it, never the owner sending it.
+// thread's opener, who receives it, never the owner sending it, with the
+// project the opener wrote from, never the thread's: none when the opener
+// wrote from no repo.
 func TestReplyConfirmLine(t *testing.T) {
 	r := newReview(t)
 	tm := r.tm
+	web := repo(t, "checkout-web", "https://example.com/team/checkout-web.git")
+	tm.wd["ada"] = web
+	tm.run("ada", "", exitOK, "", "", "register", "project", "--allow", "ada")
+	tm.run("ada", "", exitOK, "Approved checkout-web v1.", "", "project", "approve", "--fingerprint", tm.fp("ada"), "checkout-web")
 	bora := mcpSession(t, tm, "bora")
-	thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
-	callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Re\n\nYes.\n"}, false, "saved")
-	b := newTUI(t, tm, "bora")
-	b.pick(thread, "not sent yet")
-	b.menu(1)
-	b.want("Send this to Ada (core-api)?", yesNo)
-	b.not("Send this to Bora")
+	for _, c := range []struct {
+		wd, want string
+	}{
+		{web, "Send this to Ada (checkout-web)?"},
+		{"", "Send this to Ada?"},
+	} {
+		thread := sendDocument(t, tm, mcpSessionAt(t, tm, "ada", c.wd), "ada", "", docBody)
+		callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Re\n\nYes.\n"}, false, "saved")
+		b := newTUI(t, tm, "bora")
+		b.pick(thread, "not sent yet")
+		b.menu(1)
+		b.want(c.want, yesNo)
+		b.not("Send this to Bora", "(core-api)?")
+	}
 }
