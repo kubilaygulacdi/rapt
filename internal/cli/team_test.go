@@ -52,9 +52,6 @@ func (tm *team) register(name, handle string) {
 		tm.t.Fatal(err)
 	}
 	tm.ids[name] = id
-	// The gate in Claude Code is on by default; a team's homes start with
-	// it off, and gateEnv turns it on where a test wants it.
-	tm.run(name, "", exitOK, "", "", "experiment", "off", "claude-gate")
 }
 
 func (tm *team) fp(name string) string { return tm.ids[name].PublicKey().Fingerprint() }

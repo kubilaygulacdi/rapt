@@ -7,13 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"runtime"
 	"strings"
-	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
@@ -26,10 +23,6 @@ import (
 //
 //go:embed skill.md
 var skill string
-
-// gateNow is the clock of the gate in Claude Code: when it showed a send
-// dialog, and whether an Accept came too quick after. Tests replace it.
-var gateNow = time.Now
 
 func mcpCmd() *command {
 	var pane bool
@@ -72,16 +65,6 @@ drafted in a thread, so a reply comes back to it.`,
 			}
 			if pane {
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
-			}
-			// The gate only for a rapt ui pane's claude that has it as this
-			// starts: a pane on Windows, of a workspace started before it was
-			// on, or of a claude started with flags of the person's keeps the
-			// plain words, as with the gate off.
-			if session := gateSession(env, p); pane && gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
-				if why, _ := session(); why == "" {
-					g := &ccgate.Gate{Open: d.Open, Hooks: claudeHooks(ctx, env), Session: session, Now: gateNow, Show: func(thread string) { markOpen(env, thread) }}
-					d.Ask, d.Resume = g.Ask, g.Resume
-				}
 			}
 			steps := &setupSteps{env: env, pane: pane}
 			// What is set up is read from the hub: an error of that, a sync's, is

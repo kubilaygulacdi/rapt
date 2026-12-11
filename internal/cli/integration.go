@@ -184,7 +184,7 @@ On Windows, which has no sandbox, the fix is Claude Code in WSL 2.`,
 				c, err = claudeAt(ctx, env, scope, "")
 			}
 			if err == nil {
-				report(env, c, true, gateCheck(ctx, env)...)
+				report(env, c, true)
 			}
 			return err
 		},

@@ -299,33 +299,6 @@ func touch(dir, name string) error {
 	return f.Close()
 }
 
-// Open records in the queue dir, made as Arm makes it, that rapt's dialog
-// in Claude Code could not open for my draft in thread because of a hook:
-// rapt ui's inbox opens that draft's approve screen by itself (Opens).
-func Open(dir, thread string) error {
-	if !message.ValidThreadID(thread) {
-		return fmt.Errorf("record a draft to open: %.20q is not a thread id", thread)
-	}
-	if err := touch(dir, thread+".open"); err != nil {
-		return fmt.Errorf("record a draft to open: %w", err)
-	}
-	return nil
-}
-
-// Opens are the threads that the panes of the workspace whose shim
-// directory is shim recorded with Open, each once: it removes the records.
-func Opens(shim string) []string {
-	ps, _ := filepath.Glob(filepath.Join(shim, ".wake", "*", "*.open"))
-	var threads []string
-	for _, p := range ps {
-		t := strings.TrimSuffix(filepath.Base(p), ".open")
-		if os.Remove(p) == nil && message.ValidThreadID(t) && !slices.Contains(threads, t) {
-			threads = append(threads, t)
-		}
-	}
-	return threads
-}
-
 // AskedFrom are the queue dirs of the panes of the workspace whose shim
 // directory is shim whose session drafted in thread (Asked).
 func AskedFrom(shim, thread string) []string {

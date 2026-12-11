@@ -1,9 +1,7 @@
 package inbox
 
 import (
-	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -93,41 +91,4 @@ func (m *Model) attend(r row, in bool) tea.Cmd {
 	attend, ctx := m.deps.Attend, m.ctx
 	at := Attention{Thread: r.thread, Need: n, Seq: r.seq, Other: r.other, Project: r.project, Mine: r.mine}
 	return func() tea.Msg { attend(ctx, at); return nil }
-}
-
-// pendFor is how long a draft to open by itself (Deps.Opens) waits for
-// its row to show before it is dropped.
-const pendFor = time.Minute
-
-// openPending opens the approve screen of the first draft to open by
-// itself (Deps.Opens) whose row shows, as Enter on that row would, once no
-// gate screen is open or opening, no question waits for a key and no
-// actions menu is open. The
-// keys typed ahead, as in a Claude pane, are dropped first, and keys count
-// only once they stop for a moment (mode 'h'). A draft answer not finished
-// doesn't open by itself.
-func (m *Model) openPending() tea.Cmd {
-	if len(m.pending) == 0 || !m.synced || m.gate != nil || m.opening || m.question != nil || m.menu != nil {
-		return nil
-	}
-	now := m.deps.Now()
-	rows := m.rows()
-	for j := 0; j < len(m.pending); j++ {
-		p := m.pending[j]
-		i := slices.IndexFunc(rows, func(r row) bool { return r.kind == 'D' && r.thread == p.thread })
-		if i < 0 && now.Sub(p.at) < pendFor {
-			continue // its row is not read yet: after the next sync
-		}
-		m.pending = slices.Delete(m.pending, j, j+1)
-		j--
-		if i < 0 || rows[i].todo != "" {
-			continue
-		}
-		r := rows[i]
-		m.cur, m.thread = i, false
-		m.saw(r)
-		m.opening, m.auto, m.cancel, m.note = true, true, false, "opening "+r.title+"…"
-		return m.open(false, r.thread, r.seq, 0)
-	}
-	return nil
 }

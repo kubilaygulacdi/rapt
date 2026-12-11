@@ -78,11 +78,10 @@ func TestConfirmBar(t *testing.T) {
 }
 
 // TestGateBarNeverSends: no button on a gate screen's bar sends or
-// delivers while it reads, nor while it drops the keys typed ahead:
-// Approve and Deliver are in the actions menu, then [ Yes ] on the confirm
-// line.
+// delivers while it reads: Approve and Deliver are in the actions menu,
+// then [ Yes ] on the confirm line.
 func TestGateBarNeverSends(t *testing.T) {
-	for _, g := range []*gate{{}, {full: true}, {deliver: true}, {deliver: true, full: true}, {mode: 'h'}} {
+	for _, g := range []*gate{{}, {full: true}, {deliver: true}, {deliver: true, full: true}} {
 		for x := range 120 {
 			if k := g.bar(true, 120).at(x, 120); k == "a" || k == "d" || k == "y" {
 				t.Errorf("gate %+v: column %d presses %s: %q", *g, x, k, g.bar(true, 120).String())

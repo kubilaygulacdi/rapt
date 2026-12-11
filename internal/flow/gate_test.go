@@ -19,9 +19,7 @@ import (
 // message to the hub, hub.Git.AddMessage, is used only in (*Flow).Approve,
 // and Approve only in the CLI's approve command and the inbox TUI's approve
 // screen (inbox.confirm), which show the draft and read the typed thread id
-// on the terminal they are the foreground job of, and, in the claude-gate
-// gate, ccgate.approve, which only ccgate.Resume calls, on the person's
-// choice in Claude Code's dialog for the bytes it showed. In
+// on the terminal they are the foreground job of. In
 // internal/hub, the unexported add, which writes any path, is used only by
 // Add (which refuses threads/) and AddMessage, and what add builds on, commit
 // and a "push" git call, only by add. No package imports reflect
@@ -41,8 +39,7 @@ func TestOneWayOut(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string][]string{
 		"AddMessage": {"internal/flow.Approve"},
-		"Approve":    {"internal/ccgate.approve", "internal/cli.approveCmd", "internal/tui/inbox.confirm"},
-		"approve":    {"internal/ccgate.Resume"},
+		"Approve":    {"internal/cli.approveCmd", "internal/tui/inbox.confirm"},
 		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
 		"commit":     {"internal/hub.add"},
 		`"push"`:     {"internal/hub.add"},
@@ -55,7 +52,6 @@ func TestOneWayOut(t *testing.T) {
 	}
 	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
 	inboxOnly := map[string]bool{"confirm": true, "gateKey": true, "gateMsg": true}
-	ccgateOnly := map[string]bool{"approve": true}
 	gotGate := map[string][]string{}
 	got := map[string][]string{}
 	var banned []string
@@ -112,7 +108,7 @@ func TestOneWayOut(t *testing.T) {
 					}
 				}
 				switch {
-				case want[name] == nil, hubOnly[name] && dir != "internal/hub", inboxOnly[name] && dir != "internal/tui/inbox", ccgateOnly[name] && dir != "internal/ccgate":
+				case want[name] == nil, hubOnly[name] && dir != "internal/hub", inboxOnly[name] && dir != "internal/tui/inbox":
 				case gateWant[name] != nil: // gateUses counts these, in the inbox only
 				default:
 					got[name] = append(got[name], at)

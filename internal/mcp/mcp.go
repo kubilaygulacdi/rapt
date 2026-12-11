@@ -6,10 +6,7 @@
 // not given or delivered to me. None sends,
 // approves, gives, delivers or runs an agent: a draft waits for 'rapt
 // approve' or the person's OK in rapt's inbox (Deps.Pane for a rapt ui
-// pane's agent), and an answer for 'rapt deliver'. In the claude-gate experiment, cli sets Deps.Ask and
-// Deps.Resume (internal/ccgate), which may send a draft on the person's
-// choice in Claude Code's dialog; this package still calls nothing that
-// sends. rapt_setup, which says what is set up, and rapt_add_repo, which
+// pane's agent), and an answer for 'rapt deliver'. rapt_setup, which says what is set up, and rapt_add_repo, which
 // registers a repo, are Deps.Setup (internal/setup), which acts only on the
 // person's Accept in its form; setting rapt up is 'rapt setup”s, in the
 // person's terminal.
@@ -49,13 +46,6 @@ type Deps struct {
 	// replies to it back to this session, and does not tell it the draft
 	// waits for an OK.
 	Drafted func(message.Message)
-	// Ask and Resume, which only the claude-gate experiment sets
-	// (internal/ccgate), show the person a dialog for a draft just saved
-	// and act on their answer to it, sending only on their Accept. Resume
-	// returns nil unless the call carries a choice in a dialog: the draft
-	// tools then draft nothing.
-	Ask    func(context.Context, *sdk.CallToolRequest, message.Message) *sdk.CallToolResult
-	Resume func(context.Context, *sdk.CallToolRequest) *sdk.CallToolResult
 	// Setup, if set, serves rapt_setup and rapt_add_repo (internal/setup):
 	// what is set up, or the form that registers a repo, which acts only
 	// on the person's Accept there: add asks for the form, for the repo at

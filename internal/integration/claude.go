@@ -52,7 +52,6 @@ type Claude struct {
 	Replace   bool                                                        // replace a rapt MCP server rapt did not register
 	Strict    bool                                                        // project scope only: the sandbox in the repo's settings, with sandbox.failIfUnavailable: no Claude Code there without it
 	Bare      bool                                                        // only the skill and the MCP server, no settings: 'rapt setup', whose /rapt asks before the rest
-	Guard     []string                                                    // directories the agent may not write either: a claude-gate pane's .claude
 	Run       func(ctx context.Context, dir string, args ...string) error // runs claude
 	Git       func(args ...string) (string, error)                        // runs git in Root
 	Look      func(file string) error                                     // finds a program on PATH
@@ -442,9 +441,6 @@ func (c Claude) lists() [][2]any {
 	for _, p := range ps {
 		deny = append(deny, "Read("+p+")", "Edit("+p+")")
 	}
-	for _, d := range c.Guard {
-		deny = append(deny, "Edit("+c.rule(d)+"/**)")
-	}
 	for _, e := range c.exes() {
 		deny = append(deny, "Edit("+c.rule(e)+")")
 	}
@@ -452,7 +448,7 @@ func (c Claude) lists() [][2]any {
 		return [][2]any{{"permissions.deny", deny}}
 	}
 	dirs := c.raptDirs()
-	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(append(dirs, c.exes()...), c.Guard...)}}
+	return [][2]any{{"permissions.deny", deny}, {"sandbox.filesystem.denyRead", dirs}, {"sandbox.filesystem.denyWrite", append(dirs, c.exes()...)}}
 }
 
 // scalars are what rapt sets for the sandbox where a settings file has no
