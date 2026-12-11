@@ -404,6 +404,14 @@ func (s Settings) Find() (seen string, found Hook) {
 // .claude; a tree with more counts as holding a hook.
 var maxDirs = 100_000
 
+// Nested is every .claude directory below root, its own included, and
+// over, true if root holds more than maxDirs directories, which it doesn't
+// read. It follows a symlinked directory once, only to a directory inside
+// root, and doesn't enter a .git.
+func Nested(root string) (dirs []string, over bool) {
+	return nested(root, map[string]bool{})
+}
+
 // nested is Nested, with done the real directories read before, which it
 // skips and adds to.
 func nested(root string, done map[string]bool) (dirs []string, over bool) {

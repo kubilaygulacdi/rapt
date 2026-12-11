@@ -372,3 +372,25 @@ func TestClipboard(t *testing.T) {
 	}
 	clipboard(env(filepath.Join(dir, "none")))("text")
 }
+
+// TestClaudeGuard: a pane's agent may write no .claude where rapt ui
+// starts: the start directories' (created first on Linux, where the
+// sandbox denies only what exists), each one below the repo's top, and any
+// below it not there yet.
+func TestClaudeGuard(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		root := t.TempDir()
+		web := filepath.Join(root, "web")
+		writeTestFile(t, filepath.Join(root, "docs", ".claude", "skills", "x", "SKILL.md"), "")
+		writeTestFile(t, filepath.Join(web, "main.go"), "")
+		got := claudeGuard(goos, root, []string{root, web})
+		want := []string{filepath.Join(root, ".claude"), filepath.Join(web, ".claude"), filepath.Join(root, "**", ".claude"), filepath.Join(root, "docs", ".claude")}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", goos, got, want)
+		}
+		_, err := os.Stat(filepath.Join(web, ".claude"))
+		if made := err == nil; made != (goos == "linux") {
+			t.Errorf("%s: web/.claude made %v", goos, made)
+		}
+	}
+}

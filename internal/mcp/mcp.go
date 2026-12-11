@@ -3,13 +3,13 @@
 // (document.go), show the state of my threads, read the documents given or
 // delivered to me and the answers delivered to me in older question
 // threads, and list what a project answered me (known.go); none shows text
-// not given or delivered to me. None sends,
-// approves, gives, delivers or runs an agent: a draft waits for 'rapt
-// approve' or the person's OK in rapt's inbox (Deps.Pane for a rapt ui
-// pane's agent), and an answer for 'rapt deliver'. rapt_setup, which says what is set up, and rapt_add_repo, which
-// registers a repo, are Deps.Setup (internal/setup), which acts only on the
-// person's Accept in its form; setting rapt up is 'rapt setup”s, in the
-// person's terminal.
+// not given or delivered to me. None sends, approves, gives, delivers or
+// runs an agent: a draft waits for 'rapt approve' or the person's OK in
+// rapt's inbox (Deps.Pane for a rapt ui pane's agent), and an answer for
+// 'rapt deliver'. rapt_setup, which says what is set up, and
+// rapt_add_repo, which registers a repo, are Deps.Setup (internal/setup),
+// which acts only on the person's Accept in its form; setting rapt up is
+// 'rapt setup”s, in the person's terminal.
 // guard_test.go holds, in the source, what this package may import and call.
 package mcp
 

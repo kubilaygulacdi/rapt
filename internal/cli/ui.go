@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
+	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
@@ -109,6 +110,9 @@ wake that session when something arrives for it.
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
 				warn = uiWarning(c)
+				if runtime.GOOS != "windows" { // no sandbox there to hold it
+					c.Guard = claudeGuard(runtime.GOOS, c.Root, slices.Compact([]string{c.Root, c.Cwd}))
+				}
 				settings = c.Session()
 			}
 			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
@@ -604,4 +608,34 @@ func sessionAttend(env Env, shim string, claudes func() []string) func(context.C
 			}
 		}
 	}
+}
+
+// claudeGuard is what a pane's agent may not write, so it can't add
+// settings, a skill or an agent with a hook: one that runs outside the
+// sandbox at claude's next start, or answers rapt_add_repo's form, used
+// and deleted again between rapt's checks. It is the .claude of each of
+// dirs (the directories rapt ui starts in: its working directory and its
+// repo's top), every .claude below root, and, as a pattern, any .claude
+// below root that is not there yet. On Linux the sandbox (bubblewrap)
+// denies only paths that exist, and skips the pattern: there the .claude
+// of dirs is created first (0700, if missing), and only the file tools'
+// deny rule holds the pattern.
+func claudeGuard(goos, root string, dirs []string) []string {
+	var g []string
+	for _, d := range dirs {
+		p := filepath.Join(d, ".claude")
+		if goos == "linux" {
+			_ = os.Mkdir(p, 0o700)
+		}
+		g = append(g, p)
+	}
+	nested, _ := ccgate.Nested(root)
+	more := append(nested, filepath.Join(root, "**", ".claude"))
+	slices.Sort(more)
+	for _, p := range more {
+		if !slices.Contains(g, p) {
+			g = append(g, p)
+		}
+	}
+	return g
 }

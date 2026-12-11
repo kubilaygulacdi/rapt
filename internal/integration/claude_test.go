@@ -585,6 +585,15 @@ func TestSession(t *testing.T) {
 	if !strings.Contains(c.Session(), `"failIfUnavailable":true`) {
 		t.Errorf("session settings with Strict: %s", c.Session())
 	}
+	// A pane's .claude: neither the agent's file tools nor its commands may
+	// write there.
+	c.Guard = []string{filepath.Join(c.Root, ".claude")}
+	if err := json.Unmarshal([]byte(c.Session()), &s); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(s.Permissions.Deny, "Edit(/"+c.Guard[0]+"/**)") || !slices.Contains(s.Sandbox.Filesystem.DenyWrite, c.Guard[0]) {
+		t.Errorf("session settings with Guard: %s", c.Session())
+	}
 }
 
 // TestSessionStatus: in a rapt ui pane, Session outranks the user's and the
