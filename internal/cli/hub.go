@@ -251,7 +251,7 @@ func hubSyncCmd() *command {
 				return err
 			}
 			if err := g.Sync(ctx); err != nil {
-				return err
+				return fromHub(err)
 			}
 			n, err := g.Added(ctx, before)
 			if err != nil {

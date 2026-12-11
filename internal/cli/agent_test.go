@@ -407,7 +407,7 @@ func TestReviewProvenanceProject(t *testing.T) {
 	const marker = "Answered from another project's code."
 	b3 := answerBy(t, tm, "bora", blob, 3, message.Ref{Project: "auth-service", Commit: "0123456789abcdef0123456789abcdef01234567"},
 		strings.Replace(ansBody, "In advance(), src/refunds/job.go:40.", marker, 1))
-	shown := tm.run("ada", "", exitOK, "INVALID, never acted on: its ref is auth-service's code, not core-api's", "", "show", thread)
+	shown := tm.runTerm("ada", "", exitOK, "INVALID, never acted on: its ref is auth-service's code, not core-api's", "", "show", "--full", thread)
 	p := regexp.MustCompile(`== (threads/\S+/003-answer\.v1\.md)\n`).FindStringSubmatch(shown)
 	out := tm.run("ada", thread+"\n", exitError, "", "thread "+thread+" has no valid answer to your request at seq 3", "deliver", "--seq", "3", thread)
 	ada := mcpSession(t, tm, "ada")

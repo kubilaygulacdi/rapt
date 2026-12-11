@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	raptmcp "github.com/kubilaygulacdi/rapt/internal/mcp"
 )
 
 // Env is what a command may use of the outside world. Tests pass buffers and
@@ -171,7 +172,13 @@ func (c *command) fail(env Env, err error) int {
 		return int(x)
 	}
 	// An error can quote what a remote or the hub holds: shown printable,
-	// so no escape sequence in it reaches the terminal.
+	// so no escape sequence in it reaches the terminal. One of reading the
+	// hub (fromHub), to output that is not a terminal (an agent's shell),
+	// is framed as data as rapt mcp frames it (FrameHubError): a path a
+	// pusher chose never passes for rapt's words there.
+	if toAgent(env) && errors.As(err, new(hubError)) {
+		err = raptmcp.FrameHubError(err)
+	}
 	fmt.Fprintf(env.Stderr, "%s: %s\n", c.path(), flow.Printable(err.Error()))
 	if errors.As(err, new(usageError)) {
 		fmt.Fprintf(env.Stderr, "Run '%s' for usage.\n", c.helpPath())
@@ -226,4 +233,20 @@ func noArgs(args []string) error {
 		return usageError{fmt.Sprintf("unexpected argument %q", args[0])}
 	}
 	return nil
+}
+
+// hubError is an error of reading the hub: a sync's, a load's or a read's,
+// which can quote what anyone who can push to the hub, or who runs its git
+// server, wrote (hub paths, the server's remote: lines).
+type hubError struct{ err error }
+
+func (e hubError) Error() string { return e.err.Error() }
+func (e hubError) Unwrap() error { return e.err }
+
+// fromHub marks err, nil for nil, as the hub's (hubError).
+func fromHub(err error) error {
+	if err == nil || errors.As(err, new(hubError)) {
+		return err
+	}
+	return hubError{err}
 }

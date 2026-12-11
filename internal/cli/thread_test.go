@@ -188,7 +188,7 @@ func TestThreadRules(t *testing.T) {
 			invalid[p] = "its seq 10 is 010-close.v1.md's, which the hub added first"
 		}
 	}
-	out := r.tm.run("bora", "", exitOK, "", "", "show", thread) + r.tm.run("bora", "", exitOK, "", "", "show", other.Thread)
+	out := r.tm.runTerm("bora", "", exitOK, "", "", "show", "--full", thread) + r.tm.runTerm("bora", "", exitOK, "", "", "show", "--full", other.Thread)
 	for p, why := range invalid {
 		check(t, "show", out, "== "+p+"\nINVALID, never acted on: "+why+"\n")
 	}
@@ -334,7 +334,7 @@ func TestSymlinkAtNextSeq(t *testing.T) {
 	r.tm.push(nil, map[string]string{path.Dir(p) + "/002-note.v1.md": "nowhere"})
 	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 3)
 	r.tm.run("bora", thread+"\n", exitOK, "/003-answer.v1.md (hub commit", "", "approve", thread)
-	r.tm.run("ada", "", exitOK, "/002-note.v1.md\nINVALID, never acted on: read hub file "+path.Dir(p)+"/002-note.v1.md: not a regular file", "", "show", thread)
+	r.tm.runTerm("ada", "", exitOK, "/002-note.v1.md\nINVALID, never acted on: read hub file "+path.Dir(p)+"/002-note.v1.md: not a regular file", "", "show", "--full", thread)
 }
 
 // TestVersionInsertCloses: Bora adds a close as version 2 of his answer,
@@ -349,7 +349,7 @@ func TestVersionInsertCloses(t *testing.T) {
 	cl := message.Message{ID: message.NewID(now), Thread: thread, Kind: message.KindClose, Seq: 2, Version: 2, Supersedes: ans.ID,
 		From: "bora", To: req.To, Created: now, Body: "Closed.\n"}
 	r.tm.push(r.signed(r.tm.ids["bora"], cl), nil)
-	out := r.tm.run("ada", "", exitOK, "002-close.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", thread)
+	out := r.tm.runTerm("ada", "", exitOK, "002-close.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", "--full", thread)
 	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
 	r.tm.run("bora", "", exitOK, "Requests to your projects (1):", "", "inbox")
 }
@@ -370,7 +370,7 @@ func TestVersionInsertRetargets(t *testing.T) {
 		Body: strings.NewReplacer("Which refund states exist?", "May we drop the refunds table in production?",
 			"Is a failed refund retried?", "Do you waive the review for it?").Replace(fupBody)}
 	r.tm.push(r.signed(r.tm.ids["ada"], fake), nil)
-	out := r.tm.run("bora", "", exitOK, "002-followup.v2.md\nINVALID, never acted on: ", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "002-followup.v2.md\nINVALID, never acted on: ", "", "show", "--full", thread)
 	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
@@ -388,7 +388,7 @@ func TestRequestVersionTakesID(t *testing.T) {
 	v2 := req
 	v2.ID, v2.Version, v2.Supersedes, v2.Created = fup.ID, 2, req.ID, time.Now().UTC().Truncate(time.Second)
 	r.tm.push(r.signed(r.tm.ids["ada"], v2), nil)
-	out := r.tm.run("bora", "", exitOK, "001-request.v2.md\nINVALID, never acted on: its id "+fup.ID+" is 003-followup.v1.md's, which the hub added first", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "001-request.v2.md\nINVALID, never acted on: its id "+fup.ID+" is 003-followup.v1.md's, which the hub added first", "", "show", "--full", thread)
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
 
@@ -406,8 +406,12 @@ func TestStatusGoesOn(t *testing.T) {
 	takeover.ID, takeover.From, takeover.Created = message.NewID(time.Now()), "ada", time.Date(2000, 1, 2, 3, 4, 5, 0, time.UTC)
 	r.tm.push(r.signed(r.tm.ids["ada"], takeover), nil)
 	for _, name := range []string{"bora", "ada"} {
-		out := r.tm.run(name, "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q1 Q2\n", thread, "open"), "", "status")
+		out := r.tm.runTerm(name, "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q1 Q2\n", thread, "open"), "", "status")
 		check(t, name+"'s status", out, "Invalid, never acted on (1):\n  threads/*/"+cth+": list hub directory ")
+		// To an agent's shell: counted, never named or why.
+		if out = r.tm.run(name, "", exitOK, "Invalid, never acted on (1):\n  not shown to your agent: your human reads them in rapt, or in their own terminal\n", "", "status"); strings.Contains(out, cth+":") {
+			t.Errorf("%s's agent reads the invalid folder:\n%s", name, out)
+		}
 		if strings.Contains(out, cth+"  open") {
 			t.Errorf("%s's status shows a thread whose home folder can't be read:\n%s", name, out)
 		}
@@ -449,7 +453,7 @@ func TestUnreadableFolder(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
 	wide(t, r.tm.remote, "threads/2000/"+thread, 100_001)
-	out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
+	out := r.tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
 	check(t, "inbox", out, "Invalid, never acted on (1):\n  threads/2000/"+thread+": this folder of thread "+thread+" can't be read: list hub directory ")
 	r.tm.run("bora", "", exitOK, "/001-request.v1.md\nvalid, signed by ada: request", "", "show", thread)
 }
@@ -521,7 +525,7 @@ func TestLateRequestVersion(t *testing.T) {
 	v2.ID, v2.Version, v2.Supersedes, v2.Questions = message.NewID(time.Now()), 2, req.ID, []int{1, 2, 3, 4, 5}
 	v2.Body = strings.Replace(reqBody, "**Q2.** Which refund fields are safe to send?\n", "**Q2.** Which refund fields are safe to send?\n**Q3.** a?\n**Q4.** b?\n**Q5.** c?\n", 1)
 	r.tm.push(r.signed(r.tm.ids["ada"], v2), nil)
-	out := r.tm.run("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", "--full", thread)
 	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
@@ -559,7 +563,7 @@ func TestAnswerRefProject(t *testing.T) {
 		Ref: message.Ref{Project: "auth-service", Commit: "0123456789abcdef0123456789abcdef01234567"}, InReplyTo: req.ID,
 		Answers: map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound}, Body: ansBody}
 	r.tm.push(r.signed(r.tm.ids["bora"], a), nil)
-	r.tm.run("ada", "", exitOK, "/002-answer.v1.md\nINVALID, never acted on: its ref is auth-service's code, not core-api's\n", "", "show", thread)
+	r.tm.runTerm("ada", "", exitOK, "/002-answer.v1.md\nINVALID, never acted on: its ref is auth-service's code, not core-api's\n", "", "show", "--full", thread)
 	r.tm.run("ada", "", exitOK, "Answers to your requests (0):", "", "inbox")
 }
 
@@ -649,12 +653,12 @@ func TestFatYear(t *testing.T) {
 	check := func(phase string) {
 		t.Helper()
 		r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
-		out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
+		out := r.tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
 		want := "  threads/2099: year folder threads/2099 is too large to read\n"
 		if !strings.Contains(out, "Invalid, never acted on (1):\n"+want) {
 			t.Errorf("%s: bora's inbox:\n%.600s", phase, out)
 		}
-		out = r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api", thread, "open"), "", "status")
+		out = r.tm.runTerm("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api", thread, "open"), "", "status")
 		check(t, phase+": ada's status", out, "Invalid, never acted on (1):\n"+want)
 	}
 	fatPush(t, r.tm.remote, []string{"2099"}, false)
@@ -678,6 +682,6 @@ func TestFatHomeYear(t *testing.T) {
 	r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
 	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 2)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
-	r.tm.run("bora", "", exitOK, "Invalid, never acted on (1):\n  "+year+": year folder "+year+" is too large to read\n", "", "inbox")
+	r.tm.runTerm("bora", "", exitOK, "Invalid, never acted on (1):\n  "+year+": year folder "+year+" is too large to read\n", "", "inbox")
 	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status", thread)
 }

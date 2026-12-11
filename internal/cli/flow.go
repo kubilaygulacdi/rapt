@@ -432,7 +432,11 @@ requests, and the documents to you that are their thread's latest, in
 threads not closed. Each message is checked: its format, its sender's signature with
 their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
-listed as invalid, with the reason, and never acted on.
+listed as invalid, with the reason, and never acted on. To output that is
+not a terminal (an agent's shell), each message shows without its title,
+by its thread, kind, sender, project and time, unless it is one given or
+delivered to your agent, and an invalid file only counted: what another
+person wrote reaches your agent only once you give or deliver it.
 
 --tui opens the inbox full screen: requests to your projects (INBOX) and
 yours (OUTBOX), one line per thread, newest first: ! needs you, a spinner
@@ -455,6 +459,7 @@ older rapt asked shows read only: reply with a document. q quits.`,
 			if err == nil {
 				reqs, answers, docs, invalid, err = f.Inbox()
 			}
+			agent := toAgent(env)
 			for _, s := range []struct {
 				title string
 				msgs  []flow.Msg
@@ -462,17 +467,46 @@ older rapt asked shows read only: reply with a document. q quits.`,
 				if err == nil && (len(s.msgs) > 0 || s.title[0] != 'I') {
 					fmt.Fprintf(env.Stdout, "%s (%d):\n", s.title, len(s.msgs))
 				}
-				for _, m := range s.msgs {
-					if m.Err != nil {
+				for i, m := range s.msgs {
+					switch {
+					case m.Err != nil && agent:
+						if i == 0 {
+							fmt.Fprintf(env.Stdout, "  %s\n", hubText)
+						}
+					case m.Err != nil:
 						fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
-					} else {
+					case agent && !given(f, m):
+						fmt.Fprintf(env.Stdout, "  %s  %s\n", m.Msg.Thread, about(m.Msg))
+					default:
 						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", m.Msg.Thread, about(m.Msg), flow.Printable(title(m.Msg.Body)))
 					}
 				}
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
+}
+
+// toAgent reports whether env's output is not a terminal: an agent's shell
+// may read it, so the commands print there no text another person wrote
+// that was not given or delivered to the agent, and no text of the hub's
+// invalid files, whose names and contents anyone who can push chose.
+func toAgent(env Env) bool { return env.OutIsTerminal == nil || !env.OutIsTerminal() }
+
+// hubText is what an agent's shell reads in place of the hub's invalid
+// files.
+const hubText = "not shown to your agent: your human reads them in rapt, or in their own terminal"
+
+// given reports whether m, someone's message, was given or delivered to my
+// agent as it is on the hub (delivery.Given): a document or an answer,
+// never a request or follow-up someone else asked; false if the records
+// can't be read.
+func given(f *flow.Flow, m flow.Msg) bool {
+	if m.Msg.Kind != message.KindDocument && m.Msg.Kind != message.KindAnswer {
+		return false
+	}
+	recs, err := delivery.Of(delivery.Dir(f.Data), m.Msg.Thread)
+	return err == nil && delivery.Given(recs, m)
 }
 
 // oneLine is s, text from the hub such as why a file is invalid, as one
@@ -493,7 +527,8 @@ output that is not a terminal, a thread of documents shows the text of a
 message someone else wrote only if it is a document you gave to your
 agent in rapt (Give to agent), as it was given, and a question thread an
 older rapt asked only if it is an answer delivered to your agent, as it
-was delivered: never a request or follow-up someone else asked.`,
+was delivered: never a request or follow-up someone else asked, nor an
+invalid file's name or why it is invalid.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
@@ -543,6 +578,8 @@ was delivered: never a request or follow-up someone else asked.`,
 						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: oneLine(m.Err.Error())}, {Lead: "  ", Text: oneLine(m.Path)}}
 					}
 					fmt.Fprintf(env.Stdout, "%s\n\n", strings.Join(flow.Lay(lines, width(env.Stdout)), "\n"))
+				} else if m.Err != nil && !tty {
+					fmt.Fprintf(env.Stdout, "== an invalid file of the thread\nINVALID, never acted on: %s\n\n", strings.Replace(hubText, "them", "it", 1))
 				} else if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", oneLine(m.Path), oneLine(m.Err.Error()))
 				} else if asked(m) {
@@ -566,7 +603,7 @@ was delivered: never a request or follow-up someone else asked.`,
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Screen(flow.Printable(m.Msg.Body), w))
 				}
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }
@@ -581,7 +618,8 @@ state (open, partly_answered, answered or closed) and its open questions;
 for a thread of documents, who opened it and how many documents it holds.
 With a thread, show that thread, and each open question's latest status.
 The state is computed from the thread's valid messages only; a thread whose
-state can't be computed is listed invalid, with the reason.`,
+state can't be computed is listed invalid, with the reason, which to
+output that is not a terminal (an agent's shell) is only counted.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) > 1 || len(args) == 1 && !message.ValidThreadID(args[0]) {
 				return usageError{"want at most one argument, a <thread> id like T-7f3k9q"}
@@ -620,10 +658,16 @@ state can't be computed is listed invalid, with the reason.`,
 			if len(invalid) > 0 {
 				fmt.Fprintf(env.Stdout, "Invalid, never acted on (%d):\n", len(invalid))
 			}
-			for _, m := range invalid {
+			for i, m := range invalid {
+				if toAgent(env) {
+					if i == 0 {
+						fmt.Fprintf(env.Stdout, "  %s\n", hubText)
+					}
+					continue
+				}
 				fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }
