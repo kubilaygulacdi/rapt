@@ -155,8 +155,12 @@ func TestFlow(t *testing.T) {
 	sent(t, tm, out)
 	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
 	entries, _ = audit.New(filepath.Join(tm.homes["bora"], "data", "audit.jsonl")).Read()
-	if got := events(entries); got != "document.received request.received draft.created message.approved message.pushed draft.deleted" {
-		t.Errorf("bora's audit log: %s", got)
+	// The two arrivals in the order the inbox read their threads, which
+	// their random ids decide.
+	got := strings.Fields(events(entries))
+	if len(got) != 6 || !slices.Equal(slices.Sorted(slices.Values(got[:2])), []string{"document.received", "request.received"}) ||
+		strings.Join(got[2:], " ") != "draft.created message.approved message.pushed draft.deleted" {
+		t.Errorf("bora's audit log: %s", strings.Join(got, " "))
 	}
 
 	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
