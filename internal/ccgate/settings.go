@@ -1,3 +1,9 @@
+// Package ccgate finds what could answer a Claude Code form in the
+// person's place: an Elicitation hook in a file Claude Code reads, or a
+// plugin's hook module that could handle one (Mods). rapt_add_repo's form
+// (internal/setup) stays closed while one could. It was named for the
+// claude-gate experiment, rapt's approval gate as a dialog in Claude Code,
+// which is removed (docs/design.md §5).
 package ccgate
 
 import (
@@ -30,7 +36,7 @@ type Settings struct {
 	Mods           *Mods
 }
 
-// Hook is what Find found that could answer rapt's dialog: File, the
+// Hook is what Find found that could answer rapt's form: File, the
 // first file that could name an Elicitation hook, "" if none could; Mod,
 // whether it is a plugin's hooks file that names a hook module that could
 // (Mods), with Plugin, that plugin's name ("" if it has no plain one), and

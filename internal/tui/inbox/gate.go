@@ -51,11 +51,9 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 'b' busy, 'h' dropping the keys typed ahead
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming, 'b' busy
 	want    bool    // the confirm line was asked for: it shows once the text is read (send)
 	to      string  // who confirming sends to, or delivers from: "Bora (core-api)"
-	hushed  bool    // opened by itself: no key counts till the tick of hush, the last key's, fires
-	hush    int     // keys while hushed, and the terminal's answer
 	gen     int     // the drain in progress
 	fence   int     // the number of the terminal query sent with the confirm line
 	note    string
@@ -71,11 +69,6 @@ const confirming = 'c'
 // written the line, unless writing to the terminal is held up that long.
 const queryAfter = 100 * time.Millisecond
 
-// QuietAfter is how long the send screen that opened by itself must go
-// without a key, timed by a tick and never by a clock, before one counts:
-// a key typed on from elsewhere never sends.
-const QuietAfter = 1200 * time.Millisecond
-
 // lostAfter is how long a query may go unanswered before it counts as lost
 // (its answer read by an $EDITOR run meanwhile), once its line is gone.
 const lostAfter = 2 * time.Second
@@ -88,11 +81,6 @@ type (
 	}
 	// lost is lostAfter after query n went out.
 	lost int
-	// quieted is QuietAfter after the n-th key, or answer, on g.
-	quieted struct {
-		g *gate
-		n int
-	}
 	// asking is the menu's Approve or Deliver on g, once it opened.
 	asking struct{ g *gate }
 	opened struct {
@@ -244,8 +232,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 	g := m.gate
 	switch msg := msg.(type) {
 	case opened:
-		auto := m.auto
-		if m.opening, m.auto = false, false; g != nil { // one is open already: it stays, and this one never shows
+		if m.opening = false; g != nil { // one is open already: it stays, and this one never shows
 			if msg.g != nil {
 				msg.g.unlock()
 			}
@@ -258,9 +245,6 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		} else if msg.g == nil {
 			m.closeGate(msg.note, msg.err)
 			return m.sync()
-		} else if auto { // the keys typed ahead are dropped first
-			msg.g.mode, msg.g.hushed = 'h', true
-			return m.settle(msg.g)
 		} else if msg.g.want { // once the screen has its size: in rapt ui, the slot widens after this
 			g := msg.g
 			return func() tea.Msg { return asking{g} }
@@ -271,13 +255,9 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		}
 	case drained:
 		switch {
-		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w' && g.mode != 'h':
+		case g == nil || msg.g != g || msg.gen != g.gen || g.mode != 'w':
 		case msg.err != nil:
 			m.closeGate("", msg.err)
-		case g.mode == 'h': // its query, as the confirm line's below
-			g.fence = m.queries + 1
-			gen := g.gen
-			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		default:
 			// The confirm line shows; its query (DA1) follows queryAfter
 			// later, after the renderer wrote the line unless writing was
@@ -290,7 +270,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		}
 	case asked:
-		if g != nil && msg.g == g && msg.gen == g.gen && (g.mode == confirming || g.mode == 'h') {
+		if g != nil && msg.g == g && msg.gen == g.gen && g.mode == confirming {
 			m.queries++
 			g.fence = m.queries
 			n := lost(m.queries)
@@ -302,14 +282,6 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		// outstanding stay so across gates: a late answer counts for its
 		// own query, never for a later one.
 		m.answers = min(m.answers+1, m.queries)
-		if g != nil && g.mode == 'h' && m.answers >= g.fence {
-			g.mode = 0
-			return m.hushFor(g)
-		}
-	case quieted:
-		if g != nil && msg.g == g && msg.n == g.hush && g.mode == 0 {
-			g.hushed = false
-		}
 	case lost:
 		// Still unanswered: lost, unless its line still waits for it (a
 		// slow terminal), which keeps waiting. Then it is asked again later.
@@ -336,10 +308,6 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 // query, are dropped.
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
-	if g.hushed && key != "esc" { // the send screen that opened by itself
-		g.note = "That key came straight after others, so it did not count: wait a moment, then press it again."
-		return m.hushFor(g)
-	}
 	unacked := slices.Index(g.acked, false)
 	if m.w < gateW || m.h < gateH { // nothing counts as read or confirmed here
 		if key == "esc" && g.mode != 'w' && g.mode != 'b' {
@@ -524,25 +492,6 @@ func why(n int) string {
 // which is the view g shows: 0 the short view, 1 the exact bytes.
 func (g *gate) which() int { return map[bool]int{true: 1}[g.full] }
 
-// settle drops the keys typed ahead of g, the send screen that opened by
-// itself (mode 'h'), as the confirm line does: a drain, then a
-// query; its answer ends mode 'h', after every key typed before it. Till
-// then g takes no key but esc, and its bar no click; after, a key counts
-// only once QuietAfter passed with none (hushFor).
-func (m *Model) settle(g *gate) tea.Cmd {
-	g.gen++
-	gen, drain := g.gen, m.deps.Drain
-	return func() tea.Msg { return drained{g, gen, drain()} }
-}
-
-// hushFor starts the wait of g, hushed, for QuietAfter with no key: a tick
-// that ends it unless a key or answer came after.
-func (m *Model) hushFor(g *gate) tea.Cmd {
-	g.hush++
-	n := g.hush
-	return m.deps.Tick(QuietAfter, func(time.Time) tea.Msg { return quieted{g, n} })
-}
-
 // confirm sends or delivers g's bytes, after the terminal check, through
 // the functions 'rapt approve' and 'rapt deliver' use. Here y on the
 // confirm line is the human's confirmation, so they get g's own thread id:
@@ -692,8 +641,6 @@ func (g *gate) bar(answered bool, w int) bar {
 		return bar{{ask, ""}} // no room for both buttons: the keys work
 	case 'y':
 		return bar{{"Acknowledge every flag without reading each? y/n", ""}}
-	case 'h':
-		return bar{{"… dropping the keys typed ahead: waiting for the terminal's answer (esc: back)", ""}}
 	}
 	return bar{{"…", ""}}
 }

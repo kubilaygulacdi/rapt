@@ -76,7 +76,3 @@ func TestTUITwoUnfinished(t *testing.T) {
 	u.poll()
 	u.want("· Ada  answer Q2")
 }
-
-// calm fires the last tick of the wait for no key on a send screen that
-// opened by itself.
-func (u *tui) calm() { u.send(u.quiets[len(u.quiets)-1](u.now)) }

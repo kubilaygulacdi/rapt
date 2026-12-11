@@ -372,7 +372,7 @@ func TestApproveOpens(t *testing.T) {
 			t.Errorf("%s: confirm %v (mode %q), full %v, note %q", c.name, cmd != nil, g.mode, g.full, g.note)
 		}
 	}
-	// Opened by itself (Deps.Opens), it never asks for the confirm line.
+	// Opened with no ask for the confirm line (not want), it shows none.
 	m := New(context.Background(), Deps{Drain: func() error { return nil }})
 	m.SetSize(100, 40)
 	g := &gate{out: flow.Outgoing{Msg: whole, Bytes: wholeFile}, data: wholeFile, sum: flow.Summary(whole, q, id), unlock: func() {}}

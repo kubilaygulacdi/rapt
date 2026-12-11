@@ -57,12 +57,6 @@ func TestNoRowActionUnderGate(t *testing.T) {
 	if unlocked[0] != 1 {
 		t.Fatal("the gate's lock was not released on close")
 	}
-
-	m.pending = []pend{{m.selected().thread, clock}}
-	m.menu = &menu{items: []part{{"Open", "open"}}}
-	if m.openPending() != nil || m.opening || len(m.pending) != 1 {
-		t.Fatal("a draft opened by itself while a menu was open")
-	}
 }
 
 // TestDeleteChanged: Delete deletes the draft as it was read, nothing

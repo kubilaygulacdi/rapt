@@ -49,7 +49,6 @@ type tui struct {
 	drains  int
 	noTTY   bool // the terminal check fails
 	looks   []func(time.Time) tea.Msg
-	quiets  []func(time.Time) tea.Msg // the send screen's after the answer form
 	lost    []func(time.Time) tea.Msg
 	ticks   []func(time.Time) tea.Msg
 	out     *bytes.Buffer           // what rapt wrote on stdout, stderr and the terminal
@@ -97,8 +96,6 @@ func newTUIWith(t *testing.T, tm *team, name string, mods ...func(*inbox.Deps)) 
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
 		if d == time.Second {
 			u.looks = append(u.looks, f)
-		} else if d == inbox.QuietAfter {
-			u.quiets = append(u.quiets, f)
 		} else if d == inbox.SpinEvery {
 			u.ticks = append(u.ticks, f)
 		} else if d >= inbox.Every {

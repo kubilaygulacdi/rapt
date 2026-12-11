@@ -585,8 +585,8 @@ func TestSession(t *testing.T) {
 	if !strings.Contains(c.Session(), `"failIfUnavailable":true`) {
 		t.Errorf("session settings with Strict: %s", c.Session())
 	}
-	// A claude-gate pane's .claude: neither the agent's file tools nor its
-	// commands may write there.
+	// A pane's .claude: neither the agent's file tools nor its commands may
+	// write there.
 	c.Guard = []string{filepath.Join(c.Root, ".claude")}
 	if err := json.Unmarshal([]byte(c.Session()), &s); err != nil {
 		t.Fatal(err)

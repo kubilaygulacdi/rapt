@@ -52,7 +52,7 @@ type Claude struct {
 	Replace   bool                                                        // replace a rapt MCP server rapt did not register
 	Strict    bool                                                        // project scope only: the sandbox in the repo's settings, with sandbox.failIfUnavailable: no Claude Code there without it
 	Bare      bool                                                        // only the skill and the MCP server, no settings: 'rapt setup', whose /rapt asks before the rest
-	Guard     []string                                                    // directories the agent may not write either: a claude-gate pane's .claude
+	Guard     []string                                                    // directories the agent may not write either: a rapt ui pane's .claude (claudeGuard in cli)
 	Run       func(ctx context.Context, dir string, args ...string) error // runs claude
 	Git       func(args ...string) (string, error)                        // runs git in Root
 	Look      func(file string) error                                     // finds a program on PATH
