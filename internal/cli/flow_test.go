@@ -145,9 +145,16 @@ func TestFlow(t *testing.T) {
 	// Ada's request, as an older rapt sent it: Bora sees it, answers it and
 	// sends the answer through the gate.
 	thread, _, _ := tm.askedBy("ada", "core-api", reqBody)
-	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
+	out = tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
 	t.Logf("bora: rapt inbox\n%s", out)
 	check(t, "bora's inbox", out, `, Q1-Q2  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
+	// To her agent's shell, no title Ada wrote: neither her request's nor
+	// her document's, not given to it.
+	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
+	check(t, "bora's inbox to her agent", out, ", Q1-Q2\nAnswers to your requests (0):\nDocuments to you (1):\n  "+doc+"  document from ada to core-api (owners bora), ")
+	if strings.Contains(out, "Refund") {
+		t.Errorf("bora's agent reads Ada's titles:\n%s", out)
+	}
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.draftReply("bora", thread, ansBody)
 	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
@@ -164,7 +171,7 @@ func TestFlow(t *testing.T) {
 	}
 
 	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
-	out = tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
+	out = tm.runTerm("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
 	t.Logf("ada: rapt inbox\n%s", out)
 	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
 	for name, text := range map[string]string{"ada": "\nseq 2: not delivered to your agent: your human delivers it in rapt\n", "bora": "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
@@ -211,15 +218,25 @@ func TestFlow(t *testing.T) {
 	}
 	tm.push(files, nil)
 	for _, name := range []string{"ada", "bora"} {
-		out = tm.run(name, "", exitOK, "Invalid, never acted on (4):\n", "", "inbox")
+		out = tm.runTerm(name, "", exitOK, "Invalid, never acted on (4):\n", "", "inbox")
 		for p, why := range invalid {
 			check(t, name+"'s inbox", out, "  "+p+": "+why+"\n")
+		}
+		// To an agent's shell, counted, never named or why.
+		agent := tm.run(name, "", exitOK, "Invalid, never acted on (4):\n  not shown to your agent: your human reads them in rapt, or in their own terminal\n", "", "inbox")
+		for p, why := range invalid {
+			if strings.Contains(agent, p) || strings.Contains(agent, why) {
+				t.Errorf("%s's agent reads the invalid %s: %s", name, p, why)
+			}
 		}
 	}
 	t.Logf("bora: rapt inbox, after the forgeries\n%s", out)
 	check(t, "bora's inbox", out, "Requests to your projects (1):\n  "+byAda.Thread+"  request from ada")
 	tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread, "", "inbox")
-	tm.run("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", byAda.Thread)
+	tm.runTerm("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", "--full", byAda.Thread)
+	if out = tm.run("ada", "", exitOK, "== an invalid file of the thread\nINVALID, never acted on: not shown to your agent: your human reads it in rapt, or in their own terminal\n", "", "show", byAda.Thread); strings.Contains(out, "carol") {
+		t.Errorf("ada's agent reads why a file is invalid:\n%s", out)
+	}
 }
 
 // sent checks that approve showed the bytes it sent: a short view of the

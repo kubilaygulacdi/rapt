@@ -59,6 +59,16 @@ func (tm *team) register(name, handle string) {
 
 func (tm *team) fp(name string) string { return tm.ids[name].PublicKey().Fingerprint() }
 
+// runTerm is run with stdout on a terminal: what the person reads there.
+// 'rapt show' on a terminal shows its short view: pass --full for the
+// exact text.
+func (tm *team) runTerm(name, typed string, wantCode int, wantOut, wantErr string, args ...string) string {
+	tm.t.Helper()
+	outTerm = true
+	defer func() { outTerm = false }()
+	return tm.run(name, typed, wantCode, wantOut, wantErr, args...)
+}
+
 // run runs rapt as name; typed, unless "", is what they type on a terminal.
 func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, args ...string) string {
 	tm.t.Helper()

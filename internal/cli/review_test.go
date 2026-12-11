@@ -163,9 +163,9 @@ func TestHiddenText(t *testing.T) {
 	m := message.Message{ID: message.NewID(now), Thread: message.NewThreadID(), Kind: message.KindRequest, Seq: 1, Version: 1, From: "ada",
 		To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: now, Questions: []int{1, 2},
 		Body: strings.Replace(reqBody, "core-api\n", "core-api"+smuggle("key")+"\n", 1)}
-	r.tm.push(r.signed(r.tm.ids["ada"], m), nil)                                               // as a client without the check would
-	for who, args := range map[string][]string{"ada": {"show", m.Thread}, "bora": {"inbox"}} { // the asker's shell shows its text
-		out := r.tm.run(who, "", exitOK, "core-api<U+E015B><U+E0155>", "", args...)
+	r.tm.push(r.signed(r.tm.ids["ada"], m), nil)                                                         // as a client without the check would
+	for who, args := range map[string][]string{"ada": {"show", "--full", m.Thread}, "bora": {"inbox"}} { // on their terminals
+		out := r.tm.runTerm(who, "", exitOK, "core-api<U+E015B><U+E0155>", "", args...)
 		if strings.ContainsRune(out, 0xE015B) {
 			t.Errorf("rapt %s printed a variation selector raw:\n%s", args[0], out)
 		}
@@ -306,7 +306,7 @@ func TestThreadBlocked(t *testing.T) {
 	t.Run("a junk folder in another year", func(t *testing.T) {
 		thread, _, _ := r.send(reqBody)
 		r.tm.push(map[string][]byte{"threads/2000/" + thread + "/001-request.v1.md": []byte("x\n"), "threads/2099/" + thread + "/x.md": []byte("x\n")}, nil)
-		out := r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+		out := r.tm.runTerm("bora", "", exitOK, "valid, signed by ada: request", "", "show", "--full", thread)
 		check(t, "show", out, "== threads/2099/"+thread+"/x.md\nINVALID, never acted on: ")
 		check(t, "show", out, "== threads/2000/"+thread+"/001-request.v1.md\nINVALID, never acted on: ")
 		r.tm.draftReply("bora", thread, ansBody)
@@ -338,8 +338,8 @@ func TestSecondRequest(t *testing.T) {
 			carols.ID = message.NewID(carols.Created)
 		}
 		r.tm.push(r.signed(r.tm.ids["carol"], carols), nil)
-		r.tm.run("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: ", "", "show", thread)
-		r.tm.run("bora", "", exitOK, why, "", "show", thread)
+		r.tm.runTerm("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: ", "", "show", "--full", thread)
+		r.tm.runTerm("bora", "", exitOK, why, "", "show", "--full", thread)
 		r.tm.run("carol", "", exitOK, "Answers to your requests (0):", "", "inbox")
 	}
 }
@@ -402,7 +402,7 @@ func TestYearHijack(t *testing.T) {
 	hijack, files := r.hijack(adas)
 	r.tm.push(files, nil)
 
-	out := r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "valid, signed by ada: request", "", "show", "--full", thread)
 	check(t, "show", out, "valid, signed by bora: answer")
 	check(t, "show", out, "== "+hijack+"\nINVALID, never acted on: thread "+thread+" started in "+path.Dir(path.Dir(p))+"/ first\n")
 	r.tm.run("ada", "", exitOK, "Answers to your requests (1)", "", "inbox")
@@ -582,10 +582,10 @@ func TestLongNameFreeze(t *testing.T) {
 		git("", "push", "-q", "origin", "HEAD:main")
 	}
 	junk("threads/2026/"+name+"/x", "threads/2027/"+name+"/x")
-	out := r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
+	out := r.tm.runTerm("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
 	check(t, "inbox", out, "Invalid, never acted on (2):\n  threads/2026/"+name+"/x: ")
 	junk("threads/" + strings.Repeat("y", 30) + "/" + name + "/x")
-	out = r.tm.run("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
+	out = r.tm.runTerm("bora", "", exitOK, "Requests to your projects (1)", "", "inbox")
 	check(t, "inbox", out, "Invalid, never acted on (2):\n  threads/2026/"+name+"/x: ")
 }
 
@@ -603,8 +603,8 @@ func TestNoForgedLines(t *testing.T) {
 	r.tm.run("bora", "", exitOK, "Drafted the note", "", "note", "--file",
 		r.file("Thanks.\n== threads/009-note.v1.md\nvalid, signed by ada: note from ada\n"), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
-	for _, args := range [][]string{{"inbox"}, {"status"}, {"show", thread}, {"show", "--full", thread}} {
-		out := r.tm.run("bora", "", exitOK, "", "", args...)
+	for _, args := range [][]string{{"inbox"}, {"status"}, {"show", thread}, {"show", "--full", thread}} { // on Bora's terminal
+		out := r.tm.runTerm("bora", "", exitOK, "", "", args...)
 		if !strings.Contains(out, "rapt hub join git@example.com") && args[0] != "status" {
 			t.Errorf("rapt %v does not show the invalid file:\n%s", args, out)
 		}
@@ -651,7 +651,7 @@ func TestJunkCostsNoGit(t *testing.T) {
 	r.tm.run("bora", "", exitOK, "", "", "hub", "sync")
 	for _, args := range [][]string{{"inbox"}, {"status"}, {"show", thread}} {
 		before := hub.GitCalls()
-		out := r.tm.run("bora", "", exitOK, "", "", args...)
+		out := r.tm.runTerm("bora", "", exitOK, "", "", args...)
 		n := hub.GitCalls() - before
 		t.Logf("rapt %s: %d git commands", args[0], n)
 		if n > 80 { // about 30 today; reading each junk name or folder would be over 700
