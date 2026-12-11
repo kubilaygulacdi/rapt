@@ -149,11 +149,14 @@ func (mn *menu) at(x, y, w, h int) (key string, on bool) {
 }
 
 // hover selects the item under the pointer at c, as Up and Down do; off
-// the items it leaves the selection as it is.
-func (mn *menu) hover(c tea.Mouse, w, h int) {
-	if i, _ := mn.index(c.X, c.Y, w, h); i >= 0 {
+// the items it leaves the selection as it is. It reports whether the
+// selection changed.
+func (mn *menu) hover(c tea.Mouse, w, h int) bool {
+	if i, _ := mn.index(c.X, c.Y, w, h); i >= 0 && i != mn.sel {
 		mn.sel = i
+		return true
 	}
+	return false
 }
 
 // menuKey handles a key while the menu is open: Up and Down select, Enter
@@ -228,7 +231,7 @@ func (m *Model) rightClick(c tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if g := m.gate; g != nil {
-		if g.mode == 0 && m.w >= gateW && m.h >= gateH {
+		if g.mode == 0 && !g.want && m.w >= gateW && m.h >= gateH { // none while Approve or Deliver waits
 			m.menu = &menu{gate: true, items: gateItems(g), x: c.X, y: c.Y}
 		}
 		return nil

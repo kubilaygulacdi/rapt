@@ -30,7 +30,7 @@ import (
 // screen and every scanner flag is acknowledged (want keeps the ask while
 // I read on: reaching the end shows it). Deliver's confirm is the last
 // line: y there, or a click on its [ Yes ], delivers. Approve's is a
-// dialog centered over the screen (dialog.go): only a click on its
+// dialog in its own band below the text (dialog.go): only a click on its
 // [ Yes ] sends, no key. Either counts only once the terminal has answered
 // the query sent with it (fence). When
 // the short view leaves out lines of the message (flow.Unshown), they
@@ -53,20 +53,21 @@ type gate struct {
 	top     int     // the first line shown
 	full    bool    // the exact bytes show, not the short view of them
 	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming (the confirm line or dialog), 'b' busy
-	want    bool    // the confirm line was asked for: it shows once the text is read (send)
+	ended   [2]bool // the same, in the text window above approve's dialog band (bandOn), the window approve counts
+	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming (deliver's confirm line, approve's dialog), 'b' busy
+	want    bool    // the confirm was asked for: it shows once the text is read (send); on approve the dialog's band shows meanwhile
 	to      string  // who confirming sends to, or delivers from: "Bora (core-api)"
 	gen     int     // the drain in progress
-	fence   int     // the number of the terminal query sent with the confirm line
+	fence   int     // the number of the terminal query sent with the confirm line or dialog
 	note    string
 }
 
-// confirming is a gate's mode while it shows the confirm line, or
+// confirming is a gate's mode while it shows deliver's confirm line, or
 // approve's dialog. Only gateMsg
 // sets it, on the drain's end (a source guard).
 const confirming = 'c'
 
-// queryAfter is how long after the confirm line is rendered its query goes
+// queryAfter is how long after the confirm (line or dialog) is rendered its query goes
 // out: six frames at Bubble Tea's 60 per second. The renderer writes a
 // frame on its own clock, after what tea.Raw queued, so by then it has
 // written the line, unless writing to the terminal is held up that long.
@@ -77,7 +78,7 @@ const queryAfter = 100 * time.Millisecond
 const lostAfter = 2 * time.Second
 
 type (
-	// asked is the time to send the query of g's confirm line, gen.
+	// asked is the time to send the query of g's confirm (line or dialog), gen.
 	asked struct {
 		g   *gate
 		gen int
@@ -108,7 +109,7 @@ type (
 // open opens the deliver screen of thread's answer at seq, or the approve
 // screen of my draft at seq, as 'rapt approve' starts: sync, take the lock,
 // load the draft, check it has not landed, renumber it, prepare it. With
-// how 'a', the screen asks for the confirm line at once (gate.want), as
+// how 'a', the screen asks to confirm at once (gate.want), as
 // the menu's Approve and Deliver do.
 func (m *Model) open(deliver bool, thread string, seq int, how byte) tea.Cmd {
 	ctx, d := m.ctx, m.deps
@@ -262,13 +263,14 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		case msg.err != nil:
 			m.closeGate("", msg.err)
 		default:
-			// The confirm line shows; its query (DA1) follows queryAfter
+			// The confirm line, or approve's dialog, shows; its query (DA1) follows queryAfter
 			// later, after the renderer wrote the line unless writing was
 			// held up that long. The terminal answers after every byte it
 			// sent before: a key read before the answer was typed before
 			// the query reached it, even one Bubble Tea read before the
 			// drain and handed over after it.
 			g.mode, g.fence = confirming, m.queries+1
+			m.menu = nil // nothing over the confirm: a menu's item is never clicked through to it
 			gen := g.gen
 			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
 		}
@@ -307,7 +309,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 }
 
 // gateKey handles a key on the gate screen. Keys typed while it drains
-// or works, and on the confirm line before the terminal answered its
+// or works, and on the confirm (line or dialog) before the terminal answered its
 // query, are dropped.
 func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	g, key := m.gate, k.String()
@@ -331,9 +333,12 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.wanted(g, key == "y")
 	case confirming: // y delivers (confirm); any other key stops, but before the answer only esc
-		if g.dialog() { // approve's dialog: no key sends; esc closes it, as its No does
-			if key == "esc" {
+		if g.dialog() { // approve's dialog: no key sends; the arrows scroll the text above it; esc closes it, as its No does
+			switch lines, _ := g.lines(m.w); key {
+			case "esc":
 				g.mode = 0
+			case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
+				g.scroll(key, len(lines), g.body(m.h))
 			}
 			return nil
 		}
@@ -354,7 +359,8 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	lines, at := g.lines(m.w)
-	g.window(len(lines), m.h-footer)
+	body := g.body(m.h)
+	g.window(len(lines), m.h)
 	switch key {
 	case "q", "esc":
 		m.closeGate("", nil)
@@ -362,23 +368,25 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	case "?":
 		g.mode = '?'
 		return nil
-	case "m": // the actions menu, as a right click opens it
-		m.menu = &menu{gate: true, items: gateItems(g), x: 2, y: m.h - footer - len(gateItems(g)) - 2}
+	case "m": // the actions menu, as a right click opens it; none while Approve or Deliver waits
+		if !g.want {
+			m.menu = &menu{gate: true, items: gateItems(g), x: 2, y: m.h - footer - len(gateItems(g)) - 2}
+		}
 		return nil
 	case "f": // [ Full text ]: the exact bytes, or a person's view again
 		g.full, g.top = !g.full, 0
 		return nil
 	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
-		g.top += map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": footer - m.h, "pgdown": m.h - footer, "home": -len(lines), "end": len(lines)}[key]
+		g.scroll(key, len(lines), body)
 	case "tab", "space":
 		// space acknowledges the selected flag only once it is on screen.
 		if len(g.flags) == 0 {
 			break
-		} else if seen := at[g.sel] >= g.top && at[g.sel] < g.top+m.h-footer; key == "tab" || seen {
+		} else if seen := at[g.sel] >= g.top && at[g.sel] < g.top+body; key == "tab" || seen {
 			g.acked[g.sel] = g.acked[g.sel] || key == "space"
 			g.sel = (g.sel + 1) % len(g.flags)
 		}
-		g.top = at[g.sel] - (m.h-footer)/2
+		g.top = at[g.sel] - body/2
 	case "A":
 		if unacked >= 0 {
 			g.mode = 'y'
@@ -400,47 +408,95 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	g.top = max(min(g.top, len(lines)-(m.h-footer)), 0)
+	g.top = max(min(g.top, len(lines)-body), 0)
 	return m.wanted(g, key == "space")
 }
 
-// send asks g for its confirm line, as Approve or Deliver does: it shows
-// once every flag is acknowledged and the last line of the view shown has
-// been on screen; when the short view leaves lines out, the exact bytes
-// show instead, from their top, and their last line must have been. Till
-// then g wants it, saying what is left to do, and reaching the end shows
-// it (wanted). The keys typed ahead are discarded before it shows.
+// scroll moves g's text by key, n lines shown body rows at a time.
+func (g *gate) scroll(key string, n, body int) {
+	g.top += map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -body, "pgdown": body, "home": -n, "end": n}[key]
+	g.top = max(min(g.top, n-body), 0)
+}
+
+// bandH is how many rows approve's dialog takes at the bottom of the gate
+// screen, between the text and the footer (dialog.go); approveH the
+// smallest box a gate screen approves in: 3 lines of text above it.
+const bandH, approveH = 6, gateH + bandH
+
+// bandOn reports whether g shows approve's dialog band in a box h high:
+// on the approve screen asked to confirm (want), draining, confirming or
+// busy sending, in a box tall enough.
+func (g *gate) bandOn(h int) bool {
+	return !g.deliver && h >= approveH && (g.want || g.mode == 'w' || g.mode == confirming || g.mode == 'b')
+}
+
+// body is how many rows of text g shows in a box h high: above the footer,
+// and above approve's band while it shows.
+func (g *gate) body(h int) int {
+	if g.bandOn(h) {
+		return h - footer - bandH
+	}
+	return h - footer
+}
+
+// read reports whether the last line of the view g shows has been on
+// screen where it counts: above approve's band (ended), or for deliver
+// anywhere (seen).
+func (g *gate) read() bool {
+	if g.deliver {
+		return g.seen[g.which()]
+	}
+	return g.ended[g.which()]
+}
+
+// send asks g to confirm, as Approve or Deliver does: deliver's confirm
+// line, approve's dialog. It shows once every flag is acknowledged and the
+// last line of the view shown has been on screen: on approve, in the text
+// window above the dialog's band, which shows from the ask on (want), so
+// the text the dialog sits beside is what the person sees. When the short
+// view leaves lines out, the exact bytes show instead, from their top, and
+// their last line must have been. Till then g wants it, saying what is
+// left to do, and reaching the end shows it (wanted). The keys typed
+// ahead are discarded before it shows. A box too short for the band
+// approves nothing: rapt approve in a shell does.
 func (m *Model) send(g *gate) tea.Cmd {
 	if m.w < gateW || m.h < gateH || g.mode != 0 {
 		return nil
+	} else if !g.deliver && m.h < approveH {
+		g.want, g.note = false, "This window is too short to approve in: make it taller, or run rapt approve "+one(g.out.Msg.Thread)+" in a shell."
+		return nil
 	}
+	g.want = true // first: on approve, the band shows, and the text window is the one above it
 	lines, _ := g.lines(m.w)
-	g.window(len(lines), m.h-footer)
-	g.want = true
+	g.window(len(lines), m.h)
+	what, then := "Yes shows there, in the dialog below.", "Yes shows then, in the dialog below."
+	if g.deliver {
+		what, then = "the confirm line shows there.", "The confirm line shows then."
+	}
 	switch {
 	case slices.Contains(g.acked, false):
-		g.note = "Acknowledge every flag first: tab to it and press space, or A for all. The confirm line shows then."
+		g.note = "Acknowledge every flag first: tab to it and press space, or A for all. " + then
 		return nil
 	case g.untold(m.w) > 0: // the full text instead, from its top
 		g.full, g.top, g.note = true, 0, ""
 		full, _ := g.lines(m.w)
-		if g.window(len(full), m.h-footer); !g.seen[1] {
-			g.note = "Read the full text to its end: the confirm line shows there."
+		if g.window(len(full), m.h); !g.read() {
+			g.note = "Read the full text to its end: " + what
 			return nil
 		}
-	case !g.seen[g.which()]:
-		g.note = "Read to the end: the confirm line shows there."
+	case !g.read():
+		g.note = "Read to the end: " + what
 		return nil
 	}
-	// Discard what was typed ahead before the confirm line shows.
+	// Discard what was typed ahead before the confirm shows.
 	g.want, g.mode, g.gen, g.note = false, 'w', g.gen+1, ""
 	gen, drain := g.gen, m.deps.Drain
 	return func() tea.Msg { return drained{g, gen, drain()} }
 }
 
-// wanted goes on with g's ask for the confirm line (send) after a key or
-// the wheel: to the confirm line once the view's last line has been on
-// screen and nothing is left out unread; and, when acked (the key
+// wanted goes on with g's ask to confirm (send) after a key or the wheel:
+// to the confirm once the view's last line has been on screen where it
+// counts (read) and nothing is left out unread; and, when acked (the key
 // acknowledged flags) and every flag is, to the exact bytes if the short
 // view leaves lines out. Scrolling the short view never jumps there: it
 // scrolls.
@@ -449,11 +505,11 @@ func (m *Model) wanted(g *gate, acked bool) tea.Cmd {
 		return nil
 	}
 	lines, _ := g.lines(m.w)
-	g.window(len(lines), m.h-footer)
+	g.window(len(lines), m.h)
 	switch {
 	case slices.Contains(g.acked, false):
 		return nil
-	case g.untold(m.w) > 0 && !acked, g.untold(m.w) == 0 && !g.seen[g.which()]:
+	case g.untold(m.w) > 0 && !acked, g.untold(m.w) == 0 && !g.read():
 		return nil
 	}
 	return m.send(g)
@@ -467,11 +523,15 @@ func (m *Model) editGate(g *gate) tea.Cmd {
 	return tea.Batch(m.startEdit(d.Thread, d.Seq, title(d)), m.sync())
 }
 
-// window fits g.top to n lines shown body rows at a time, and notes when
-// the window reaches the last line of the view shown.
-func (g *gate) window(n, body int) {
+// window fits g.top to n lines shown in a box h high (body rows at a
+// time), and notes when the window reaches the last line of the view
+// shown: seen, and ended when it is the window above approve's band.
+func (g *gate) window(n, h int) {
+	body := g.body(h)
 	g.top = max(min(g.top, n-body), 0)
-	g.seen[g.which()] = g.seen[g.which()] || g.top+body >= n
+	end := g.top+body >= n
+	g.seen[g.which()] = g.seen[g.which()] || end
+	g.ended[g.which()] = g.ended[g.which()] || end && g.bandOn(h)
 }
 
 // untold is how many lines of its message g's short view, w columns wide,
@@ -682,8 +742,8 @@ func (g *gate) view(w, h int, answered bool) string {
 		return strings.Join(append(out, bold.Styled(g.bar(answered, w).String())), "\n")
 	}
 	lines, _ := g.lines(w)
-	n, body := len(lines), h-footer
-	g.window(n, body)
+	n, body := len(lines), g.body(h)
+	g.window(n, h)
 	lines = append(lines[g.top:min(n, g.top+body)], make([]string, h)...)[:body]
 	size := fmt.Sprintf("%d bytes · lines %d-%d of %d", len(g.data), g.top+1, min(n, g.top+body), n)
 	if g.top+body < n {
@@ -700,13 +760,12 @@ func (g *gate) view(w, h int, answered bool) string {
 	if g.note != "" { // first: what to do now, before a narrow box cuts the line
 		status = one(g.note) + " · " + status
 	}
+	if g.bandOn(h) { // approve's dialog, in its band below the text: it covers none of it
+		lines = append(lines, g.band(w, h, answered)...)
+	}
 	out := make([]string, 0, h)
 	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, last) {
 		out = append(out, fit(l, w))
-	}
-	if g.dialog() {
-		box, x, y, _ := g.box(w, h, answered)
-		return overlay(strings.Join(out, "\n"), box, x, y, w)
 	}
 	return strings.Join(out, "\n")
 }

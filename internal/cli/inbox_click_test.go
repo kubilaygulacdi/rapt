@@ -98,10 +98,11 @@ func TestTUIClickApprove(t *testing.T) {
 	u.rightClick("! core-api", false)
 	u.want("│ Approve │")
 	u.click("Approve", false)
-	u.want("Each line follows", "[ Short view ] [ Back ] [ ? keys ]", "more below", "Read the full text to its end: the confirm line shows there.")
-	u.not("LAST-LINE", ask, "[ Send ]")
+	u.want("Each line follows", "[ Short view ] [ Back ] [ ? keys ]", "more below", "Read the full text to its end: ")
+	u.not("LAST-LINE", yesNo, "[ Send ]")
+	u.want(ask, "Read the text above to its end: Yes shows then.") // the dialog's band, waiting
 	u.wheel(60, 10, tea.MouseWheelUp)
-	u.not(ask)
+	u.not(yesNo)
 	for range 100 {
 		if strings.Contains(u.view(), "LAST-LINE") {
 			break

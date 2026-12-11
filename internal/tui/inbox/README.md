@@ -90,21 +90,30 @@ screen (scrolling to the end shows it). The a (d) key on the gate screen
 asks as Approve (Deliver) does. No button on the gate screen's last line
 sends.
 
-Approve's confirm is a small dialog centered over the screen:
+Approve's confirm is a small dialog, centered across the screen in its
+own band of 6 rows between the text and the pinned footer:
 
 ```
-┌───────────────────────────────────────────────┐
-│                                               │
-│  Send this to Bora (core-api)?                │
-│                                               │
-│               [ Yes ]   [ No ]                │
-│                                               │
-│  Only a click on Yes sends. Esc closes this.  │
-│  No mouse? Esc, then in a shell run:          │
-│  rapt approve T-7f3k9q                        │
-│                                               │
-└───────────────────────────────────────────────┘
+│ What we ask of core-api                                                │
+│ - Which states do you send, and how often?                             │
+│        ┌────────────────────────────────────────────────────────┐      │
+│        │  Send this to Bora (core-api)?                         │      │
+│        │                    [ Yes ]   [ No ]                    │      │
+│        │  Only a click on Yes sends. Esc closes this.           │      │
+│        │  No mouse? Esc, then in a shell run: rapt approve T-…  │      │
+│        └────────────────────────────────────────────────────────┘      │
+│665 bytes · lines 3-30 of 30                                            │
+│sha256 5c39…                                                            │
 ```
+
+The band shows from Approve on, and the text window above it is that
+much shorter: the dialog covers no line of the text, and reading to the
+end counts in that window, so a draft that fits only without the band is
+scrolled to its end first (the buttons' row says so). The arrows and the
+wheel scroll the text above it. A window under 13 rows can't approve
+here; `rapt approve` in a shell does. A change of the window's size
+closes the dialog (Approve's ask stays): read to the end again, or press
+a.
 
 It names everyone the draft reaches (`Bora and Cem`, `Bora and 2
 others`). Only a left click on `[ Yes ]` sends; no key does (`y`, `n`,

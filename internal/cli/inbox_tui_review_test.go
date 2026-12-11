@@ -161,7 +161,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 // screen, holding tail, shows the confirm line.
 func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	t.Helper()
-	u.want("lines 1-36 of ", "more below: pgdn, end", "Read the full text to its end: the confirm line shows there.")
+	u.want(map[string]string{"a": "lines 1-30 of ", "d": "lines 1-36 of "}[key], "more below: pgdn, end", "Read the full text to its end: ") // approve's text window is above the dialog's band
 	u.not(tail, prompt)
 	if !sizeRe.MatchString(u.view()) {
 		t.Fatalf("the size and SHA-256 are not on screen:\n%s", u.view())
@@ -172,7 +172,7 @@ func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	}
 	u.keys(key, "pgdown", "y")
 	u.not(prompt, tail, "Sent ", "Delivered ")
-	u.want("Read to the end: the confirm line shows there.")
+	u.want("Read to the end: ")
 	u.keys("end")
 	u.want(prompt, tail)
 	if !sizeRe.MatchString(u.view()) {

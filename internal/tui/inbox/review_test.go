@@ -98,7 +98,7 @@ func TestWantedScroll(t *testing.T) {
 	id := func(h string) string { return h }
 	long, longFile, q := answer(t, "In refunds.Advance.\n\n"+strings.Repeat("More.\n", 30))
 	m := New(context.Background(), Deps{Drain: func() error { return nil }})
-	m.SetSize(100, 12)
+	m.SetSize(100, approveH)
 	g := &gate{out: flow.Outgoing{Msg: long, Bytes: longFile}, data: longFile, ask: "Answer Ada?", sum: flow.Summary(long, q, id), unlock: func() {},
 		flags: []scan.Flag{{Line: 1, Rule: "r1"}}, acked: []bool{false}}
 	m.gate = g

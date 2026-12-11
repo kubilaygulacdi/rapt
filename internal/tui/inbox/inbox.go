@@ -264,7 +264,22 @@ func New(ctx context.Context, d Deps) *Model {
 }
 
 // SetSize sets the size of the model's box.
-func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 1), max(h, 1) }
+// SetSize sets the box's size. A change closes approve's dialog, or stops
+// its drain, back to the approve screen still asking (want), and what was
+// read above its band counts no more: a click aimed at one of its buttons
+// before the change must not land on another after it, nor the dialog
+// show beside text not seen in the new window. Reading to the end there,
+// or a, shows it again, after a new drain and query.
+func (m *Model) SetSize(w, h int) {
+	w, h = max(w, 1), max(h, 1)
+	if g := m.gate; g != nil && (w != m.w || h != m.h) {
+		g.ended = [2]bool{}
+		if !g.deliver && (g.mode == 'w' || g.mode == confirming) {
+			g.want, g.mode, g.note = true, 0, "The window changed size: read to the end above the dialog again, or press a."
+		}
+	}
+	m.w, m.h = w, h
+}
 
 // Gated reports whether a gate screen is open: it takes every key.
 func (m *Model) Gated() bool { return m.gate != nil }
@@ -990,9 +1005,9 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.menu == nil {
 			return m, m.wheel(msg.Mouse())
 		}
-	case tea.MouseMotionMsg:
-		if m.menu != nil {
-			m.menu.hover(msg.Mouse(), m.w, m.h)
+	case tea.MouseMotionMsg: // only the menu's hover: any other motion changes nothing
+		if m.menu != nil && m.menu.hover(msg.Mouse(), m.w, m.h) {
+			return m, nil
 		}
 	default:
 		return m, m.gateMsg(msg)

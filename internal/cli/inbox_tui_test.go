@@ -323,7 +323,7 @@ func TestTUIApprove(t *testing.T) {
 	u.want("\nEach line with a scanner flag, in full:\n", "\n  Refund webhook: checkout-web and core-api …\n", "[ Full text ] shows all ",
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged", "Acknowledge every flag first")
 	u.keys("a", "y")
-	u.not(ask)
+	u.not(yesNo)
 	u.m.SetSize(160, 7) // the flag is off screen: space goes to it first
 	u.keys("space")
 	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
@@ -338,7 +338,7 @@ func TestTUIApprove(t *testing.T) {
 	u.want("1 of 1 scanner flags acknowledged")
 	drained := drain() // the drain ran; what it returns is not handed over yet
 	u.keys("y", "enter", "q")
-	u.not(ask)
+	u.not(yesNo)
 	fence := u.apply(drained)
 	u.want(ask, "…")
 	u.not(yesNo)
@@ -539,7 +539,7 @@ func TestTUISmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "Down", "Enter")
 	t.Logf("approve screen:\n%s", wait("⚑ [ ] pii email"))
 	run("send-keys", "-t", "rapt", "Space") // the flag acknowledged, the full text from its top
-	wait("Read the full text to its end: the confirm line shows there.")
+	wait("Read the full text to its end: ")
 	run("send-keys", "-t", "rapt", "End")
 	t.Logf("dialog:\n%s", wait(yesNo))
 	clickAt(t, run, wait(yesNo), "[ Yes ]")
