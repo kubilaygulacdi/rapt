@@ -182,13 +182,16 @@ func (g *gate) short(m message.Message) {
 
 // recipients names who m, my draft in the thread req opened (req zero, or
 // m itself, when m opens it), reaches, for the confirm line: the thread's
-// opener for an owner's message, its project's owners, all of them, for
-// the opener's; then the project.
+// opener for an owner's message, with the project the opener wrote from,
+// if its message names one; its project's owners, all of them, for the
+// opener's, with that project.
 func recipients(m, req message.Message, name func(string) string) string {
 	opener := cmp.Or(req.From, m.From)
 	switch {
+	case m.From != opener && req.Ref.Project != "":
+		return name(opener) + " (" + req.Ref.Project + ")"
 	case m.From != opener:
-		return name(opener) + " (" + m.To.Project + ")"
+		return name(opener)
 	case len(m.To.Owners) > 0:
 		return owners(m.To.Owners, name) + " (" + m.To.Project + ")"
 	}
