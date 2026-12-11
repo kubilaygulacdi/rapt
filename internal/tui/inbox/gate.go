@@ -692,7 +692,9 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 
 // bar is the gate's last line, w columns wide, the keys or the prompt,
 // with its buttons: full text (short view while it shows), back and the
-// key list while it reads, none that sends; Yes and No on the confirm line
+// key list while it reads, none that sends, then how to open its actions
+// menu, or, while Approve or Deliver waits (want), when it goes on; Yes
+// and No on the confirm line
 // once the terminal answered its query ("…" before; no buttons if both do
 // not fit: the keys y and n work).
 func (g *gate) bar(answered bool, w int) bar {
@@ -700,6 +702,9 @@ func (g *gate) bar(answered bool, w int) bar {
 	ask, menu := fmt.Sprintf("Send this to %s?", to), "  right-click or m: approve, edit, delete"
 	if g.deliver {
 		ask, menu = fmt.Sprintf("Deliver this answer from %s to your Claude?", cmp.Or(g.to, g.ans.Msg.From)), "  right-click or m: deliver"
+	}
+	if g.want { // Approve or Deliver waits: no menu opens then
+		menu = "  read to the end to go on"
 	}
 	switch g.mode {
 	case 0:
