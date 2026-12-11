@@ -138,3 +138,23 @@ func TestRecipients(t *testing.T) {
 		}
 	}
 }
+
+// TestGateBarWant: while Approve or Deliver waits for the text to be read
+// (want), no menu opens, and the gate's last line names none: it says to
+// read to the end; otherwise it says how to open the menu.
+func TestGateBarWant(t *testing.T) {
+	for _, c := range []struct {
+		g    *gate
+		want string
+	}{
+		{&gate{}, "  right-click or m: approve, edit, delete"},
+		{&gate{deliver: true}, "  right-click or m: deliver"},
+		{&gate{want: true}, "  read to the end to go on"},
+		{&gate{deliver: true, want: true}, "  read to the end to go on"},
+	} {
+		l := c.g.bar(true, 160).String()
+		if !strings.HasSuffix(l, c.want) || c.g.want && strings.Contains(l, "right-click") {
+			t.Errorf("deliver %v, want %v: %q", c.g.deliver, c.g.want, l)
+		}
+	}
+}
