@@ -523,6 +523,9 @@ func TestReadingScreenRead(t *testing.T) {
 		return d
 	}
 	hides := with(func(d *message.Message) { d.Body = "# Use C#\n" + d.Body })
+	turkishDoc := with(func(d *message.Message) {
+		d.Body = "# İade durumları\n\n" + turkish + "\n\n" + turkish + "\n" + d.Body
+	})
 	for _, c := range []struct {
 		name  string
 		draft message.Message // the reading screen's
@@ -533,6 +536,7 @@ func TestReadingScreenRead(t *testing.T) {
 		count bool
 	}{
 		{"read, the same bytes", base, base, true, false, false, true},
+		{"Turkish, wrapped", turkishDoc, turkishDoc, true, false, false, true},
 		{"not to the end", base, base, false, false, false, false},
 		{"a menu over it", base, base, true, true, false, false},
 		{"renumbered", base, with(func(d *message.Message) { d.Seq, d.InReplyTo = 2, d.ID }), true, false, false, false},

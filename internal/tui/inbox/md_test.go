@@ -124,6 +124,10 @@ func TestReadingScreen(t *testing.T) {
 	}
 }
 
+// turkish is a paragraph of Turkish, which wraps several times at 40
+// columns and holds runes outside ASCII near every edge.
+const turkish = "Ödeme iadesi durumu değiştiğinde core-api bir çağrı yapar; şu alanları gönderir — tutar, para birimi, iade kimliği ve işlemin zamanı. Ayrıca ’kısmi’ iadeler için ayrı bir olay üretir, her olayı imzalar ve sıralı numaralandırır: ığdır, şişli, çağlayan, öğüt."
+
 // TestLayoutHides: layout says when the reading screen's markdown can hide
 // a character that is not one of its marks, so a read there does not
 // count at approve's popup, erring on the side of hiding: a heading ending
@@ -133,6 +137,13 @@ func TestReadingScreen(t *testing.T) {
 // counts it. Plain marks, HTML comments and links (shown as written),
 // code lines (wrapped) hide nothing. Its lines are markdown's.
 func TestLayoutHides(t *testing.T) {
+	for _, l := range []string{"", "x", strings.Repeat("ab cd ", 30), strings.Repeat("y", 81)} { // ASCII code lines cut as before
+		for _, w := range []int{4, 9, 38, 80} {
+			if got, want := hardwrap(l, w), strings.Split(ansi.Hardwrap(l, w, true), "\n"); strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("hardwrap(%q, %d) = %q, want %q", l, w, got, want)
+			}
+		}
+	}
 	long := strings.Repeat("word ", 12)
 	for _, c := range []struct {
 		text  string
@@ -162,8 +173,12 @@ func TestLayoutHides(t *testing.T) {
 		{">=5 retries", true},
 		{"+ 1", true},
 		{"* an item", false},
-		{strings.Repeat("é", 30), true}, // fits as ansi measures it, not as flow.Screen counts it
-		{strings.Repeat("é", 20), false},
+		{"```" + strings.Repeat("é", 30), true}, // a fence line, never wrapped: fits as ansi measures it, not as flow.Screen counts it
+		{strings.Repeat("é", 30), false},        // wrapped as cols counts it
+		{turkish, false},
+		{"> " + turkish, false},
+		{"- " + turkish, false},
+		{"```\n" + turkish + "\n```", false},
 		{"a **b**, c", false},
 		{"| a | b |\n|---|---|\n| 1 | 2 |", false},
 		{"| a | b |\n|---|---|\n| - | - |", true},

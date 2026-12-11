@@ -122,18 +122,27 @@ func layout(text string, w int) (out []string, hides bool) {
 }
 
 // cols is how many columns s, laid out by rapt, may take on a terminal,
-// counted as flow.Screen counts so the terminal never cuts: a rune outside
-// ASCII two, but the glyphs rapt draws itself one.
+// counted as flow.Screen counts the text so the terminal never cuts it: a
+// rune outside ASCII two. The glyphs rapt draws itself (a gutter or a
+// quote's │, a bullet, a rule, a table's lines, a tab's →) count one, the
+// width rapt draws them at, as every frame of rapt ui is drawn: md.go
+// reserves that width for them before it wraps the text after them, so
+// they never push a line over (flow.Screen counts its gutter's │ as two
+// only because it counts every rune outside ASCII so).
 func cols(s string) int {
 	n := 0
 	for _, r := range ansi.Strip(s) {
-		if r < 0x80 || strings.ContainsRune("│•─┼→↪", r) {
-			n++
-		} else {
-			n += 2
-		}
+		n += runeCols(r)
 	}
 	return n
+}
+
+// runeCols is cols of r alone.
+func runeCols(r rune) int {
+	if r < 0x80 || strings.ContainsRune("│•─┼→↪", r) {
+		return 1
+	}
+	return 2
 }
 
 // span is a piece of a line's text, bold or not.
@@ -212,15 +221,17 @@ type cell struct {
 // wrap lays out sp at most w columns wide, at spaces where it can, a word
 // wider than a line cut where it must: the first line after first, the
 // rest after rest (each prefix as wide as the other), in style st with
-// the bold spans bold too.
+// the bold spans bold too. It measures as cols does, so a line it fills
+// never counts as cut (layout): one with text outside ASCII ends a little
+// early; ASCII text fills the line.
 func wrap(sp []span, w int, first, rest string, st ansi.Style) []string {
 	var cs []cell
 	for _, s := range sp {
 		for _, r := range s.text {
-			cs = append(cs, cell{r, max(ansi.StringWidth(string(r)), 0), s.bold})
+			cs = append(cs, cell{r, runeCols(r), s.bold})
 		}
 	}
-	room := max(w-ansi.StringWidth(first), 4)
+	room := max(w-cols(first), 4)
 	var lines [][]cell
 	var cur []cell
 	width := 0
@@ -281,13 +292,22 @@ func wrap(sp []span, w int, first, rest string, st ansi.Style) []string {
 // clone is a copy of cs, so a line never shares its backing array.
 func clone(cs []cell) []cell { return append([]cell(nil), cs...) }
 
-// hardwrap cuts l, which keeps its spaces, into lines w columns wide: a
-// code line, never reflowed.
+// hardwrap cuts l, which keeps its spaces, into lines w columns wide as
+// cols counts them: a code line, never reflowed.
 func hardwrap(l string, w int) []string {
-	if l == "" {
-		return []string{""}
+	w = max(w, 4)
+	var out []string
+	var b strings.Builder
+	n := 0
+	for _, r := range l {
+		if c := runeCols(r); n+c > w && n > 0 {
+			out, n = append(out, b.String()), 0
+			b.Reset()
+		}
+		b.WriteRune(r)
+		n += runeCols(r)
 	}
-	return strings.Split(ansi.Hardwrap(l, max(w, 4), true), "\n")
+	return append(out, b.String())
 }
 
 // table lays out ls, the lines of a table, with its columns aligned and
