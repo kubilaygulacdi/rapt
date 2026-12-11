@@ -115,7 +115,7 @@ func (m *Model) wheel(c tea.Mouse) tea.Cmd {
 	switch g := m.gate; {
 	case c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h:
 	case g != nil:
-		if g.mode == 0 && m.w >= gateW && m.h >= gateH { // its view notes the last line seen
+		if (g.mode == 0 || g.dialog()) && m.w >= gateW && m.h >= gateH { // its view notes the last line seen
 			g.top = max(g.top+3*d, 0)
 			return m.wanted(g, false)
 		}

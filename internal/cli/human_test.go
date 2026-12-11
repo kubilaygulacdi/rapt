@@ -88,10 +88,13 @@ func TestTUIFullText(t *testing.T) {
 	u.not("valid, signed by")
 }
 
-// shortView shows the open gate's short view, its confirm line stopped:
-// Approve or Deliver may have opened the exact bytes, or shown the line.
+// shortView shows the open gate's short view, its confirm stopped:
+// Approve or Deliver may have opened the exact bytes, or shown approve's
+// dialog or deliver's confirm line, which Esc closes.
 func (u *tui) shortView() {
-	u.keys("n")
+	if v := u.view(); strings.Contains(v, yesNo) || strings.Contains(v, "? y / n") {
+		u.keys("esc")
+	}
 	if strings.Contains(u.view(), "Each line follows") {
 		u.keys("f")
 	}
@@ -156,24 +159,24 @@ func TestTUIGateHostile(t *testing.T) {
 func TestTUIGateFullText(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	ask := "Send this to Bora (core-api)? y / n  [ Yes ] [ No ]"
+	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
-	u.m.SetSize(120, 40) // a person's view fits; the exact bytes do not
+	u.m.SetSize(120, 46) // a person's view fits; the exact bytes do not, above the dialog's band
 	u.pick(thread, "! core-api")
 	u.menu(1)
 	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below", "[ Short view ] [ Back ] [ ? keys ]",
-		"Read the full text to its end: the confirm line shows there.")
-	u.not(ask)
+		"Read the full text to its end: ", ask, "Read the text above to its end: Yes shows then.")
+	u.not(yesNo)
 	u.keys("a")
-	u.want("Read to the end: the confirm line shows there.")
-	u.not(ask)
+	u.want("Read to the end: ")
+	u.not(yesNo)
 	u.keys("end")
-	u.want(ask)
+	u.want(ask, yesNo)
 	u.keys("esc")
 	u.click("[ Short view ]", true)
 	u.want("\n  Refund webhook: checkout-web and core-api …\n")
 	u.keys("a")
-	u.want(ask)
+	u.want(ask, yesNo)
 	u.keys("esc", "q")
 
 	r2 := newReview(t)

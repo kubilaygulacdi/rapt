@@ -779,7 +779,11 @@ func (a *App) draw(v *tea.View) []string {
 		sideSt = focusStyle
 	}
 	if f.sidebar.w > 0 {
-		put(f.sidebar, box(f.sidebar, "inbox", sideSt, a.sidebar.View().Content)...)
+		sv := a.sidebar.View()
+		if (a.inbox || a.taken) && sv.MouseMode == tea.MouseModeAllMotion { // the inbox's menu, for its hover
+			v.MouseMode = sv.MouseMode
+		}
+		put(f.sidebar, box(f.sidebar, "inbox", sideSt, sv.Content)...)
 	}
 	help := a.help && !a.taken
 	if help {

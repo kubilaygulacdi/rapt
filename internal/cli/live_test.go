@@ -78,8 +78,8 @@ func TestTUISendSyncs(t *testing.T) {
 
 	u.pick(thread, "! core-api")
 	opens, waits := u.opens, len(u.waits)
-	u.menu(1) // all of it fits: the confirm line at once
-	u.keys("y")
+	u.menu(1) // all of it fits: the dialog at once
+	u.click("[ Yes ]", false)
 	u.want("Sent threads/", "Your document to Bora was sent", "waiting for Bora")
 	if v := u.view(); strings.Index(v, "· Bora  not sent yet") > strings.Index(v, "· Bora  waiting for Bora") {
 		t.Errorf("the newer draft is not first:\n%s", v)

@@ -44,7 +44,7 @@ agent`.
 
 | In the actions menu | |
 |---|---|
-| ↑ ↓ then Enter, or a click on an item | choose it |
+| ↑ ↓ then Enter, or a click on an item | choose it (the pointer over an item highlights it) |
 | Esc, or a click outside | close it |
 
 ## The actions menu
@@ -82,17 +82,56 @@ menu: Approve (or Deliver), Full text / Short view, Edit, Delete, Back.
 
 The gate's rules are those of `rapt approve` and `rapt deliver`, unchanged:
 the person confirms only bytes they have seen in full. Approve opens the
-approve screen asking for the confirm line: it shows once every scanner
-flag is acknowledged and the last line of the view has been on screen;
-when the short view leaves lines out (`flow.Unshown`), the exact bytes
-show first, from their top, and the confirm line comes once their last
-line has been on screen (scrolling to the end shows it). The confirm line
-is `Send this to Bora (core-api)? y / n  [ Yes ] [ No ]`, naming everyone it
-reaches (`Bora and Cem`, `Bora and 2 others`); only y, or a
-click on Yes, sends, and only after the terminal answered the query sent
-with that line (keys typed ahead are drained first). No button on the
-gate screen sends. The a (d) key on the gate screen asks as Approve
-(Deliver) does.
+approve screen asking to confirm: it does once every scanner flag is
+acknowledged and the last line of the view has been on screen; when the
+short view leaves lines out (`flow.Unshown`), the exact bytes show first,
+from their top, and the confirm comes once their last line has been on
+screen (scrolling to the end shows it). The a (d) key on the gate screen
+asks as Approve (Deliver) does. No button on the gate screen's last line
+sends.
+
+Approve's confirm is a small dialog, centered across the screen in its
+own band of 6 rows between the text and the pinned footer:
+
+```
+│ What we ask of core-api                                                │
+│ - Which states do you send, and how often?                             │
+│        ┌────────────────────────────────────────────────────────┐      │
+│        │  Send this to Bora (core-api)?                         │      │
+│        │                    [ Yes ]   [ No ]                    │      │
+│        │  Only a click on Yes sends. Esc closes this.           │      │
+│        │  No mouse? Esc, then in a shell run: rapt approve T-…  │      │
+│        └────────────────────────────────────────────────────────┘      │
+│665 bytes · lines 3-30 of 30                                            │
+│sha256 5c39…                                                            │
+```
+
+The band shows from Approve on, and the text window above it is that
+much shorter: the dialog covers no line of the text, and reading to the
+end counts in that window, so a draft that fits only without the band is
+scrolled to its end first (the buttons' row says so). The arrows and the
+wheel scroll the text above it. A window under 13 rows can't approve
+here; `rapt approve` in a shell does. A change of the window's size
+closes the dialog (Approve's ask stays): read to the end again, or press
+a.
+
+It names everyone the draft reaches (`Bora and Cem`, `Bora and 2
+others`). Only a left click on `[ Yes ]` sends; no key does (`y`, `n`,
+Enter and Space do nothing). Esc, or a click on `[ No ]`, closes it and
+leaves the draft as it was; a click elsewhere does nothing. Keys typed
+ahead are drained before it shows, and its buttons show, and a click
+counts, only once the terminal answered the query sent after it was drawn
+(before, the buttons' row is `…`, and a click on the dialog says it came
+too early). A terminal that reports no mouse can't send from here: `rapt
+approve <thread>` in a shell does.
+
+Deliver's confirm stays a line: `Deliver this answer from Bora to your
+Claude? y / n  [ Yes ] [ No ]`; y, or a click on Yes, delivers, after the
+same drain and query; any other key stops it.
+
+A click is a mouse report on the terminal's input, as a key is a byte
+there: a program that can write to that input (a multiplexer's
+`send-keys`) can forge either. `rapt ui`'s own panes can't reach it.
 
 ## Delete
 

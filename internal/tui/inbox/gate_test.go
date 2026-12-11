@@ -150,7 +150,7 @@ func TestGateFullFirst(t *testing.T) {
 		return m.gateKey(tea.KeyPressMsg{Code: code})
 	}
 	for _, c := range gates {
-		for _, h := range []int{400, 12} { // the full text fits, or scrolls
+		for _, h := range []int{400, approveH} { // the full text fits, or scrolls
 			m := New(context.Background(), Deps{})
 			m.SetSize(100, h)
 			g := c.g()
@@ -176,7 +176,7 @@ func TestGateFullFirst(t *testing.T) {
 				}
 				continue
 			}
-			if cmd != nil || g.mode != 0 || !g.want || !strings.Contains(g.note, "Read the full text to its end: the confirm line shows there.") {
+			if cmd != nil || g.mode != 0 || !g.want || !strings.Contains(g.note, "Read the full text to its end: ") {
 				t.Fatalf("%s: %s confirmed before the full text was read (note %q)", c.name, c.key, g.note)
 			}
 			if press(m, "down") != nil || g.mode != 0 {
@@ -194,7 +194,11 @@ func TestGateFullFirst(t *testing.T) {
 			if v := ansi.Strip(g.view(m.w, m.h, true)); strings.Contains(v, "Open the full text first") {
 				t.Errorf("%s: still says why once the full text was read:\n%s", c.name, v)
 			}
-			if press(m, c.key) == nil || g.mode != 'w' || g.full {
+			cmd = press(m, c.key)
+			if cmd == nil && !g.deliver { // approve: the short view read to its end in the window above the band
+				cmd = press(m, "end")
+			}
+			if cmd == nil || g.mode != 'w' || g.full {
 				t.Errorf("%s: %s did not confirm from the short view once the full text was read", c.name, c.key)
 			}
 			m.gate = c.g() // the same message, a new gate: asks again

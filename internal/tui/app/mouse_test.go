@@ -17,6 +17,7 @@ type fakeSide struct {
 	mouse               []tea.MouseMsg
 	keys                []string
 	focused, take, wide bool
+	motion              bool // its view asks for every motion, as the inbox's menu does
 	text                string
 }
 
@@ -32,7 +33,13 @@ func (s *fakeSide) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	return s, nil
 }
-func (s *fakeSide) View() tea.View     { return tea.NewView(s.text) }
+func (s *fakeSide) View() tea.View {
+	v := tea.NewView(s.text)
+	if s.motion {
+		v.MouseMode = tea.MouseModeAllMotion
+	}
+	return v
+}
 func (s *fakeSide) SetSize(int, int)   {}
 func (s *fakeSide) Focus(f bool)       { s.focused = f }
 func (s *fakeSide) Wide() bool         { return s.wide || s.take }
@@ -300,5 +307,30 @@ func TestNotice(t *testing.T) {
 	}
 	if strings.Contains(status(), "answered") {
 		t.Errorf("the notice stayed: %q", status())
+	}
+}
+
+// TestSidebarMotion: while the sidebar has the focus and its view asks for
+// every motion of the pointer (the inbox's open menu, for its hover), the
+// workspace asks the terminal for it, and a motion with no button over the
+// sidebar reaches it; without the focus, or without the ask, it asks for
+// clicks and drags only.
+func TestSidebarMotion(t *testing.T) {
+	side := &fakeSide{motion: true}
+	a := shellApp(t, "sleep 30", side, nil)
+	if m := a.View().MouseMode; m != tea.MouseModeCellMotion {
+		t.Fatalf("the pane focused: mouse mode %v", m)
+	}
+	a.Update(lclick(5, 4)) // the sidebar takes the focus
+	if m := a.View().MouseMode; m != tea.MouseModeAllMotion {
+		t.Fatalf("the sidebar focused, asking: mouse mode %v", m)
+	}
+	a.Update(tea.MouseMotionMsg{X: 6, Y: 5})
+	if l, ok := side.last().(tea.MouseMotionMsg); !ok || l.X != 5 || l.Y != 3 || l.Button != tea.MouseNone {
+		t.Errorf("the hover reached the sidebar as %#v", side.last())
+	}
+	side.motion = false
+	if m := a.View().MouseMode; m != tea.MouseModeCellMotion {
+		t.Errorf("the sidebar focused, not asking: mouse mode %v", m)
 	}
 }

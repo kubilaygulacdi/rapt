@@ -179,6 +179,43 @@ func (u *ui) keys(keys ...string) {
 	}
 }
 
+// click clicks the middle of label, on the first line of the workspace
+// holding it, as the terminal reports a left click.
+func (u *ui) click(label string) {
+	u.t.Helper()
+	x, y, ok := cellOf(u.view(), label)
+	if !ok {
+		u.t.Fatalf("the screen lacks %q:\n%s", label, u.view())
+	}
+	u.deliver(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+}
+
+// cellOf is the cell in the middle of label on screen, on the first line
+// holding it.
+func cellOf(screen, label string) (x, y int, ok bool) {
+	for y, l := range strings.Split(screen, "\n") {
+		if i := strings.Index(l, label); i >= 0 {
+			return ansi.StringWidth(l[:i]) + ansi.StringWidth(label)/2, y, true
+		}
+	}
+	return 0, 0, false
+}
+
+// clickAt clicks label on screen, a tmux pane's capture, through run
+// (tmux), as a terminal reports a left click (SGR): its press and release.
+func clickAt(t *testing.T, run func(...string) string, screen, label string) {
+	t.Helper()
+	x, y, ok := cellOf(screen, label)
+	if !ok {
+		t.Fatalf("the screen lacks %q:\n%s", label, screen)
+	}
+	args := []string{"send-keys", "-t", "rapt", "-H"}
+	for _, b := range []byte(fmt.Sprintf("\x1b[<0;%d;%dM\x1b[<0;%d;%dm", x+1, y+1, x+1, y+1)) {
+		args = append(args, fmt.Sprintf("%02x", b))
+	}
+	run(args...)
+}
+
 func (u *ui) typed(s string) {
 	for _, r := range s {
 		u.keys(string(r))
@@ -248,7 +285,7 @@ func TestUIGatePaneOutput(t *testing.T) {
 	u.keys("ctrl+p", "q")
 	u.until("quit? the open inbox screen sends nothing y/n")
 	u.keys("n", "a")
-	u.until("Read to the end: the confirm line shows there.")
+	u.until("Read to the end: ")
 	u.keys("q", "esc")
 	if v := u.until("[exited: 3]"); strings.Count(v, "╭─ sh") != 1 || !strings.Contains(v, "│50") {
 		t.Fatalf("want one pane, which printed 50 and exited:\n%s", v)
@@ -334,10 +371,15 @@ func TestUIApprove(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("! core-api · Refun")
 	u.keys("ctrl+p", "i", "m", "down", "enter") // Approve: the short view leaves lines out, so the full text
-	u.until("Read the full text to its end: the confirm line shows there.")
+	u.until("Read the full text to its end: ")
 	u.keys("end")
-	shown := u.until("Send this to Bora (core-api)? y / n  [ Yes ] [ No ]")
-	u.keys("y")
+	shown := u.until(yesNo)
+	if !strings.Contains(shown, "Send this to Bora (core-api)?") {
+		t.Fatalf("the dialog does not name who receives it:\n%s", shown)
+	}
+	u.keys("y", "enter")
+	u.until(yesNo) // no key sends
+	u.click("[ Yes ]")
 	u.until("· Sent")
 	u.until("Your document to Bora was sent") // the sync after it, at once
 	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-document.v1.md`).FindString(hubFiles(t, r.tm)))
@@ -347,7 +389,8 @@ func TestUIApprove(t *testing.T) {
 }
 
 // TestUIInboxSmoke runs 'rapt ui -- bash' in tmux with a joined hub and
-// one draft: ctrl+p i, Approve in the draft's actions, read to the end, y.
+// one draft: ctrl+p i, Approve in the draft's actions, read to the end, a
+// click on the dialog's [ Yes ].
 func TestUIInboxSmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil || testing.Short() {
@@ -387,10 +430,10 @@ func TestUIInboxSmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "m")
 	t.Logf("menu:\n%s", wait("│ Approve │"))
 	run("send-keys", "-t", "rapt", "Down", "Enter")
-	t.Logf("approve screen:\n%s", wait("Read the full text to its end: the confirm line shows there."))
+	t.Logf("approve screen:\n%s", wait("Read the full text to its end: "))
 	run("send-keys", "-t", "rapt", "End")
-	t.Logf("confirm line:\n%s", wait("Send this to Bora (core-api)? y / n  [ Yes ] [ No ]"))
-	run("send-keys", "-t", "rapt", "y")
+	t.Logf("dialog:\n%s", wait(yesNo))
+	clickAt(t, run, wait(yesNo), "[ Yes ]")
 	t.Logf("sent:\n%s", wait("· Sent"))
 	run("send-keys", "-t", "rapt", "C-p", "q")
 	wait("quit and stop 1")
@@ -418,11 +461,11 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 		t.Fatalf("the screen at 20×5:\n%s", v)
 	}
 	u.deliver(tea.WindowSizeMsg{Width: 120, Height: 40})
-	if v := u.view(); strings.Contains(v, "[ Yes ] [ No ]") || strings.Contains(v, "LAST-LINE") {
+	if v := u.view(); strings.Contains(v, yesNo) || strings.Contains(v, "LAST-LINE") {
 		t.Fatalf("keys at 20×5 scrolled or prompted:\n%s", v)
 	}
 	u.keys("a")
-	u.until("Read to the end: the confirm line shows there.")
+	u.until("Read to the end: ")
 }
 
 // TestReview20OpenAfterEsc (review of PR #20): Ada chooses Approve on her

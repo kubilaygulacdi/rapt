@@ -422,7 +422,7 @@ func TestApproveOpens(t *testing.T) {
 	}{
 		{"all shown", whole, wholeFile, false, 40, true, false, ""},
 		{"lines left out, the full text fits", long, longFile, false, 400, true, true, ""},
-		{"lines left out, the full text scrolls", long, longFile, false, 20, false, true, "Read the full text to its end: the confirm line shows there."},
+		{"lines left out, the full text scrolls", long, longFile, false, 20, false, true, "Read the full text to its end: Yes shows there, in the dialog below."},
 		{"a flag", whole, wholeFile, true, 40, false, false, "Acknowledge every flag first"},
 	} {
 		m := New(context.Background(), Deps{Drain: func() error { return nil }})
@@ -439,6 +439,9 @@ func TestApproveOpens(t *testing.T) {
 		_, cmd = m.Update(cmd())
 		if (cmd != nil) != c.confirm || (g.mode == 'w') != c.confirm || g.full != c.full || !strings.Contains(g.note, c.note) {
 			t.Errorf("%s: confirm %v (mode %q), full %v, note %q", c.name, cmd != nil, g.mode, g.full, g.note)
+		}
+		if v := ansi.Strip(m.View().Content); !c.confirm && (g.dialog() || strings.Contains(v, "[ Yes ]")) {
+			t.Errorf("%s: the dialog shows before all was read and acknowledged:\n%s", c.name, v)
 		}
 	}
 	// Opened with no ask for the confirm line (not want), it shows none.

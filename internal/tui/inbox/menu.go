@@ -11,8 +11,9 @@ import (
 // reading screen or on a gate screen opens it at the click, m (or Enter on
 // the reading screen) beside the selected row. It is drawn over the box,
 // clipped to it; Up, Down and Enter choose, Esc or a click outside closes
-// it. Its items are rapt's words only. Each presses a key of the row
-// (Model.act) or of the gate screen (gateKey).
+// it; the pointer over an item selects it (hover). Its items are rapt's
+// words only. Each presses a key of the row (Model.act) or of the gate
+// screen (gateKey).
 type menu struct {
 	thread string
 	seq    int
@@ -104,9 +105,15 @@ func (mn *menu) lines() []string {
 
 // over draws the menu over view, the box's lines, w by h.
 func (mn *menu) over(view string, w, h int) string {
-	lines := strings.Split(view, "\n")
 	x, y := mn.place(w, h)
-	for i, l := range mn.lines() {
+	return overlay(view, mn.lines(), x, y, w)
+}
+
+// overlay draws box, its lines, over view, w columns wide, with its
+// top-left cell at x, y, clipped to view.
+func overlay(view string, box []string, x, y, w int) string {
+	lines := strings.Split(view, "\n")
+	for i, l := range box {
 		if y+i >= len(lines) {
 			break
 		}
@@ -117,18 +124,39 @@ func (mn *menu) over(view string, w, h int) string {
 	return strings.Join(lines, "\n")
 }
 
-// at is the key of the item at x, y in a box w by h, and whether x, y is
-// on the menu at all.
-func (mn *menu) at(x, y, w, h int) (key string, on bool) {
+// index is the number of the item at x, y in a box w by h, -1 if none,
+// and whether x, y is on the menu at all.
+func (mn *menu) index(x, y, w, h int) (i int, on bool) {
 	mx, my := mn.place(w, h)
 	mw, mh := mn.size()
 	if x < mx || x >= mx+mw || y < my || y >= my+mh {
-		return "", false
+		return -1, false
 	}
 	if i := y - my - 1; i >= 0 && i < len(mn.items) {
-		return mn.items[i].key, true
+		return i, true
 	}
-	return "", true
+	return -1, true
+}
+
+// at is the key of the item at x, y in a box w by h, and whether x, y is
+// on the menu at all.
+func (mn *menu) at(x, y, w, h int) (key string, on bool) {
+	i, on := mn.index(x, y, w, h)
+	if i < 0 {
+		return "", on
+	}
+	return mn.items[i].key, true
+}
+
+// hover selects the item under the pointer at c, as Up and Down do; off
+// the items it leaves the selection as it is. It reports whether the
+// selection changed.
+func (mn *menu) hover(c tea.Mouse, w, h int) bool {
+	if i, _ := mn.index(c.X, c.Y, w, h); i >= 0 && i != mn.sel {
+		mn.sel = i
+		return true
+	}
+	return false
 }
 
 // menuKey handles a key while the menu is open: Up and Down select, Enter
@@ -203,7 +231,7 @@ func (m *Model) rightClick(c tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if g := m.gate; g != nil {
-		if g.mode == 0 && m.w >= gateW && m.h >= gateH {
+		if g.mode == 0 && !g.want && m.w >= gateW && m.h >= gateH { // none while Approve or Deliver waits
 			m.menu = &menu{gate: true, items: gateItems(g), x: c.X, y: c.Y}
 		}
 		return nil

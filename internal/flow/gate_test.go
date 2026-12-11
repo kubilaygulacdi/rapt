@@ -18,17 +18,20 @@ import (
 // TestOneWayOut guards the gate in the source: the one write that takes a
 // message to the hub, hub.Git.AddMessage, is used only in (*Flow).Approve,
 // and Approve only in the CLI's approve command and the inbox TUI's approve
-// screen (inbox.confirm), which show the draft and read the typed thread id
-// on the terminal they are the foreground job of. In
+// screen (inbox.approveGate), which show the draft and read the typed
+// thread id, or a click on the dialog's [ Yes ], on the terminal they are
+// the foreground job of. In
 // internal/hub, the unexported add, which writes any path, is used only by
 // Add (which refuses threads/) and AddMessage, and what add builds on, commit
 // and a "push" git call, only by add. No package imports reflect
 // (MethodByName("AddMessage")) or uses go:linkname. In internal/tui/inbox,
-// confirm, which sends the gate's bytes, is used only in the "y" case of
+// approveGate, which sends the approve screen's bytes, is used only in the
+// "yes" case of dialogClick, the approve dialog's click handler, which only
+// Update calls; confirm, which delivers, only in the "y" case of
 // gateKey, the key handler, which only Update calls, and only Update builds
 // a key press and calls Update with it, a click on a button as its key
 // (KeyPressMsg is named only by Update and gateKey, the mouse message types
-// and click and wheel only by Update). What lets that y count is set only in gateMsg,
+// and click and wheel only by Update). What lets that y or click count is set only in gateMsg,
 // which only Update calls: the confirm line (a gate's mode set to
 // confirming; any other mode is set only to a literal, and the literal 'c'
 // appears only where confirming is declared), its query's number (fence),
@@ -38,20 +41,22 @@ import (
 func TestOneWayOut(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string][]string{
-		"AddMessage": {"internal/flow.Approve"},
-		"Approve":    {"internal/cli.approveCmd", "internal/tui/inbox.confirm"},
-		"add":        {"internal/hub.Add", "internal/hub.AddMessage"},
-		"commit":     {"internal/hub.add"},
-		`"push"`:     {"internal/hub.add"},
-		"confirm":    {"internal/tui/inbox.gateKey (y)"},
-		"gateKey":    {"internal/tui/inbox.Update"},
-		"gateMsg":    {"internal/tui/inbox.Update"},
+		"AddMessage":  {"internal/flow.Approve"},
+		"Approve":     {"internal/cli.approveCmd", "internal/tui/inbox.approveGate"},
+		"add":         {"internal/hub.Add", "internal/hub.AddMessage"},
+		"commit":      {"internal/hub.add"},
+		`"push"`:      {"internal/hub.add"},
+		"confirm":     {"internal/tui/inbox.gateKey (y)"},
+		"approveGate": {"internal/tui/inbox.dialogClick (yes)"},
+		"dialogClick": {"internal/tui/inbox.Update"},
+		"gateKey":     {"internal/tui/inbox.Update"},
+		"gateMsg":     {"internal/tui/inbox.Update"},
 	}
 	for k, v := range gateWant {
 		want[k] = v
 	}
 	hubOnly := map[string]bool{"add": true, "commit": true, `"push"`: true}
-	inboxOnly := map[string]bool{"confirm": true, "gateKey": true, "gateMsg": true}
+	inboxOnly := map[string]bool{"confirm": true, "approveGate": true, "dialogClick": true, "gateKey": true, "gateMsg": true}
 	gotGate := map[string][]string{}
 	got := map[string][]string{}
 	var banned []string
@@ -85,10 +90,13 @@ func TestOneWayOut(t *testing.T) {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
 				where = dir + "." + fn.Name.Name
 			}
-			var yes []ast.Node // the "y" cases
+			var yes, yesClick []ast.Node // the "y" cases, the "yes" cases
 			ast.Inspect(decl, func(n ast.Node) bool {
 				if c, ok := n.(*ast.CaseClause); ok && slices.ContainsFunc(c.List, func(e ast.Expr) bool { l, ok := e.(*ast.BasicLit); return ok && l.Value == `"y"` }) {
 					yes = append(yes, c)
+				}
+				if c, ok := n.(*ast.CaseClause); ok && slices.ContainsFunc(c.List, func(e ast.Expr) bool { l, ok := e.(*ast.BasicLit); return ok && l.Value == `"yes"` }) {
+					yesClick = append(yesClick, c)
 				}
 				return true
 			})
@@ -98,6 +106,9 @@ func TestOneWayOut(t *testing.T) {
 					name = sel.Sel.Name
 					if name == "confirm" && slices.ContainsFunc(yes, func(c ast.Node) bool { return c.Pos() <= sel.Pos() && sel.End() <= c.End() }) {
 						at += " (y)"
+					}
+					if name == "approveGate" && slices.ContainsFunc(yesClick, func(c ast.Node) bool { return c.Pos() <= sel.Pos() && sel.End() <= c.End() }) {
+						at += " (yes)"
 					}
 				} else if lit, ok := n.(*ast.BasicLit); ok && lit.Value == `"push"` {
 					name = lit.Value
@@ -389,8 +400,9 @@ func add(g *hub.Git, ctx context.Context, files map[string][]byte, msg string) e
 }
 
 // TestOrig17Guards (reviews of PRs #17 and #28): the guards allow Approve
-// and Deliver in inbox.confirm, which sends the gate's bytes. Each bypass,
-// a new caller of confirm, of the key handler or of Update with a y of its
+// in inbox.approveGate and Deliver in inbox.confirm, which send the gate's
+// bytes. Each bypass, a new caller of either, of the approve dialog's click
+// handler, of the key handler or of Update with a y of its
 // own, a mouse event of its own (a click on [ y ], a wheel to the last
 // line), a confirm line shown without the drain (by a literal, an
 // expression or the constant), a count of queries or answers changed, through a
@@ -490,6 +502,21 @@ import tea "charm.land/bubbletea/v2"
 func (m *Model) autoClick() tea.Cmd {
 	x := len(m.gate.bar(true, m.w).String()) - 8
 	return func() tea.Msg { return tea.MouseClickMsg{X: x, Y: m.h - 1, Button: tea.MouseLeft} }
+}
+`, "approve without the dialog": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// autoSend sends the open approve screen's bytes.
+func (m *Model) autoSend() tea.Cmd { return m.approveGate(m.gate) }
+`, "a synthetic click on the dialog": `package inbox
+
+import tea "charm.land/bubbletea/v2"
+
+// autoClick clicks the dialog's [ Yes ] once the terminal answered.
+func (m *Model) autoClick() tea.Cmd {
+	_, _, _, b := m.gate.box(m.w, m.h, true)
+	return m.dialogClick(tea.Mouse{X: b.x + 10, Y: b.y, Button: tea.MouseLeft})
 }
 `, "a synthetic wheel": `package inbox
 
