@@ -123,3 +123,90 @@ func TestReadingScreen(t *testing.T) {
 		t.Errorf("a click in a narrow box:\n%s", v)
 	}
 }
+
+// turkish is a paragraph of Turkish, which wraps several times at 40
+// columns and holds runes outside ASCII near every edge.
+const turkish = "Ödeme iadesi durumu değiştiğinde core-api bir çağrı yapar; şu alanları gönderir — tutar, para birimi, iade kimliği ve işlemin zamanı. Ayrıca ’kısmi’ iadeler için ayrı bir olay üretir, her olayı imzalar ve sıralı numaralandırır: ığdır, şişli, çağlayan, öğüt."
+
+// TestLayoutHides: layout says when the reading screen's markdown can hide
+// a character that is not one of its marks, so a read there does not
+// count at approve's popup, erring on the side of hiding: a heading ending
+// in #, any __ pair, a ** pair but plain emphasis, a rule of mixed marks,
+// a quote's > followed by text, an item marked +, a table's line of dashes
+// other than its second, a line that may not fit the width as flow.Screen
+// counts it. Plain marks, HTML comments and links (shown as written),
+// code lines (wrapped) hide nothing. Its lines are markdown's.
+func TestLayoutHides(t *testing.T) {
+	for _, l := range []string{"", "x", strings.Repeat("ab cd ", 30), strings.Repeat("y", 81)} { // ASCII code lines cut as before
+		for _, w := range []int{4, 9, 38, 80} {
+			if got, want := hardwrap(l, w), strings.Split(ansi.Hardwrap(l, w, true), "\n"); strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("hardwrap(%q, %d) = %q, want %q", l, w, got, want)
+			}
+		}
+	}
+	long := strings.Repeat("word ", 12)
+	for _, c := range []struct {
+		text  string
+		hides bool
+	}{
+		{"# Title\n\nSome **bold** text, and **this**.", false},
+		{"a __strong__ one", true},
+		{"# Use C#", true},
+		{"## Pay ref 12##", true},
+		{"# Closing marks #", true},
+		{"```sh " + long + "\ncode\n```", true},
+		{"```\ncode\n``` " + long, true},
+		{"```\n" + long + long + "\n```", false},
+		{"- an item\n  - a nested one", false},
+		{strings.Repeat(" ", 40) + "- an item indented as wide as the box", true},
+		{"call snake__case__name here", true},
+		{"2**3**4", true},
+		{"__init__ is a method", true},
+		{"x ** 2 + y ** 2", true},
+		{"a ** b ** c", true},
+		{"src/**/*.go and lib/**/*.ts", true},
+		{"(**bold**)", true},
+		{`use "**" globs`, false}, // one ** alone: shown as written
+		{"-*-", true},
+		{"_-_", true},
+		{"---", false},
+		{">=5 retries", true},
+		{"+ 1", true},
+		{"* an item", false},
+		{"```" + strings.Repeat("é", 30), true}, // a fence line, never wrapped: fits as ansi measures it, not as flow.Screen counts it
+		{strings.Repeat("é", 30), false},        // wrapped as cols counts it
+		{turkish, false},
+		{"> " + turkish, false},
+		{"- " + turkish, false},
+		{"```\n" + turkish + "\n```", false},
+		{"a **b**, c", false},
+		{"| a | b |\n|---|---|\n| 1 | 2 |", false},
+		{"| a | b |\n|---|---|\n| - | - |", true},
+		{"|---|\n| a |", true},
+		{"<!-- a comment --> [a link](https://example.com/x)", false},
+		{"> a quote", false},
+	} {
+		out, hides := layout(c.text, 40)
+		if hides != c.hides {
+			t.Errorf("%q: hides %v, want %v:\n%s", c.text, hides, c.hides, strings.Join(out, "\n"))
+		}
+		if md := markdown(c.text, 40); strings.Join(md, "\n") != strings.Join(out, "\n") {
+			t.Errorf("%q: layout's lines are not markdown's", c.text)
+		}
+	}
+	for _, c := range []struct {
+		body  string
+		w     int
+		full  bool
+		shows bool
+	}{
+		{"# Title\n" + long, 40, false, true},
+		{"# Use C#\n", 40, false, false},
+		{"# Use C#\n" + long, 40, true, true}, // the exact text, wrapped
+		{long, 15, true, false},               // narrower than the gutter's wrap
+	} {
+		if got := shows(c.body, c.w, c.full); got != c.shows {
+			t.Errorf("shows(%q, %d, full %v) = %v", c.body, c.w, c.full, got)
+		}
+	}
+}

@@ -35,6 +35,7 @@ import (
 // which only Update calls: the confirm line (a gate's mode set to
 // confirming; any other mode is set only to a literal, and the literal 'c'
 // appears only where confirming is declared), its query's number (fence),
+// the number of the query sent after the approve popup's Yes was drawn (armed),
 // and the counts of queries sent and answers. Nothing takes their address,
 // and across the module only gateMsg sends the query, DA1, by any of its
 // names or as bytes. Any new use fails, even a method value.
@@ -152,6 +153,7 @@ var gateWant = map[string][]string{
 	"mode=?":          nil,
 	"'c'":             {"internal/tui/inbox.(package level)"},
 	"fence=":          {"internal/tui/inbox.gateMsg"},
+	"armed=":          {"internal/tui/inbox.gateMsg"},
 	"queries=":        {"internal/tui/inbox.gateMsg"},
 	"answers=":        {"internal/tui/inbox.gateMsg"},
 	"&":               nil,
@@ -164,7 +166,7 @@ var gateWant = map[string][]string{
 }
 
 // gateUses names what n does that a y on an inbox gate's confirm line rests
-// on: "fence=", "queries=" or "answers=" for any write to them;
+// on: "fence=", "armed=", "queries=" or "answers=" for any write to them;
 // "mode=confirming", or "mode=?" for a mode that is neither confirming nor
 // a literal other than 'c'; "'c'" for a literal of that value; "&" for the
 // address of one of them; "DA1" for the query by name or as bytes;
@@ -173,7 +175,7 @@ var gateWant = map[string][]string{
 func gateUses(n ast.Node) (out []string) {
 	set := func(name string, v ast.Expr) {
 		switch c := charOf(v); {
-		case name == "fence" || name == "queries" || name == "answers":
+		case name == "fence" || name == "armed" || name == "queries" || name == "answers":
 			out = append(out, name+"=")
 		case name != "mode":
 		case isIdent(v, "confirming"):
@@ -198,7 +200,7 @@ func gateUses(n ast.Node) (out []string) {
 			set(k.Name, n.Value)
 		}
 	case *ast.UnaryExpr:
-		if n.Op == token.AND && slices.Contains([]string{"mode", "fence", "queries", "answers"}, field(n.X)) {
+		if n.Op == token.AND && slices.Contains([]string{"mode", "fence", "armed", "queries", "answers"}, field(n.X)) {
 			out = append(out, "&")
 		}
 	case *ast.BasicLit, *ast.BinaryExpr:

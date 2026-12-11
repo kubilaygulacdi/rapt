@@ -83,11 +83,12 @@ func (u *tui) rightClick(label string, last bool) {
 
 // TestTUIClickApprove: a right click on my draft opens its actions; a
 // click on Approve opens the approve screen. Its short view leaves lines
-// out, so the exact bytes show from their top; the wheel scrolls them, and
-// reaching their last line shows approve's dialog, sending nothing.
-// [ Yes ] shows only once the terminal answered the dialog's query, so a
-// click there before does nothing; [ No ] closes it; a double click on
-// [ Yes ] sends once.
+// out, so the exact bytes show from their top, under approve's popup,
+// which says how many lines are not seen yet; the wheel scrolls them, and
+// reaching their last line gives the popup Yes, sending nothing. [ Yes ]
+// shows only once the terminal answered the popup's query, so a click
+// there before does nothing; [ No ] closes it; a double click on [ Yes ]
+// sends once.
 func TestTUIClickApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
@@ -98,22 +99,22 @@ func TestTUIClickApprove(t *testing.T) {
 	u.rightClick("! core-api", false)
 	u.want("│ Approve │")
 	u.click("Approve", false)
-	u.want("Each line follows", "[ Short view ] [ Back ] [ ? keys ]", "more below", "Read the full text to its end: ")
-	u.not("LAST-LINE", yesNo, "[ Send ]")
-	u.want(ask, "Read the text above to its end: Yes shows then.") // the dialog's band, waiting
+	u.want("Each line follows", "more below", "Read to the end first: ", "[ No ]   [ Go to the end ]", "Approve: only a click on Yes in the popup sends")
+	u.not("LAST-LINE", yesNo, "[ Send ]", "[ Short view ] [ Back ] [ ? keys ]")
+	u.want(ask)
 	u.wheel(60, 10, tea.MouseWheelUp)
 	u.not(yesNo)
 	for range 100 {
-		if strings.Contains(u.view(), "LAST-LINE") {
+		if strings.Contains(u.view(), yesNo) {
 			break
 		}
 		u.wheel(60, 10, tea.MouseWheelDown)
 	}
 
-	// The last line on screen shows the dialog; nothing is sent.
+	// The last line on screen gives the popup Yes; nothing is sent.
 	u.want("LAST-LINE", ask, yesNo)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") || u.drains != 1 {
-		t.Fatalf("the dialog sent (%d drains):\n%s", u.drains, files)
+		t.Fatalf("the popup sent (%d drains):\n%s", u.drains, files)
 	}
 	yx, yy := u.at("[ Yes ]", false)
 	u.click("[ No ]", true)

@@ -321,13 +321,14 @@ func TestTUIApprove(t *testing.T) {
 	u.keys("esc")
 	u.menu(1)
 	u.want("\nEach line with a scanner flag, in full:\n", "\n  Refund webhook: checkout-web and core-api …\n", "[ Full text ] shows all ",
-		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged", "Acknowledge every flag first")
+		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged", "1 scanner flag isn't acknowledged yet", "[ Go to the flag ]")
 	u.keys("a", "y")
 	u.not(yesNo)
 	u.m.SetSize(160, 7) // the flag is off screen: space goes to it first
 	u.keys("space")
 	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
-	u.m.SetSize(160, 400)
+	u.m.SetSize(160, 400) // the resize closed the popup: Approve again
+	u.keys("a")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 
 	// The last flag acknowledged, the full text shows, as the short view
@@ -538,11 +539,13 @@ func TestTUISmoke(t *testing.T) {
 	t.Logf("menu:\n%s", wait("│ Approve │"))
 	run("send-keys", "-t", "rapt", "Down", "Enter")
 	t.Logf("approve screen:\n%s", wait("⚑ [ ] pii email"))
-	run("send-keys", "-t", "rapt", "Space") // the flag acknowledged, the full text from its top
-	wait("Read the full text to its end: ")
-	run("send-keys", "-t", "rapt", "End")
+	run("send-keys", "-t", "rapt", "Space") // the flag acknowledged, the full text from its top, under the popup
+	wait("Send this to Bora (core-api)?")
+	run("send-keys", "-t", "rapt", "End") // read on the reading screen already, or not: Yes follows
 	t.Logf("dialog:\n%s", wait(yesNo))
-	clickAt(t, run, wait(yesNo), "[ Yes ]")
+	shown := wait(yesNo)
+	time.Sleep(time.Second) // Yes counts once its own query is answered, a double click's interval after it showed
+	clickAt(t, run, shown, "[ Yes ]")
 	wait("Sent threads/")
 	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")
