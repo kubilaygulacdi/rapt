@@ -765,7 +765,7 @@ func (m *Model) cols(rows []row, w int) (status int) {
 			status = max(status, ansi.StringWidth(m.state(r).status))
 		}
 	}
-	if w-3-fixed-6-2-status < 12 {
+	if w-btnW-3-fixed-6-2-status < 12 {
 		status = 0
 	}
 	return status
@@ -792,12 +792,16 @@ func item(r row, w int) string {
 	}
 }
 
+// btnW is how wide the selected row's actions button is, " ⋯" at its end:
+// every item leaves it room, so no column moves with the selection.
+const btnW = 2
+
 // line is what r shows, w columns wide: a heading or an invalid message;
 // an item as its glyph after a blank column, then its project, title and
 // person (item) and, if status > 0, its status, in a column status wide;
 // bold while its latest state is new to me (unseen), faint once done and
 // seen. The section says whether I asked or am asked. sel: r is the
-// selected row, shown reversed.
+// selected row, shown reversed, with its actions button ⋯ last (button).
 func (m *Model) line(r row, w, status int, sel bool) string {
 	if strings.IndexByte("-Tp", r.kind) >= 0 {
 		return teamLine(r, w)
@@ -826,15 +830,30 @@ func (m *Model) line(r row, w, status int, sel bool) string {
 	case done:
 		g, gs = "✓", green
 	}
-	iw := w - 3 - min(status, 1)*(2+status)
+	cw, tail := w, ""
+	if w >= 4+btnW {
+		cw, tail = w-btnW, strings.Repeat(" ", btnW)
+	}
+	iw := cw - 3 - min(status, 1)*(2+status)
 	rest := " " + pad(item(r, iw), iw)
 	if status > 0 {
 		rest += "  " + r.status
 	}
-	if rest = pad(rest, w-2); sel {
-		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + slices.Clone(rs).Reverse(true).Styled(rest)
+	if rest = pad(rest, cw-2); sel {
+		if tail != "" && r.thread != "" {
+			tail = rev.Styled(" ") + slices.Clone(bold).Reverse(true).Styled("⋯")
+		}
+		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + slices.Clone(rs).Reverse(true).Styled(rest) + tail
 	}
-	return mark + gs.Styled(g) + rs.Styled(rest)
+	return mark + gs.Styled(g) + rs.Styled(rest) + tail
+}
+
+// button reports whether x, on the selected row r, is on its actions
+// button ⋯, drawn in a sidebar side columns wide (its last column, the gap
+// before the reading screen, and the one before the button count too).
+func (m *Model) button(r row, x int) bool {
+	side := m.side()
+	return m.focused && r.item() && r.thread != "" && side-1 >= 4+btnW && x >= side-1-btnW
 }
 
 // top is the first row shown in a body of n lines: the selected row and
@@ -1202,7 +1221,7 @@ var inboxKeys = []string{
 	"  ↑↓ k j       select a row; on the reading screen, scroll",
 	"  enter        open the row on the reading screen; there, its actions",
 	"  m            the row's actions: open, approve, edit, delete, deliver…",
-	"               a right click on a row opens them too",
+	"               a right click on a row, or a click on its ⋯, too",
 	"  ↑↓ m enter   in the actions: choose one; esc closes them",
 	"  f            the reading screen's exact text, or the reading view",
 	"  pgup pgdn    scroll the reading screen; home, end: its top, its end",

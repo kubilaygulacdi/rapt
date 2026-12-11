@@ -77,7 +77,8 @@ func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 
 // click is the key a left click at c presses: a button's on a gate's last
 // line or a question's, or row on a row, which it selects first: it opens
-// on the reading screen. Anywhere but on a question's buttons it drops the
+// on the reading screen. On the selected row's ⋯ it opens the row's
+// actions menu instead, as a right click does. Anywhere but on a question's buttons it drops the
 // question.
 func (m *Model) click(c tea.Mouse) string {
 	if c.Button != tea.MouseLeft || c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h { // the box's border, or beyond
@@ -96,6 +97,8 @@ func (m *Model) click(c tea.Mouse) string {
 	rows, body := m.rows(), m.h-len(m.foot())
 	switch n := m.top(body) + c.Y; {
 	case !m.synced || c.X >= m.side() || m.thread && m.side() == m.w || c.Y >= body || n >= len(rows) || !rows[n].pick():
+	case n == m.cur && m.button(rows[n], c.X): // the selected row's ⋯: its actions menu, below it
+		m.openMenu(rows[n], c.X, c.Y+1)
 	default:
 		m.cur, m.scroll = n, 0
 		return "row"

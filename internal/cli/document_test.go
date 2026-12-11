@@ -116,7 +116,7 @@ func TestDocuments(t *testing.T) {
 	// it, its exact bytes shown whole, as the short view shows the title
 	// only.
 	u := newTUI(t, tm, "ada")
-	u.want("OUTBOX (1)", " ! core-api · Refund webhook: what checko… · Bora  not sent yet")
+	u.want("OUTBOX (1)", " ! core-api · Refund webhook: what chec… · Bora  not sent yet")
 	u.pick(thread, "not sent yet")
 	u.keys("enter")
 	u.want("Your document, not sent yet", "Which states do you send, and how often?")
@@ -142,7 +142,7 @@ func TestDocuments(t *testing.T) {
 	// Bora's inbox: a bold row that needs him, with a bell and a notice.
 	b.now = b.now.Add(time.Minute)
 	b.poll()
-	b.want("INBOX (1)", " ! core-api · Refund webhook: what checkout-web nee… · Ada  new")
+	b.want("INBOX (1)", " ! core-api · Refund webhook: what checkout-web n… · Ada  new")
 	for l := range strings.Lines(b.m.View().Content) {
 		if strings.Contains(l, "Refund webhook") && !strings.Contains(l, "\x1b[1") {
 			t.Errorf("the row is not bold: %q", l)
@@ -176,7 +176,7 @@ func TestDocuments(t *testing.T) {
 	}
 	u.now = u.now.Add(time.Minute)
 	u.poll()
-	u.want("Bora replied · "+thread, " ! core-api · Refund webhook: what ch… · Bora  replied")
+	u.want("Bora replied · "+thread, " ! core-api · Refund webhook: what … · Bora  replied")
 	if !strings.Contains(strings.Join(u.notices, "\n"), "Bora replied: Refund webhook: what checkout-web needs") || u.notices[0] != "Your document to Bora was sent" {
 		t.Errorf("ada's notices: %q", u.notices)
 	}

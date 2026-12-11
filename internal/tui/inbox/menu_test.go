@@ -126,6 +126,75 @@ func TestMenuMouse(t *testing.T) {
 	}
 }
 
+// TestRowButton: the selected thread's row, and no other, ends in ⋯, at
+// the same column at every width, with the reading screen beside the rows
+// or not; the other rows keep their columns. A left click on it opens the
+// row's actions menu, below it, as a right click does; on the rest of the
+// row, or on the same column of a row not selected, a left click opens
+// the reading screen. Out of focus, no row is selected and none has one.
+func TestRowButton(t *testing.T) {
+	for _, c := range []struct {
+		w, side int
+		cur     int // the selected row, and the line it is on
+		items   []string
+	}{
+		{120, 48, 7, []string{"open", "approve", "edit", "delete"}}, // my draft
+		{60, 24, 9, []string{"open", "deliver"}},                    // an answer arrived
+		{30, 30, 3, []string{"open"}},                               // the sidebar alone, a request an older rapt asked
+		{24, 24, 7, []string{"open", "approve", "edit", "delete"}},
+	} {
+		fresh := func() *Model {
+			m := sidebar()
+			m.snap.drafts = map[string]message.Message{"T-3": {Thread: "T-3", Seq: 1}}
+			m.SetSize(c.w, 20)
+			m.cur = c.cur
+			return m
+		}
+		m := fresh()
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		for i, l := range lines {
+			if at := strings.Index(l, "⋯"); (i == c.cur) != (at >= 0) || at >= 0 && ansi.StringWidth(l[:at]) != c.side-2 {
+				t.Errorf("width %d: line %d has ⋯ at %d, want it at %d on line %d alone:\n%s", c.w, i, ansi.StringWidth(l[:max(at, 0)]), c.side-2, c.cur, strings.Join(lines, "\n"))
+			}
+			l, _, _ = strings.Cut(l, "│")
+			if l = strings.TrimRight(l, " "); i != c.cur && i < 10 && i%5 != 0 && ansi.StringWidth(l) > c.side-1-btnW { // the rows but their headings
+				t.Errorf("width %d: line %d runs into the button's columns: %q", c.w, i, l)
+			}
+		}
+
+		// A click on ⋯ opens the row's menu, below it; the reading screen
+		// stays closed.
+		m.Update(tea.MouseClickMsg{X: c.side - 2, Y: c.cur, Button: tea.MouseLeft})
+		if m.menu == nil || m.thread || !slices.Equal(keysOf(m.menu.items), c.items) {
+			t.Fatalf("width %d: a click on ⋯: menu %+v, reading screen %v", c.w, m.menu, m.thread)
+		}
+		if v := strings.Split(ansi.Strip(m.View().Content), "\n"); !strings.Contains(v[c.cur+1], "┌") {
+			t.Errorf("width %d: the menu is not below the row:\n%s", c.w, strings.Join(v, "\n"))
+		}
+
+		// The rest of the row opens it on the reading screen.
+		m = fresh()
+		m.Update(tea.MouseClickMsg{X: 4, Y: c.cur, Button: tea.MouseLeft})
+		if th, _ := m.Selected(); m.menu != nil || !m.thread || th != m.rows()[c.cur].thread {
+			t.Errorf("width %d: a click on the row: menu %+v, reading screen %v, selected %s", c.w, m.menu, m.thread, th)
+		}
+
+		// ⋯'s column on a row not selected: that row, on the reading screen.
+		m = fresh()
+		m.Update(tea.MouseClickMsg{X: c.side - 2, Y: 8, Button: tea.MouseLeft})
+		if th, _ := m.Selected(); m.menu != nil || !m.thread || th != "T-1" {
+			t.Errorf("width %d: a click at ⋯'s column on another row: menu %+v, reading screen %v, selected %s", c.w, m.menu, m.thread, th)
+		}
+
+		// Out of focus, no row has one.
+		m = fresh()
+		m.Focus(false)
+		if v := ansi.Strip(m.View().Content); strings.Contains(v, "⋯") {
+			t.Errorf("width %d: ⋯ out of focus:\n%s", c.w, v)
+		}
+	}
+}
+
 // TestRightClickReading: a right click on the reading screen opens the
 // actions of the row it shows; a left click on a row opens it.
 func TestRightClickReading(t *testing.T) {
