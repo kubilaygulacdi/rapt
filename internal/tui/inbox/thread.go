@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
@@ -27,7 +28,16 @@ type pane struct {
 	all   []flow.Msg // the thread's messages, for what each replies to
 	rest  string     // the part of a body not laid out yet
 	draft *message.Message
+	// mine is the SHA-256 of message.Render of my draft the pane shows
+	// last, when it has one and its lines show every character of its
+	// body (whole): its last line on screen is a read approve's popup
+	// counts (Model.reads).
+	mine  [32]byte
+	whole bool
 }
+
+// done reports whether p is laid out to its end.
+func (p *pane) done() bool { return p.rest == "" && len(p.msgs) == 0 && p.draft == nil }
 
 // newPane is t's pane, thread's: its top line head, what happens next for
 // me (its row's status in full), then, faint, its id; earlier, if not "",
@@ -35,6 +45,10 @@ type pane struct {
 // got (snapshot.earlier). draft, if not nil, is my draft its row is about.
 func newPane(thread string, t message.Thread, msgs []flow.Msg, draft *message.Message, w int, full bool, name func(string) string, earlier, head string) *pane {
 	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs, draft: draft}
+	if draft != nil {
+		b, err := message.Render(*draft)
+		p.mine, p.whole = sha256.Sum256(b), err == nil && shows(draft.Body, w, full)
+	}
 	switch {
 	case !full:
 		p.lines = append(p.lines, fit(bold.Styled(head)+faint.Styled(" · "+thread), w))
@@ -85,6 +99,23 @@ func (p *pane) fill(n int) {
 			p.lines = append(append(p.lines, "", p.rule(head)), markdown(flow.Tabs(flow.Printable(x.Msg.Body)), p.w)...)
 		}
 	}
+}
+
+// shows reports whether the reading screen, w columns wide, shows every
+// character of body that is not one of markdown's marks: as markdown
+// (layout), or with full as its exact text, each line wrapped after the
+// gutter, never cut.
+func shows(body string, w int, full bool) bool {
+	if full {
+		for _, l := range strings.Split(flow.Screen(flow.Printable(body), w), "\n") {
+			if ansi.StringWidth(l) > w {
+				return false
+			}
+		}
+		return true
+	}
+	_, hides := layout(flow.Tabs(flow.Printable(body)), w)
+	return !hides
 }
 
 // rule is a message's heading line in the reading view, w columns wide:

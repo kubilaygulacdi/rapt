@@ -123,3 +123,60 @@ func TestReadingScreen(t *testing.T) {
 		t.Errorf("a click in a narrow box:\n%s", v)
 	}
 }
+
+// TestLayoutHides: layout says when the reading screen's markdown can hide
+// a character that is not one of its marks, so a read there does not
+// count at approve's popup: a heading ending in #, ** or __ touching a
+// letter or digit outside the pair, a table's line of dashes other than
+// its second, a line cut at the width. Marks dropped as marks, HTML
+// comments and links (shown as written), code lines (wrapped) hide
+// nothing. Its lines are markdown's.
+func TestLayoutHides(t *testing.T) {
+	long := strings.Repeat("word ", 12)
+	for _, c := range []struct {
+		text  string
+		hides bool
+	}{
+		{"# Title\n\nSome **bold** text, a __strong__ one.", false},
+		{"# Use C#", true},
+		{"## Pay ref 12##", true},
+		{"# Closing marks #", true},
+		{"```sh " + long + "\ncode\n```", true},
+		{"```\ncode\n``` " + long, true},
+		{"```\n" + long + long + "\n```", false},
+		{"- an item\n  - a nested one", false},
+		{strings.Repeat(" ", 40) + "- an item indented as wide as the box", true},
+		{"call snake__case__name here", true},
+		{"2**3**4", true},
+		{"__init__ is a method", false},
+		{"a **b**, c", false},
+		{"| a | b |\n|---|---|\n| 1 | 2 |", false},
+		{"| a | b |\n|---|---|\n| - | - |", true},
+		{"|---|\n| a |", true},
+		{"<!-- a comment --> [a link](https://example.com/x)", false},
+		{"> a quote", false},
+	} {
+		out, hides := layout(c.text, 40)
+		if hides != c.hides {
+			t.Errorf("%q: hides %v, want %v:\n%s", c.text, hides, c.hides, strings.Join(out, "\n"))
+		}
+		if md := markdown(c.text, 40); strings.Join(md, "\n") != strings.Join(out, "\n") {
+			t.Errorf("%q: layout's lines are not markdown's", c.text)
+		}
+	}
+	for _, c := range []struct {
+		body  string
+		w     int
+		full  bool
+		shows bool
+	}{
+		{"# Title\n" + long, 40, false, true},
+		{"# Use C#\n", 40, false, false},
+		{"# Use C#\n" + long, 40, true, true}, // the exact text, wrapped
+		{long, 15, true, false},               // narrower than the gutter's wrap
+	} {
+		if got := shows(c.body, c.w, c.full); got != c.shows {
+			t.Errorf("shows(%q, %d, full %v) = %v", c.body, c.w, c.full, got)
+		}
+	}
+}

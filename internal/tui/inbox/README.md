@@ -90,30 +90,52 @@ screen (scrolling to the end shows it). The a (d) key on the gate screen
 asks as Approve (Deliver) does. No button on the gate screen's last line
 sends.
 
-Approve's confirm is a small dialog, centered across the screen in its
-own band of 6 rows between the text and the pinned footer:
+Approve's confirm is a popup, centered over the gate screen, that opens
+at once. When the draft has been read to its end (here, or on the
+reading screen, see below) and every flag is acknowledged, it has Yes
+(after the drain and the terminal's answer, below):
 
 ```
 │ What we ask of core-api                                                │
 │ - Which states do you send, and how often?                             │
 │        ┌────────────────────────────────────────────────────────┐      │
 │        │  Send this to Bora (core-api)?                         │      │
+│        │                                                        │      │
 │        │                    [ Yes ]   [ No ]                    │      │
 │        │  Only a click on Yes sends. Esc closes this.           │      │
 │        │  No mouse? Esc, then in a shell run: rapt approve T-…  │      │
 │        └────────────────────────────────────────────────────────┘      │
+│ Thanks.                                                                │
 │665 bytes · lines 3-30 of 30                                            │
 │sha256 5c39…                                                            │
+│0 of 0 scanner flags acknowledged                                       │
+│Approve: only a click on Yes in the popup sends · esc closes it         │
 ```
 
-The band shows from Approve on, and the text window above it is that
-much shorter: the dialog covers no line of the text, and reading to the
-end counts in that window, so a draft that fits only without the band is
-scrolled to its end first (the buttons' row says so). The arrows and the
-wheel scroll the text above it. A window under 13 rows can't approve
+Otherwise it says what is left, with a button in Yes's place:
+`Read to the end first: N lines not seen yet` and `[ Go to the end ]`,
+which scrolls the text to its end (then the drain, then Yes once the
+terminal answered); or `N scanner flags aren't acknowledged yet` and
+`[ Go to the flag ]`, which closes the popup on the first flag left
+(acknowledge it, then Approve again). The rows the popup covers count as
+not seen: the end of the text is never under it (Go to the end puts the
+last line in the bottom row, or, for a short text the popup covers, just
+above it), and space acknowledges no flag it covers. The arrows and the
+wheel scroll the text under it. A window under 13 rows can't approve
 here; `rapt approve` in a shell does. A change of the window's size
-closes the dialog (Approve's ask stays): read to the end again, or press
-a.
+closes the popup, and what was read counts no more: read to the end
+again, then Approve.
+
+**Read on the reading screen.** My draft read to its last line on the
+reading screen counts as read when the bytes approve sends are the same
+(the SHA-256 of `message.Render` of the draft the reading screen held,
+against the gate's) and the reading screen showed every character of it:
+its markdown (`md.go`) drops marks, and `layout` says when it can hide
+more (a heading ending in `#`, `**` or `__` inside a word, a table's
+line of dashes other than its second, a line cut at the width); such a
+draft is read on the approve screen. A menu open over the end, an edit,
+or a resize makes it count no more; a redrafted or renumbered draft has
+other bytes.
 
 It names everyone the draft reaches (`Bora and Cem`, `Bora and 2
 others`). Only a left click on `[ Yes ]` sends; no key does (`y`, `n`,
@@ -121,7 +143,7 @@ Enter and Space do nothing). Esc, or a click on `[ No ]`, closes it and
 leaves the draft as it was; a click elsewhere does nothing. Keys typed
 ahead are drained before it shows, and its buttons show, and a click
 counts, only once the terminal answered the query sent after it was drawn
-(before, the buttons' row is `…`, and a click on the dialog says it came
+(before, the buttons' row is `…`, and a click on the popup says it came
 too early). A terminal that reports no mouse can't send from here: `rapt
 approve <thread>` in a shell does.
 

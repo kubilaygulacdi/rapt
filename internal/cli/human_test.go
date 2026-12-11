@@ -153,22 +153,24 @@ func TestTUIGateHostile(t *testing.T) {
 
 // TestTUIGateFullText: Approve on a document, whose short view leaves out
 // all but its title, opens the exact bytes from their top; a shows no confirm
-// line before their last line has been on screen, End does. Then [ Short
-// view ] shows the short view, and a there confirms too. On Bora's answer,
+// line before their last line has been on screen, End does: approve's popup
+// says how many lines are not seen yet until then. Then [ Short view ]
+// shows the short view, and a there confirms too. On Bora's answer,
 // each answer shows after its question, short.
 func TestTUIGateFullText(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
-	u.m.SetSize(120, 46) // a person's view fits; the exact bytes do not, above the dialog's band
-	u.pick(thread, "! core-api")
+	u.m.SetSize(120, 41)
+	u.pick(thread, "! core-api") // the draft whole beside the rows: read on the reading screen
+	u.m.SetSize(120, 40)         // a person's view fits; the exact bytes do not; the resize: that read counts no more
 	u.menu(1)
-	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below", "[ Short view ] [ Back ] [ ? keys ]",
-		"Read the full text to its end: ", ask, "Read the text above to its end: Yes shows then.")
+	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below",
+		"Read to the end first: ", ask, "[ Go to the end ]   [ No ]")
 	u.not(yesNo)
 	u.keys("a")
-	u.want("Read to the end: ")
+	u.want("Read to the end first: ")
 	u.not(yesNo)
 	u.keys("end")
 	u.want(ask, yesNo)

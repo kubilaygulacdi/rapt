@@ -285,7 +285,7 @@ func TestUIGatePaneOutput(t *testing.T) {
 	u.keys("ctrl+p", "q")
 	u.until("quit? the open inbox screen sends nothing y/n")
 	u.keys("n", "a")
-	u.until("Read to the end: ")
+	u.until("Read to the end first: ")
 	u.keys("q", "esc")
 	if v := u.until("[exited: 3]"); strings.Count(v, "╭─ sh") != 1 || !strings.Contains(v, "│50") {
 		t.Fatalf("want one pane, which printed 50 and exited:\n%s", v)
@@ -371,7 +371,7 @@ func TestUIApprove(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("! core-api · Refun")
 	u.keys("ctrl+p", "i", "m", "down", "enter") // Approve: the short view leaves lines out, so the full text
-	u.until("Read the full text to its end: ")
+	u.until("Read to the end first: ")
 	u.keys("end")
 	shown := u.until(yesNo)
 	if !strings.Contains(shown, "Send this to Bora (core-api)?") {
@@ -430,8 +430,8 @@ func TestUIInboxSmoke(t *testing.T) {
 	run("send-keys", "-t", "rapt", "m")
 	t.Logf("menu:\n%s", wait("│ Approve │"))
 	run("send-keys", "-t", "rapt", "Down", "Enter")
-	t.Logf("approve screen:\n%s", wait("Read the full text to its end: "))
-	run("send-keys", "-t", "rapt", "End")
+	t.Logf("approve screen:\n%s", wait("Send this to Bora (core-api)?"))
+	run("send-keys", "-t", "rapt", "End") // read on the reading screen already, or not: Yes follows
 	t.Logf("dialog:\n%s", wait(yesNo))
 	clickAt(t, run, wait(yesNo), "[ Yes ]")
 	t.Logf("sent:\n%s", wait("· Sent"))
@@ -465,7 +465,7 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 		t.Fatalf("keys at 20×5 scrolled or prompted:\n%s", v)
 	}
 	u.keys("a")
-	u.until("Read to the end: ")
+	u.until("Read to the end first: ")
 }
 
 // TestReview20OpenAfterEsc (review of PR #20): Ada chooses Approve on her

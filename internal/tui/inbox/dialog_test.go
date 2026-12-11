@@ -2,9 +2,11 @@ package inbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 func abs(n int) int { return max(n, -n) }
@@ -29,107 +32,35 @@ func approving(t *testing.T, h int) (*Model, *gate) {
 	return m, g
 }
 
-// TestDialogBand: approve's dialog sits in its own band below the text,
-// above the footer, centered across the box, at every size a gate
-// approves in, in every state: it covers no line of the text, which shows
-// in the rows above it as the window has it. Its buttons' row says what
-// to do first while the text is still to be read, "…" while it drains or
-// before the terminal answered, and has [ Yes ] and [ No ] only once it
-// has. In a box too short for the band, Approve shows no band and asks for
-// none: it says to make the window taller or run rapt approve.
-func TestDialogBand(t *testing.T) {
-	long := message.Message{Thread: "T-7f3k9q", To: message.To{Project: "core-api"}}
+// texted is a model 100 wide and h high on an approve screen of n lines
+// of text, shown as they are, to Bora and 2 others.
+func texted(h, n int) (*Model, *gate) {
 	var text strings.Builder
-	for i := range 60 {
+	for i := range n {
 		fmt.Fprintf(&text, "line %d of the draft\n", i+1)
 	}
-	for _, w := range []int{gateW, 100, 160} {
-		for h := approveH; h <= 40; h++ {
-			for _, st := range []struct {
-				mode     byte
-				want     bool
-				answered bool
-				row      string
-			}{
-				{0, true, false, "Read the text above to its end: Yes shows then."},
-				{'w', false, false, "…"},
-				{confirming, false, false, "…"},
-				{confirming, false, true, "[ Yes ]   [ No ]"},
-				{'b', false, true, "Sending…"},
-			} {
-				g := &gate{out: flow.Outgoing{Msg: long}, data: []byte(text.String()), header: "rapt will sign and push exactly these bytes as threads/x", full: true, mode: st.mode, want: st.want, to: "Bora and 2 others (core-api)", top: 7}
-				lines, _ := g.lines(w)
-				v := strings.Split(ansi.Strip(g.view(w, h, st.answered)), "\n")
-				body := h - footer - bandH
-				name := fmt.Sprintf("%dx%d, mode %q", w, h, st.mode)
-				if len(v) != h || g.body(h) != body {
-					t.Fatalf("%s: %d rows, body %d", name, len(v), g.body(h))
-				}
-				for i := range body { // the text, uncovered
-					if want := ansi.Strip(fit(lines[g.top+i], w)); v[i] != want {
-						t.Fatalf("%s: row %d is %q, want the text's %q", name, i, v[i], want)
-					}
-				}
-				band := v[body : body+bandH]
-				x := strings.Index(band[0], "┌")
-				bw := ansi.StringWidth(strings.TrimRight(band[0], " ")) - ansi.StringWidth(band[0][:x])
-				if x < 0 || abs(w-bw-2*ansi.StringWidth(band[0][:x])) > 1 || !strings.HasPrefix(strings.TrimLeft(band[bandH-1], " "), "└") {
-					t.Errorf("%s: the dialog is not centered in its band:\n%s", name, strings.Join(band, "\n"))
-				}
-				all := strings.Join(band, "\n")
-				for _, s := range []string{"Send this to Bora and 2 others (core-api)?", "Only a click on Yes sends. Esc closes this.", "rapt approve T-7f3k9q", st.row} {
-					if !strings.Contains(all, s) {
-						t.Errorf("%s: the band lacks %q:\n%s", name, s, all)
-					}
-				}
-				if strings.Contains(all, "[ Yes ]") != (st.row == "[ Yes ]   [ No ]") {
-					t.Errorf("%s: [ Yes ] shows wrongly:\n%s", name, all)
-				}
-				if !strings.HasPrefix(v[body+bandH], fmt.Sprintf("%d bytes · lines 8-%d of %d", len(g.data), min(7+body, len(lines)), len(lines))) {
-					t.Errorf("%s: the footer does not follow the band: %q", name, v[body+bandH])
-				}
-				_, _, by, buttons := g.box(w, h, st.answered)
-				var keys string
-				for cx := -1; cx <= w; cx++ {
-					if k := buttons.at(cx, buttons.y); k != "" {
-						keys += k[:1]
-					}
-				}
-				if want := map[bool]string{true: "yyyyyyynnnnnn"}[st.mode == confirming && st.answered]; keys != want || by != body {
-					t.Errorf("%s: buttons %q at row %d, want %q at %d", name, keys, by, want, body)
-				}
-			}
-		}
-	}
-	for h := gateH; h < approveH; h++ { // too short for the band
-		m, g := approving(t, h)
-		if cmd := m.send(g); cmd != nil || g.want || g.bandOn(m.h) || !strings.Contains(g.note, "too short to approve in") || strings.Contains(ansi.Strip(m.View().Content), "Send this to") {
-			t.Errorf("%d rows: approve asked (cmd %v, want %v, note %q)", h, cmd != nil, g.want, g.note)
-		}
-	}
+	m := New(context.Background(), Deps{Drain: func() error { return nil }})
+	m.SetSize(100, h)
+	g := &gate{out: flow.Outgoing{Msg: message.Message{Thread: "T-7f3k9q", To: message.To{Project: "core-api"}}}, data: []byte(text.String()), header: "rapt will sign and push exactly these bytes as threads/x", full: true, to: "Bora and 2 others (core-api)", unlock: func() {}}
+	m.gate = g
+	return m, g
 }
 
-// confirmed is m asked to approve g by a, through the drain to the dialog,
-// before the terminal answered its query; answer is the terminal's answer
-// to it.
-func confirmed(t *testing.T, m *Model, g *gate) (answer func()) {
+// buttonAt is where the popup in m has the button that presses key, as it
+// shows now.
+func buttonAt(t *testing.T, m *Model, key string) (x, y int) {
 	t.Helper()
-	g.mode, g.want = 0, false
-	_, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	if cmd == nil {
-		t.Fatalf("a asked nothing: note %q", g.note)
+	_, _, _, b := m.gate.box(m.w, m.h, m.answers >= m.gate.fence)
+	for x := b.x; x < b.x+b.w; x++ {
+		if b.at(x, b.y) == key {
+			return x, b.y
+		}
 	}
-	_, tick := m.Update(cmd()) // drained: the dialog shows, its query follows
-	if !g.dialog() || tick == nil {
-		t.Fatalf("no dialog after the drain: mode %q", g.mode)
-	}
-	return func() {
-		m.Update(asked{g, g.gen})
-		m.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
-	}
+	t.Fatalf("no %q button in the popup: %q", key, b.bar.String())
+	return 0, 0
 }
 
-// buttonsAt is where approve's dialog has [ Yes ] and [ No ] in m once
+// buttonsAt is where approve's popup has [ Yes ] and [ No ] in m once
 // they show, whatever it shows now.
 func buttonsAt(m *Model) (yes, no, y int) {
 	c := *m.gate
@@ -138,26 +69,141 @@ func buttonsAt(m *Model) (yes, no, y int) {
 	return b.x + strings.Index(b.bar.String(), "[ Yes ]") + 2, b.x + strings.Index(b.bar.String(), "[ No ]") + 2, b.y
 }
 
-// TestApproveDialog: after the drain, approve's confirm is the dialog.
-// No key sends from it: y, n, Enter, Space and the rest do nothing, and
-// the arrows scroll the text above it; Esc closes it, as a click on [ No ]
-// does, the draft as it was. A click queued before the terminal answered
-// the query sent after the dialog was drawn counts for nothing, on
-// [ Yes ]'s place too. A click outside it, or a right click on [ Yes ],
-// does nothing. A left click on [ Yes ] sends.
+// click is a left click at x, y on m.
+func click(m *Model, x, y int) tea.Cmd {
+	_, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	return cmd
+}
+
+// answered is the terminal's answer to the query the popup on g sent
+// once its Yes was drawn.
+func answered(m *Model, g *gate) {
+	m.Update(asked{g, g.gen})
+	m.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
+}
+
+// TestPopupLayout: approve's popup is centered over the gate screen's
+// text, at every size a gate approves in, in every state: the text shows
+// in the rows around it as the window has it, and the footer below it,
+// the last line naming no button but saying only Yes in the popup sends.
+// It names who receives the draft and how to send it without a mouse. Its
+// buttons' row has [ Go to the flag ] while a flag is left, [ Go to the
+// end ] while lines are not seen yet (and says how many), "…" while it
+// drains or before the terminal answered, [ Yes ] and [ No ] only once it
+// has, and "Sending…" while it sends.
+func TestPopupLayout(t *testing.T) {
+	for _, w := range []int{gateW, 100, 160} {
+		for h := approveH; h <= 40; h++ {
+			body := h - footer
+			for _, st := range []struct {
+				mode     byte
+				want     bool
+				flags    int
+				answered bool
+				row      string
+				keys     string
+				reason   string
+			}{
+				{0, true, 0, false, "[ Go to the end ]   [ No ]", "end no", fmt.Sprintf("Read to the end first: %d lines not seen yet", 62-7-body)}, // 2 lines of header,
+				{0, true, 2, false, "[ Go to the flag ]   [ No ]", "flag no", "2 scanner flags aren't acknowledged yet: acknowledge each first"},
+				{0, true, 1, false, "[ Go to the flag ]   [ No ]", "flag no", "1 scanner flag isn't acknowledged yet: acknowledge it first"},
+				{'w', false, 0, false, "…", "", ""},
+				{confirming, false, 0, false, "…", "", ""},
+				{confirming, false, 0, true, "[ Yes ]   [ No ]", "yes no", ""},
+				{'b', false, 0, true, "Sending…", "", ""},
+			} {
+				m, g := texted(h, 60)
+				m.SetSize(w, h)
+				g.mode, g.want, g.top = st.mode, st.want, 7
+				for i := range st.flags {
+					g.flags, g.acked = append(g.flags, scan.Flag{Line: 50 + i, Rule: "r1"}), append(g.acked, false)
+				}
+				lines, _ := g.lines(w)
+				v := strings.Split(ansi.Strip(g.view(w, h, st.answered)), "\n")
+				name := fmt.Sprintf("%dx%d, mode %q, %d flags", w, h, st.mode, st.flags)
+				if len(v) != h || g.body(h) != body {
+					t.Fatalf("%s: %d rows, body %d", name, len(v), g.body(h))
+				}
+				py := popY(body)
+				for i := range body { // the text, around the popup
+					if want := ansi.Strip(fit(lines[g.top+i], w)); (i < py || i >= py+popH) && v[i] != want {
+						t.Fatalf("%s: row %d is %q, want the text's %q", name, i, v[i], want)
+					}
+				}
+				pop := v[py : py+popH]
+				x := strings.Index(pop[0], "┌")
+				bw := ansi.StringWidth(strings.TrimRight(pop[0][x:], " "))
+				lead := ansi.StringWidth(pop[0][:x])
+				if x < 0 || !strings.HasPrefix(pop[popH-1][x:], "└") || abs(w-bw-2*lead) > 1 || py < 1 || py+popH >= body || abs(body-popH-2*py) > 1 {
+					t.Errorf("%s: the popup is not centered over the text:\n%s", name, strings.Join(v, "\n"))
+				}
+				all := strings.Join(pop, "\n")
+				for _, s := range []string{"Send this to Bora and 2 others (core-api)?", "Only a click on Yes sends. Esc closes this.", "No mouse? Esc, then in a shell run: rapt approve T-7f3k9q", st.row, st.reason} {
+					if !strings.Contains(all, s) {
+						t.Errorf("%s: the popup lacks %q:\n%s", name, s, all)
+					}
+				}
+				if strings.Contains(all, "[ Yes ]") != (st.keys == "yes no") {
+					t.Errorf("%s: [ Yes ] shows wrongly:\n%s", name, all)
+				}
+				if !strings.HasPrefix(v[body], fmt.Sprintf("%d bytes · lines 8-%d of %d", len(g.data), 7+body, len(lines))) || v[h-1] != fit(popBar, w) {
+					t.Errorf("%s: the footer is not below the text: %q … %q", name, v[body], v[h-1])
+				}
+				_, _, by, buttons := g.box(w, h, st.answered)
+				var keys []string
+				for cx := -1; cx <= w; cx++ {
+					if k := buttons.at(cx, buttons.y); k != "" && (len(keys) == 0 || keys[len(keys)-1] != k) {
+						keys = append(keys, k)
+					}
+				}
+				if got := strings.Join(keys, " "); got != st.keys || by != py || !strings.Contains(pop[buttons.y-py], st.row) {
+					t.Errorf("%s: buttons %q at row %d, want %q at %d", name, got, buttons.y, st.keys, py+3)
+				}
+			}
+		}
+	}
+	for h := gateH; h < approveH; h++ { // too short for the popup
+		m, g := approving(t, h)
+		if cmd := m.send(g); cmd != nil || g.want || g.popOn(m.h) || !strings.Contains(g.note, "too short to approve in") || strings.Contains(ansi.Strip(m.View().Content), "Send this to") {
+			t.Errorf("%d rows: approve asked (cmd %v, want %v, note %q)", h, cmd != nil, g.want, g.note)
+		}
+	}
+}
+
+// confirmed is m asked to approve g by a, its text read, through the
+// drain to the popup with Yes, before the terminal answered its query;
+// answer is the terminal's answer to it.
+func confirmed(t *testing.T, m *Model, g *gate) (answer func()) {
+	t.Helper()
+	g.mode, g.want = 0, false
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if cmd == nil {
+		t.Fatalf("a asked nothing: note %q", g.note)
+	}
+	_, tick := m.Update(cmd()) // drained: Yes shows, its query follows
+	if !g.dialog() || tick == nil {
+		t.Fatalf("no Yes after the drain: mode %q", g.mode)
+	}
+	return func() { answered(m, g) }
+}
+
+// TestApproveDialog: once read, Approve opens the popup and, after the
+// drain, it has Yes. No key sends from it: y, n, Enter, Space and the rest
+// do nothing, and the arrows scroll the text under it; Esc closes it, as a
+// click on [ No ] does, the draft as it was. A click queued before the
+// terminal answered the query sent after Yes was drawn counts for nothing,
+// on [ Yes ]'s place too. A click outside it, on the last line's buttons'
+// place too, or a right click on [ Yes ], does nothing. A left click on
+// [ Yes ] sends.
 func TestApproveDialog(t *testing.T) {
 	m, g := approving(t, 30)
 	whole, wholeFile := g.out.Msg, g.data
-	click := func(x, y int, b tea.MouseButton) tea.Cmd {
-		_, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: b})
-		return cmd
-	}
 	answer := confirmed(t, m, g)
 	yes, no, y := buttonsAt(m)
 	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "Send this to Ada (core-api)?") || strings.Contains(v, "[ Yes ]") {
-		t.Fatalf("before the terminal answered, the dialog shows its buttons, or none:\n%s", v)
+		t.Fatalf("before the terminal answered, the popup shows its buttons, or none:\n%s", v)
 	}
-	if cmd := click(yes, y, tea.MouseLeft); cmd != nil || !g.dialog() || !strings.Contains(g.note, "that click came before this question showed") {
+	if cmd := click(m, yes, y); cmd != nil || !g.dialog() || !strings.Contains(g.note, "that click came before this question showed") {
 		t.Fatalf("a click queued before the fence: sent %v, mode %q, note %q", cmd != nil, g.mode, g.note)
 	}
 	answer()
@@ -166,125 +212,286 @@ func TestApproveDialog(t *testing.T) {
 	}
 	for _, k := range []tea.KeyPressMsg{{Code: 'y', Text: "y"}, {Code: 'n', Text: "n"}, {Code: tea.KeyEnter}, {Code: tea.KeySpace}, {Code: 'a', Text: "a"}, {Code: 'q', Text: "q"}, {Code: tea.KeyTab}, {Code: 'Y', Text: "Y"}, {Code: 'm', Text: "m"}, {Code: tea.KeyDown}, {Code: tea.KeyEnd}} {
 		if _, cmd := m.Update(k); cmd != nil || !g.dialog() || m.gate != g || m.menu != nil {
-			t.Fatalf("%s in the dialog: cmd %v, mode %q, menu %v", k, cmd != nil, g.mode, m.menu != nil)
+			t.Fatalf("%s in the popup: cmd %v, mode %q, menu %v", k, cmd != nil, g.mode, m.menu != nil)
 		}
 	}
-	for _, c := range [][3]int{{1, 1, int(tea.MouseLeft)}, {yes, y - 1, int(tea.MouseLeft)}, {yes, y, int(tea.MouseRight)}, {yes, y, int(tea.MouseMiddle)}} {
-		if cmd := click(c[0], c[1], tea.MouseButton(c[2])); cmd != nil || !g.dialog() || m.menu != nil {
+	for _, c := range [][3]int{{1, 1, int(tea.MouseLeft)}, {yes, y - 1, int(tea.MouseLeft)}, {yes, y, int(tea.MouseRight)}, {yes, y, int(tea.MouseMiddle)}, {3, m.h - 1, int(tea.MouseLeft)}, {yes, m.h - 1, int(tea.MouseLeft)}} {
+		if _, cmd := m.Update(tea.MouseClickMsg{X: c[0], Y: c[1], Button: tea.MouseButton(c[2])}); cmd != nil || !g.dialog() || m.menu != nil || m.gate != g {
 			t.Fatalf("a click at %v: cmd %v, mode %q, menu %v", c, cmd != nil, g.mode, m.menu != nil)
 		}
 	}
 	m.Update(tea.MouseWheelMsg{X: yes, Y: y, Button: tea.MouseWheelDown})
 	if !g.dialog() {
-		t.Fatal("the wheel closed the dialog")
+		t.Fatal("the wheel closed the popup")
 	}
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape}) // Esc: back to the screen, the draft as it was
-	if g.mode != 0 || m.gate != g || g.out.Msg.Body != whole.Body || string(g.data) != string(wholeFile) {
-		t.Fatalf("esc: mode %q, gate open %v", g.mode, m.gate == g)
+	if g.mode != 0 || g.popOn(m.h) || m.gate != g || g.out.Msg.Body != whole.Body || string(g.data) != string(wholeFile) {
+		t.Fatalf("esc: mode %q, popup %v, gate open %v", g.mode, g.popOn(m.h), m.gate == g)
 	}
 	confirmed(t, m, g)()
-	if cmd := click(no, y, tea.MouseLeft); cmd != nil || g.mode != 0 || m.gate != g {
+	if cmd := click(m, no, y); cmd != nil || g.mode != 0 || g.popOn(m.h) || m.gate != g {
 		t.Fatalf("No: cmd %v, mode %q", cmd != nil, g.mode)
 	}
 	confirmed(t, m, g)()
-	if cmd := click(yes, y, tea.MouseLeft); cmd == nil || g.mode != 'b' {
+	if cmd := click(m, yes, y); cmd == nil || g.mode != 'b' {
 		t.Fatalf("Yes: cmd %v, mode %q", cmd != nil, g.mode)
 	}
 }
 
-// TestApproveFastPath: the menu's Approve on a draft that fits the screen
-// only without the dialog's band shows the band and no [ Yes ]: the text
-// window above it doesn't reach the end, so nothing drains and a click
-// where Yes goes does nothing. The arrows scroll the text above the band;
-// at its end the drain runs, then the dialog, then, once the terminal
-// answered, [ Yes ], which sends.
-func TestApproveFastPath(t *testing.T) {
-	m, g := approving(t, 30)
-	g.full = true // the exact bytes: every line of them
-	lines, _ := g.lines(100)
-	m.SetSize(100, len(lines)+footer) // the text fits, without the band
-	if len(lines)+footer < approveH {
-		t.Fatalf("a draft of %d lines is too short for this test", len(lines))
+// TestApproveReadBefore: text read to its end on the approve screen before
+// Approve counts: scrolled back to its top, Approve opens the popup and
+// drains at once, and Yes shows once the terminal answered.
+func TestApproveReadBefore(t *testing.T) {
+	m, g := texted(30, 60)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	if v := ansi.Strip(m.View().Content); !g.seen[1] || g.top != 0 || strings.Contains(v, "line 60 of") {
+		t.Fatalf("End, then Home: seen %v, top %d", g.seen, g.top)
 	}
-	m.gate, m.opening, g.want = nil, true, true // Approve chose it: open(…, 'a')
-	_, cmd := m.Update(opened{g: g})
-	if cmd == nil {
-		t.Fatal("Approve asked nothing")
-	}
-	if _, cmd = m.Update(cmd()); cmd != nil || g.mode != 0 || !g.want || g.ended[1] {
-		t.Fatalf("the end not shown above the band, it drains: mode %q, want %v", g.mode, g.want)
-	}
-	v := ansi.Strip(m.View().Content)
-	rows := strings.Split(v, "\n")
-	if strings.Contains(v, "[ Yes ]") || !strings.Contains(v, "Read the text above to its end: Yes shows then.") || strings.Contains(strings.Join(rows[:len(lines)+footer-footer-bandH], "\n"), "┌") {
-		t.Fatalf("before the end was shown above the band:\n%s", v)
-	}
-	yes, _, y := buttonsAt(m)
-	if _, cmd := m.Update(tea.MouseClickMsg{X: yes, Y: y, Button: tea.MouseLeft}); cmd != nil || g.mode != 0 {
-		t.Fatal("a click where Yes goes, before the end was read, did something")
-	}
-	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
-	if cmd == nil || g.mode != 'w' || !g.ended[1] {
-		t.Fatalf("End above the band: no drain (mode %q)", g.mode)
-	}
-	if v := strings.Split(ansi.Strip(g.view(m.w, m.h, false)), "\n"); v[m.h-footer-bandH-1] != ansi.Strip(fit(lines[len(lines)-1], m.w)) {
-		t.Errorf("the last line is not just above the band:\n%s", strings.Join(v, "\n"))
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if cmd == nil || g.mode != 'w' || !strings.Contains(ansi.Strip(m.View().Content), "Send this to") {
+		t.Fatalf("Approve with the end read before: cmd %v, mode %q", cmd != nil, g.mode)
 	}
 	m.Update(cmd())
-	m.Update(asked{g, g.gen})
-	m.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
-	if _, cmd := m.Update(tea.MouseClickMsg{X: yes, Y: y, Button: tea.MouseLeft}); cmd == nil || g.mode != 'b' {
-		t.Fatalf("Yes after the end was read: cmd %v, mode %q", cmd != nil, g.mode)
+	answered(m, g)
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "[ Yes ]   [ No ]") || g.top != 0 {
+		t.Fatalf("no Yes, or the text moved (top %d):\n%s", g.top, v)
 	}
-
-	// Read to its end on the screen without the band, then a: the band
-	// shows, and the end is above it no more: read it again there.
-	m2, g2 := approving(t, len(lines)+footer)
-	g2.full = true
-	if v := ansi.Strip(m2.View().Content); !strings.Contains(v, ansi.Strip(fit(lines[len(lines)-1], m2.w))) || !g2.seen[1] || g2.ended[1] {
-		t.Fatalf("the whole text on screen without the band: seen %v, ended %v", g2.seen, g2.ended)
-	}
-	if _, cmd := m2.Update(tea.KeyPressMsg{Code: 'a', Text: "a"}); cmd != nil || g2.mode != 0 || !g2.want {
-		t.Fatalf("a with the end read only without the band drained: mode %q", g2.mode)
+	if yes, _, y := buttonsAt(m); click(m, yes, y) == nil || g.mode != 'b' {
+		t.Fatalf("Yes: mode %q", g.mode)
 	}
 }
 
-// TestDialogResize: a change of the box's size closes the dialog, back to
-// the approve screen still asking, so a click aimed at [ No ] before it
-// can't land on [ Yes ] after; what was read above the band counts no
-// more. The same size again changes nothing.
+// TestApproveGoToEnd: Approve with lines not seen yet opens the popup at
+// once, saying how many, with [ Go to the end ] in Yes's place, and no
+// Yes. Go to the end scrolls the text to its end,
+// its last line in a row the popup leaves uncovered (the bottom one, or,
+// for a short text whose end the popup covers, the one just above it);
+// then the drain, then "…" until the terminal answered the query sent
+// after that frame, then Yes, which sends. Rows under the popup never
+// count as seen.
+func TestApproveGoToEnd(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		n       int // lines of text
+		unseen  int
+		lastRow int // where Go to the end puts the last line
+	}{
+		{"long", 60, 62 - 26, 25}, // 2 lines of header
+		{"short, its end under the popup", 12, 14 - popY(26), popY(26) - 1},
+	} {
+		m, g := texted(30, c.n)
+		m.gate, m.opening, g.want = nil, true, true // Approve chose it: open(…, 'a')
+		_, cmd := m.Update(opened{g: g})
+		m.View() // drawn with the popup: the rows under it count for nothing
+		if _, cmd = m.Update(cmd()); cmd != nil || g.mode != 0 || !g.want || g.seen[1] {
+			t.Fatalf("%s: drained with the end unseen: mode %q, seen %v", c.name, g.mode, g.seen)
+		}
+		v := ansi.Strip(m.View().Content)
+		if !strings.Contains(v, fmt.Sprintf("Read to the end first: %d lines not seen yet", c.unseen)) || strings.Contains(v, "[ Yes ]") {
+			t.Fatalf("%s: the popup before the end:\n%s", c.name, v)
+		}
+		yes, _, y := buttonsAt(m)
+		x, y := buttonAt(t, m, "end")
+		if cmd = click(m, x, y); cmd == nil || g.mode != 'w' || !g.seen[1] {
+			t.Fatalf("%s: Go to the end: no drain (mode %q)", c.name, g.mode)
+		}
+		lines, _ := g.lines(m.w)
+		rows := strings.Split(ansi.Strip(m.View().Content), "\n")
+		if rows[c.lastRow] != ansi.Strip(fit(lines[len(lines)-1], m.w)) || c.lastRow >= popY(26) && c.lastRow < popY(26)+popH {
+			t.Fatalf("%s: the last line is not at row %d:\n%s", c.name, c.lastRow, strings.Join(rows, "\n"))
+		}
+		m.Update(cmd())
+		if v := ansi.Strip(m.View().Content); strings.Contains(v, "[ Yes ]") || click(m, yes, y) != nil || g.mode != confirming {
+			t.Fatalf("%s: Yes before the terminal answered:\n%s", c.name, v)
+		}
+		answered(m, g)
+		if cmd := click(m, yes, y); cmd == nil || g.mode != 'b' {
+			t.Fatalf("%s: Yes after the end was read: cmd %v, mode %q", c.name, cmd != nil, g.mode)
+		}
+	}
+}
+
+// TestPopupFlags: with a flag not acknowledged, Approve opens the popup
+// saying so, with [ Go to the flag ] and no Yes, however the text was
+// read; the button closes it on the first flag left. Once every flag is,
+// Approve goes on to Yes.
+func TestPopupFlags(t *testing.T) {
+	m, g := texted(30, 20)
+	g.flags, g.acked = []scan.Flag{{Line: 2, Rule: "r1"}, {Line: 15, Rule: "r2"}}, []bool{true, false}
+	m.View() // every line seen
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"}); cmd != nil || !g.want || g.mode != 0 {
+		t.Fatalf("a with a flag left: cmd %v, mode %q", cmd != nil, g.mode)
+	}
+	v := ansi.Strip(m.View().Content)
+	if !strings.Contains(v, "1 scanner flag isn't acknowledged yet") || strings.Contains(v, "[ Yes ]") {
+		t.Fatalf("the popup with a flag left:\n%s", v)
+	}
+	x, y := buttonAt(t, m, "flag")
+	if cmd := click(m, x, y); cmd != nil || g.want || g.popOn(m.h) || g.sel != 1 || !strings.Contains(g.note, "Acknowledge each flag") {
+		t.Fatalf("Go to the flag: want %v, flag %d, note %q", g.want, g.sel, g.note)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"}); cmd == nil || g.mode != 'w' {
+		t.Fatalf("a with every flag acknowledged: mode %q", g.mode)
+	}
+}
+
+// TestPopupCoveredFlag: with the popup open, space acknowledges no flag
+// the popup covers; it brings the flag to the row just above the popup,
+// where space acknowledges it.
+func TestPopupCoveredFlag(t *testing.T) {
+	m, g := texted(30, 40)
+	g.flags, g.acked = []scan.Flag{{Line: 20, Rule: "r1"}}, []bool{false}
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	_, at := g.lines(m.w)
+	py := popY(g.body(m.h))
+	g.top = at[0] - py - 2 // the flag's line under the popup
+	if m.View(); !g.popOn(m.h) || g.shown(at[0], m.h) {
+		t.Fatalf("the flag is not under the popup: popup %v, top %d", g.popOn(m.h), g.top)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+	if g.acked[0] || at[0]-g.top != py-1 {
+		t.Fatalf("space on a covered flag: acked %v, its row %d, want %d", g.acked[0], at[0]-g.top, py-1)
+	}
+	if m.Update(tea.KeyPressMsg{Code: tea.KeySpace}); !g.acked[0] {
+		t.Fatal("space on the flag above the popup acknowledged nothing")
+	}
+}
+
+// TestPopupClose: Esc, or a click on [ No ], closes the popup before Yes
+// too, the approve screen open, the draft as it was; a click elsewhere,
+// on the last line's buttons too, does nothing.
+func TestPopupClose(t *testing.T) {
+	m, g := texted(30, 60)
+	data := string(g.data)
+	open := func() {
+		if m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"}); !g.popOn(m.h) {
+			t.Fatal("a opened no popup")
+		}
+	}
+	open()
+	for _, at := range [][2]int{{1, 1}, {2, m.h - 1}, {12, m.h - 1}, {50, 28}} {
+		if cmd := click(m, at[0], at[1]); cmd != nil || !g.popOn(m.h) || m.gate != g {
+			t.Fatalf("a click at %v outside the popup: cmd %v, popup %v", at, cmd != nil, g.popOn(m.h))
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if g.popOn(m.h) || m.gate != g || string(g.data) != data {
+		t.Fatalf("esc: popup %v, gate open %v", g.popOn(m.h), m.gate == g)
+	}
+	open()
+	if x, y := buttonAt(t, m, "no"); click(m, x, y) != nil || g.popOn(m.h) || m.gate != g {
+		t.Fatalf("No: popup %v, gate open %v", g.popOn(m.h), m.gate == g)
+	}
+}
+
+// TestDialogResize: a change of the box's size closes the popup, so a
+// click aimed at [ No ] before it can't land on [ Yes ] after; what was
+// read counts no more, on the approve screen or the reading screen. The
+// same size again changes nothing.
 func TestDialogResize(t *testing.T) {
 	m, g := approving(t, 30)
 	confirmed(t, m, g)()
 	yes, no, y := buttonsAt(m)
 	m.SetSize(100, 30)
 	if !g.dialog() {
-		t.Fatal("the same size closed the dialog")
+		t.Fatal("the same size closed the popup")
 	}
 	for _, resize := range []func(){func() { m.Update(tea.WindowSizeMsg{Width: 120, Height: 30}) }, func() { m.SetSize(100, 31) }} {
 		if !g.dialog() {
 			confirmed(t, m, g)()
 		}
+		m.reads = map[string][32]byte{"T-7f3k9q": sha256.Sum256(g.data)}
 		resize()
-		if g.dialog() || !g.want || g.mode != 0 || g.ended != [2]bool{} || !strings.Contains(g.note, "The window changed size") {
-			t.Fatalf("a resize left the dialog: mode %q, want %v, note %q", g.mode, g.want, g.note)
+		if g.dialog() || g.want || g.popOn(m.h) || g.mode != 0 || g.seen != [2]bool{} || g.prior || m.reads != nil || !strings.Contains(g.note, "The window changed size") {
+			t.Fatalf("a resize left the popup: mode %q, want %v, note %q", g.mode, g.want, g.note)
 		}
 		for _, x := range []int{yes, no, yes + 10, no + 10} {
-			if _, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft}); cmd != nil || g.mode == 'b' {
+			if cmd := click(m, x, y); cmd != nil || g.mode == 'b' {
 				t.Fatalf("a click at the old buttons' row, column %d, sent", x)
 			}
 		}
 	}
-	g.mode, g.gen = 'w', g.gen+1 // a resize while it drains: the drain's end shows no dialog
+	g.mode, g.gen = 'w', g.gen+1 // a resize while it drains: the drain's end shows no Yes
 	m.SetSize(100, 30)
 	if m.Update(drained{g, g.gen, nil}); g.mode != 0 || g.dialog() {
-		t.Fatalf("a drain ended after a resize showed the dialog: mode %q", g.mode)
+		t.Fatalf("a drain ended after a resize showed Yes: mode %q", g.mode)
+	}
+}
+
+// TestReadingScreenRead: my draft read to its last line on the reading
+// screen counts at approve's popup when the bytes it sends are the ones
+// the reading screen had, and its rendering showed every character: the
+// popup has Yes after the drain, the approve screen unread. It does not
+// count when the end was not on screen, a menu was open over it, the
+// bytes differ (renumbered, or changed since), the rendering hides
+// something (a heading ending in #), or the box changed size since.
+func TestReadingScreenRead(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 4, 0, 0, time.UTC)
+	base := message.Message{ID: message.NewID(now), Thread: "T-7f3k9q", Kind: message.KindDocument, Seq: 1, Version: 1, From: "ada", To: message.To{Project: "core-api", Owners: []string{"bora"}}, Created: now,
+		Body: "# Refund states\n\n" + strings.Repeat("A line of the document.\n", 60)}
+	with := func(f func(*message.Message)) message.Message {
+		d := base
+		f(&d)
+		return d
+	}
+	hides := with(func(d *message.Message) { d.Body = "# Use C#\n" + d.Body })
+	for _, c := range []struct {
+		name  string
+		draft message.Message // the reading screen's
+		sent  message.Message // the gate's
+		end   bool            // the reading screen scrolled to its end
+		menu  bool
+		size  bool
+		count bool
+	}{
+		{"read, the same bytes", base, base, true, false, false, true},
+		{"not to the end", base, base, false, false, false, false},
+		{"a menu over it", base, base, true, true, false, false},
+		{"renumbered", base, with(func(d *message.Message) { d.Seq, d.InReplyTo = 2, d.ID }), true, false, false, false},
+		{"changed", base, with(func(d *message.Message) { d.Body += "One more.\n" }), true, false, false, false},
+		{"hides a character", hides, hides, true, false, false, false},
+		{"resized since", base, base, true, false, true, false},
+	} {
+		m := New(context.Background(), Deps{Drain: func() error { return nil }, Now: func() time.Time { return clock }})
+		m.synced, m.focused = true, true
+		m.snap.secs[0] = []row{{kind: 'D', thread: "T-7f3k9q", seq: 1, title: "Refund states", project: "core-api", who: "Bora", glyph: needs, full: "Your document, not sent yet"}}
+		m.snap.drafts = map[string]message.Message{"T-7f3k9q": c.draft}
+		m.SetSize(100, 30)
+		m.cur = 2
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if c.end {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+		}
+		if c.menu {
+			m.menu = &menu{items: []part{{"Open", "o"}}, x: 1, y: 1}
+		}
+		m.View()
+		m.menu = nil
+		if c.size {
+			m.SetSize(100, 31)
+		}
+		b, err := message.Render(c.sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := &gate{out: flow.Outgoing{Msg: c.sent, Bytes: b}, data: b, ask: "Send this document?", sum: flow.Summary(c.sent, message.Message{}, func(h string) string { return h }), to: "Bora (core-api)", want: true, unlock: func() {}}
+		m.opening = true
+		_, cmd := m.Update(opened{g: g})
+		_, cmd = m.Update(cmd())
+		if g.prior != c.count || (cmd != nil) != c.count || (g.mode == 'w') != c.count {
+			t.Errorf("%s: counted %v (drain %v, mode %q), want %v", c.name, g.prior, cmd != nil, g.mode, c.count)
+		}
+		if v := ansi.Strip(m.View().Content); !c.count && !strings.Contains(v, "[ Go to the end ]") {
+			t.Errorf("%s: no Go to the end:\n%s", c.name, v)
+		}
 	}
 }
 
 // TestDialogNoMenu: no actions menu opens on the approve screen while
-// Approve waits (between the menu's Approve and the dialog, or while the
+// Approve waits (between the menu's Approve and the popup, or while the
 // text is still to be read), by a right click or m, and a menu open when
 // the drain ends closes: none stays over the dialog.
 func TestDialogNoMenu(t *testing.T) {
@@ -324,7 +531,7 @@ func TestDeliverConfirmKeys(t *testing.T) {
 	m.Update(cmd())
 	m.Update(asked{g, g.gen})
 	m.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
-	if g.dialog() || g.mode != confirming || g.bandOn(m.h) {
+	if g.dialog() || g.mode != confirming || g.popOn(m.h) {
 		t.Fatalf("deliver: mode %q, dialog %v", g.mode, g.dialog())
 	}
 	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd == nil || g.mode != 'b' {
@@ -367,5 +574,27 @@ func TestMenuHover(t *testing.T) {
 	m.Update(tea.MouseClickMsg{X: 6, Y: 8, Button: tea.MouseLeft}) // Open
 	if m.menu != nil || !m.thread || m.View().MouseMode == tea.MouseModeAllMotion {
 		t.Fatalf("a click on Open: menu %+v, reading screen %v", m.menu, m.thread)
+	}
+}
+
+// TestPopupCoversFlag: while approve's popup is open, space acknowledges
+// no flag it covers; it, or tab, shows the flag just above the popup,
+// where space does.
+func TestPopupCoversFlag(t *testing.T) {
+	m, g := texted(30, 60)
+	g.flags, g.acked = []scan.Flag{{Line: 20, Rule: "r1"}}, []bool{false}
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	_, at := g.lines(m.w)
+	for _, k := range []rune{tea.KeySpace, tea.KeyTab} {
+		g.top = at[0] - popY(g.body(m.h)) - 2 // the flag's line under the popup
+		if g.shown(at[0], m.h) {
+			t.Fatal("the flag's line shows under the popup")
+		}
+		if m.Update(tea.KeyPressMsg{Code: k}); g.acked[0] || !g.shown(at[0], m.h) || at[0]-g.top != popY(g.body(m.h))-1 {
+			t.Fatalf("%q on a flag under the popup: acknowledged %v, the flag now at row %d", k, g.acked[0], at[0]-g.top)
+		}
+	}
+	if m.Update(tea.KeyPressMsg{Code: tea.KeySpace}); !g.acked[0] {
+		t.Fatal("space on a flag shown above the popup acknowledged nothing")
 	}
 }

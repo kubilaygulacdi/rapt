@@ -176,7 +176,11 @@ func TestGateFullFirst(t *testing.T) {
 				}
 				continue
 			}
-			if cmd != nil || g.mode != 0 || !g.want || !strings.Contains(g.note, "Read the full text to its end: ") {
+			says := g.note // deliver's; approve's popup says it
+			if _, reason := g.left(m.w); !g.deliver {
+				says = reason
+			}
+			if cmd != nil || g.mode != 0 || !g.want || !strings.Contains(says, map[bool]string{true: "Read the full text to its end: ", false: "Read to the end first: "}[g.deliver]) {
 				t.Fatalf("%s: %s confirmed before the full text was read (note %q)", c.name, c.key, g.note)
 			}
 			if press(m, "down") != nil || g.mode != 0 {
@@ -195,7 +199,7 @@ func TestGateFullFirst(t *testing.T) {
 				t.Errorf("%s: still says why once the full text was read:\n%s", c.name, v)
 			}
 			cmd = press(m, c.key)
-			if cmd == nil && !g.deliver { // approve: the short view read to its end in the window above the band
+			if cmd == nil && !g.deliver { // approve: the short view read to its end, under the popup
 				cmd = press(m, "end")
 			}
 			if cmd == nil || g.mode != 'w' || g.full {

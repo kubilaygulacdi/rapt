@@ -240,6 +240,12 @@ type Model struct {
 	note     string
 	bad      bool // note is an error
 
+	// By thread, my draft read to its last line on the reading screen at
+	// this size, every character of it shown: the SHA-256 of its bytes
+	// (pane.mine), which approve's popup counts as read when they are the
+	// bytes it sends.
+	reads map[string][32]byte
+
 	// The background loop's: the wait until its next check, and what
 	// arrived with the last read that brought something.
 	wait   time.Duration
@@ -263,22 +269,27 @@ func New(ctx context.Context, d Deps) *Model {
 	return m
 }
 
-// SetSize sets the size of the model's box.
-// SetSize sets the box's size. A change closes approve's dialog, or stops
-// its drain, back to the approve screen still asking (want), and what was
-// read above its band counts no more: a click aimed at one of its buttons
-// before the change must not land on another after it, nor the dialog
-// show beside text not seen in the new window. Reading to the end there,
-// or a, shows it again, after a new drain and query.
+// SetSize sets the box's size. A change closes approve's popup, or stops
+// its drain, back to the approve screen, and what was read on it, or on
+// the reading screen, counts no more: a click aimed at one of its buttons
+// before the change must not land on another after it, nor the popup
+// count text laid out for another width. Approve opens it again.
 func (m *Model) SetSize(w, h int) {
 	w, h = max(w, 1), max(h, 1)
-	if g := m.gate; g != nil && (w != m.w || h != m.h) {
-		g.ended = [2]bool{}
-		if !g.deliver && (g.mode == 'w' || g.mode == confirming) {
-			g.want, g.mode, g.note = true, 0, "The window changed size: read to the end above the dialog again, or press a."
-		}
+	if w == m.w && h == m.h {
+		return
 	}
-	m.w, m.h = w, h
+	if g := m.gate; g != nil && !g.deliver {
+		if g.popOn(m.h) {
+			g.note = "The window changed size: read to the end again, then choose Approve."
+		}
+		g.seen, g.far, g.prior = [2]bool{}, [2]int{}, false
+		if g.mode == 'w' || g.mode == confirming {
+			g.mode = 0
+		}
+		g.want = false
+	}
+	m.w, m.h, m.reads = w, h, nil
 }
 
 // Gated reports whether a gate screen is open: it takes every key.
@@ -981,7 +992,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		switch c := msg.Mouse(); {
-		case m.gate != nil && m.gate.dialog():
+		case m.gate != nil && m.gate.popOn(m.h):
 			return m, m.dialogClick(c)
 		case m.menu != nil:
 			cmd, press := m.menuClick(c)
@@ -1122,6 +1133,12 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	}
 	p.fill(top + n)
 	m.scroll = min(top, max(len(p.lines)-n, 0))
+	if p.whole && p.done() && m.scroll+n >= len(p.lines) && m.menu == nil { // my draft's last line shows, and every character of it
+		if m.reads == nil {
+			m.reads = map[string][32]byte{}
+		}
+		m.reads[r.thread] = p.mine
+	}
 	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
 }
 

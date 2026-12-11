@@ -3,6 +3,8 @@ package inbox
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -15,6 +17,11 @@ import (
 // lines never reflowed, tables with their columns aligned, **bold** bold.
 // The text comes in printable (flow.Printable, flow.Tabs): this only
 // adds styles.
+//
+// It drops some of a line's characters as markdown's marks, and cuts a
+// few lines at the width: layout says when it did more than drop marks
+// (hides), and the reading screen's read of my draft then counts for
+// nothing at approve's popup (Model.reads).
 
 var (
 	mdHeading = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
@@ -27,16 +34,32 @@ var (
 
 // markdown lays out text, w columns wide, for reading.
 func markdown(text string, w int) []string {
+	out, _ := layout(text, w)
+	return out
+}
+
+// layout is markdown's lines of text, w columns wide, and whether a
+// person reading them can miss a character of text that is not one of
+// markdown's marks: a heading's text ending in # (dropped as closing
+// marks, as C# loses its #), ** or __ that touch a letter or digit
+// outside the pair (dropped from inside a word, as snake__case__name
+// shows snakecasename), a table's line of dashes other than its second
+// (drawn as a rule, its cells gone), or a line cut at the width (a fence
+// line, a list item indented as wide as the box).
+func layout(text string, w int) (out []string, hides bool) {
 	w = max(w, 8)
+	hide := func(sp []span, touch bool) []span {
+		hides = hides || touch
+		return sp
+	}
 	src := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	var out []string
 	fence := ""
 	for i := 0; i < len(src); i++ {
 		l := src[i]
 		switch {
 		case fence != "":
 			if strings.HasPrefix(strings.TrimSpace(l), fence) {
-				fence = ""
+				fence, hides = "", hides || ansi.StringWidth(l) > w
 				out = append(out, faint.Styled(fit(l, w)))
 				continue
 			}
@@ -44,11 +67,14 @@ func markdown(text string, w int) []string {
 				out = append(out, faint.Styled("│ ")+s)
 			}
 		case mdFence.MatchString(l):
-			fence = mdFence.FindStringSubmatch(l)[1]
+			fence, hides = mdFence.FindStringSubmatch(l)[1], hides || ansi.StringWidth(l) > w
 			out = append(out, faint.Styled(fit(l, w)))
 		case strings.HasPrefix(strings.TrimSpace(l), "|"):
 			j := i
 			for j < len(src) && strings.HasPrefix(strings.TrimSpace(src[j]), "|") {
+				if k := j - i; k != 1 && mdSep.MatchString(src[j]) && strings.Contains(src[j], "-") {
+					hides = true // a rule, not the separator
+				}
 				j++
 			}
 			out = append(out, table(src[i:j], w)...)
@@ -59,7 +85,8 @@ func markdown(text string, w int) []string {
 			if len(sm[1]) == 1 {
 				st = ansi.Style{}.Bold().Underline(true)
 			}
-			out = append(out, wrap(inline(sm[2]), w, "", "", st)...)
+			hides = hides || strings.TrimSpace(l[len(sm[1]):]) != sm[2]
+			out = append(out, wrap(hide(spans(sm[2])), w, "", "", st)...)
 		case mdRule.MatchString(l):
 			out = append(out, faint.Styled(strings.Repeat("─", w)))
 		case mdItem.MatchString(l):
@@ -69,17 +96,20 @@ func markdown(text string, w int) []string {
 				mark = "•"
 			}
 			lead := sm[1] + mark + " "
-			out = append(out, wrap(inline(sm[3]), w, lead, strings.Repeat(" ", ansi.StringWidth(lead)), ansi.Style{})...)
+			out = append(out, wrap(hide(spans(sm[3])), w, lead, strings.Repeat(" ", ansi.StringWidth(lead)), ansi.Style{})...)
 		case mdQuote.MatchString(l):
 			q := faint.Styled("│ ")
-			out = append(out, wrap(inline(mdQuote.FindStringSubmatch(l)[1]), w, q, q, ansi.Style{})...)
+			out = append(out, wrap(hide(spans(mdQuote.FindStringSubmatch(l)[1])), w, q, q, ansi.Style{})...)
 		default:
 			rest := strings.TrimLeft(l, " ")
 			ind := strings.Repeat(" ", min(len(l)-len(rest), w/2))
-			out = append(out, wrap(inline(rest), w, ind, ind, ansi.Style{})...)
+			out = append(out, wrap(hide(spans(rest)), w, ind, ind, ansi.Style{})...)
 		}
 	}
-	return out
+	for _, l := range out {
+		hides = hides || ansi.StringWidth(l) > w // cut where it shows
+	}
+	return out, hides
 }
 
 // span is a piece of a line's text, bold or not.
@@ -91,11 +121,21 @@ type span struct {
 // inline is s's spans: **…** and __…__ bold, with their marks dropped;
 // a `code` span as it is, marks and all, nothing inside it bold.
 func inline(s string) []span {
-	var out []span
+	out, _ := spans(s)
+	return out
+}
+
+// spans is inline's spans of s, and whether a pair of marks it dropped
+// touches a letter or digit outside it: inside a word, where the marks
+// are the text's own.
+func spans(s string) (out []span, touch bool) {
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	prev := rune(0) // the last rune of the text before s
 	add := func(t string, b bool) {
 		if t == "" {
 			return
 		}
+		prev, _ = utf8.DecodeLastRuneInString(t)
 		if n := len(out); n > 0 && out[n-1].bold == b {
 			out[n-1].text += t
 			return
@@ -119,6 +159,8 @@ func inline(s string) []span {
 			}
 		case strings.HasPrefix(s, "**") || strings.HasPrefix(s, "__"):
 			if j := strings.Index(s[2:], s[:2]); j > 0 {
+				next, _ := utf8.DecodeRuneInString(s[j+4:])
+				touch = touch || word(prev) || word(next)
 				add(s[2:j+2], true)
 				s = s[j+4:]
 				continue
@@ -127,7 +169,7 @@ func inline(s string) []span {
 		add(s[:1], false)
 		s = s[1:]
 	}
-	return out
+	return out, touch
 }
 
 // cell is one rune of a line to wrap, and whether it is bold.

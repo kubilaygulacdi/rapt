@@ -104,6 +104,7 @@ func (m *Model) startEdit(thread string, seq int, title string) tea.Cmd {
 		return nil
 	}
 	m.note, m.bad = "opening your editor…", false
+	delete(m.reads, thread) // what I read may change
 	ctx, d := m.ctx, m.deps
 	return func() tea.Msg {
 		f, err := d.Open(ctx)
