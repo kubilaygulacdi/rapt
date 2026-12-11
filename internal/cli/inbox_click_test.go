@@ -99,7 +99,7 @@ func TestTUIClickApprove(t *testing.T) {
 	u.rightClick("! core-api", false)
 	u.want("│ Approve │")
 	u.click("Approve", false)
-	u.want("Each line follows", "more below", "Read to the end first: ", "[ Go to the end ]   [ No ]", "Approve: only a click on Yes in the popup sends")
+	u.want("Each line follows", "more below", "Read to the end first: ", "[ No ]   [ Go to the end ]", "Approve: only a click on Yes in the popup sends")
 	u.not("LAST-LINE", yesNo, "[ Send ]", "[ Short view ] [ Back ] [ ? keys ]")
 	u.want(ask)
 	u.wheel(60, 10, tea.MouseWheelUp)

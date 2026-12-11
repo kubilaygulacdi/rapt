@@ -283,7 +283,7 @@ func (m *Model) SetSize(w, h int) {
 		if g.popOn(m.h) {
 			g.note = "The window changed size: read to the end again, then choose Approve."
 		}
-		g.seen, g.far, g.prior = [2]bool{}, [2]int{}, false
+		g.seen, g.saw, g.prior = [2]bool{}, [2]map[int]bool{}, false
 		if g.mode == 'w' || g.mode == confirming {
 			g.mode = 0
 		}

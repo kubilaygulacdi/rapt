@@ -39,13 +39,16 @@ func markdown(text string, w int) []string {
 }
 
 // layout is markdown's lines of text, w columns wide, and whether a
-// person reading them can miss a character of text that is not one of
-// markdown's marks: a heading's text ending in # (dropped as closing
-// marks, as C# loses its #), ** or __ that touch a letter or digit
-// outside the pair (dropped from inside a word, as snake__case__name
-// shows snakecasename), a table's line of dashes other than its second
-// (drawn as a rule, its cells gone), or a line cut at the width (a fence
-// line, a list item indented as wide as the box).
+// person reading them can miss a character of the text, or read it as
+// something else, beyond markdown's plain marks. It errs on the side of
+// hiding: a heading's text ending in # (dropped as closing marks, as C#
+// loses its #); a pair of ** that is not plain emphasis, or any pair of __
+// (spans: x ** 2 + y ** 2 loses its operators, src/**/*.go its stars); a
+// rule of mixed marks (-*-); a quote's > followed by text (>=5 reads as
+// "=5"); a list item marked + (which may be a sum's); a table's line of
+// dashes other than its second (drawn as a rule, its cells gone); a line
+// that may not fit the width as flow.Screen counts it (cols: a fence
+// line, a list item indented as wide as the box, wide text).
 func layout(text string, w int) (out []string, hides bool) {
 	w = max(w, 8)
 	hide := func(sp []span, touch bool) []span {
@@ -59,7 +62,7 @@ func layout(text string, w int) (out []string, hides bool) {
 		switch {
 		case fence != "":
 			if strings.HasPrefix(strings.TrimSpace(l), fence) {
-				fence, hides = "", hides || ansi.StringWidth(l) > w
+				fence, hides = "", hides || cols(l) > w
 				out = append(out, faint.Styled(fit(l, w)))
 				continue
 			}
@@ -67,7 +70,7 @@ func layout(text string, w int) (out []string, hides bool) {
 				out = append(out, faint.Styled("│ ")+s)
 			}
 		case mdFence.MatchString(l):
-			fence, hides = mdFence.FindStringSubmatch(l)[1], hides || ansi.StringWidth(l) > w
+			fence, hides = mdFence.FindStringSubmatch(l)[1], hides || cols(l) > w
 			out = append(out, faint.Styled(fit(l, w)))
 		case strings.HasPrefix(strings.TrimSpace(l), "|"):
 			j := i
@@ -88,16 +91,22 @@ func layout(text string, w int) (out []string, hides bool) {
 			hides = hides || strings.TrimSpace(l[len(sm[1]):]) != sm[2]
 			out = append(out, wrap(hide(spans(sm[2])), w, "", "", st)...)
 		case mdRule.MatchString(l):
+			marks := strings.ReplaceAll(strings.TrimSpace(l), " ", "")
+			hides = hides || strings.Trim(marks, marks[:1]) != "" // mixed: -*-
 			out = append(out, faint.Styled(strings.Repeat("─", w)))
 		case mdItem.MatchString(l):
 			sm := mdItem.FindStringSubmatch(l)
 			mark := sm[2]
+			hides = hides || mark == "+" // + 1 may be a sum, not an item
 			if strings.Contains("-*+", mark) {
 				mark = "•"
 			}
 			lead := sm[1] + mark + " "
 			out = append(out, wrap(hide(spans(sm[3])), w, lead, strings.Repeat(" ", ansi.StringWidth(lead)), ansi.Style{})...)
 		case mdQuote.MatchString(l):
+			if t := strings.TrimLeft(l, " \t")[1:]; t != "" && t[0] != ' ' {
+				hides = true // >=5 shows as "│ =5"
+			}
 			q := faint.Styled("│ ")
 			out = append(out, wrap(hide(spans(mdQuote.FindStringSubmatch(l)[1])), w, q, q, ansi.Style{})...)
 		default:
@@ -107,9 +116,24 @@ func layout(text string, w int) (out []string, hides bool) {
 		}
 	}
 	for _, l := range out {
-		hides = hides || ansi.StringWidth(l) > w // cut where it shows
+		hides = hides || cols(l) > w // cut where it shows, or may be
 	}
 	return out, hides
+}
+
+// cols is how many columns s, laid out by rapt, may take on a terminal,
+// counted as flow.Screen counts so the terminal never cuts: a rune outside
+// ASCII two, but the glyphs rapt draws itself one.
+func cols(s string) int {
+	n := 0
+	for _, r := range ansi.Strip(s) {
+		if r < 0x80 || strings.ContainsRune("│•─┼→↪", r) {
+			n++
+		} else {
+			n += 2
+		}
+	}
+	return n
 }
 
 // span is a piece of a line's text, bold or not.
@@ -126,11 +150,12 @@ func inline(s string) []span {
 }
 
 // spans is inline's spans of s, and whether a pair of marks it dropped
-// touches a letter or digit outside it: inside a word, where the marks
-// are the text's own.
+// may be the text's own: any pair of __ (__init__ shows "init"), and a
+// pair of ** but plain emphasis, its text starting and ending with no
+// space, after the line's start or a space, before its end, a space or
+// one of .,;:!?) (x ** 2 + y ** 2, src/**/*.go).
 func spans(s string) (out []span, touch bool) {
-	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
-	prev := rune(0) // the last rune of the text before s
+	prev := rune(0) // the last rune of the text before s; 0 at the line's start
 	add := func(t string, b bool) {
 		if t == "" {
 			return
@@ -159,9 +184,14 @@ func spans(s string) (out []span, touch bool) {
 			}
 		case strings.HasPrefix(s, "**") || strings.HasPrefix(s, "__"):
 			if j := strings.Index(s[2:], s[:2]); j > 0 {
-				next, _ := utf8.DecodeRuneInString(s[j+4:])
-				touch = touch || word(prev) || word(next)
-				add(s[2:j+2], true)
+				inner, after := s[2:j+2], s[j+4:]
+				first, _ := utf8.DecodeRuneInString(inner)
+				last, _ := utf8.DecodeLastRuneInString(inner)
+				next, _ := utf8.DecodeRuneInString(after)
+				plain := s[:2] == "**" && !unicode.IsSpace(first) && !unicode.IsSpace(last) &&
+					(prev == 0 || unicode.IsSpace(prev)) && (after == "" || unicode.IsSpace(next) || strings.ContainsRune(".,;:!?)", next))
+				touch = touch || !plain
+				add(inner, true)
 				s = s[j+4:]
 				continue
 			}

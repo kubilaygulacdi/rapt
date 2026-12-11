@@ -96,31 +96,38 @@ reading screen, see below) and every flag is acknowledged, it has Yes
 (after the drain and the terminal's answer, below):
 
 ```
-│ What we ask of core-api                                                │
-│ - Which states do you send, and how often?                             │
-│        ┌────────────────────────────────────────────────────────┐      │
-│        │  Send this to Bora (core-api)?                         │      │
-│        │                                                        │      │
-│        │                    [ Yes ]   [ No ]                    │      │
-│        │  Only a click on Yes sends. Esc closes this.           │      │
-│        │  No mouse? Esc, then in a shell run: rapt approve T-…  │      │
-│        └────────────────────────────────────────────────────────┘      │
-│ Thanks.                                                                │
-│665 bytes · lines 3-30 of 30                                            │
-│sha256 5c39…                                                            │
-│0 of 0 scanner flags acknowledged                                       │
-│Approve: only a click on Yes in the popup sends · esc closes it         │
+│ What we ask of core-api
+│ - Which states do you send, and how often?
+│ ┌────────────────────────────────────────────────────────────────────┐
+│ │  Send this to Bora (core-api)?                                     │
+│ │                                                                    │
+│ │               [ Yes ]   [ No ]                                     │
+│ │  Only a click on Yes sends. Esc closes this.                       │
+│ │  No mouse? Esc, then in a shell run: rapt approve T-…              │
+│ └────────────────────────────────────────────────────────────────────┘
+│ Thanks.
+665 bytes · lines 3-30 of 30
+sha256 5c39…
+0 of 0 scanner flags acknowledged
+Approve: only a click on Yes in the popup sends · esc closes it
 ```
 
-Otherwise it says what is left, with a button in Yes's place:
+Otherwise it says what is left, with a button right of `[ No ]`:
 `Read to the end first: N lines not seen yet` and `[ Go to the end ]`,
 which scrolls the text to its end (then the drain, then Yes once the
 terminal answered); or `N scanner flags aren't acknowledged yet` and
 `[ Go to the flag ]`, which closes the popup on the first flag left
-(acknowledge it, then Approve again). The rows the popup covers count as
-not seen: the end of the text is never under it (Go to the end puts the
-last line in the bottom row, or, for a short text the popup covers, just
-above it), and space acknowledges no flag it covers. The arrows and the
+(acknowledge it, then Approve again). The popup's size and its buttons'
+columns never change: `[ No ]` in the middle, Yes left of it, the Go to
+buttons right of it, so Yes never shows where one of those was. And Yes
+counts only once the terminal answered a second query, sent 600 ms after
+the answer that showed it (the frame drawing Yes written, then a double
+click's interval): a click as Yes shows says it came too early. The rows
+the popup covers count as not seen (N counts every line not seen yet):
+the end of the text is never under it (Go to the end puts the last line
+in the bottom row, or, for a short text the popup covers, just above
+it), and space acknowledges a flag only when it and the line it is on
+show whole, uncovered (in a 13-row window, only with the popup closed). The arrows and the
 wheel scroll the text under it. A window under 13 rows can't approve
 here; `rapt approve` in a shell does. A change of the window's size
 closes the popup, and what was read counts no more: read to the end
@@ -130,10 +137,13 @@ again, then Approve.
 reading screen counts as read when the bytes approve sends are the same
 (the SHA-256 of `message.Render` of the draft the reading screen held,
 against the gate's) and the reading screen showed every character of it:
-its markdown (`md.go`) drops marks, and `layout` says when it can hide
-more (a heading ending in `#`, `**` or `__` inside a word, a table's
-line of dashes other than its second, a line cut at the width); such a
-draft is read on the approve screen. A menu open over the end, an edit,
+its markdown (`md.go`) drops marks, and `layout` says, erring on the side
+of hiding, when it can hide more or change what text reads as: a heading
+ending in `#`, any `__` pair, a `**` pair but plain emphasis (`x ** 2`,
+`src/**/*.go`), a rule of mixed marks, a quote's `>` followed by text, an
+item marked `+`, a table's line of dashes other than its second, a line
+that may not fit the width as `flow.Screen` counts it (non-ASCII as two
+columns); such a draft is read on the approve screen. A menu open over the end, an edit,
 or a resize makes it count no more; a redrafted or renumbered draft has
 other bytes.
 

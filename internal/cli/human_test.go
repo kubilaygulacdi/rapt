@@ -167,7 +167,7 @@ func TestTUIGateFullText(t *testing.T) {
 	u.m.SetSize(120, 40)         // a person's view fits; the exact bytes do not; the resize: that read counts no more
 	u.menu(1)
 	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below",
-		"Read to the end first: ", ask, "[ Go to the end ]   [ No ]")
+		"Read to the end first: ", ask, "[ No ]   [ Go to the end ]")
 	u.not(yesNo)
 	u.keys("a")
 	u.want("Read to the end first: ")

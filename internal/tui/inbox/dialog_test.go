@@ -75,11 +75,26 @@ func click(m *Model, x, y int) tea.Cmd {
 	return cmd
 }
 
-// answered is the terminal's answer to the query the popup on g sent
-// once its Yes was drawn.
-func answered(m *Model, g *gate) {
+// yesShows is the terminal's answer to the query the popup on g sent once
+// drawn with "…": its Yes shows, and does not count yet.
+func yesShows(t *testing.T, m *Model, g *gate) {
+	t.Helper()
 	m.Update(asked{g, g.gen})
+	if _, cmd := m.Update(uv.PrimaryDeviceAttributesEvent{62, 22}); cmd == nil || g.armed != -1 {
+		t.Fatalf("Yes shows, and no query of its own follows (armed %d)", g.armed)
+	}
+}
+
+// answered is yesShows, then armAfter later the query sent once Yes was
+// drawn, and the terminal's answer to it: Yes counts.
+func answered(t *testing.T, m *Model, g *gate) {
+	t.Helper()
+	yesShows(t, m, g)
+	m.Update(arm{g, g.gen})
 	m.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
+	if g.armed <= 0 || m.answers < g.armed {
+		t.Fatalf("Yes's own query not answered: armed %d, answers %d", g.armed, m.answers)
+	}
 }
 
 // TestPopupLayout: approve's popup is centered over the gate screen's
@@ -104,9 +119,9 @@ func TestPopupLayout(t *testing.T) {
 				keys     string
 				reason   string
 			}{
-				{0, true, 0, false, "[ Go to the end ]   [ No ]", "end no", fmt.Sprintf("Read to the end first: %d lines not seen yet", 62-7-body)}, // 2 lines of header,
-				{0, true, 2, false, "[ Go to the flag ]   [ No ]", "flag no", "2 scanner flags aren't acknowledged yet: acknowledge each first"},
-				{0, true, 1, false, "[ Go to the flag ]   [ No ]", "flag no", "1 scanner flag isn't acknowledged yet: acknowledge it first"},
+				{0, true, 0, false, "[ No ]   [ Go to the end ]", "no end", fmt.Sprintf("Read to the end first: %d lines not seen yet", 62-(body-popH))}, // 2 lines of header; lines 1-7 and those under the popup not seen
+				{0, true, 2, false, "[ No ]   [ Go to the flag ]", "no flag", "2 scanner flags aren't acknowledged yet: acknowledge each first"},
+				{0, true, 1, false, "[ No ]   [ Go to the flag ]", "no flag", "1 scanner flag isn't acknowledged yet: acknowledge it first"},
 				{'w', false, 0, false, "…", "", ""},
 				{confirming, false, 0, false, "…", "", ""},
 				{confirming, false, 0, true, "[ Yes ]   [ No ]", "yes no", ""},
@@ -184,7 +199,7 @@ func confirmed(t *testing.T, m *Model, g *gate) (answer func()) {
 	if !g.dialog() || tick == nil {
 		t.Fatalf("no Yes after the drain: mode %q", g.mode)
 	}
-	return func() { answered(m, g) }
+	return func() { answered(t, m, g) }
 }
 
 // TestApproveDialog: once read, Approve opens the popup and, after the
@@ -254,7 +269,7 @@ func TestApproveReadBefore(t *testing.T) {
 		t.Fatalf("Approve with the end read before: cmd %v, mode %q", cmd != nil, g.mode)
 	}
 	m.Update(cmd())
-	answered(m, g)
+	answered(t, m, g)
 	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "[ Yes ]   [ No ]") || g.top != 0 {
 		t.Fatalf("no Yes, or the text moved (top %d):\n%s", g.top, v)
 	}
@@ -278,7 +293,7 @@ func TestApproveGoToEnd(t *testing.T) {
 		unseen  int
 		lastRow int // where Go to the end puts the last line
 	}{
-		{"long", 60, 62 - 26, 25}, // 2 lines of header
+		{"long", 60, 62 - (26 - popH), 25}, // 2 lines of header; those under the popup not seen
 		{"short, its end under the popup", 12, 14 - popY(26), popY(26) - 1},
 	} {
 		m, g := texted(30, c.n)
@@ -302,13 +317,64 @@ func TestApproveGoToEnd(t *testing.T) {
 		if rows[c.lastRow] != ansi.Strip(fit(lines[len(lines)-1], m.w)) || c.lastRow >= popY(26) && c.lastRow < popY(26)+popH {
 			t.Fatalf("%s: the last line is not at row %d:\n%s", c.name, c.lastRow, strings.Join(rows, "\n"))
 		}
+		if click(m, x, y) != nil || g.mode != 'w' { // a double click's second, while it drains
+			t.Fatalf("%s: a second click on Go to the end did something", c.name)
+		}
 		m.Update(cmd())
 		if v := ansi.Strip(m.View().Content); strings.Contains(v, "[ Yes ]") || click(m, yes, y) != nil || g.mode != confirming {
 			t.Fatalf("%s: Yes before the terminal answered:\n%s", c.name, v)
 		}
-		answered(m, g)
+		yesShows(t, m, g)
+		if v := ansi.Strip(m.View().Content); !strings.Contains(v, "[ Yes ]") {
+			t.Fatalf("%s: no Yes once the terminal answered:\n%s", c.name, v)
+		}
+		if click(m, x, y) != nil || g.mode != confirming { // a double click's second, as Yes shows: where Go to the end was
+			t.Fatalf("%s: a second click on Go to the end, as Yes showed, did something", c.name)
+		}
+		if click(m, yes, y) != nil || g.mode != confirming || !strings.Contains(g.note, "that click came as Yes showed") {
+			t.Fatalf("%s: a click on Yes before its own query was answered: mode %q, note %q", c.name, g.mode, g.note)
+		}
+		m.Update(arm{g, g.gen})
+		if click(m, yes, y) != nil || g.mode != confirming {
+			t.Fatalf("%s: a click on Yes before the terminal answered its own query did something", c.name)
+		}
+		m.Update(uv.PrimaryDeviceAttributesEvent{62, 22})
 		if cmd := click(m, yes, y); cmd == nil || g.mode != 'b' {
 			t.Fatalf("%s: Yes after the end was read: cmd %v, mode %q", c.name, cmd != nil, g.mode)
+		}
+	}
+}
+
+// TestPopupYesApart: at every width a gate approves in, no cell where the
+// popup shows [ Go to the end ] or [ Go to the flag ] is ever one of
+// [ Yes ]'s, so no click aimed at those lands on Yes.
+func TestPopupYesApart(t *testing.T) {
+	for w := gateW; w <= 200; w++ {
+		m, g := texted(30, 60)
+		m.SetSize(w, 30)
+		cells := func(key string) map[int]bool {
+			_, _, _, b := g.box(m.w, m.h, true)
+			out := map[int]bool{}
+			for x := -1; x <= w; x++ {
+				if b.at(x, b.y) == key {
+					out[x] = true
+				}
+			}
+			return out
+		}
+		g.mode, g.want = confirming, false
+		yes := cells("yes")
+		g.mode, g.want = 0, true
+		end := cells("end")
+		g.flags, g.acked = []scan.Flag{{Line: 5, Rule: "r1"}}, []bool{false}
+		flag := cells("flag")
+		if len(yes) != 7 || len(end) == 0 || len(flag) == 0 {
+			t.Fatalf("%d wide: yes %d cells, end %d, flag %d", w, len(yes), len(end), len(flag))
+		}
+		for x := range yes {
+			if end[x] || flag[x] {
+				t.Fatalf("%d wide: column %d is Yes's and a Go to button's", w, x)
+			}
 		}
 	}
 }
@@ -339,8 +405,9 @@ func TestPopupFlags(t *testing.T) {
 }
 
 // TestPopupCoveredFlag: with the popup open, space acknowledges no flag
-// the popup covers; it brings the flag to the row just above the popup,
-// where space acknowledges it.
+// unless the flag and the line it is on show whole, uncovered; it brings
+// them just above the popup, where space acknowledges it. In a window with
+// no room for them beside the popup, space acknowledges nothing.
 func TestPopupCoveredFlag(t *testing.T) {
 	m, g := texted(30, 40)
 	g.flags, g.acked = []scan.Flag{{Line: 20, Rule: "r1"}}, []bool{false}
@@ -357,6 +424,24 @@ func TestPopupCoveredFlag(t *testing.T) {
 	}
 	if m.Update(tea.KeyPressMsg{Code: tea.KeySpace}); !g.acked[0] {
 		t.Fatal("space on the flag above the popup acknowledged nothing")
+	}
+
+	// 13 rows: no room above or below the popup for the flagged line and
+	// its flag together, so space acknowledges nothing; Esc closes the
+	// popup, and then it does.
+	m, g = texted(approveH, 40)
+	g.flags, g.acked = []scan.Flag{{Line: 20, Rule: "r1"}}, []bool{false}
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	for range 3 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+		if m.View(); g.acked[0] || !g.popOn(m.h) {
+			t.Fatalf("13 rows: space acknowledged a flag not shown whole (popup %v, top %d)", g.popOn(m.h), g.top)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab}) // to it: tab moves on from one flag to itself
+	if m.Update(tea.KeyPressMsg{Code: tea.KeySpace}); !g.acked[0] {
+		t.Fatal("13 rows, the popup closed: space on the flag shown whole acknowledged nothing")
 	}
 }
 

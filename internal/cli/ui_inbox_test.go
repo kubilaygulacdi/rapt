@@ -378,7 +378,8 @@ func TestUIApprove(t *testing.T) {
 		t.Fatalf("the dialog does not name who receives it:\n%s", shown)
 	}
 	u.keys("y", "enter")
-	u.until(yesNo) // no key sends
+	u.until(yesNo)        // no key sends
+	u.settle(time.Second) // Yes counts once its own query is answered, a double click's interval after it showed
 	u.click("[ Yes ]")
 	u.until("· Sent")
 	u.until("Your document to Bora was sent") // the sync after it, at once
@@ -433,7 +434,9 @@ func TestUIInboxSmoke(t *testing.T) {
 	t.Logf("approve screen:\n%s", wait("Send this to Bora (core-api)?"))
 	run("send-keys", "-t", "rapt", "End") // read on the reading screen already, or not: Yes follows
 	t.Logf("dialog:\n%s", wait(yesNo))
-	clickAt(t, run, wait(yesNo), "[ Yes ]")
+	shown := wait(yesNo)
+	time.Sleep(time.Second) // Yes counts once its own query is answered, a double click's interval after it showed
+	clickAt(t, run, shown, "[ Yes ]")
 	t.Logf("sent:\n%s", wait("· Sent"))
 	run("send-keys", "-t", "rapt", "C-p", "q")
 	wait("quit and stop 1")

@@ -543,7 +543,9 @@ func TestTUISmoke(t *testing.T) {
 	wait("Send this to Bora (core-api)?")
 	run("send-keys", "-t", "rapt", "End") // read on the reading screen already, or not: Yes follows
 	t.Logf("dialog:\n%s", wait(yesNo))
-	clickAt(t, run, wait(yesNo), "[ Yes ]")
+	shown := wait(yesNo)
+	time.Sleep(time.Second) // Yes counts once its own query is answered, a double click's interval after it showed
+	clickAt(t, run, shown, "[ Yes ]")
 	wait("Sent threads/")
 	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")

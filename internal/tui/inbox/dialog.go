@@ -59,36 +59,45 @@ func (g *gate) dialog() bool { return g.mode == confirming && !g.deliver }
 
 // box is g's popup in a box w by h: its lines, its top-left cell and its
 // buttons' row. While the text is still to be read, it says what to do
-// first and its buttons go there; Yes shows once the terminal answered a
-// confirming popup (answered); before, "…"; while it sends, "Sending…".
+// first and has the button that goes there; Yes shows once the terminal
+// answered a confirming popup (answered); before, "…"; while it sends,
+// "Sending…". Its size and place don't change with what it says, and its
+// buttons keep their columns: [ No ] in the middle, Yes's left of it,
+// [ Go to the end ] or [ Go to the flag ] right of it, so Yes never shows
+// where a click aimed at one of those could land.
 func (g *gate) box(w, h int, answered bool) (lines []string, x, y int, buttons dialogRow) {
 	ask := one(fmt.Sprintf("Send this to %s?", cmp.Or(g.to, g.out.Msg.To.Project)))
 	left, reason := "", ""
 	if g.mode == 0 { // what is left to do, while it reads
 		left, reason = g.left(w)
 	}
-	var btn bar
+	yes := part{"       ", ""} // Yes's columns: blank but when it shows
+	var rest bar
 	switch {
 	case g.dialog() && answered:
-		btn = bar{{"[ Yes ]", "yes"}, {"   ", ""}, {"[ No ]", "no"}}
+		yes = part{"[ Yes ]", "yes"}
 	case g.mode == 'b':
-		btn = bar{{"Sending…", ""}}
+		yes = part{"Sending…", ""}
 	case g.mode == 0 && left != "":
-		btn = bar{{left, map[string]string{"[ Go to the flag ]": "flag", "[ Go to the end ]": "end"}[left]}, {"   ", ""}, {"[ No ]", "no"}}
+		rest = bar{{"   ", ""}, {left, map[string]string{"[ Go to the flag ]": "flag", "[ Go to the end ]": "end"}[left]}}
 	default:
-		btn = bar{{"…", ""}}
+		yes = part{"   …   ", ""}
+	}
+	btn := append(bar{yes, {"   ", ""}, {"[ No ]", "no"}}, rest...)
+	if g.mode == 'b' || g.dialog() && !answered || g.mode == 'w' {
+		btn = bar{yes} // no button while it drains, waits or sends
 	}
 	text := []string{ask, reason, "\x00", "Only a click on Yes sends. Esc closes this.", "No mouse? Esc, then in a shell run: rapt approve " + one(g.out.Msg.Thread)}
-	inner := 0
-	for _, t := range append(text, btn.String()) {
-		inner = max(inner, ansi.StringWidth(t)+4)
+	inner := popReason // the widest reason, so it never changes size
+	for _, t := range text {
+		inner = max(inner, ansi.StringWidth(t))
 	}
-	inner = min(inner, w-2)
+	inner = min(inner+4, w-2)
 	x, y = max((w-inner-2)/2, 0), popY(g.body(h))
+	lead := max((inner-popRow)/2, 0) // the same for every row of buttons
 	lines = []string{"┌" + strings.Repeat("─", inner) + "┐"}
 	for i, t := range text {
-		if t == "\x00" { // the buttons, centered
-			lead := max((inner-ansi.StringWidth(btn.String()))/2, 0)
+		if t == "\x00" {
 			buttons = dialogRow{bar: append(bar{{strings.Repeat(" ", lead), ""}}, btn...), y: y + 1 + i, x: x + 1, w: inner}
 			t = buttons.bar.String()
 		} else if t != "" {
@@ -98,6 +107,10 @@ func (g *gate) box(w, h int, answered bool) (lines []string, x, y int, buttons d
 	}
 	return append(lines, "└"+strings.Repeat("─", inner)+"┘"), x, y, buttons
 }
+
+// popReason is the widest line saying what is left to do that the popup
+// leaves room for; popRow its widest row of buttons, "[ Yes ]   [ No ]   [ Go to the flag ]".
+const popReason, popRow = 66, 7 + 3 + 6 + 3 + 18
 
 // left is what approve's popup on g, w columns wide, says is left to do
 // before Yes, and its button: a flag to acknowledge, or lines not seen
@@ -114,7 +127,7 @@ func (g *gate) left(w int) (button, reason string) {
 		return "", ""
 	}
 	lines, _ := g.lines(w)
-	if n := len(lines) - g.far[g.which()]; n != 1 {
+	if n := g.unseen(len(lines)); n != 1 {
 		return "[ Go to the end ]", fmt.Sprintf("Read to the end first: %d lines not seen yet", n)
 	}
 	return "[ Go to the end ]", "Read to the end first: 1 line not seen yet"
@@ -152,10 +165,11 @@ func (m *Model) dialogClick(c tea.Mouse) tea.Cmd {
 	on := c.X >= x && c.X < x+ansi.StringWidth(box[0]) && c.Y >= y && c.Y < y+len(box)
 	switch buttons.at(c.X, c.Y) {
 	case "yes":
-		if g.dialog() && answered { // as drawn: Yes shows only then
+		if g.dialog() && answered && g.armed > 0 && m.answers >= g.armed { // drawn a double click's interval ago, and answered since
 			g.mode = 'b'
 			return m.approveGate(g)
 		}
+		g.note = "Nothing was sent: that click came as Yes showed. Click Yes again."
 	case "no":
 		g.mode, g.want = 0, false
 	case "end":
@@ -166,9 +180,9 @@ func (m *Model) dialogClick(c tea.Mouse) tea.Cmd {
 		g.top = g.end(len(lines), m.h)
 		return m.wanted(g, false)
 	case "flag":
-		lines, at := g.lines(m.w)
+		lines, at, from := g.flagged(m.w)
 		g.want, g.sel = false, max(slices.Index(g.acked, false), 0)
-		g.top = max(min(at[g.sel]-g.body(m.h)/2, g.end(len(lines), m.h)), 0)
+		g.top = max(min(g.place(from[g.sel], at[g.sel], m.h), g.end(len(lines), m.h)), 0)
 		g.note = "Acknowledge each flag: space on it, tab to the next, A for all. Then choose Approve again."
 	default:
 		if on && g.dialog() && !answered {

@@ -102,13 +102,13 @@ func (p *pane) fill(n int) {
 }
 
 // shows reports whether the reading screen, w columns wide, shows every
-// character of body that is not one of markdown's marks: as markdown
-// (layout), or with full as its exact text, each line wrapped after the
-// gutter, never cut.
+// character of body that is not one of markdown's plain marks: as
+// markdown (layout), or with full as its exact text, each line wrapped
+// after the gutter, never cut (cols).
 func shows(body string, w int, full bool) bool {
 	if full {
 		for _, l := range strings.Split(flow.Screen(flow.Printable(body), w), "\n") {
-			if ansi.StringWidth(l) > w {
+			if cols(l) > w {
 				return false
 			}
 		}

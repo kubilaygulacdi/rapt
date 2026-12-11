@@ -126,18 +126,20 @@ func TestReadingScreen(t *testing.T) {
 
 // TestLayoutHides: layout says when the reading screen's markdown can hide
 // a character that is not one of its marks, so a read there does not
-// count at approve's popup: a heading ending in #, ** or __ touching a
-// letter or digit outside the pair, a table's line of dashes other than
-// its second, a line cut at the width. Marks dropped as marks, HTML
-// comments and links (shown as written), code lines (wrapped) hide
-// nothing. Its lines are markdown's.
+// count at approve's popup, erring on the side of hiding: a heading ending
+// in #, any __ pair, a ** pair but plain emphasis, a rule of mixed marks,
+// a quote's > followed by text, an item marked +, a table's line of dashes
+// other than its second, a line that may not fit the width as flow.Screen
+// counts it. Plain marks, HTML comments and links (shown as written),
+// code lines (wrapped) hide nothing. Its lines are markdown's.
 func TestLayoutHides(t *testing.T) {
 	long := strings.Repeat("word ", 12)
 	for _, c := range []struct {
 		text  string
 		hides bool
 	}{
-		{"# Title\n\nSome **bold** text, a __strong__ one.", false},
+		{"# Title\n\nSome **bold** text, and **this**.", false},
+		{"a __strong__ one", true},
 		{"# Use C#", true},
 		{"## Pay ref 12##", true},
 		{"# Closing marks #", true},
@@ -148,7 +150,20 @@ func TestLayoutHides(t *testing.T) {
 		{strings.Repeat(" ", 40) + "- an item indented as wide as the box", true},
 		{"call snake__case__name here", true},
 		{"2**3**4", true},
-		{"__init__ is a method", false},
+		{"__init__ is a method", true},
+		{"x ** 2 + y ** 2", true},
+		{"a ** b ** c", true},
+		{"src/**/*.go and lib/**/*.ts", true},
+		{"(**bold**)", true},
+		{`use "**" globs`, false}, // one ** alone: shown as written
+		{"-*-", true},
+		{"_-_", true},
+		{"---", false},
+		{">=5 retries", true},
+		{"+ 1", true},
+		{"* an item", false},
+		{strings.Repeat("é", 30), true}, // fits as ansi measures it, not as flow.Screen counts it
+		{strings.Repeat("é", 20), false},
 		{"a **b**, c", false},
 		{"| a | b |\n|---|---|\n| 1 | 2 |", false},
 		{"| a | b |\n|---|---|\n| - | - |", true},

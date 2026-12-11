@@ -51,17 +51,18 @@ type gate struct {
 	unlock  func()      // the approve lock of the thread
 	flags   []scan.Flag
 	acked   []bool
-	sel     int     // the selected flag
-	top     int     // the first line shown
-	full    bool    // the exact bytes show, not the short view of them
-	seen    [2]bool // the last line of the short view, of the exact bytes, has been on screen, in a row approve's popup leaves uncovered
-	far     [2]int  // how many of their lines, from the top, have been: through the last one on screen so
-	prior   bool    // approve: my draft, these bytes, was read to its last line on the reading screen (Model.reads)
-	mode    byte    // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming (deliver's confirm line, approve's popup with Yes), 'b' busy
-	want    bool    // the confirm was asked for: it shows once the text is read (send); on approve the popup shows meanwhile
-	to      string  // who confirming sends to, or delivers from: "Bora (core-api)"
-	gen     int     // the drain in progress
-	fence   int     // the number of the terminal query sent with the confirm line or popup
+	sel     int             // the selected flag
+	top     int             // the first line shown
+	full    bool            // the exact bytes show, not the short view of them
+	seen    [2]bool         // the last line of the short view, of the exact bytes, has been on screen, in a row approve's popup leaves uncovered
+	saw     [2]map[int]bool // which of their lines have been on screen so
+	prior   bool            // approve: my draft, these bytes, was read to its last line on the reading screen (Model.reads)
+	mode    byte            // 0 reading, '?' the key list, 'y' acknowledge all? y/n, 'w' draining, confirming (deliver's confirm line, approve's popup with Yes), 'b' busy
+	want    bool            // the confirm was asked for: it shows once the text is read (send); on approve the popup shows meanwhile
+	to      string          // who confirming sends to, or delivers from: "Bora (core-api)"
+	gen     int             // the drain in progress
+	fence   int             // the number of the terminal query sent with the confirm line or popup
+	armed   int             // approve: the number of the query sent armAfter after the popup's Yes was first drawn (-1 while that wait runs): Yes counts once it is answered
 	note    string
 }
 
@@ -76,6 +77,14 @@ const confirming = 'c'
 // written the line, unless writing to the terminal is held up that long.
 const queryAfter = 100 * time.Millisecond
 
+// armAfter is how long after the terminal answered the popup's query,
+// which shows its Yes, Yes's own query goes out: queryAfter for the frame
+// that draws Yes to be written, then a double click's interval, so the
+// second click of one aimed at the button Yes replaced, or a click begun
+// before Yes was there, comes before that query's answer and counts for
+// nothing.
+const armAfter = queryAfter + 500*time.Millisecond
+
 // lostAfter is how long a query may go unanswered before it counts as lost
 // (its answer read by an $EDITOR run meanwhile), once its line is gone.
 const lostAfter = 2 * time.Second
@@ -88,6 +97,11 @@ type (
 	}
 	// lost is lostAfter after query n went out.
 	lost int
+	// arm is armAfter after g's popup, gen, first showed Yes.
+	arm struct {
+		g   *gate
+		gen int
+	}
 	// asking is the menu's Approve or Deliver on g, once it opened.
 	asking struct{ g *gate }
 	opened struct {
@@ -278,7 +292,7 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 			// sent before: a key read before the answer was typed before
 			// the query reached it, even one Bubble Tea read before the
 			// drain and handed over after it.
-			g.mode, g.fence = confirming, m.queries+1
+			g.mode, g.fence, g.armed = confirming, m.queries+1, 0
 			m.menu = nil // nothing over the confirm: a menu's item is never clicked through to it
 			gen := g.gen
 			return tea.Tick(queryAfter, func(time.Time) tea.Msg { return asked{g, gen} })
@@ -296,10 +310,24 @@ func (m *Model) gateMsg(msg tea.Msg) tea.Cmd {
 		// outstanding stay so across gates: a late answer counts for its
 		// own query, never for a later one.
 		m.answers = min(m.answers+1, m.queries)
+		if g != nil && g.dialog() && g.armed == 0 && m.answers >= g.fence {
+			// The popup's Yes shows from the next frame; its own query
+			// follows armAfter later, and Yes counts once that is answered.
+			g.armed = -1
+			gen := g.gen
+			return tea.Tick(armAfter, func(time.Time) tea.Msg { return arm{g, gen} })
+		}
+	case arm:
+		if g != nil && msg.g == g && msg.gen == g.gen && g.dialog() && g.armed == -1 {
+			m.queries++
+			g.armed = m.queries
+			n := lost(m.queries)
+			return tea.Batch(tea.Raw(ansi.RequestPrimaryDeviceAttributes), m.deps.Tick(lostAfter, func(time.Time) tea.Msg { return n }))
+		}
 	case lost:
 		// Still unanswered: lost, unless its line still waits for it (a
 		// slow terminal), which keeps waiting. Then it is asked again later.
-		if waiting := g != nil && g.mode == confirming && g.fence == int(msg); m.answers < int(msg) && !waiting {
+		if waiting := g != nil && g.mode == confirming && (g.fence == int(msg) || g.armed == int(msg)); m.answers < int(msg) && !waiting {
 			m.answers = int(msg)
 		} else if waiting {
 			return m.deps.Tick(lostAfter, func(time.Time) tea.Msg { return msg })
@@ -367,8 +395,7 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	lines, at := g.lines(m.w)
-	body := g.body(m.h)
+	lines, at, from := g.flagged(m.w)
 	g.window(len(lines), m.h)
 	switch key {
 	case "esc", "q":
@@ -392,19 +419,16 @@ func (m *Model) gateKey(k tea.KeyPressMsg) tea.Cmd {
 	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
 		g.scroll(key, len(lines), m.h)
 	case "tab", "space":
-		// space acknowledges the selected flag only once it is on screen,
-		// in a row approve's popup leaves uncovered; the flag gone to
-		// shows mid-screen, or just above the popup.
+		// space acknowledges the selected flag only once it and the line
+		// it is on are on screen whole, in rows approve's popup leaves
+		// uncovered; the flag gone to shows so, if the window has room.
 		if len(g.flags) == 0 {
 			break
-		} else if key == "tab" || g.shown(at[g.sel], m.h) {
+		} else if key == "tab" || g.whole(from[g.sel], at[g.sel], m.h) {
 			g.acked[g.sel] = g.acked[g.sel] || key == "space"
 			g.sel = (g.sel + 1) % len(g.flags)
 		}
-		g.top = at[g.sel] - body/2
-		if g.popOn(m.h) {
-			g.top = at[g.sel] - (popY(body) - 1)
-		}
+		g.top = g.place(from[g.sel], at[g.sel], m.h)
 	case "A":
 		if unacked >= 0 {
 			g.mode = 'y'
@@ -545,17 +569,33 @@ func (m *Model) editGate(g *gate) tea.Cmd {
 }
 
 // window fits g.top to n lines shown in a box h high (body rows at a
-// time), and notes how far down the view shown its lines have been on
-// screen, in rows approve's popup leaves uncovered (far), and when that
-// reaches its last line (seen).
+// time), and notes which lines of the view shown have been on screen, in
+// rows approve's popup leaves uncovered (saw), and when its last line has
+// (seen).
 func (g *gate) window(n, h int) {
 	g.top = max(min(g.top, g.end(n, h)), 0)
+	v := g.which()
+	if g.saw[v] == nil {
+		g.saw[v] = map[int]bool{}
+	}
 	for i := g.top; i < min(n, g.top+g.body(h)); i++ {
 		if g.shown(i, h) {
-			g.far[g.which()] = max(g.far[g.which()], i+1)
+			g.saw[v][i] = true
 		}
 	}
-	g.seen[g.which()] = g.seen[g.which()] || g.far[g.which()] >= n
+	g.seen[v] = g.seen[v] || g.saw[v][n-1]
+}
+
+// unseen is how many of the n lines of the view g shows have not been on
+// screen where they count (saw).
+func (g *gate) unseen(n int) int {
+	left := n
+	for i, saw := range g.saw[g.which()] {
+		if saw && i < n {
+			left--
+		}
+	}
+	return left
 }
 
 // untold is how many lines of its message g's short view, w columns wide,
@@ -674,6 +714,13 @@ const gateW, gateH = len("sha256 ") + 64, footer + 3
 // bytes as 'rapt approve --full' shows them. Each scanner flag shows on its
 // own line after the line it is on. at is each flag's line.
 func (g *gate) lines(w int) (lines []string, at []int) {
+	lines, at, _ = g.flagged(w)
+	return lines, at
+}
+
+// flagged is lines, with from: where the rows of the line each flag is on
+// start.
+func (g *gate) flagged(w int) (lines []string, at, from []int) {
 	m := g.out.Msg
 	if g.deliver {
 		m = g.ans.Msg
@@ -696,9 +743,11 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 		if !brief {
 			screen = strings.Split(strings.TrimSuffix(flow.Screen(l.Text+"\n", w), "\n"), "\n")
 		}
+		start := len(lines)
 		lines = append(lines, screen...)
 		for i, fl := range g.flags {
 			if fl.Line == l.N {
+				from = append(from, start)
 				mark := map[bool]string{false: "[ ]", true: "[x]"}[g.acked[i]]
 				s := fmt.Sprintf("  ⚑ %s %s %s at line %d col %d: %s", mark, fl.Kind, fl.Rule, fl.Line, fl.Col, fl.Excerpt)
 				if i == g.sel {
@@ -711,7 +760,34 @@ func (g *gate) lines(w int) (lines []string, at []int) {
 	if brief {
 		lines = append(append(lines, lay(g.sum, w)...), fit(fmt.Sprintf("[ Full text ] shows all %d lines, exactly.", len(flow.Exact(g.data))), w))
 	}
-	return lines, at
+	return lines, at, from
+}
+
+// whole reports whether the rows from through at, a flagged line and its
+// flag, are all on screen in a box h high, in rows approve's popup leaves
+// uncovered (shown).
+func (g *gate) whole(from, at, h int) bool {
+	for k := from; k <= at; k++ {
+		if !g.shown(k, h) {
+			return false
+		}
+	}
+	return true
+}
+
+// place is the top of g's window that shows the rows from through at,
+// a flagged line and its flag, whole in a box h high: mid-screen, or, while
+// approve's popup shows, just above it, or else just below it. A window
+// too short for them shows them in part, and whole says so.
+func (g *gate) place(from, at, h int) int {
+	body := g.body(h)
+	if !g.popOn(h) {
+		return min(at-body/2, from)
+	}
+	if py := popY(body); at-from < py {
+		return at - (py - 1)
+	}
+	return from - (popY(body) + popH)
 }
 
 // bar is the gate's last line, w columns wide, the keys or the prompt,
