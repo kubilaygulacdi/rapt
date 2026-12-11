@@ -32,7 +32,7 @@ agent`.
 |---|---|
 | ↑ ↓ (k j) | select a row |
 | Enter, or a left click on a row | open it on the reading screen |
-| m, or a right click on a row | its actions menu |
+| m, a right click on a row, or a click on the selected row's ⋯ | its actions menu |
 | ? | the key list |
 
 | On the reading screen | |
@@ -66,6 +66,11 @@ Open, then only what applies to the row:
 - a request an older rapt asked: Open only; its row says to reply with a
   document, which opens a thread of its own
 - a draft open in my editor: Open only
+
+The selected row ends in a `⋯` button: a left click on it opens the
+menu below it, for a terminal or multiplexer that keeps the right click
+for itself. Every row leaves the button's columns free, so nothing moves
+with the selection.
 
 No row's menu opens, and no row's action runs, while a gate screen is open
 or opening; a menu open when one opens closes.

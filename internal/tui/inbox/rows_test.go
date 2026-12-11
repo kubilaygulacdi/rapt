@@ -128,7 +128,7 @@ func sidebar() *Model {
 // what is done; in each section the newest first, whatever its state.
 // Each row has its title, the other person after → (I
 // asked) or ← (I am asked), and its status where there is room; the
-// selected one is reversed.
+// selected one is reversed, its actions button ⋯ last.
 func TestRows(t *testing.T) {
 	m := sidebar()
 	m.SetSize(120, 14)
@@ -142,9 +142,9 @@ func TestRows(t *testing.T) {
 		" ! core-api · Coupons · Ada",
 		"OUTBOX (2)",
 		" ⠋ core-api · Refund webhook · Bora",
-		" ! core-api · Payment retries · Bora",
+		" ! core-api · Payment retries · Bora          ⋯",
 		" ✓ core-api · Order export · Bora",
-		" ! core-api · Refund states for the ref… · Bora",
+		" ! core-api · Refund states for the r… · Bora",
 	}
 	for i, w := range want {
 		row, _, _ := strings.Cut(lines[i], "│")
@@ -182,11 +182,11 @@ func TestRowsNarrow(t *testing.T) {
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
 		"INBOX (3)                     \n",
-		" ! core-api · Order ids · Ada \n",
-		" ! core-api · Refund p… · Ada \n",
+		" ! core-api · Order … · Ada ⋯ \n",
+		" ! core-api · Refund… · Ada   \n",
 		"OUTBOX (2)                    \n",
-		" ! core-api · Payment… · Bora \n",
-		" ⠋ core-api · Refund … · Bora \n",
+		" ! core-api · Payme… · Bora   \n",
+		" ⠋ core-api · Refun… · Bora   \n",
 		"Ada asked in a question\nthread: reply with a document\n",
 		"synced 00:00:00 · ↑↓ select ·\nenter open · m actions · ?\nkeys",
 	} {
@@ -369,7 +369,7 @@ func TestItem(t *testing.T) {
 	if s := m.cols(rows, 40); s != 0 {
 		t.Errorf("status column %d at 40, want 0", s)
 	}
-	if l := ansi.Strip(m.line(r, 60, 3, false)); strings.TrimRight(l, " ") != " ! core-api · Refund webhook · Kubilay                   new" {
+	if l := ansi.Strip(m.line(r, 60, 3, false)); strings.TrimRight(l, " ") != " ! core-api · Refund webhook · Kubilay                 new" {
 		t.Errorf("line %q", l)
 	}
 }
