@@ -24,6 +24,31 @@ For a given release, set `RAPT_VERSION`: `curl … | RAPT_VERSION=v0.2.0 sh`, or
 
 At the end, on a terminal, both run `rapt setup`, which walks you through setup one screen per step (`install.sh` reads your keys from `/dev/tty`, so this works under `curl … | sh` too). To leave it out, set `RAPT_NO_SETUP=1` (`curl … | RAPT_NO_SETUP=1 sh`, or `$env:RAPT_NO_SETUP = '1'`), and run `rapt setup` yourself later.
 
+## Team setup
+
+Run `rapt setup` in your project directory. Connect Claude Code, choose your name and register your repo with a hub. Use a Git repo everyone on the team can push to, or a local folder for a solo trial.
+
+- **Starting a team?** Create a hub and share the `rapt hub join …` line with your teammates. Run `rapt setup` again to approve new people and projects.
+- **Joining a team?** Paste the join line into setup. Keep setup open while your admin approves you and your repo.
+
+You can stop with Ctrl+C and resume with `rapt setup`. Run it again to add another repo or change your name. In Claude Code, `/rapt` shows your current setup.
+
+<details>
+<summary>Set up a new hub by hand</summary>
+
+Run these commands from the repo you want to register. Replace the example name, handle and hub location with your own.
+
+```sh
+rapt register user --handle alex --name Alex
+rapt hub init <git-url-or-path>
+rapt register project
+rapt
+```
+
+Use `rapt team approve` and `rapt project approve` to approve teammates and their projects.
+
+</details>
+
 ## Upgrading from v0.1.x
 
 **Coordinate the switch with everyone on the hub.** A v0.1.x client lists a new document as an invalid message path and can omit the entire thread from `rapt status`. If you see this, upgrade and reopen the inbox. The signed document is already on the hub. You can leave it there.
