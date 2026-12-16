@@ -1385,8 +1385,6 @@ func exitCode(err error) int {
 	return -1
 }
 
-// isLocal reports whether git reads u as a local path: not scheme://…, and
-// not the scp-like host:path form, which has a colon before any slash.
 // localPack runs git on a local hub's repo. There git runs the hub's
 // receive-pack (a push) or upload-pack (a fetch, ls-remote) as the user,
 // reading the hub repo's config, which any member who can push there can
@@ -1405,7 +1403,12 @@ func (g *Git) pack(op string) []string {
 	return nil
 }
 
+// isLocal distinguishes filesystem paths from scheme URLs and scp's host:path.
+// A Windows drive also has a colon before its first slash.
 func isLocal(u string) bool {
+	if filepath.VolumeName(u) != "" && filepath.IsAbs(u) {
+		return true
+	}
 	colon, slash := strings.IndexByte(u, ':'), strings.IndexByte(u, '/')
 	return !strings.Contains(u, "://") && (colon < 0 || slash >= 0 && slash < colon)
 }
@@ -1422,7 +1425,7 @@ func hasCredential(u string) bool {
 
 // defaultName is the repo's name: "team" for git@example.com:org/team.git.
 func defaultName(u string) string {
-	u = strings.TrimSuffix(strings.TrimRight(u, "/"), ".git")
+	u = strings.TrimSuffix(strings.TrimRight(filepath.ToSlash(u), "/"), ".git")
 	if name := u[strings.LastIndexAny(u, "/:")+1:]; identity.ValidName(name) == nil {
 		return name
 	}

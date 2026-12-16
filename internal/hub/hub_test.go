@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -170,8 +171,9 @@ func TestRedact(t *testing.T) {
 }
 
 func TestURLHelpers(t *testing.T) {
+	localHub := filepath.Join(t.TempDir(), "demo team", "Payments.git")
 	for u, local := range map[string]bool{
-		"/srv/hub.git": true, "hub.git": true, "./a:b": true, "../team/hub": true,
+		localHub: true, "/srv/hub.git": true, "hub.git": true, "./a:b": true, "../team/hub": true,
 		"git@example.com:team/hub.git": false, "example.com:hub": false,
 		"https://example.com/hub.git": false, "file:///srv/hub.git": false, "ssh://example.com/hub": false,
 	} {
@@ -190,7 +192,7 @@ func TestURLHelpers(t *testing.T) {
 		}
 	}
 	for u, want := range map[string]string{
-		"git@example.com:team/checkout.git": "checkout", "/srv/hubs/team/": "team",
+		localHub: "Payments", "git@example.com:team/checkout.git": "checkout", "/srv/hubs/team/": "team",
 		"https://example.com/org/core-hub": "core-hub", "example.com:x.git": "x", "/": "hub",
 	} {
 		if got := defaultName(u); got != want {
