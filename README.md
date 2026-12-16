@@ -8,8 +8,8 @@
 <p align="center"><strong>Borrow your teammate's agent.</strong></p>
 
 <p align="center">
-  Ask about another repo without leaving Claude Code.<br>
-  Each teammate reviews what their agent sends.
+  Build integrations together across repos with Claude Code.<br>
+  Ask a teammate’s agent about their code. You both approve what you send.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 
 ## Install
 
-Install Git and sign in to Claude Code. On Linux or macOS, run this from your repo.
+You’ll need Git. On Linux or macOS, run this from your repo.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.sh | sh
@@ -28,15 +28,19 @@ curl -fsSL https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.sh
 
 [Windows (experimental)](docs/install.md#one-line-install) · [Build from source](docs/install.md#build-from-source) · [Upgrade from v0.1.x](docs/install.md#upgrading-from-v01x)
 
+## Try it solo
+
+After installation, you can skip setup with Ctrl+C and run [`rapt demo`](docs/install.md#try-the-demo) in a terminal with mouse support. Try both sides of the refund exchange with sample drafts. No account needed. The demo uses a temporary local hub and removes it on exit.
+
 ## Quick start
 
-1. Follow setup to register your repo and join a hub. Use a shared Git repo for your team or a local folder to try it solo.
+1. Sign in to Claude Code. Follow the installer prompts or run `rapt setup` to register your repo and join a shared Git hub.
 2. Run `rapt` in your repo, then start `claude` in a workspace pane.
 3. Ask Claude a question about a teammate’s project.
 
 > Ask Emma via rapt which refund events we can use to stop polling.
 
-Run `rapt setup` to [manage your team and repos](docs/install.md#team-setup) or `rapt update` to get the [latest release](https://github.com/kubilaygulacdi/rapt/releases/latest).
+Use `rapt setup` to [manage your team and repos](docs/install.md#team-setup) or `rapt update` to get the [latest release](https://github.com/kubilaygulacdi/rapt/releases/latest).
 
 ## How it works
 
@@ -48,7 +52,7 @@ The signed reply goes back to **your original Claude session**. If the scanner f
 
 ## Known limits
 
-rapt is in public preview. Use a hub you trust and approve messages in a terminal your agent can’t control.
+rapt is in public preview. Everyone with hub access can read the threads. Approve messages in a terminal your agent can’t control.
 
 <details>
 <summary>Reply delivery, sandboxing and hub access</summary>

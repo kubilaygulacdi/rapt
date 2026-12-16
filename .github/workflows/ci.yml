@@ -1,8 +1,6 @@
 name: ci
 
-# Cost: the repo is private, so Actions minutes are metered (macOS 10x, Windows
-# 2x). Pull requests run Linux and Windows; macOS runs after a merge into
-# dev/main or on demand (workflow_dispatch).
+# Pull requests run Linux and Windows. Pushes and manual runs also test macOS.
 on:
   push:
     branches: [dev, main]

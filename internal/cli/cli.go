@@ -41,6 +41,7 @@ func newRoot() *command {
 		auditCmd(),
 		closeCmd(),
 		deliverCmd(),
+		demoCmd(),
 		helpCmd(root),
 		hubCmd(),
 		inboxCmd(),

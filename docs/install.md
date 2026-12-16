@@ -24,6 +24,26 @@ For a given release, set `RAPT_VERSION`: `curl … | RAPT_VERSION=v0.2.0 sh`, or
 
 At the end, on a terminal, both run `rapt setup`, which walks you through setup one screen per step (`install.sh` reads your keys from `/dev/tty`, so this works under `curl … | sh` too). To leave it out, set `RAPT_NO_SETUP=1` (`curl … | RAPT_NO_SETUP=1 sh`, or `$env:RAPT_NO_SETUP = '1'`), and run `rapt setup` yourself later.
 
+## Try the demo
+
+To go straight to the local demo on Linux or macOS, skip the setup wizard for this install.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.sh | RAPT_NO_SETUP=1 sh
+rapt demo
+```
+
+If the installer prints PATH instructions, follow them before running `rapt demo`. You can also press Ctrl+C in setup and run the demo from a new terminal.
+
+With Git and a mouse-enabled terminal, you can try both inboxes without a Claude Code login. The local demo uses prepared drafts. The [recorded walkthrough](../README.md) shows live Claude Code sessions.
+
+1. As Alex, press Enter to read the question. Press `m`, choose **Approve** and click **Yes**.
+2. As Emma, open the incoming question and choose **Give to agent** from the same menu.
+3. Review and approve the sample reply.
+4. Read the signed reply as Alex. Press `q` to exit.
+
+The two identities, project repos and Git hub live in a temporary directory. Exiting the demo removes them. Your existing rapt setup stays separate.
+
 ## Team setup
 
 Run `rapt setup` in your project directory. Connect Claude Code, choose your name and register your repo with a hub. Use a Git repo everyone on the team can push to, or a local folder for a solo trial.
