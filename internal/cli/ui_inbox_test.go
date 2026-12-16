@@ -2,14 +2,12 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -239,7 +237,7 @@ func TestUIInboxFocus(t *testing.T) {
 		t.Fatalf("a key typed in the pane reached the inbox:\n%s", v)
 	}
 	u.keys("ctrl+p", "i", "m", "down", "enter") // Approve
-	u.until("sha256 ")
+	u.until("No scanner flags")
 	u.keys("q", "esc")
 	u.typed("second")
 	u.keys("enter")
@@ -247,9 +245,6 @@ func TestUIInboxFocus(t *testing.T) {
 		t.Fatalf("the gate is still open:\n%s", v)
 	}
 }
-
-// uiSizeRe finds the gate's size and SHA-256 lines inside the shell's box.
-var uiSizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\n│sha256 ([0-9a-f]{64})`)
 
 // TestUIGatePaneOutput: while the approve screen shows the exact bytes
 // beside the pane, the pane prints and exits, in view, and ctrl+p | is
@@ -301,7 +296,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("! core-api · Refun")
 	u.keys("ctrl+p", "i", "m", "down", "enter")
-	u.until("sha256 ")
+	u.until("No scanner flags")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 	u.keys("ctrl+p", "q")
 	u.until("quit? the open inbox screen sends nothing y/n")
@@ -345,7 +340,7 @@ func TestUIGateInput(t *testing.T) {
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("! core-api · Refun")
 	u.keys("ctrl+p", "i", "m", "down", "enter")
-	u.until("sha256 ")
+	u.until("No scanner flags")
 	if v := u.view(); !strings.Contains(v, "╮╭─ cat") {
 		t.Fatalf("the approve screen covers the pane:\n%s", v)
 	}
@@ -368,6 +363,15 @@ func TestUIGateInput(t *testing.T) {
 func TestUIApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
+	f := r.tm.flowOf("ada")
+	draft, err := f.Draft(thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := f.Prepare(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
 	u := newUI(t, r.tm, "ada", "cat")
 	u.until("! core-api · Refun")
 	u.keys("ctrl+p", "i", "m", "down", "enter") // Approve: the short view leaves lines out, so the full text
@@ -383,9 +387,12 @@ func TestUIApprove(t *testing.T) {
 	u.click("[ Yes ]")
 	u.until("· Sent")
 	u.until("Your document to Bora was sent") // the sync after it, at once
-	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\S+/`+thread+`/001-document.v1.md`).FindString(hubFiles(t, r.tm)))
-	if s := uiSizeRe.FindStringSubmatch(shown); s == nil || s[1] != fmt.Sprint(len(blob)) || s[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
-		t.Errorf("the screen showed %q; the hub has %d bytes, sha256 %x:\n%s", s, len(blob), sha256.Sum256([]byte(blob)), shown)
+	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+want.Path)
+	if blob != string(want.Bytes) {
+		t.Error("the published document differs from the draft under review")
+	}
+	if strings.Contains(shown, "sha256 ") || strings.Contains(shown, " bytes ·") {
+		t.Errorf("unexpected metadata on the approval screen:\n%s", shown)
 	}
 }
 
@@ -448,8 +455,8 @@ func TestUIInboxSmoke(t *testing.T) {
 }
 
 // TestReview20SmallWindowSeen (review of PR #20): on a 20×5 window the
-// approve screen's box is 18×1 inside, too small for its text, size and
-// SHA-256. It says so and takes no key but Esc: End marks nothing read, a
+// approve screen's box is 18×1 inside, too small for its text and
+// controls. It says so and takes no key but Esc: End marks nothing read, a
 // opens no prompt. Back at full size, a still wants the last line read.
 func TestReview20SmallWindowSeen(t *testing.T) {
 	r := newReview(t)

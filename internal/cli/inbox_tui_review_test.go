@@ -119,7 +119,7 @@ func TestReview17FixtureDomains(t *testing.T) {
 // TestReview17PromptWithoutSize: Ada's agent drafts a request whose first
 // screen reads as the usual short request, with more text 400 blank lines
 // further down. Approve opens its exact bytes, as the short view leaves
-// lines out; the size and SHA-256 stay on screen with the lines shown and
+// lines out; the footer keeps the visible line range on screen with
 // a "more below", and the confirm line shows only once the last line has
 // been on screen; y before that does nothing.
 func TestReview17PromptWithoutSize(t *testing.T) {
@@ -156,7 +156,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 
 // readToEnd checks a gate screen 40 rows high, asked to confirm, whose
 // text has many lines: its exact bytes open on the first of them, as the
-// short view would leave lines out: the size, SHA-256 and "more below"
+// short view would leave lines out: the line range and "more below"
 // are on screen; y does nothing, nor key, nor a page down; End, the last
 // screen, holding tail, shows the confirm line.
 func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
@@ -165,11 +165,9 @@ func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	if key == "a" {                                                        // approve's popup
 		first, again = "Read to the end first: ", "Read to the end first: "
 	}
-	u.want("lines 1-36 of ", "more below: pgdn, end", first)
+	u.want("lines 1-37 of ", "more below: pgdn, end", first)
 	u.not(tail, prompt)
-	if !sizeRe.MatchString(u.view()) {
-		t.Fatalf("the size and SHA-256 are not on screen:\n%s", u.view())
-	}
+	u.not(" bytes ·", "sha256 ")
 	before := u.view()
 	if u.keys("y"); u.view() != before {
 		t.Fatalf("y before the last screen changed it:\n%s", u.view())
@@ -179,9 +177,8 @@ func readToEnd(t *testing.T, u *tui, key, prompt, tail string) {
 	u.want(again)
 	u.keys("end")
 	u.want(prompt, tail)
-	if !sizeRe.MatchString(u.view()) {
-		t.Fatalf("the prompt shows without the size and SHA-256:\n%s", u.view())
-	}
+	u.want("lines ")
+	u.not(" bytes ·", "sha256 ", "more below")
 }
 
 // token is a made-up mixed-case run the scanner flags, nothing real.

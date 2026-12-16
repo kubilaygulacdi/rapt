@@ -178,7 +178,7 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 	if of, ok := flow.CorrectsIn(a.Msg, all); ok {
 		what, corrects = "The corrected answer", fmt.Sprintf("\n  corrects  the answer at seq %d", of.Seq)
 	}
-	header = fmt.Sprintf("%s %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s%s\nrapt will deliver exactly these bytes to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
+	header = fmt.Sprintf("%s %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s%s\nrapt will deliver this text to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
 		what, a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"), corrects)
 	return a, raw, header, nil
 }

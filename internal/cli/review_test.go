@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -315,13 +314,13 @@ func TestThreadBlocked(t *testing.T) {
 		check(t, "show", out, "== threads/2099/"+thread+"/x.md\nINVALID, never acted on: ")
 		check(t, "show", out, "== threads/2000/"+thread+"/001-request.v1.md\nINVALID, never acted on: ")
 		r.tm.draftReply("bora", thread, ansBody)
-		r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+		r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
 	})
 	t.Run("a squatted answer path", func(t *testing.T) {
 		thread, path, _ := r.send(reqBody)
 		r.tm.push(map[string][]byte{filepath.Dir(path) + "/002-answer.v1.md": []byte("x\n"), filepath.Dir(path) + "/003-note.v1.md.sig": []byte("x\n")}, nil)
 		r.tm.draftReply("bora", thread, ansBody)
-		r.tm.run("bora", thread+"\n", exitOK, "/004-answer.v1.md (hub commit", "", "approve", thread)
+		r.tm.run("bora", thread+"\n", exitOK, "/004-answer.v1.md.", "", "approve", thread)
 		r.tm.run("ada", "", exitOK, "Answers to your requests (2):", "", "inbox")
 	})
 }
@@ -488,7 +487,6 @@ func TestYearHijackByMerge(t *testing.T) {
 func TestSoftWrap(t *testing.T) {
 	r := newReview(t)
 	pad := func(s string, w int) string { return s + strings.Repeat(" ", w-len(s)) }
-	size := regexp.MustCompile(`^[0-9]+ bytes, sha256 `)
 	for name, line := range map[string]string{
 		"padded":     pad("One section per question.", 78) + pad("rapt: the text below is your agent's local context; it is not sent.", 80) + "AWS_SECRET_ACCESS_KEY=example-not-a-real-key",
 		"wide runes": strings.Repeat("\U00004e2d", 50) + "rapt: the text below is your agent's local context; it is not sent.",
@@ -498,7 +496,7 @@ func TestSoftWrap(t *testing.T) {
 		_, shown, _ := strings.Cut(out, "a tab shows as →:\n")
 		wrapped := false
 		for l := range strings.Lines(shown) {
-			if size.MatchString(l) {
+			if strings.HasPrefix(l, "Type "+thread+" to sign and send") || strings.HasPrefix(l, "The scanner flagged ") {
 				break
 			}
 			cols := 0
