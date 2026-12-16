@@ -115,9 +115,9 @@ func sidebar() *Model {
 		r('A', "T-4", "Refund states for the refund page", "Bora", needs, "deliver", "Answer arrived: deliver it to your Claude"),
 	}
 	m.snap.secs[1] = []row{
-		r('R', "T-5", "Refund page", "Ada", needs, "asked", "Ada asked in a question thread: reply with a document"),
-		r('R', "T-6", "Order ids", "Ada", needs, "asked", "Ada asked in a question thread: reply with a document"),
-		r('R', "T-7", "Coupons", "Ada", needs, "asked", "Ada asked in a question thread: reply with a document"),
+		r('R', "T-5", "Refund page", "Ada", needs, "asked", "Ada used the old format. Both need v0.2+ for new documents."),
+		r('R', "T-6", "Order ids", "Ada", needs, "asked", "Ada used the old format. Both need v0.2+ for new documents."),
+		r('R', "T-7", "Coupons", "Ada", needs, "asked", "Ada used the old format. Both need v0.2+ for new documents."),
 		r('t', "T-8", "Taxes", "Ada", done, "answered", "You answered it"),
 	}
 	return m
@@ -187,7 +187,7 @@ func TestRowsNarrow(t *testing.T) {
 		"OUTBOX (2)                    \n",
 		" ! core-api · Payme… · Bora   \n",
 		" ⠋ core-api · Refun… · Bora   \n",
-		"Ada asked in a question\nthread: reply with a document\n",
+		"Ada used the old format. Both\nneed v0.2+ for new documents.\n",
 		"synced 00:00:00 · ↑↓ select ·\nenter open · m actions · ?\nkeys",
 	} {
 		if !strings.Contains(v, w) {

@@ -619,7 +619,8 @@ func TestOnce(t *testing.T) {
 	m = New(context.Background(), d)
 	drive(m, tea.WindowSizeMsg{Width: 100, Height: 30})
 	drive(m, m.Init()())
-	if s := screen(m); !hasWords(s, "Update rapt in Claude Code?") || !hasWords(s, "❯ Update") {
+	if s := screen(m); !hasWords(s, "Update rapt in Claude Code?") || !hasWords(s, "❯ Update") ||
+		!hasWords(s, "Restart rapt and Claude Code after updating. Both sides need rapt v0.2 or later to exchange documents.") {
 		t.Fatalf("screen:\n%s", s)
 	}
 	press(m, "enter")

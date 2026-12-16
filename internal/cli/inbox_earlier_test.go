@@ -33,6 +33,6 @@ func TestTUIEarlier(t *testing.T) {
 	bora := newTUI(t, tm, "bora")
 	bora.m.SetSize(160, 400)
 	bora.pick(second, "")
-	bora.want("│Ada asked in a question thread: reply with a document · " + second)
+	bora.want("│Ada used the old format. Both need v0.2+ for new documents. · " + second)
 	bora.not("Earlier with")
 }

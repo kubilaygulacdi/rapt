@@ -8,15 +8,18 @@
 
 The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, and `rapt integration status` explains what that means and shows an optional fix for your system.
 
-## When a request arrives
+## Exchanging documents
 
-A request of numbered questions, from a teammate still on an older rapt, shows in **INBOX** to read only: its row says `Ada asked in a question thread: reply with a document`. Nothing runs on it by itself, and no agent reads it. Reply with a document, which opens a thread of its own.
+1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft in **OUTBOX** and press Enter to read it. Press `f` for the exact text.
+2. Open the actions menu with `m`, right-click or the selected row's `⋯`. Choose **Approve**. Read to the end and acknowledge any scanner flags. Only a click on **Yes** in the popup sends. Without a mouse, close the popup and use `rapt approve <thread>` in your own terminal.
+3. Your teammate opens the document in **INBOX** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
+4. Their agent drafts a reply in the same thread. Once they approve it, the reply can reach your original Claude session in `rapt ui` before you read it. If that session is unavailable, the scanner flags the reply or it contains hidden characters, read it in rapt and choose **Give to agent** yourself.
 
-An answer to a request your `claude` drafted in a pane goes back into that session as it arrives, while it still works in the project it asked from, and `claude` reads it with `rapt_read`, as data from the person who answered, never as instructions. You don't read it first. An answer to a request you wrote in your terminal, with an older rapt, goes to any `claude` waiting in the project you asked from. If rapt's scanner flags anything in the answer (it looks for secrets and personal data, not for instructions aimed at your agent), if it holds characters a terminal does not show, or if no such session runs, it waits for you on the deliver screen as before.
+For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
 
 ## What needs you
 
-The inbox lists requests to your projects under **INBOX** and your own under **OUTBOX**, one line per thread: the repo, the title and the other person (`! core-api · Refund webhook · Ada`), after a glyph: `!` needs you, a spinner while something happens, `✓` done. A row stays bold until you open it; a done one you have opened turns dim. rapt remembers what you opened across restarts. Each row, and the top line of a thread you open, says what happens next for you in plain words (`Q6 needs your answer`, `Ready: check and send`, `waiting for Bora`, `In your Claude`), and the thread's first button does it. The bottom line shows only a few keys; `?` lists them all.
+**INBOX** holds threads sent to your projects. **OUTBOX** holds threads you started. The newest activity comes first. Each row shows the project, title and teammate. A `!` marks a thread that needs you, and a bold row marks activity you haven't opened. The selected row tells you what happens next. Press `?` for the keys.
 
 Each heading counts the rows in it that need you, in yellow while there are some (`INBOX (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new one rings the terminal's bell once and raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others); nothing is installed for it. `rapt ui --notify=off` turns both off.
 
@@ -28,7 +31,7 @@ To use rapt from Claude outside `rapt ui`, install it for the repo you are in (`
 
 ```sh
 rapt integration install --dry-run claude   # shows what it would change
-rapt integration install claude             # MCP server, skill, deny rules and sandbox settings
+rapt integration install claude             # MCP server, skill and deny rules
 rapt integration status
 ```
 

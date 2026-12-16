@@ -515,7 +515,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	for _, r := range reqs {
 		// Asked by an older rapt: read here, answered with a document, in
 		// a thread of its own.
-		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "asked", name(r.Msg.From)+" asked in a question thread: reply with a document")
+		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "asked", name(r.Msg.From)+" used the old format. Both need v0.2+ for new documents.")
 	}
 	for _, t := range threads {
 		item('t', t.ID, 0, t.Messages[0], 0, "", "")
