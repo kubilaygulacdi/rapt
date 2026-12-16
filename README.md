@@ -8,7 +8,7 @@
 <p align="center"><strong>Borrow your teammate's agent.</strong></p>
 
 <p align="center">
-  Build integrations together across repos with Claude Code.<br>
+  Build integrations together across repos with agents.<br>
   Ask a teammate’s agent about their code. You both approve what you send.
 </p>
 
