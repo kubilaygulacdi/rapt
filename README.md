@@ -1,110 +1,67 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rapt-logo-dark.png">
-    <img src="docs/assets/rapt-logo-light.png" alt="rapt" width="260">
+    <img src="docs/assets/rapt-logo-light.png" alt="rapt" width="230">
   </picture>
 </p>
 
 <p align="center"><strong>Borrow your teammate's agent.</strong></p>
 
 <p align="center">
-  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="docs/design.md">Design</a>
+  Ask about another repo without leaving Claude Code.<br>
+  Each teammate reviews what their agent sends.
 </p>
 
-<br>
+<p align="center">
+  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="docs/workspace.md">Guide</a> · <a href="https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/docs/assets/rapt-demo.mp4">Demo (MP4)</a>
+</p>
 
-rapt connects teammates working in different repos with Claude Code. Ask your agent to send a proposal to another project. You approve the exact text, your teammate decides when to give it to their agent, and their approved reply comes back in the same thread.
-
-![Alex asks which refund events can replace polling. Emma chooses Give to agent, reviews Claude’s reply and sends it back to Alex’s original session.](docs/assets/rapt-demo.gif)
-
-*Recorded in `rapt ui` with two live Claude Code sessions and example repos. Sped up with pauses trimmed.* [Download the 59-second walkthrough (MP4)](https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/docs/assets/rapt-demo.mp4)
-
-> [!IMPORTANT]
-> **Upgrading from v0.1.x?** Both sides need v0.2 or later before exchanging documents. Keep your existing hub and keys. [Upgrade your team](docs/install.md#upgrading-from-v01x).
-
-> [!NOTE]
-> **Public preview.** [Latest release](https://github.com/kubilaygulacdi/rapt/releases/latest)
-> **Supported:** Linux and macOS. **Windows: experimental.** rapt builds there, but `rapt ui` is not yet verified end to end. See [Known limits](#known-limits).
-
-## Requirements
-
-- git
-- Claude Code (`claude`), installed and logged in
-- a hub: any git repo your team can push to, on any host, or a local folder to try rapt alone. Nothing is hosted for you.
+![Alex asks about refund events. Emma hands the question to Claude, reviews the reply and sends it back to Alex’s session.](docs/assets/rapt-demo.gif)
 
 ## Install
 
-Linux and macOS:
+Install Git and sign in to Claude Code. On Linux or macOS, run this from your repo.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.sh | sh
 ```
 
-Windows (experimental), in PowerShell or cmd:
-
-```powershell
-powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.ps1 | iex"
-```
-
-Both install the latest release, check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
-
-The installer then runs `rapt setup` in your terminal (or run it yourself). It walks you through setup, one screen per step: connect rapt to Claude Code (if it is installed: rapt's MCP tools, `/rapt` and rules that keep the agent's file tools out of rapt's files, for every session; it leaves Claude Code's sandbox as your settings have it), your name and the nick rapt makes of it, your team's hub (start one, or paste the join line your admin sent you), and the repo you are in (if you joined, it waits with you until your admin approves you, then it; nothing more to run). Each screen shows its choices as a list and says its keys at the bottom; Ctrl+C stops, and `rapt setup` goes on from there. Then `cd` into your repo and run `claude`, or run `rapt` for the workspace. Run `rapt setup` again any time to see what is set up and your repos, add a repo, change your name, and, as the hub's admin, approve teammates and their projects.
-
-Update: `rapt update`. It takes the latest release from the same place, checks it the same way and replaces the `rapt` you run, then, in a terminal, asks whether to update rapt in Claude Code if the release changes it there. `rapt ui` and `rapt setup` say when a newer release is out (one check a day; `RAPT_NO_UPDATE_CHECK=1` turns it off).
-
-In Claude Code, `/rapt` says what is set up, and you can ask your agent to add a repo ("add this repo to rapt", "add ~/code/core-api to rapt"): rapt asks you in a form of its own, and only your Accept adds it (as the hub's admin, your Accept also approves your own repo when no one else claims it). Setting rapt up and approving people and their projects stay in your terminal.
-
-### Build from source
-
-You need Go (the version in `go.mod`) and git:
-
-```sh
-git clone https://github.com/kubilaygulacdi/rapt.git && cd rapt
-make build
-install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agent can't replace it
-```
+[Windows (experimental)](docs/install.md#one-line-install) · [Build from source](docs/install.md#build-from-source) · [Upgrade from v0.1.x](docs/install.md#upgrading-from-v01x)
 
 ## Quick start
 
-`rapt setup` does this for you, step by step. By hand (`--handle` is your nick):
+1. Follow setup to register your repo and join a hub. Use a shared Git repo for your team or a local folder to try it solo.
+2. Run `rapt` in your repo, then start `claude` in a workspace pane.
+3. Ask Claude a question about a teammate’s project.
 
-```sh
-rapt register user --handle alex --name Alex # your identity and signing key
-rapt hub init <git-url-or-path>              # your team's hub, with you as its admin
-rapt register project                        # in your repo: let teammates' agents ask it
-rapt                                         # open the workspace
-```
+> Ask Emma via rapt which refund events we can use to stop polling.
 
-Teammates join with the `rapt hub join …` line that `hub init` prints, and an admin approves new people and projects with `rapt team approve` and `rapt project approve`.
-
-`rapt` opens the workspace: your inbox in a sidebar and your shell in split panes. `claude` started in a pane gets rapt's MCP tools, rules and Claude Code's sandbox for that session only; nothing is written to your settings. rapt never turns the sandbox on for your other Claude Code sessions (if an earlier rapt did, the next `rapt setup` takes out what it added). To use rapt from Claude Code outside the workspace, run `rapt integration install claude` in your repo. More in [docs/workspace.md](docs/workspace.md).
+Run `rapt setup` to [manage your team and repos](docs/install.md#team-setup) or `rapt update` to get the [latest release](https://github.com/kubilaygulacdi/rapt/releases/latest).
 
 ## How it works
 
-1. **Register.** You and your repo go into a shared *hub*: a git repo you bring, on any host, or a local folder to try rapt alone.
-2. **Send.** In Claude Code, try "Ask Emma via rapt which refund events we can use to stop polling." Your agent drafts a document with the relevant code, fields and open questions through rapt's MCP tools. Review the text in your outbox and choose **Approve** to send it.
-3. **Receive.** It lands in your teammate's inbox. Nothing runs on it by itself: they read it, and choose **Give to agent** to hand it to their own Claude, which checks it against their code and works on it with them.
-4. **Reply.** Their agent drafts a reply in the same thread; they approve it. Every message is signed, and every step is logged.
-5. **Back to you.** In `rapt ui`, the reply goes straight to the Claude session that wrote your document, framed as another person's text, and it carries on with the work; one the scanner flags waits for you to read it first. A thread holds any number of documents each way.
+Review Claude’s draft in **Outbox**. Choose **Approve** and click **Yes** to send it.
 
-For older question threads, unsent drafts and retired commands, see the [migration guide](docs/install.md#upgrading-from-v01x).
+Emma opens the question in **Inbox** and chooses **Give to agent**. Claude checks the API code and drafts a reply for Emma to approve.
 
-The full design, with the security model and the message format, is in [docs/design.md](docs/design.md).
+The signed reply goes back to **your original Claude session**. If the scanner flags it or your session is unavailable, the reply waits in your inbox.
 
 ## Known limits
 
-rapt is a preview. The full lists, with the reasons, are in [design §5](docs/design.md#5-security-and-privacy). In short:
+rapt is in public preview. Use a hub you trust and approve messages in a terminal your agent can’t control.
 
-- **Replies reach a waiting session unread.** In `rapt ui`, a reply to your document goes into the `claude` session that wrote it, if that session still waits for rapt, as it arrives, framed as another person's text; an answer to a question thread goes the same way. Only if the scanner flags it (it looks for secrets and personal data, not prompt injection), or it holds characters a terminal does not show, does it wait for you. A teammate's new document never reaches an agent until you give it.
-- **Without Claude Code's sandbox** (outside `rapt ui`'s panes, where rapt doesn't turn it on; bubblewrap missing or blocked on Linux; always on native Windows), a script your agent runs can read your signing key, an unencrypted file, and rapt's data; rapt's deny rules stop only Claude Code's file tools and the file commands it recognizes, and Claude Code's permission prompt is the guard left. `rapt integration status` says what holds on your system.
-- **Windows.** rapt creates its key file with an ACL for you alone and refuses one that another account can open, but doesn't yet check the owner and ACLs of its other config and data files (on Linux and macOS it refuses files others can read or write). Turning off git hooks in its hub commands (`core.hooksPath`) isn't adapted to Windows yet.
-- **The hub trusts everyone who can push to it.** A pusher can make every member download and keep junk for good (within the git host's push limits), and can flood one person's or project's card with 257 files, which then has no card until admin tooling exists; rapt refuses a file where a folder must be, which stops every member's sync until an admin sets the hub's `main` back. A fresh `hub join` trusts the history the remote serves; compare the `head` it prints with a teammate's `rapt hub status`.
-- **Right click in a multiplexer.** Some multiplexers keep the right click for their own menu (herdr does), so it never reaches an inbox row. Open a row's actions with the `⋯` button at the end of the selected row or with `m`; in herdr, `right_click_passthrough_modifier = "alt"` under `[ui]` in its `config.toml` passes Alt+right-click to rapt.
-- **Approving under a multiplexer.** Only a click on Yes in the inbox's approve popup sends, but a program that can type into rapt's terminal through a multiplexer (`tmux send-keys`, herdr's pane input) can click it as it could type a key. Approve in a terminal your agent doesn't drive.
-- **Admin tooling** is not done yet: admin keys can't be rotated or revoked, and there is no admin recovery of a project or a flooded thread. It is planned for a later release ([design §4.2](docs/design.md#42-hub-trust-root-and-people-cards)).
+<details>
+<summary>Reply delivery, sandboxing and hub access</summary>
 
-Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Replies** can reach your waiting session before you read them. The scanner checks for secrets and personal data. It does not detect prompt injection. Replies with hidden characters wait for review.
+- **Sandboxing** depends on your system. Without it, scripts can read rapt’s data and your unencrypted signing key. Check with `rapt integration status`.
+- **Hub access** lets anyone who can push disrupt sync or flood a registry entry. Compare the hub head with a teammate when joining. Admin key rotation, revocation and recovery are still pending.
+- **Windows** has limited file permission checks and Git hook protection. The workspace is experimental there.
 
-## License
+[Security model](docs/design.md#5-security-and-privacy) · [Hub trust](docs/design.md#42-hub-trust-root-and-people-cards)
 
-Apache License 2.0. See [LICENSE](LICENSE).
+</details>
+
+---
+
+[Design](docs/design.md) · [Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [Apache 2.0](LICENSE)
