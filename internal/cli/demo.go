@@ -127,14 +127,14 @@ func demoSetup(ctx context.Context, user Env, args ...string) error {
 }
 
 func demoTeam(ctx context.Context, env Env, base string) (Env, Env, error) {
-	alex, aKey, err := demoUser(ctx, env, base, "Alex", "checkout-web", `export function waitForRefund(id: string) {
+	alex, aKey, err := demoUser(ctx, env, base, "Alex", "merchant-ui", `export function waitForRefund(id: string) {
   return setInterval(() => fetch("/refunds/" + id), 5000)
 }
 `)
 	if err != nil {
 		return Env{}, Env{}, err
 	}
-	emma, eKey, err := demoUser(ctx, env, base, "Emma", "core-api", `type State = "pending" | "paid" | "failed"
+	emma, eKey, err := demoUser(ctx, env, base, "Emma", "payments-api", `type State = "pending" | "paid" | "failed"
 export function onRefundChange(id: string, state: State) {
   return { event: "refund.updated", payload: { id, state } }
 }
@@ -151,9 +151,9 @@ export function onRefundChange(id: string, state: State) {
 		{emma, []string{"hub", "join", "--admin-fingerprint", aKey, hub}},
 		{alex, []string{"team", "approve", "--fingerprint", eKey, "emma"}},
 		{alex, []string{"register", "project"}},
-		{alex, []string{"project", "approve", "--fingerprint", aKey, "checkout-web"}},
+		{alex, []string{"project", "approve", "--fingerprint", aKey, "merchant-ui"}},
 		{emma, []string{"register", "project"}},
-		{alex, []string{"project", "approve", "--fingerprint", eKey, "core-api"}},
+		{alex, []string{"project", "approve", "--fingerprint", eKey, "payments-api"}},
 	} {
 		if err := demoSetup(ctx, step.user, step.args...); err != nil {
 			return Env{}, Env{}, err
@@ -171,7 +171,7 @@ func demoDraft(ctx context.Context, user Env, thread string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	slug, body := "core-api", "# Refund events\n\nCheckout polls every five seconds. Which event can replace polling?\nWhat fields tell us whether a refund succeeded or failed?\n"
+	slug, body := "payments-api", "# Refund events\n\nThe merchant dashboard polls every five seconds. Which event can replace polling?\nWhat fields tell us whether a refund succeeded or failed?\n"
 	if thread != "" {
 		slug, body = "", "# Refund events\n\nUse refund.updated with { id, state }. Match the refund by id.\nStop polling when state changes from pending to paid or failed.\n"
 	}
@@ -222,7 +222,7 @@ func (s *demoScreen) View() tea.View {
 	if s.height <= 2 {
 		return v
 	}
-	person := []string{"Alex  /  checkout-web", "Emma  /  core-api", "Emma  /  core-api", "Alex  /  checkout-web"}[s.step]
+	person := []string{"Alex  /  merchant-ui", "Emma  /  payments-api", "Emma  /  payments-api", "Alex  /  merchant-ui"}[s.step]
 	hint := []string{
 		"Enter to read the question, then m > Approve and click Yes.",
 		"Enter to read Alex's question, then m > Give to agent.",
