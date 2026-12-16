@@ -24,7 +24,12 @@ import (
 // as one the agent writes.
 func fakeClaude(t *testing.T, scope string) (*Claude, *[]string) {
 	t.Helper()
-	dir := t.TempDir()
+	// Use a physical path for the baseline fixture. A symlinked TMPDIR
+	// (macOS /var) otherwise adds extra deny rules for its real path.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	home, root := filepath.Join(dir, "home"), filepath.Join(dir, "repo")
 	c := &Claude{Scope: scope, Home: filepath.Join(home, ".claude"), HomeDir: home, State: filepath.Join(home, ".claude.json"), Root: root, Cwd: root,
 		Rapt: config.Paths{Config: filepath.Join(home, ".config", "rapt"), Data: filepath.Join(home, ".local", "share", "rapt")},
