@@ -151,6 +151,7 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	todo                string
+	given               bool   // the latest incoming document was handed over
 	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
 	from, sum           string // that document's sender, and the SHA-256 of its file as read
 	reply               bool   // that document replies to one of mine: it came after one, from the other side of the thread
@@ -290,6 +291,24 @@ func (m *Model) SetSize(w, h int) {
 		g.want = false
 	}
 	m.w, m.h, m.reads = w, h, nil
+}
+
+// DocumentProgress reports the last signed document and the last incoming
+// document given to the agent in this snapshot. Drafts never advance the demo.
+func (m *Model) DocumentProgress(thread string) (sent, given int) {
+	for _, msg := range m.snap.states[thread].Messages {
+		if msg.Kind == message.KindDocument {
+			sent = msg.Seq
+		}
+	}
+	for _, section := range m.snap.secs {
+		for _, r := range section {
+			if r.thread == thread && r.given {
+				return sent, r.give
+			}
+		}
+	}
+	return sent, 0
 }
 
 // Gated reports whether a gate screen is open: it takes every key.
@@ -460,7 +479,8 @@ func read(f *flow.Flow, now time.Time) snapshot {
 					}
 				}
 				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
-				r.glyph, r.status, r.full = documents(t, me, name, last.Path != "" && delivery.Given(recs, last))
+				r.given = last.Path != "" && delivery.Given(recs, last)
+				r.glyph, r.status, r.full = documents(t, me, name, r.given)
 				if t.State != message.StateClosed {
 					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
 					r.reply = otherSide(t, me, last.Msg.From) && slices.ContainsFunc(t.Messages, func(x message.Message) bool {
