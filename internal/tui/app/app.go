@@ -70,7 +70,8 @@ actions: Approve or Deliver (the confirm line comes once
 all of it was read), Edit (your editor, in a pane beside
 these), Delete (y / n), Give to agent (a document,
 to your claude of its project). A request an older rapt
-asked shows read only: reply with a document.
+asked is read-only. Once both sides have v0.2 or later,
+start a new document thread.
 
 A reply to a document claude drafted in a pane goes into
 that session as it arrives, unless rapt's scanner flags

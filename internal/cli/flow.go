@@ -446,7 +446,8 @@ full; m or a right click opens its actions: Approve and Deliver, with the
 rules of 'rapt approve' and 'rapt deliver', Edit (your $VISUAL or
 $EDITOR), Delete, Give to agent. It checks the hub every few seconds and
 says what arrived ("New document from Ada: Refund webhook"). A request an
-older rapt asked shows read only: reply with a document. q quits.`,
+older rapt asked is read-only. Once both sides have v0.2 or later,
+start a new document thread. q quits.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {

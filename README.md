@@ -13,11 +13,17 @@
 
 <br>
 
-rapt (Repo Agent Proxy for Teammates) is an open-source, agent-to-agent channel for integrations between teammates. When your side of an integration needs something from a teammate's repo, you tell your coding agent "ask Bora about the refund webhook": it writes a document from what you settled together, you approve the exact text, and it goes to Bora. Bora gives it to their own agent, which works on it in their repo and writes a reply; once Bora approves it, the reply comes back to your agent, which carries on with the work.
+rapt connects teammates working in different repos with Claude Code. Ask your agent to send a proposal to another project. You approve the exact text, your teammate decides when to give it to their agent, and their approved reply comes back in the same thread.
+
+![Ada approves a refund webhook request, Bora gives it to his agent and approves a reply, and Ada sees the supported states.](docs/assets/rapt-demo.gif)
+
+*Two repos, one refund webhook. Recorded in `rapt inbox --tui` with example drafts sent through MCP.* [Download the 20-second clip (MP4)](https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/docs/assets/rapt-demo.mp4)
+
+> [!IMPORTANT]
+> **Upgrading from v0.1.x?** Both sides need v0.2 or later before exchanging documents. Keep your existing hub and keys. [Upgrade your team](docs/install.md#upgrading-from-v01x).
 
 > [!NOTE]
-> **Preview (v0.1.0):** the core flow works: register, a document drafted by your agent, both approvals, Give to agent and the reply back to your agent, from rapt's terminal workspace or the CLI. Expect changes.
->
+> **Public preview.** [Latest release](https://github.com/kubilaygulacdi/rapt/releases/latest)
 > **Supported:** Linux and macOS. **Windows: experimental.** rapt builds there, but `rapt ui` is not yet verified end to end. See [Known limits](#known-limits).
 
 ## Requirements
@@ -40,7 +46,7 @@ Windows (experimental), in PowerShell or cmd:
 powershell -c "irm https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/install.ps1 | iex"
 ```
 
-Both install the latest release (v0.1.0), check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
+Both install the latest release, check the download against the release's checksums and put `rapt` in `~/.local/bin`, with no sudo or admin rights. Then open a new terminal and run `rapt version`. PATH, pinned versions and Windows: [docs/install.md](docs/install.md).
 
 The installer then runs `rapt setup` in your terminal (or run it yourself). It walks you through setup, one screen per step: connect rapt to Claude Code (if it is installed: rapt's MCP tools, `/rapt` and rules that keep the agent's file tools out of rapt's files, for every session; it leaves Claude Code's sandbox as your settings have it), your name and the nick rapt makes of it, your team's hub (start one, or paste the join line your admin sent you), and the repo you are in (if you joined, it waits with you until your admin approves you, then it; nothing more to run). Each screen shows its choices as a list and says its keys at the bottom; Ctrl+C stops, and `rapt setup` goes on from there. Then `cd` into your repo and run `claude`, or run `rapt` for the workspace. Run `rapt setup` again any time to see what is set up and your repos, add a repo, change your name, and, as the hub's admin, approve teammates and their projects.
 
@@ -81,7 +87,7 @@ Teammates join with the `rapt hub join …` line that `hub init` prints, and an 
 4. **Reply.** Their agent drafts a reply in the same thread; they approve it. Every message is signed, and every step is logged.
 5. **Back to you.** In `rapt ui`, the reply goes straight to the Claude session that wrote your document, framed as another person's text, and it carries on with the work; one the scanner flags waits for you to read it first. A thread holds any number of documents each way.
 
-**Upgrading from a rapt with questions and answers:** rapt no longer drafts numbered questions or answers them with a read-only agent of its own; new work uses documents. Threads of questions already open stay readable: an answer that arrives is delivered to your agent as before, and a draft answer you have is still approved or deleted in the inbox. A request a teammate's older rapt sends shows read only: reply with a document. The repo files that shaped that agent, `.rapt/deny`, `.rapt/include` and `.rapt/rules.md`, are now ignored; delete them when you like. So are the folders it left in rapt's data directory (`rapt paths` shows where): `transcripts/` and `tmp/`. Keep `agent-notes/` while a draft answer it left is still in your inbox: rapt reads it so the agent's note never goes out as your answer.
+For older question threads, unsent drafts and retired commands, see the [migration guide](docs/install.md#upgrading-from-v01x).
 
 The full design, with the security model and the message format, is in [docs/design.md](docs/design.md).
 

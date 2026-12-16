@@ -700,6 +700,7 @@ func (m *Model) body(b *[]string) (key, keys string) {
 	case "connect":
 		if st.Facts["update"] == "yes" {
 			add(bold.Styled("Update rapt in Claude Code?"), "This rapt changes "+cmpOr(st.Facts["changes"], "its files")+", for every Claude Code session on this machine.")
+			add("Restart rapt and Claude Code after updating. Both sides need rapt v0.2 or later to exchange documents.")
 			if n := st.Facts["notice"]; n != "" {
 				add(n + ".")
 			}

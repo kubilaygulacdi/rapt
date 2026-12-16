@@ -20,4 +20,4 @@ The limits already documented in [design §5](docs/design.md#5-security-and-priv
 
 ## Status
 
-rapt is a preview (v0.1.0). Fixes land on `dev` and are released from `main`; only the latest release gets them. There is no bug bounty.
+rapt is in public preview. Fixes land on `dev` and are released from `main`; only the latest release gets them. There is no bug bounty.

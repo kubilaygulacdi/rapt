@@ -221,7 +221,7 @@ func TestTUIRequestMenu(t *testing.T) {
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("── Ada · request · ", "m actions · esc back", "Ada asked in a question thread: reply with a document")
+	u.want("── Ada · request · ", "m actions · esc back", "Ada used the old format. Both need v0.2+ for new documents.")
 	u.keys(letters...)
 	if u.m.Gated() || !u.m.Wide() {
 		t.Fatalf("a letter acted: gated %v, reading %v:\n%s", u.m.Gated(), u.m.Wide(), u.view())
