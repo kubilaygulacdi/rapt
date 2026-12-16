@@ -17,6 +17,12 @@ The sandbox is used automatically when it is available: always on macOS, and on 
 
 For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
 
+### Terminal multiplexers
+
+If your multiplexer captures right-clicks, press `m` or click the selected row’s `⋯` to open the actions menu. In herdr, set `right_click_passthrough_modifier = "alt"` under `[ui]` in `config.toml` to pass Alt+right-click through.
+
+Approve messages in a terminal your agent cannot control. A program that can send input through the multiplexer can also click **Yes**.
+
 ## What needs you
 
 **INBOX** holds threads sent to your projects. **OUTBOX** holds threads you started. The newest activity comes first. Each row shows the project, title and teammate. A `!` marks a thread that needs you, and a bold row marks activity you haven't opened. The selected row tells you what happens next. Press `?` for the keys.
