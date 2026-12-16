@@ -87,7 +87,7 @@ func TestThreadLife(t *testing.T) {
 	}
 	send := func(name, thread, want string) {
 		t.Helper()
-		r.tm.run(name, thread+"\n", exitOK, "/"+want+" (hub commit", "", "approve", thread)
+		r.tm.run(name, thread+"\n", exitOK, "/"+want+".", "", "approve", thread)
 	}
 	thread, _, _ := r.send(reqBody)
 	line := func(state, open string) string {
@@ -267,7 +267,7 @@ func TestRenumber(t *testing.T) {
 	if files := hubFiles(t, r.tm); strings.Contains(files, "004-") {
 		t.Fatalf("the hub has Ada's note:\n%s", files)
 	}
-	out = r.tm.run("ada", thread+"\n", exitOK, "/004-note.v1.md (hub commit", "", "approve", thread)
+	out = r.tm.run("ada", thread+"\n", exitOK, "/004-note.v1.md.", "", "approve", thread)
 	sent(t, r.tm, out)
 	entries, _ := audit.New(filepath.Join(r.tm.homes["ada"], "data", "audit.jsonl")).Read()
 	if got := events(entries); !strings.Contains(got, "draft.created message.approved draft.edited message.approved message.pushed draft.deleted") {
@@ -317,7 +317,7 @@ func TestApproveSeq(t *testing.T) {
 	}
 	sent(t, r.tm, out)
 	out = r.tm.run("ada", thread+"\n", exitOK, "Your draft moved from seq 5 to seq 4", "", "approve", thread)
-	check(t, "approve", out, "/004-note.v1.md (hub commit")
+	check(t, "approve", out, "/004-note.v1.md.")
 	sent(t, r.tm, out)
 	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status")
 }
@@ -333,7 +333,7 @@ func TestSymlinkAtNextSeq(t *testing.T) {
 	thread, p, _ := r.send(reqBody)
 	r.tm.push(nil, map[string]string{path.Dir(p) + "/002-note.v1.md": "nowhere"})
 	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 3)
-	r.tm.run("bora", thread+"\n", exitOK, "/003-answer.v1.md (hub commit", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "/003-answer.v1.md.", "", "approve", thread)
 	r.tm.runTerm("ada", "", exitOK, "/002-note.v1.md\nINVALID, never acted on: read hub file "+path.Dir(p)+"/002-note.v1.md: not a regular file", "", "show", "--full", thread)
 }
 
@@ -666,7 +666,7 @@ func TestFatYear(t *testing.T) {
 	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 2)
 	fatPush(t, r.tm.remote, nil, true)
 	check("a fat threads/")
-	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
 	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status")
 }
 
@@ -681,7 +681,7 @@ func TestFatHomeYear(t *testing.T) {
 	fatPush(t, r.tm.remote, []string{path.Base(year)}, false)
 	r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
 	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 2)
-	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
 	r.tm.runTerm("bora", "", exitOK, "Invalid, never acted on (1):\n  "+year+": year folder "+year+" is too large to read\n", "", "inbox")
 	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status", thread)
 }

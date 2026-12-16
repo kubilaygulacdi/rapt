@@ -41,7 +41,7 @@ func texted(h, n int) (*Model, *gate) {
 	}
 	m := New(context.Background(), Deps{Drain: func() error { return nil }})
 	m.SetSize(100, h)
-	g := &gate{out: flow.Outgoing{Msg: message.Message{Thread: "T-7f3k9q", To: message.To{Project: "core-api"}}}, data: []byte(text.String()), header: "rapt will sign and push exactly these bytes as threads/x", full: true, to: "Bora and 2 others (core-api)", unlock: func() {}}
+	g := &gate{out: flow.Outgoing{Msg: message.Message{Thread: "T-7f3k9q", To: message.To{Project: "core-api"}}}, data: []byte(text.String()), header: "rapt will sign and send this text as threads/x", full: true, to: "Bora and 2 others (core-api)", unlock: func() {}}
 	m.gate = g
 	return m, g
 }
@@ -161,7 +161,7 @@ func TestPopupLayout(t *testing.T) {
 				if strings.Contains(all, "[ Yes ]") != (st.keys == "yes no") {
 					t.Errorf("%s: [ Yes ] shows wrongly:\n%s", name, all)
 				}
-				if !strings.HasPrefix(v[body], fmt.Sprintf("%d bytes · lines 8-%d of %d", len(g.data), 7+body, len(lines))) || v[h-1] != fit(popBar, w) {
+				if !strings.HasPrefix(v[body], fmt.Sprintf("lines 8-%d of %d", 7+body, len(lines))) || v[h-1] != fit(popBar, w) {
 					t.Errorf("%s: the footer is not below the text: %q … %q", name, v[body], v[h-1])
 				}
 				_, _, by, buttons := g.box(w, h, st.answered)
@@ -287,14 +287,15 @@ func TestApproveReadBefore(t *testing.T) {
 // after that frame, then Yes, which sends. Rows under the popup never
 // count as seen.
 func TestApproveGoToEnd(t *testing.T) {
+	const body = 30 - footer
 	for _, c := range []struct {
 		name    string
 		n       int // lines of text
 		unseen  int
 		lastRow int // where Go to the end puts the last line
 	}{
-		{"long", 60, 62 - (26 - popH), 25}, // 2 lines of header; those under the popup not seen
-		{"short, its end under the popup", 12, 14 - popY(26), popY(26) - 1},
+		{"long", 60, 62 - (body - popH), body - 1}, // 2 lines of header; those under the popup not seen
+		{"short, its end under the popup", 12, 14 - popY(body), popY(body) - 1},
 	} {
 		m, g := texted(30, c.n)
 		m.gate, m.opening, g.want = nil, true, true // Approve chose it: open(…, 'a')
@@ -314,7 +315,7 @@ func TestApproveGoToEnd(t *testing.T) {
 		}
 		lines, _ := g.lines(m.w)
 		rows := strings.Split(ansi.Strip(m.View().Content), "\n")
-		if rows[c.lastRow] != ansi.Strip(fit(lines[len(lines)-1], m.w)) || c.lastRow >= popY(26) && c.lastRow < popY(26)+popH {
+		if rows[c.lastRow] != ansi.Strip(fit(lines[len(lines)-1], m.w)) || c.lastRow >= popY(body) && c.lastRow < popY(body)+popH {
 			t.Fatalf("%s: the last line is not at row %d:\n%s", c.name, c.lastRow, strings.Join(rows, "\n"))
 		}
 		if click(m, x, y) != nil || g.mode != 'w' { // a double click's second, while it drains
@@ -426,7 +427,7 @@ func TestPopupCoveredFlag(t *testing.T) {
 		t.Fatal("space on the flag above the popup acknowledged nothing")
 	}
 
-	// 13 rows: no room above or below the popup for the flagged line and
+	// 12 rows: no room above or below the popup for the flagged line and
 	// its flag together, so space acknowledges nothing; Esc closes the
 	// popup, and then it does.
 	m, g = texted(approveH, 40)
@@ -435,13 +436,13 @@ func TestPopupCoveredFlag(t *testing.T) {
 	for range 3 {
 		m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
 		if m.View(); g.acked[0] || !g.popOn(m.h) {
-			t.Fatalf("13 rows: space acknowledged a flag not shown whole (popup %v, top %d)", g.popOn(m.h), g.top)
+			t.Fatalf("12 rows: space acknowledged a flag not shown whole (popup %v, top %d)", g.popOn(m.h), g.top)
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab}) // to it: tab moves on from one flag to itself
 	if m.Update(tea.KeyPressMsg{Code: tea.KeySpace}); !g.acked[0] {
-		t.Fatal("13 rows, the popup closed: space on the flag shown whole acknowledged nothing")
+		t.Fatal("12 rows, the popup closed: space on the flag shown whole acknowledged nothing")
 	}
 }
 

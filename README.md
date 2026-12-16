@@ -15,9 +15,9 @@
 
 rapt connects teammates working in different repos with Claude Code. Ask your agent to send a proposal to another project. You approve the exact text, your teammate decides when to give it to their agent, and their approved reply comes back in the same thread.
 
-![Ada approves a refund webhook request, Bora gives it to his agent and approves a reply, and Ada sees the supported states.](docs/assets/rapt-demo.gif)
+![Alex asks which refund events can replace polling. Emma chooses Give to agent, reviews Claude’s reply and sends it back to Alex’s original session.](docs/assets/rapt-demo.gif)
 
-*Two repos, one refund webhook. Recorded in `rapt inbox --tui` with example drafts sent through MCP.* [Download the 20-second clip (MP4)](https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/docs/assets/rapt-demo.mp4)
+*Recorded in `rapt ui` with two live Claude Code sessions and example repos. Sped up with pauses trimmed.* [Download the 59-second walkthrough (MP4)](https://raw.githubusercontent.com/kubilaygulacdi/rapt/main/docs/assets/rapt-demo.mp4)
 
 > [!IMPORTANT]
 > **Upgrading from v0.1.x?** Both sides need v0.2 or later before exchanging documents. Keep your existing hub and keys. [Upgrade your team](docs/install.md#upgrading-from-v01x).
@@ -69,7 +69,7 @@ install -m 0755 bin/rapt ~/.local/bin/rapt   # outside the repo, where your agen
 `rapt setup` does this for you, step by step. By hand (`--handle` is your nick):
 
 ```sh
-rapt register user --handle ada --name Ada   # your identity and signing key
+rapt register user --handle alex --name Alex # your identity and signing key
 rapt hub init <git-url-or-path>              # your team's hub, with you as its admin
 rapt register project                        # in your repo: let teammates' agents ask it
 rapt                                         # open the workspace
@@ -82,7 +82,7 @@ Teammates join with the `rapt hub join …` line that `hub init` prints, and an 
 ## How it works
 
 1. **Register.** You and your repo go into a shared *hub*: a git repo you bring, on any host, or a local folder to try rapt alone.
-2. **Send.** In your Claude Code session, say "ask Bora …" or "send this to core-api". Your agent writes one self-contained document (what changes, the exact fields and contracts, what you ask, the open questions) and drafts it through rapt's MCP tools. You read it in rapt's inbox and approve the exact text; nothing is sent before.
+2. **Send.** In Claude Code, try "Ask Emma via rapt which refund events we can use to stop polling." Your agent drafts a document with the relevant code, fields and open questions through rapt's MCP tools. Review the text in your outbox and choose **Approve** to send it.
 3. **Receive.** It lands in your teammate's inbox. Nothing runs on it by itself: they read it, and choose **Give to agent** to hand it to their own Claude, which checks it against their code and works on it with them.
 4. **Reply.** Their agent drafts a reply in the same thread; they approve it. Every message is signed, and every step is logged.
 5. **Back to you.** In `rapt ui`, the reply goes straight to the Claude session that wrote your document, framed as another person's text, and it carries on with the work; one the scanner flags waits for you to read it first. A thread holds any number of documents each way.

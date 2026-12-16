@@ -123,7 +123,7 @@ func TestTUIBackoff(t *testing.T) {
 	peeks, opens, waits := u.peeks, u.opens, len(u.waits)
 	r.ask(reqBody)
 	u.poll()
-	if u.peeks != peeks || u.opens != opens || len(u.waits) != waits+1 || !strings.Contains(u.view(), "sha256 ") {
+	if u.peeks != peeks || u.opens != opens || len(u.waits) != waits+1 || !u.m.Gated() {
 		t.Errorf("a tick under the gate looked %d times and read %d times, ticked %d times", u.peeks-peeks, u.opens-opens, len(u.waits)-waits)
 	}
 	u.keys("esc", "q")

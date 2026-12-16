@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -117,8 +116,8 @@ func approveCmd() *command {
 		long: `Show your draft in a thread as a person reads it: every line your agent or
 you wrote after the gutter, its marks made plain, and only rapt's fixed
 text folded; --full shows the exact bytes rapt will sign and push to the
-hub. Either way with their SHA-256, through $PAGER if it is set. --edit
-opens the draft in $EDITOR first (on Windows, notepad if it is unset).
+hub. Both views use $PAGER if set. --edit opens the draft in $EDITOR
+first (on Windows, notepad if it is unset).
 Each place the scanner flags as a possible secret or personal data shows
 after its line, marked ⚑; with N of them, type ack N first. A draft answer
 with a [needs_human] or TODO(rapt) line is refused until you finish it
@@ -183,7 +182,7 @@ deletes it.`,
 					if flags = scan.Scan(string(o.Bytes)); len(flags) > 0 {
 						prompt = fmt.Sprintf("The scanner flagged %d places, each marked ⚑ after its line: check each. Type ack %d to acknowledge them, anything else to stop: ", len(flags), len(flags))
 					}
-					err = show(ctx, env, term, f, "rapt will sign and push exactly these bytes as "+o.Path, o.Bytes, o.Msg, false, full, prompt, flags...)
+					err = show(ctx, env, term, f, "rapt will sign and send this text as "+o.Path, o.Bytes, o.Msg, false, full, prompt, flags...)
 				}
 				if err == nil {
 					line, err = readLine(term, in)
@@ -201,9 +200,9 @@ deletes it.`,
 				if err != nil {
 					break
 				}
-				sent, commit, aerr := f.Approve(ctx, o, line)
+				sent, _, aerr := f.Approve(ctx, o, line)
 				if sent {
-					fmt.Fprintf(env.Stdout, "Sent %s (hub commit %s).\n", o.Path, cmp.Or(commit, "unknown"))
+					fmt.Fprintf(env.Stdout, "Sent %s.\n", o.Path)
 					if aerr != nil {
 						fmt.Fprintf(env.Stderr, "rapt approve: warning: the message was sent, but %v\n", aerr)
 					}
@@ -276,7 +275,7 @@ func terminal(env Env, cmd, what, thread, nothing string) (io.ReadWriteCloser, e
 // in f), else header and every line, laid out by flow.Screen and marked by
 // flow.Printable (a no-op on a draft Prepare passed); each scanner flag on
 // a line of its own after the line it is on, with no gutter; through
-// $PAGER if set; then their size and SHA-256, and prompt. With deliver it
+// $PAGER if set, followed by the prompt. With deliver it
 // delivers m, an answer. A short view that would leave out lines of m's
 // text (flow.Unshown) is not shown: the exact bytes are, after a line that
 // says why.
@@ -331,7 +330,7 @@ func show(ctx context.Context, env Env, term io.ReadWriter, f *flow.Flow, header
 		_, err = term.Write(b.Bytes())
 	}
 	if err == nil {
-		_, err = fmt.Fprintf(term, "%d bytes, sha256 %x\n%s", len(data), sha256.Sum256(data), prompt)
+		_, err = io.WriteString(term, prompt)
 	}
 	return err
 }

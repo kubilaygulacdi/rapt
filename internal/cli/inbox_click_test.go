@@ -197,7 +197,7 @@ func TestTUIClickRows(t *testing.T) {
 
 	u.rightClick("  deliver", false)
 	u.click("Deliver", false)
-	u.want("rapt will deliver exactly these bytes")
+	u.want("rapt will deliver this text")
 	for range 50 {
 		if strings.Contains(u.view(), "to your Claude? y / n  [ Yes ] [ No ]") {
 			break
@@ -291,7 +291,7 @@ func TestShowAskedToAgent(t *testing.T) {
 func TestShowAnswerToAgent(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	tm.legacy("bora", message.Message{Thread: thread, Kind: message.KindNote, To: message.To{Project: "core-api"}, Body: "A NOTE OF BORA'S.\n"})
-	tm.run("bora", thread+"\n", exitOK, "/003-note.v1.md (hub commit", "", "approve", thread)
+	tm.run("bora", thread+"\n", exitOK, "/003-note.v1.md.", "", "approve", thread)
 	out := tm.run("ada", "", exitOK, "seq 2: not delivered to your agent: your human delivers it in rapt\n", "", "show", "--full", thread)
 	check(t, "ada's show", out, "seq 3: not shown to your agent: your human reads it in rapt\n")
 	check(t, "ada's show", out, flow.Gutter+"**Q1.** Where does a refund change state?") // her own request

@@ -79,7 +79,7 @@ const wholeAns = "## Sources used\n\nNone.\n\n## Read first\n\nNone.\n\n## Answe
 
 var (
 	threadRe = regexp.MustCompile(`T-[0-9a-z]{6}`)
-	sentRe   = regexp.MustCompile(`Sent (\S+) \(hub commit`)
+	sentRe   = regexp.MustCompile(`Sent (\S+)\.`)
 )
 
 // TestFlow is the first end-to-end flow on a local bare hub: Ada sends a
@@ -134,6 +134,9 @@ func TestFlow(t *testing.T) {
 	// Typing the thread id sends exactly the bytes shown.
 	out = tm.run("ada", doc+"\n", exitOK, "Sent threads/", "", "approve", doc)
 	t.Logf("ada: rapt approve %s (typed %s)\n%s", doc, doc, out)
+	if strings.Contains(out, "hub commit") {
+		t.Fatal("send confirmation shows a hub commit")
+	}
 	shown := sent(t, tm, out)
 	tm.run("ada", doc+"\n", exitError, "", "you have 0 drafts in thread "+doc, "approve", doc)
 	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
@@ -157,7 +160,7 @@ func TestFlow(t *testing.T) {
 	}
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.draftReply("bora", thread, ansBody)
-	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
+	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
 	t.Logf("bora: rapt approve %s (typed %s)\n%s", thread, thread, out)
 	sent(t, tm, out)
 	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
@@ -242,25 +245,26 @@ func TestFlow(t *testing.T) {
 // sent checks that approve showed the bytes it sent: a short view of the
 // file now on the hub's main, every line of it at column 0 rapt's own (its
 // question, its note on the flagged lines, a flag, its last line), the
-// rest indented or after a gutter; then that file's line count, size and
-// SHA-256. A short view that would leave out lines of it shows instead
-// why, the header and every line of it after the gutter, then its size
-// and SHA-256. It returns the file.
+// rest indented or after a gutter. If the short view would omit lines,
+// compare the entire displayed file to the signed file on the hub.
 func sent(t *testing.T, tm *team, out string) string {
 	t.Helper()
+	if strings.Contains(out, "bytes, sha256 ") {
+		t.Error("approve printed the byte count and digest")
+	}
 	m := sentRe.FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("approve stdout:\n%s", out)
 	}
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
-	if full := regexp.MustCompile(`(?m)^The short view leaves out [0-9]+ lines?, so here is the full text\.\nrapt will sign and push exactly these bytes as ` +
+	if full := regexp.MustCompile(`(?m)^The short view leaves out [0-9]+ lines?, so here is the full text\.\nrapt will sign and send this text as ` +
 		regexp.QuoteMeta(m[1]) + `; each line follows .*\n`).FindStringIndex(out); full != nil {
-		if !strings.HasPrefix(out[full[1]:], exact([]byte(blob))+fmt.Sprintf("%d bytes, sha256 %x\n", len(blob), sha256.Sum256([]byte(blob)))) {
+		if !strings.HasPrefix(out[full[1]:], exact([]byte(blob))) {
 			t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)
 		}
 		return blob
 	}
-	end := fmt.Sprintf("--full shows all %d lines, exactly.\n%d bytes, sha256 %x\n", strings.Count(blob, "\n"), len(blob), sha256.Sum256([]byte(blob)))
+	end := fmt.Sprintf("--full shows all %d lines, exactly.\n", strings.Count(blob, "\n"))
 	view, _, ok := strings.Cut(out, end)
 	if !ok {
 		t.Errorf("the hub has %s as %q; approve showed:\n%s", m[1], blob, out)

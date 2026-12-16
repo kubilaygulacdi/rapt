@@ -116,7 +116,7 @@ const popReason, popRow = 66, 7 + 3 + 6 + 3 + 18
 // before Yes, and its button: a flag to acknowledge, or lines not seen
 // yet, or not in the short view; "" when nothing is.
 func (g *gate) left(w int) (button, reason string) {
-	switch n := len(g.acked) - strings.Count(fmt.Sprint(g.acked), "true"); {
+	switch n := len(g.acked) - g.acknowledged(); {
 	case n == 1:
 		return "[ Go to the flag ]", "1 scanner flag isn't acknowledged yet: acknowledge it first"
 	case n > 1:
