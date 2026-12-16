@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // at is the cell in the middle of label on the screen: on the last line
@@ -45,6 +46,10 @@ func (u *tui) selected() string {
 
 func click(x, y int) tea.Msg { return tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft} }
 
+// yesNo is the buttons of approve's dialog, once the terminal answered its
+// query.
+const yesNo = "[ Yes ]   [ No ]"
+
 // click clicks label, as at finds it.
 func (u *tui) click(label string, last bool) {
 	u.t.Helper()
@@ -69,70 +74,83 @@ func approvals(t *testing.T, r *review, thread string) int {
 	return n
 }
 
-// TestTUIClickApprove: on the approve screen's exact bytes, a click on
-// [ Send ] does what a does: before the last line was on screen it goes there, after it
-// shows the confirm line and sends nothing. [ y ] shows only once the
-// terminal answered the line's query, so a click there before does
-// nothing; [ n ] stops the line; a double click on [ y ] sends once.
+// rightClick right-clicks label, as at finds it.
+func (u *tui) rightClick(label string, last bool) {
+	u.t.Helper()
+	x, y := u.at(label, last)
+	u.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseRight})
+}
+
+// TestTUIClickApprove: a right click on my draft opens its actions; a
+// click on Approve opens the approve screen. Its short view leaves lines
+// out, so the exact bytes show from their top, under approve's popup,
+// which says how many lines are not seen yet; the wheel scrolls them, and
+// reaching their last line gives the popup Yes, sending nothing. [ Yes ]
+// shows only once the terminal answered the popup's query, so a click
+// there before does nothing; [ No ] closes it; a double click on [ Yes ]
+// sends once.
 func TestTUIClickApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
-	ask := "Send " + thread + " to core-api? "
+	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.want("[ Send ] [ Full text ] [ Back ] [ ? keys ]", "context: 65 lines")
-	u.not("more below")
-	u.click("[ Full text ]", true)
-	u.want("[ Send ] [ Short view ] [ Back ] [ ? keys ]", "more below")
-	u.not("LAST-LINE")
-	u.click("[ Send ]", true)
-	u.want("Read to the end first", "LAST-LINE")
-	u.not(ask)
+	u.rightClick("! core-api", false)
+	u.want("│ Approve │")
+	u.click("Approve", false)
+	u.want("Each line follows", "more below", "Read to the end first: ", "[ No ]   [ Go to the end ]", "Approve: only a click on Yes in the popup sends")
+	u.not("LAST-LINE", yesNo, "[ Send ]", "[ Short view ] [ Back ] [ ? keys ]")
+	u.want(ask)
 	u.wheel(60, 10, tea.MouseWheelUp)
-	u.not("LAST-LINE")
-	u.wheel(60, 10, tea.MouseWheelDown)
-	u.want("LAST-LINE")
-
-	// Send shows the confirm line; nothing is sent.
-	u.click("[ Send ]", true)
-	u.want(ask + "[ y ] [ n ]")
-	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") || u.drains != 1 {
-		t.Fatalf("a click on Send sent (%d drains):\n%s", u.drains, files)
+	u.not(yesNo)
+	for range 100 {
+		if strings.Contains(u.view(), yesNo) {
+			break
+		}
+		u.wheel(60, 10, tea.MouseWheelDown)
 	}
-	u.click("[ n ]", true)
-	u.not(ask)
-	u.want("[ Send ] [ Short view ] [ Back ] [ ? keys ]")
 
-	// A click where [ y ] goes, before the terminal answered, does nothing.
-	_, drain := u.m.Update(click(u.at("[ Send ]", true)))
-	y := click(ansi.StringWidth(ask)+2, 39)
+	// The last line on screen gives the popup Yes; nothing is sent.
+	u.want("LAST-LINE", ask, yesNo)
+	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") || u.drains != 1 {
+		t.Fatalf("the popup sent (%d drains):\n%s", u.drains, files)
+	}
+	yx, yy := u.at("[ Yes ]", false)
+	u.click("[ No ]", true)
+	u.not(ask)
+	u.want("[ Short view ] [ Back ] [ ? keys ]")
+
+	// A click where [ Yes ] goes, before the terminal answered, does nothing.
+	_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	y := click(yx, yy)
 	if _, cmd := u.m.Update(y); cmd != nil {
 		t.Fatal("a click while the drain ran did something")
 	}
 	_, fence := u.m.Update(drain())
-	u.want(ask + "…")
+	u.want(ask, "…")
+	u.not(yesNo)
 	if _, cmd := u.m.Update(y); cmd != nil {
 		t.Fatal("a click before the terminal answered did something")
 	}
+	u.want("Nothing was sent: that click came before this question showed. Click Yes again.")
 	u.send(fence())
-	u.want(ask + "[ y ] [ n ]")
+	u.want(ask, yesNo)
 
 	// Only the press acts: a release, or a drag (which selects text in the
-	// shell), over [ y ] does nothing.
-	for _, m := range []tea.Msg{tea.MouseReleaseMsg{X: y.(tea.MouseClickMsg).X, Y: 39, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: y.(tea.MouseClickMsg).X, Y: 39, Button: tea.MouseLeft}} {
+	// shell), over [ Yes ] does nothing.
+	for _, m := range []tea.Msg{tea.MouseReleaseMsg{X: yx, Y: yy, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: yx, Y: yy, Button: tea.MouseLeft}} {
 		if _, cmd := u.m.Update(m); cmd != nil {
-			t.Fatalf("%T over [ y ] did something", m)
+			t.Fatalf("%T over [ Yes ] did something", m)
 		}
 	}
-	u.want(ask + "[ y ] [ n ]")
+	u.want(ask, yesNo)
 
-	// A double click on [ y ] sends once.
+	// A double click on [ Yes ] sends once.
 	_, first := u.m.Update(y)
 	_, second := u.m.Update(y)
 	if first == nil || second != nil {
-		t.Fatalf("a double click on [ y ]: first %v, second %v", first != nil, second != nil)
+		t.Fatalf("a double click on [ Yes ]: first %v, second %v", first != nil, second != nil)
 	}
 	u.send(first())
 	u.want("Sent threads/")
@@ -143,29 +161,26 @@ func TestTUIClickApprove(t *testing.T) {
 }
 
 // TestTUIClickRows: a release or a drag does nothing. A click on a row
-// selects it; a click on the selected row opens it as Enter does, here the
-// deliver screen. The wheel moves the selection over the rows and scrolls
-// the thread beside them.
+// selects it and opens it on the reading screen, never a gate. The wheel
+// moves the selection over the rows and scrolls the text beside them.
+// Deliver, in the row's actions, opens the deliver screen; its confirm
+// line shows once the text was read, and [ Yes ] delivers.
 func TestTUIClickRows(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
-	req := filepath.Join(t.TempDir(), "req.md")
-	if err := os.WriteFile(req, []byte(reqBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api")
+	tm.draftDocument("ada", "core-api", reqBody)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
-	u.pick("", "check and send")
+	u.pick("", "not sent yet")
 	x, y := u.at("  deliver", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "check and send") {
+	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
-	if sel := u.selected(); !strings.Contains(sel, "  deliver") || u.m.Wide() || u.m.Gated() {
-		t.Fatalf("a click on a row selected %q; opened: %v", sel, u.m.Wide() || u.m.Gated())
+	if sel := u.selected(); !strings.Contains(sel, "  deliver") || !u.m.Wide() || u.m.Gated() {
+		t.Fatalf("a click on a row selected %q; reading %v, gated %v", sel, u.m.Wide(), u.m.Gated())
 	}
-	u.want("│Answer arrived: deliver it to your Claude · " + thread)
+	u.want("│Answer arrived: deliver it to your Claude · "+thread, "── Ada · request · ")
 	u.keys("f") // the exact text, longer than the screen
 	head := thread + "  partly_answered  ada asked core-api"
 	u.want(head)
@@ -175,53 +190,49 @@ func TestTUIClickRows(t *testing.T) {
 	u.want(head)
 	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
-	if sel := u.selected(); !strings.Contains(sel, "check and send") {
+	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
 		t.Fatalf("the wheel up selected %q", sel)
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
 
-	u.send(click(x, y)) // the selected row
-	u.want("Deliver Bora's answer", "[ Deliver ] [ Full text ] [ Back ]")
-	for !strings.Contains(u.view(), "to your agent? [ y ] [ n ]") {
-		u.click("[ Deliver ]", true) // the first goes to the last line
+	u.rightClick("  deliver", false)
+	u.click("Deliver", false)
+	u.want("rapt will deliver exactly these bytes")
+	for range 50 {
+		if strings.Contains(u.view(), "to your Claude? y / n  [ Yes ] [ No ]") {
+			break
+		}
+		u.wheel(80, 5, tea.MouseWheelDown)
 	}
-	u.click("[ y ]", true)
+	u.click("[ Yes ]", true)
 	u.want("Delivered seq 2 of " + thread)
 	u.not("  deliver")
 }
 
-// TestTUIThreadButtons: Enter on a request to answer opens its screen,
-// whose last line has [ Draft answer ] and [ Back ]: Tab moves the focus,
-// Enter presses the focused one. A typed letter presses none, here or on
-// the rows.
-func TestTUIThreadButtons(t *testing.T) {
+// TestTUIRequestMenu: a request an older rapt asked shows read only: Enter
+// opens it on the reading screen, with no buttons, its row says to reply
+// with a document, and its only action is Open. A typed letter does
+// nothing, on the rows or there.
+func TestTUIRequestMenu(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	u := newTUI(t, tm, "bora")
-	u.pick(thread, "new")
-	focused := func(b string) bool {
-		lines := strings.Split(u.m.View().Content, "\n")
-		return strings.Contains(lines[len(lines)-1], "\x1b[7m"+b)
-	}
+	u.pick(thread, "asked")
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("[ Draft answer ] [ Full text ] [ Back ] [ ? keys ]")
+	u.want("── Ada · request · ", "m actions · esc back", "Ada used the old format. Both need v0.2+ for new documents.")
 	u.keys(letters...)
-	if u.m.Running() > 0 || u.m.Gated() || !u.m.Wide() || !focused("[ Draft answer ]") {
-		t.Fatalf("a letter acted: %d agents, gated %v, on the screen %v:\n%s", u.m.Running(), u.m.Gated(), u.m.Wide(), u.view())
+	if u.m.Gated() || !u.m.Wide() {
+		t.Fatalf("a letter acted: gated %v, reading %v:\n%s", u.m.Gated(), u.m.Wide(), u.view())
 	}
-	u.keys("tab")
-	if !focused("[ Full text ]") {
-		t.Fatal("tab did not move the focus to [ Full text ]")
-	}
-	u.keys("tab")
-	if !focused("[ Back ]") {
-		t.Fatal("tab did not move the focus to [ Back ]")
-	}
-	u.keys("tab", "tab", "tab", "tab", "enter")
+	u.keys("m")
+	u.want("│ Open │")
+	u.not("Draft answer")
+	u.keys("esc")
+	u.keys("esc")
 	if u.m.Wide() {
-		t.Fatal("enter on the focused [ Back ] left the screen open")
+		t.Fatal("esc left the reading screen open")
 	}
 }
 
@@ -257,5 +268,67 @@ func TestTUINewRows(t *testing.T) {
 	u.keys("enter", "q") // its approve screen, and back
 	if n := bold(); n != 0 || strings.Contains(u.view(), "●") {
 		t.Fatalf("opened: %d rows bold, want 0:\n%s", n, u.view())
+	}
+}
+
+// TestShowAskedToAgent: 'rapt show' to an agent's shell never prints a
+// request someone else asked: its seq, and that its person reads it in
+// rapt; the asker's own shell shows it.
+func TestShowAskedToAgent(t *testing.T) {
+	tm, _, _, ask := agentTeam(t)
+	thread := ask(reqBody)
+	out := tm.run("bora", "", exitOK, "seq 1: not shown to your agent: your human reads it in rapt and replies with a document\n", "", "show", "--full", thread)
+	if strings.Contains(out, "Where does a refund change state?") {
+		t.Errorf("bora's agent reads the request:\n%s", out)
+	}
+	tm.run("ada", "", exitOK, "**Q1.** Where does a refund change state?", "", "show", thread)
+}
+
+// TestShowAnswerToAgent: 'rapt show' to Ada's agent's shell prints Bora's
+// answer, and his note, in a question thread an older rapt asked only by
+// seq until Ada delivers the answer: then the answer as delivered, the
+// note still never. Bora's own shell shows his answer.
+func TestShowAnswerToAgent(t *testing.T) {
+	tm, thread, _, _ := reviewThread(t)
+	tm.legacy("bora", message.Message{Thread: thread, Kind: message.KindNote, To: message.To{Project: "core-api"}, Body: "A NOTE OF BORA'S.\n"})
+	tm.run("bora", thread+"\n", exitOK, "/003-note.v1.md (hub commit", "", "approve", thread)
+	out := tm.run("ada", "", exitOK, "seq 2: not delivered to your agent: your human delivers it in rapt\n", "", "show", "--full", thread)
+	check(t, "ada's show", out, "seq 3: not shown to your agent: your human reads it in rapt\n")
+	check(t, "ada's show", out, flow.Gutter+"**Q1.** Where does a refund change state?") // her own request
+	if strings.Contains(out, "In advance()") || strings.Contains(out, "A NOTE") {
+		t.Errorf("ada's agent reads an answer not delivered, or the note:\n%s", out)
+	}
+	tm.run("ada", thread+"\n", exitOK, "Delivered seq 2 of "+thread, "", "deliver", thread)
+	out = tm.run("ada", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
+	if strings.Contains(out, "A NOTE") {
+		t.Errorf("ada's agent reads the note:\n%s", out)
+	}
+	tm.run("bora", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
+}
+
+// TestOlderDraftRefused: a request an older rapt left as Ada's draft never
+// goes out: 'rapt approve' refuses it, saying to delete it and draft a
+// document, and keeps it; her row says so, and its actions are Open and
+// Delete, never Approve or Edit. Delete takes it.
+func TestOlderDraftRefused(t *testing.T) {
+	r := newReview(t)
+	thread := r.tm.draftAsk("ada", "core-api", reqBody)
+	r.tm.run("ada", thread+"\n", exitError, "", "this request was drafted by an older rapt: delete it and draft a document instead", "approve", thread)
+	if draftOf(t, r.tm, "ada", thread) == "" || strings.Contains(hubFiles(t, r.tm), "threads/") {
+		t.Fatal("the refused draft went, or reached the hub")
+	}
+	u := newTUI(t, r.tm, "ada")
+	u.pick(thread, "delete it")
+	u.keys("enter")
+	u.want("│Drafted by an older rapt: delete it and draft a document instead · " + thread)
+	u.keys("m")
+	u.want("│ Open   │", "│ Delete │")
+	u.not("Approve", "│ Edit")
+	u.keys("down", "enter")
+	u.want("Delete this draft? y / n")
+	u.keys("y")
+	u.want("Deleted your draft at seq 1 of " + thread + "; nothing was sent.")
+	if draftOf(t, r.tm, "ada", thread) != "" {
+		t.Fatal("the draft is still there")
 	}
 }

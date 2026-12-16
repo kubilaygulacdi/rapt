@@ -114,8 +114,9 @@ func count(n int, thing string) string {
 func Brief(m, asked message.Message, name func(string) string) []Line {
 	out := []Line{{Head: true, Text: name(m.From) + map[message.Kind]string{
 		message.KindRequest: " asks about " + m.To.Project, message.KindFollowup: " follows up",
-		message.KindAnswer: " answered", message.KindNote: " wrote", message.KindClose: " closed the thread"}[m.Kind]}}
-	if m.Kind == message.KindRequest && m.Ref.Project != "" {
+		message.KindAnswer: " answered", message.KindNote: " wrote", message.KindClose: " closed the thread",
+		message.KindDocument: map[bool]string{true: " sent a document to " + m.To.Project, false: " replied with a document"}[m.Opens()]}[m.Kind]}}
+	if m.Opens() && m.Ref.Project != "" {
 		out[0].Text += ", for " + m.Ref.Project
 	}
 	if t := title(m); t != "" && (m.Kind == message.KindRequest || m.Kind == message.KindFollowup) {
@@ -163,7 +164,8 @@ func unsaid(text, w string) string {
 // message.Uncommitted where a source on it is. A note or a close: its
 // first line, " …" if any other line, a heading too, follows. " …" ends
 // what has more. asked is the message m answers, for its questions; name
-// gives a handle's display name, printable.
+// gives a handle's display name, printable. A document: its title, " …"
+// if any other line follows, and those lines counted as not shown.
 func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	add := func(lead, text string, cut bool) { out = append(out, Line{Lead: lead, Text: text, Cut: cut}) }
 	// own adds text of the message's own, hidden lines of it not shown
@@ -174,6 +176,15 @@ func Summary(m, asked message.Message, name func(string) string) (out []Line) {
 	hide := func(n int) { out[len(out)-1].Hidden = n }
 	more := map[bool]string{true: " …"}
 	switch m.Kind {
+	case message.KindDocument:
+		n := -1 // its lines that are not empty, the title aside
+		for l := range strings.Lines(m.Body) {
+			if strings.TrimSpace(l) != "" {
+				n++
+			}
+		}
+		t, _ := message.Title(m.Body)
+		own("  ", clean(t)+more[n > 0], true, n)
 	case message.KindRequest, message.KindFollowup:
 		other, rules, titled := 0, 0, title(m) != ""
 		for i, s := range sections(m.Body) {
@@ -488,21 +499,23 @@ func ask(m, req message.Message, corrected, deliver bool, name func(string) stri
 		return "Follow up with " + who + " on " + m.To.Project + t + "?"
 	case m.Kind == message.KindAnswer:
 		return "Send your " + answer + " to " + who + t + p + "?"
+	case m.Kind == message.KindDocument:
+		return "Send your document to " + who + " — " + short(title(m), shortT) + p + "?"
 	case m.Kind == message.KindNote:
 		return "Send a note to " + who + t + p + "?"
 	}
 	return "Close the thread with " + who + t + p + "?"
 }
 
-// About is, of msgs, a thread's messages, its valid request (m itself for
-// a request) and the valid message m replies to: what a person's view of
-// m names.
+// About is, of msgs, a thread's messages, its valid request or document
+// that opens it (m itself if m opens it) and the valid message m replies
+// to: what a person's view of m names.
 func About(m message.Message, msgs []Msg) (req, asked message.Message) {
-	if m.Kind == message.KindRequest {
+	if m.Opens() {
 		req = m
 	}
 	for _, x := range msgs {
-		if x.Err == nil && x.Msg.Kind == message.KindRequest && req.ID == "" {
+		if x.Err == nil && x.Msg.Opens() && req.ID == "" {
 			req = x.Msg
 		}
 		if x.Err == nil && m.InReplyTo != "" && x.Msg.ID == m.InReplyTo {

@@ -28,7 +28,7 @@ import (
 func TestReview28StrayAnswer(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	ask := "Send " + thread + " to core-api? "
+	ask := "Send this to Bora (core-api)?"
 	answer := uv.PrimaryDeviceAttributesEvent{62, 22}
 	u := newTUI(t, r.tm, "ada")
 	// line presses a and shows the confirm line; its query is sent, and not
@@ -41,50 +41,57 @@ func TestReview28StrayAnswer(t *testing.T) {
 		if q, ok := query().(tea.RawMsg); !ok || q.Msg != ansi.RequestPrimaryDeviceAttributes {
 			t.Fatalf("no query after the confirm line: %v", q)
 		}
-		u.want(ask + "…")
+		u.want(ask)
+		u.not(yesNo)
 	}
 	sent := func() bool { return strings.Contains(hubFiles(t, r.tm), "threads/") }
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.read()
+	u.menu(1) // Approve: read, the dialog shows
+	yx, yy := u.at("[ Yes ]", false)
+	yes := func() { u.send(click(yx, yy)) } // a click where [ Yes ] is once drawn
+	u.keys("esc")                           // closed, answered or not: the screen reads, all of it seen
 
 	u.send(answer) // stray
 	line()
-	u.keys("y")
-	if u.want(ask+"…", "Nothing was sent: that y came before this question showed"); sent() {
+	yes()
+	if u.want(ask, "Nothing was sent: that click came before this question showed"); sent() {
 		t.Fatal("a stray answer let a y sent before this line's answer send")
 	}
 
 	u.keys("esc") // stopped before its answer
 	line()
 	u.send(answer) // the stopped line's, late
-	if u.keys("y"); sent() {
+	if yes(); sent() {
 		t.Fatal("a late answer to a stopped line let the next one send")
 	}
-	u.want(ask + "…")
+	u.not(yesNo)
 	u.send(answer)
-	u.want(ask + "[ y ] [ n ]")
+	u.want(ask, yesNo)
 
-	u.keys("n")
+	u.keys("esc")
 	line()
 	wait := u.lost[len(u.lost)-1]
 	u.send(wait(clock)) // its line still waits: a slow terminal
-	if u.keys("y"); sent() {
+	if yes(); sent() {
 		t.Fatal("the query of a line still waiting counted as lost")
 	}
-	u.want(ask + "…")
+	u.not(yesNo)
 	u.keys("esc", "q") // its answer is lost
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.read()
+	u.menu(1)     // Approve: read, the dialog shows
+	u.keys("esc") // closed, answered or not: the screen reads, all of it seen
 	line()
 	u.send(wait(clock)) // its line gone: lost
-	if u.keys("y"); sent() {
+	if yes(); sent() {
 		t.Fatal("a lost query counted for the next line")
 	}
+	// Approve's own line above got the answer the terminal sent then, which
+	// counted for the lost query before it: two answers are outstanding.
 	u.send(answer)
-	u.want(ask + "[ y ] [ n ]")
-	if u.keys("y"); !sent() {
+	u.not(yesNo)
+	u.send(answer)
+	u.want(ask, yesNo)
+	if yes(); !sent() {
 		t.Fatalf("a gate opened again stays without its answer:\n%s", u.view())
 	}
 }
@@ -95,13 +102,17 @@ func TestReview28StrayAnswer(t *testing.T) {
 func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	ask := "Send " + thread + " to core-api? "
+	ask := "Send this to Bora (core-api)?"
+	var yx, yy int
 	u := newTUI(t, r.tm, "ada")
 	query := func() {
 		t.Helper()
 		u.pick(thread, "! core-api")
-		u.keys("enter")
-		u.read()
+		u.menu(1)
+		if yx == 0 { // the first gate's dialog, answered: where [ Yes ] goes
+			yx, yy = u.at("[ Yes ]", false)
+		}
+		u.keys("esc")
 		_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 		_, after := u.m.Update(drain())
 		_, query := u.m.Update(after())
@@ -113,12 +124,13 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	u.keys("esc", "q")
 	query()
 	u.send(uv.PrimaryDeviceAttributesEvent{62, 22}) // A's, late
-	u.want(ask + "…")
-	if _, cmd := u.m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd != nil {
-		t.Fatal("A's late answer let a y read before B's own answer send")
+	u.want(ask)
+	u.not(yesNo)
+	if _, cmd := u.m.Update(click(yx, yy)); cmd != nil {
+		t.Fatal("A's late answer let a click read before B's own answer send")
 	}
 	u.send(uv.PrimaryDeviceAttributesEvent{62, 22})
-	u.keys("y")
+	u.send(click(yx, yy))
 	u.want("Sent threads/")
 }
 
@@ -157,16 +169,13 @@ func TestReview28QueryAfterLine(t *testing.T) {
 		t.Fatalf("never wrote %q:\n%s", want, ansi.Strip(out.String()))
 	}
 	wait("! core-api")
-	_, _ = keys.Write([]byte("\r"))
-	wait("[ Full text ] shows all ")
-	_, _ = keys.Write([]byte("f"))
-	wait("Each line follows")
-	_, _ = keys.Write([]byte("f")) // all of it fits: read to its end
+	_, _ = keys.Write([]byte("m"))
+	wait("│ Approve │")
 	mark := len(out.String())
-	_, _ = keys.Write([]byte("a"))
+	_, _ = keys.Write([]byte("\x1b[B\r")) // Approve: all of it fits, read at once
 	wait(ansi.RequestPrimaryDeviceAttributes)
 	tail := out.String()[mark:]
-	q, l := strings.Index(tail, ansi.RequestPrimaryDeviceAttributes), strings.Index(tail, "core-api? …")
+	q, l := strings.Index(tail, ansi.RequestPrimaryDeviceAttributes), strings.Index(tail, "Only a click on Yes sends.")
 	if l < 0 || q < l {
 		t.Errorf("the query went out at byte %d, the confirm line at byte %d", q, l)
 	}

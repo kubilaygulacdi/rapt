@@ -244,9 +244,9 @@ func TestParseRejects(t *testing.T) {
 		{"YAML syntax error", swap(t, req, "seq: 1", "seq: [1"), "front matter:"},
 		// unknown things
 		{"unknown field", swap(t, req, "rapt: 1\n", "rapt: 1\ncolor: blue\n"), "color"},
-		{"unknown schema version", swap(t, req, "rapt: 1", "rapt: 2"), "rapt: 2 is not supported"},
+		{"newer schema version", swap(t, req, "rapt: 1", "rapt: 2"), "rapt: 2 is newer than this rapt's, 1: sent by a newer rapt: run 'rapt update'"},
 		{"missing schema version", swap(t, req, "rapt: 1\n", ""), "rapt: 0 is not supported"},
-		{"unknown kind", swap(t, req, "kind: request", "kind: question"), `unknown kind "question"`},
+		{"unknown kind", swap(t, req, "kind: request", "kind: question"), `kind "question" is unknown: sent by a newer rapt: run 'rapt update'`},
 		{"duplicate key", swap(t, req, "kind: request\n", "kind: request\nkind: request\n"), `key "kind" appears twice`},
 		// ids
 		{"missing id", swap(t, req, "id: "+id(1, 1)+"\n", ""), "id is missing"},

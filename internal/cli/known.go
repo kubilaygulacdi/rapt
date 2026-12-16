@@ -33,7 +33,7 @@ it, or whose thread's title does. Your agent reads the same with rapt_known.`,
 				all, hidden, err = delivery.Known(f, delivery.Dir(f.Data), args[0], topic)
 			}
 			if err != nil {
-				return err
+				return fromHub(err)
 			}
 			if len(all) == 0 {
 				fmt.Fprintf(env.Stdout, "Nothing from %s has been delivered to you yet.\n", args[0])

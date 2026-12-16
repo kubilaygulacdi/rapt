@@ -12,7 +12,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/identity"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 )
 
@@ -53,7 +53,7 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 	if st.Waiting && !st.Joining { // a member whose new key waits: a claim needs a key an admin approved
 		return nil, setup.Done{Text: fmt.Sprintf("rapt: you are %s on %s, and an admin approves your key next: your human tells them the fingerprint 'rapt setup' shows, in person or on a call. Until then no repo can be added.", id.Handle, team)}, nil
 	}
-	projects, err := responder.LoadProjects(p)
+	mapped, err := projects.LoadProjects(p)
 	if err != nil {
 		return nil, setup.Done{}, err
 	}
@@ -66,7 +66,7 @@ func (s *setupSteps) mcpNext(ctx context.Context, a setup.Args) (*setup.Step, se
 		}
 	}
 	slugAt := func(top string) string {
-		for slug, lp := range projects {
+		for slug, lp := range mapped {
 			if sameDir(lp.Path, top) {
 				return slug
 			}
@@ -246,11 +246,11 @@ func (s *setupSteps) sameRepo(ctx context.Context, top string, was, gitWas os.Fi
 	if err != nil {
 		return fmt.Errorf("resolve paths: %w", err)
 	}
-	projects, err := responder.LoadProjects(p)
+	mapped, err := projects.LoadProjects(p)
 	if err != nil {
 		return err
 	}
-	for slug, lp := range projects {
+	for slug, lp := range mapped {
 		if lp.Path == top {
 			return errors.New("that repo is your project " + slug + " in rapt already")
 		}

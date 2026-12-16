@@ -109,6 +109,9 @@ func parse(data []byte) (Message, error) {
 	if err := decode(front, &w); err != nil {
 		return Message{}, fmt.Errorf("front matter: %w", err)
 	}
+	if w.Rapt > SchemaVersion {
+		return Message{}, fmt.Errorf("schema version rapt: %d is newer than this rapt's, %d: %w", w.Rapt, SchemaVersion, ErrNewer)
+	}
 	if w.Rapt != SchemaVersion {
 		return Message{}, fmt.Errorf("schema version rapt: %d is not supported (want %d)", w.Rapt, SchemaVersion)
 	}

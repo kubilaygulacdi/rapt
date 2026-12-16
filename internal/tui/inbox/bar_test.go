@@ -34,71 +34,131 @@ func TestBarAt(t *testing.T) {
 	}
 }
 
-// TestConfirmBar (review of #29): the confirm line has [ y ] and [ n ]
-// once the terminal answered its query, and only if both fit; else it says
-// y / n and has no buttons, and the keys still work.
+// TestConfirmBar (review of #29): deliver's confirm line asks, in plain
+// words, "y / n", and has [ Yes ] and [ No ] once the terminal answered
+// its query, and only if both fit; else it has no buttons, and the keys
+// still work. Approve's last line, under its dialog, has no button at all.
 func TestConfirmBar(t *testing.T) {
-	g := &gate{deliver: true, mode: confirming, ans: flow.Msg{Msg: message.Message{Thread: "T-7f3k9q", Seq: 2, From: "bora"}}}
-	ask := "Deliver T-7f3k9q answer 2 from bora to your agent? "
 	keys := func(b bar, w int) (out string) {
 		for x := -2; x < w+2; x++ {
 			out += b.at(x, w)
 		}
 		return out
 	}
-	for _, c := range []struct {
-		answered bool
-		w        int
-		line     string
-		keys     string // the keys of every column, in order
+	for _, g := range []struct {
+		g   *gate
+		ask string
 	}{
-		{false, 120, ask + "…", ""},
-		{true, 120, ask + "[ y ] [ n ]", "yyyyynnnnn"},
-		{true, len(ask) + 11, ask + "[ y ] [ n ]", "yyyyynnnnn"},
-		{true, len(ask) + 10, ask + "y / n", ""},
-		{true, len(ask), ask + "y / n", ""},
+		{&gate{deliver: true, mode: confirming, to: "Bora", ans: flow.Msg{Msg: message.Message{Thread: "T-7f3k9q", Seq: 2, From: "bora"}}}, "Deliver this answer from Bora to your Claude? y / n"},
 	} {
-		b := g.bar(c.answered, c.w)
-		if b.String() != c.line || keys(b, c.w) != c.keys {
-			t.Errorf("answered %v, %d columns: %q with keys %q, want %q with %q", c.answered, c.w, b.String(), keys(b, c.w), c.line, c.keys)
+		ask := g.ask
+		for _, c := range []struct {
+			answered bool
+			w        int
+			line     string
+			keys     string // the keys of every column, in order
+		}{
+			{false, 120, ask + " …", ""},
+			{true, 120, ask + "  [ Yes ] [ No ]", "yyyyyyynnnnnn"},
+			{true, len(ask) + 16, ask + "  [ Yes ] [ No ]", "yyyyyyynnnnnn"},
+			{true, len(ask) + 15, ask, ""},
+			{true, len(ask), ask, ""},
+		} {
+			b := g.g.bar(c.answered, c.w)
+			if b.String() != c.line || keys(b, c.w) != c.keys {
+				t.Errorf("answered %v, %d columns: %q with keys %q, want %q with %q", c.answered, c.w, b.String(), keys(b, c.w), c.line, c.keys)
+			}
+			if shown := ansi.Truncate(b.String(), c.w, "…"); c.keys != "" && !strings.HasSuffix(shown, "[ No ]") {
+				t.Errorf("%d columns show %q: a button with a key is cut", c.w, shown)
+			}
 		}
-		if shown := ansi.Truncate(b.String(), c.w, "…"); c.keys != "" && !strings.HasSuffix(shown, "[ n ]") {
-			t.Errorf("%d columns show %q: a button with a key is cut", c.w, shown)
+	}
+	for _, answered := range []bool{false, true} {
+		for _, w := range []int{120, 71, 30} {
+			if b := (&gate{mode: confirming, to: "Bora (core-api)"}).bar(answered, w); keys(b, w) != "" {
+				t.Errorf("approve's last line, answered %v, %d columns, has buttons: %q", answered, w, b.String())
+			}
 		}
 	}
 }
 
-// TestFormBarAwayFromSend: no form button that leaves the form sits where
-// the send screen it hands over to has [ Send ]: the second click of a
-// double click lands on none that sends.
-func TestFormBarAwayFromSend(t *testing.T) {
-	send, fm := (&gate{}).bar(true, 80), &form{}
-	for x := range 80 {
-		if k := fm.bar().at(x, 80); send.at(x, 80) == "a" && (k == "save" || k == "unknown" || k == "editor") {
-			t.Errorf("column %d: [ Send ] under the form's %s", x, k)
+// TestGateBarNeverSends: no button on a gate screen's bar sends or
+// delivers while it reads: Approve and Deliver are in the actions menu,
+// then [ Yes ] on the confirm line.
+func TestGateBarNeverSends(t *testing.T) {
+	for _, g := range []*gate{{}, {full: true}, {deliver: true}, {deliver: true, full: true}} {
+		for x := range 120 {
+			if k := g.bar(true, 120).at(x, 120); k == "a" || k == "d" || k == "y" {
+				t.Errorf("gate %+v: column %d presses %s: %q", *g, x, k, g.bar(true, 120).String())
+			}
 		}
 	}
 }
 
-// TestFormLines: the asker's and the agent's words, wrapped, keep the
-// gutter on every line, their blanks one space: a run of spaces can't
-// start a line that passes for rapt's own.
-func TestFormLines(t *testing.T) {
-	fake := "The agent's note to you, its words; it never goes out:"
-	fm := &form{who: "Ada", project: "core-api", qs: []int{2}, q: map[int]string{2: "Which?" + strings.Repeat(" ", 60) + fake}, note: map[int]string{2: "a\tnote  " + fake}}
-	var rapt int
-	for _, l := range fm.lines(40) {
-		switch l = ansi.Strip(l); {
-		case strings.HasPrefix(l, "The agent's"):
-			rapt++
-		case l != "" && !strings.HasPrefix(l, flow.Gutter) && !strings.HasPrefix(l, "Ada asks") && !strings.HasPrefix(l, "Q2, in") && l != "Your answer:":
-			t.Errorf("a line of theirs without the gutter: %q", l)
+// TestOwners: the confirm line names everyone a message reaches: one
+// owner, two, or the first and how many others.
+func TestOwners(t *testing.T) {
+	name := func(h string) string { return strings.ToUpper(h[:1]) + h[1:] }
+	for _, c := range []struct {
+		handles []string
+		want    string
+	}{
+		{[]string{"bora"}, "Bora"},
+		{[]string{"bora", "cem"}, "Bora and Cem"},
+		{[]string{"bora", "cem", "dan"}, "Bora and 2 others"},
+	} {
+		if got := owners(c.handles, name); got != c.want {
+			t.Errorf("%v: %q, want %q", c.handles, got, c.want)
 		}
 	}
-	if rapt != 1 {
-		t.Errorf("%d lines start as rapt's 'The agent's note', want 1", rapt)
+}
+
+// TestRecipients: the confirm line names who receives my draft: the
+// project's owners, all of them, for the thread's opener, whether it opens
+// the thread or replies in it; the opener for an owner's reply or answer,
+// with the project the opener wrote from, if its message names one.
+func TestRecipients(t *testing.T) {
+	name := func(h string) string { return strings.ToUpper(h[:1]) + h[1:] }
+	to := message.To{Project: "core-api", Owners: []string{"bora", "cem"}}
+	open := message.Message{Kind: message.KindDocument, Seq: 1, From: "ada", To: to}
+	fromWeb := open
+	fromWeb.Ref = message.Ref{Project: "checkout-web", Commit: "abc"}
+	for _, c := range []struct {
+		name string
+		m    message.Message
+		req  message.Message
+		want string
+	}{
+		{"the opener's new thread", open, message.Message{}, "Bora and Cem (core-api)"},
+		{"the opener's new thread, read back", open, open, "Bora and Cem (core-api)"},
+		{"an owner's reply", message.Message{Kind: message.KindDocument, Seq: 2, From: "bora", To: to}, fromWeb, "Ada (checkout-web)"},
+		{"an owner's reply, the opener in no repo", message.Message{Kind: message.KindDocument, Seq: 2, From: "bora", To: to}, open, "Ada"},
+		{"the opener's reply", message.Message{Kind: message.KindDocument, Seq: 3, From: "ada", To: to}, open, "Bora and Cem (core-api)"},
+		{"an owner's answer", message.Message{Kind: message.KindAnswer, Seq: 2, From: "cem", To: to}, message.Message{Kind: message.KindRequest, From: "ada", To: to}, "Ada"},
+		{"no owners", message.Message{Kind: message.KindNote, Seq: 2, From: "ada", To: message.To{Project: "core-api"}}, message.Message{From: "ada"}, "core-api"},
+	} {
+		if got := recipients(c.m, c.req, name); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
-	if got := strings.Join(fm.lines(200), "\n"); !strings.Contains(got, "│ Which? "+fake+"\n") || !strings.Contains(got, "│ a note "+fake) {
-		t.Errorf("the blanks are not one space:\n%s", got)
+}
+
+// TestGateBarWant: while Approve or Deliver waits for the text to be read
+// (want), no menu opens, and the gate's last line names none: it says to
+// read to the end; otherwise it says how to open the menu.
+func TestGateBarWant(t *testing.T) {
+	for _, c := range []struct {
+		g    *gate
+		want string
+	}{
+		{&gate{}, "  right-click or m: approve, edit, delete"},
+		{&gate{deliver: true}, "  right-click or m: deliver"},
+		{&gate{want: true}, "  read to the end to go on"},
+		{&gate{deliver: true, want: true}, "  read to the end to go on"},
+	} {
+		l := c.g.bar(true, 160).String()
+		if !strings.HasSuffix(l, c.want) || c.g.want && strings.Contains(l, "right-click") {
+			t.Errorf("deliver %v, want %v: %q", c.g.deliver, c.g.want, l)
+		}
 	}
 }

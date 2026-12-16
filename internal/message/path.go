@@ -33,7 +33,9 @@ func (l Location) SigPath() string { return l.Path() + ".sig" }
 var pathRe = regexp.MustCompile(`^threads/([0-9]{4})/([^/]+)/([0-9]+)-([a-z]+)\.v([0-9]+)\.md$`)
 
 // ParsePath parses a hub path as Location.Path writes it. Anything else, such
-// as an unpadded seq or an unknown kind, is an error.
+// as an unpadded seq, is an error. A path that is one but for its kind,
+// which this rapt does not know, is an error wrapping ErrNewer, returned
+// with its Location: its seq is claimed all the same.
 func ParsePath(p string) (Location, error) {
 	if sm := pathRe.FindStringSubmatch(p); sm != nil {
 		year, _ := strconv.Atoi(sm[1])
@@ -41,7 +43,10 @@ func ParsePath(p string) (Location, error) {
 		version, err2 := strconv.Atoi(sm[5])
 		l := Location{Year: year, Thread: sm[2], Seq: seq, Kind: Kind(sm[4]), Version: version}
 		_, known := kindRules[l.Kind]
-		if err1 == nil && err2 == nil && known && seq >= 1 && version >= 1 && ValidThreadID(l.Thread) && l.Path() == p {
+		if err1 == nil && err2 == nil && seq >= 1 && version >= 1 && ValidThreadID(l.Thread) && l.Path() == p {
+			if !known {
+				return l, fmt.Errorf("its kind %q is unknown: %w", l.Kind, ErrNewer)
+			}
 			return l, nil
 		}
 	}

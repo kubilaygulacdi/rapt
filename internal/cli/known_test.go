@@ -24,7 +24,7 @@ func TestKnown(t *testing.T) {
 	}
 
 	// Bora's answer at seq 2 arrived but is not delivered: nothing shows.
-	out := known(map[string]any{"project": "core-api"}, "Nothing from core-api has been delivered to you yet: ask it with rapt_draft_request.\n")
+	out := known(map[string]any{"project": "core-api"}, "Nothing from core-api has been delivered to you yet: send it a document with rapt_draft_document.\n")
 	if strings.Contains(out, "advance()") {
 		t.Fatalf("rapt_known shows an answer not delivered:\n%s", out)
 	}

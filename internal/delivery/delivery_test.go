@@ -18,9 +18,14 @@ import (
 // after their human typed the thread id on their terminal (Deliver); rapt
 // ui's session router records one for an answer it hands to the
 // requester's own session waiting for it, which the scanner flags nothing
-// in (Arrive). Mark is used only in hand, hand only in Deliver and Arrive,
-// Deliver only in those two, and Arrive only in that router, tests aside,
-// even as a value, and no file dot-imports this package. In internal/tui/inbox, confirm, which delivers the gate's
+// in (Arrive). A document is recorded as given to the person's agent only
+// by the inbox's give, on their choice of Give to agent (Give); a reply to
+// my document by rapt ui's reply router, to the session that drafted in
+// the thread, when the scanner flags nothing in it (ArriveDocument). Mark
+// is used only in hand, Give and ArriveDocument, hand only in Deliver and
+// Arrive, Deliver only in those two, Arrive only in that router, Give only
+// in the inbox's give, and ArriveDocument only in sessionReply, tests
+// aside, even as a value, and no file dot-imports this package. In internal/tui/inbox, confirm, which delivers the gate's
 // bytes, is used only in gateKey, the key handler, which only Update calls,
 // and only Update builds a key press, a click on a button as its key, and
 // calls Update with it; what lets
@@ -58,7 +63,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
 				inbox := filepath.ToSlash(dir) == "internal/tui/inbox"
-				if sel, ok := n.(*ast.SelectorExpr); ok && inbox && slices.Contains([]string{"confirm", "gateKey", "gateMsg"}, sel.Sel.Name) {
+				if sel, ok := n.(*ast.SelectorExpr); ok && inbox && slices.Contains([]string{"confirm", "approveGate", "dialogClick", "gateKey", "gateMsg"}, sel.Sel.Name) {
 					got[sel.Sel.Name] = append(got[sel.Sel.Name], where)
 				}
 				for _, u := range gateUses(n) {
@@ -66,7 +71,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 						got[u] = append(got[u], where)
 					}
 				}
-				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive"} {
+				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive", "Give", "ArriveDocument"} {
 					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
 						got[name] = append(got[name], where)
 					} else if id, ok := n.(*ast.Ident); ok && id.Name == name && where != "internal/delivery."+name && filepath.ToSlash(dir) == "internal/delivery" {
@@ -81,9 +86,11 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]string{"Mark": {"internal/delivery.hand"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
+	want := map[string][]string{"Mark": {"internal/delivery.hand", "internal/delivery.Give", "internal/delivery.ArriveDocument"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
+		"Give": {"internal/tui/inbox.give"}, "ArriveDocument": {"internal/cli.sessionReply"},
 		"Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, "Arrive": {"internal/cli.sessionAnswer"}, ".": nil,
-		"confirm": {"internal/tui/inbox.gateKey"}, "gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
+		"confirm": {"internal/tui/inbox.gateKey"}, "approveGate": {"internal/tui/inbox.dialogClick"}, "dialogClick": {"internal/tui/inbox.Update"},
+		"gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
 	for k, v := range gateWant {
 		want[k] = v
 	}

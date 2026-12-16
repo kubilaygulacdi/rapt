@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"path/filepath"
 	"testing"
 )
 
@@ -11,10 +10,7 @@ import (
 // one, and Bora's view, do not.
 func TestTUIEarlier(t *testing.T) {
 	tm, first, _, _ := reviewThread(t)
-	req := filepath.Join(t.TempDir(), "req.md")
-	writeRepo(t, filepath.Dir(req), map[string]string{"req.md": reqBody})
-	second := threadRe.FindString(tm.run("ada", "", exitOK, "Drafted the request", "", "ask", "--file", req, "core-api"))
-	tm.run("ada", second+"\n", exitOK, "Sent threads/", "", "approve", second)
+	second := tm.ask("ada", "core-api", reqBody)
 	const line = "Earlier with core-api: 1 thread"
 
 	ada := newTUI(t, tm, "ada")
@@ -27,7 +23,7 @@ func TestTUIEarlier(t *testing.T) {
 	ada = newTUI(t, tm, "ada")
 	ada.m.SetSize(160, 400)
 	ada.pick(second, "")
-	ada.want("At Bora's side: waiting for the answer · "+second, "│"+line+"\n", "Ada asks about core-api")
+	ada.want("At Bora's side: waiting for the answer · "+second, "│"+line+"\n", "── Ada · request · ")
 	ada.keys("f") // the exact text has no such line
 	ada.not(line)
 	ada.pick(first, "")
@@ -37,6 +33,6 @@ func TestTUIEarlier(t *testing.T) {
 	bora := newTUI(t, tm, "bora")
 	bora.m.SetSize(160, 400)
 	bora.pick(second, "")
-	bora.want("│New request: draft an answer · " + second)
+	bora.want("│Ada used the old format. Both need v0.2+ for new documents. · " + second)
 	bora.not("Earlier with")
 }

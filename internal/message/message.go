@@ -37,11 +37,39 @@ type Kind string
 // The message kinds of schema version 1.
 const (
 	KindRequest  Kind = "request"  // opens a thread with numbered questions
-	KindAnswer   Kind = "answer"   // the responder's answers
+	KindAnswer   Kind = "answer"   // an owner's answers, in a question thread an older rapt asked
 	KindFollowup Kind = "followup" // more questions, numbered on from the last
 	KindNote     Kind = "note"     // free text
 	KindClose    Kind = "close"    // ends the thread, with a reason
+	KindDocument Kind = "document" // free markdown, titled by its first "# " line: opens a thread at seq 1, or replies in one
 )
+
+// ErrNewer ends the error of a message file this rapt can't read because
+// a newer rapt wrote it: a kind or a schema version it does not know.
+var ErrNewer = errors.New("sent by a newer rapt: run 'rapt update'")
+
+// Opens reports whether m opens its thread: a request, or a document at
+// seq 1.
+func (m Message) Opens() bool {
+	return m.Kind == KindRequest || m.Kind == KindDocument && m.Seq == 1
+}
+
+// A is k after its article, "a request" or "an answer".
+func (k Kind) A() string {
+	if strings.ContainsRune("aeiou", rune(string(k + " ")[0])) {
+		return "an " + string(k)
+	}
+	return "a " + string(k)
+}
+
+// Title is a document's title: its body's first line, "# " and the title,
+// trimmed; ok is false if the body does not start with one.
+func Title(body string) (title string, ok bool) {
+	first, _, _ := strings.Cut(body, "\n")
+	t, ok := strings.CutPrefix(first, "# ")
+	t = strings.TrimSpace(t)
+	return t, ok && t != ""
+}
 
 // AnswerStatus is how an answer dealt with one question.
 type AnswerStatus string
@@ -70,7 +98,7 @@ type Message struct {
 	InReplyTo        string               // the id replied to (answer, followup; optional for note, close)
 	Answers          map[int]AnswerStatus // by question number (answer)
 	Agent            Agent                // the harness that drafted the answer (answer; absent if written by hand)
-	TranscriptSHA256 string               // hex SHA-256 of the responder's transcript (with Agent)
+	TranscriptSHA256 string               // hex SHA-256 of an older rapt's responder transcript (with Agent)
 	Body             string               // markdown with LF line endings, ending in a newline
 }
 
@@ -105,6 +133,7 @@ var kindRules = map[Kind]struct {
 	KindFollowup: {sections: []string{"Why", "Questions", "Rules"}, questions: true, reply: true},
 	KindNote:     {},
 	KindClose:    {},
+	KindDocument: {},
 }
 
 var (
@@ -137,7 +166,7 @@ func field(name, v string, ok bool) error {
 func (m Message) Validate() error {
 	rules, ok := kindRules[m.Kind]
 	if !ok {
-		return fmt.Errorf("unknown kind %q", m.Kind)
+		return fmt.Errorf("kind %q is unknown: %w", m.Kind, ErrNewer)
 	}
 	if err := cmp.Or(
 		field("id", m.ID, ValidID(m.ID)),
@@ -197,10 +226,17 @@ func (m Message) Validate() error {
 	switch {
 	case m.Kind == KindRequest && m.InReplyTo != "":
 		return errors.New("a request cannot have in_reply_to")
+	case m.Kind == KindDocument && m.Seq == 1 && m.InReplyTo != "":
+		return errors.New("a document at seq 1 opens its thread: it cannot have in_reply_to")
+	case m.Kind == KindDocument && m.Seq > 1 && m.InReplyTo == "":
+		return errors.New("in_reply_to is missing: a document after seq 1 replies to one")
 	case rules.reply || m.InReplyTo != "":
 		if err := field("in_reply_to", m.InReplyTo, ValidID(m.InReplyTo)); err != nil {
 			return err
 		}
+	}
+	if _, ok := Title(m.Body); m.Kind == KindDocument && !ok {
+		return errors.New(`a document's body starts with its title, a "# " line`)
 	}
 	if m.Kind != KindAnswer {
 		if len(m.Answers) > 0 || m.Agent != (Agent{}) || m.TranscriptSHA256 != "" {
@@ -267,8 +303,8 @@ func checkBody(body string, sections []string) error {
 
 // Uncommitted ends a source in an answer, after its path:line, when the
 // file it cites differs, on the answering side, from the commit the answer
-// names: rapt read it from the project's working folder (docs/design.md
-// §2.5).
+// names: an older rapt's responder read it from the project's working
+// folder (docs/design.md §6).
 const Uncommitted = " (uncommitted)"
 
 // Relay is how an agent passes on to its person what rapt tells it, in

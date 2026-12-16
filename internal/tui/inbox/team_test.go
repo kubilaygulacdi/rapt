@@ -107,7 +107,7 @@ func TestTeamView(t *testing.T) {
 		m := sidebar()
 		m.snap.team = newTeam("team-hub", ps, 0, prs, "ada", true, func(h string) bool { return h == "ada" })
 		m.SetSize(c.w, 24)
-		m.cur = 9 // Order export, the last row I can select
+		m.cur = 9 // Refund states, the oldest of the Outbox: the last row I can select
 		lines := strings.Split(m.View().Content, "\n")
 		for i, w := range c.want {
 			row, _, _ := strings.Cut(lines[10+i], "│")
@@ -121,8 +121,8 @@ func TestTeamView(t *testing.T) {
 		m.move(1)
 		m.Update(tea.MouseClickMsg{X: 3, Y: 13, Button: tea.MouseLeft})
 		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		if th, _ := m.Selected(); m.cur != 9 || th != "T-1" || m.thread {
-			t.Errorf("at %d, selected row %d (%s), thread open %v; want 9 (T-1), closed", c.w, m.cur, th, m.thread)
+		if th, _ := m.Selected(); m.cur != 9 || th != "T-4" || m.thread {
+			t.Errorf("at %d, selected row %d (%s), thread open %v; want 9 (T-4), closed", c.w, m.cur, th, m.thread)
 		}
 	}
 

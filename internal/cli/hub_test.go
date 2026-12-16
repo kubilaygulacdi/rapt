@@ -37,6 +37,10 @@ func runTTY(t *testing.T, home string, typed io.Reader, args ...string) (code in
 	return runIn(t, home, "", typed, args...)
 }
 
+// outTerm is whether runIn's stdout is a terminal (a person's), not an
+// agent's shell: false unless a test's runTerm sets it for one run.
+var outTerm bool
+
 // runIn is runTTY in the working directory wd; "" is none.
 func runIn(t *testing.T, home, wd string, typed io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
@@ -48,8 +52,9 @@ func runIn(t *testing.T, home, wd string, typed io.Reader, args ...string) (code
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
-		Stdin:      typed,
-		IsTerminal: func() bool { return typed != nil },
+		Stdin:         typed,
+		IsTerminal:    func() bool { return typed != nil },
+		OutIsTerminal: func() bool { return outTerm },
 		TTY: func() (io.ReadWriteCloser, error) {
 			if typed == nil {
 				return nil, errors.New("this process has no controlling terminal")

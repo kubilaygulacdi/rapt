@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubilaygulacdi/rapt/internal/harness"
+	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
@@ -77,28 +77,6 @@ func TestShim(t *testing.T) {
 	if err != nil || string(out) != want {
 		t.Errorf("the shim ran %q (%v), want %q", out, err, want)
 	}
-
-	if _, err := os.Stat(filepath.Join(s.dir, "gate")); !os.IsNotExist(err) {
-		t.Errorf("a shim without the gate has gate: %v", err)
-	}
-	// A gate shim's claude runs rapt claude-start with the person's args,
-	// then claude as before.
-	rapt, got := filepath.Join(tmp, "rapt"), filepath.Join(tmp, "started")
-	if err := os.WriteFile(rapt, []byte("#!/bin/sh\necho \"$*\" > "+shQuote(got)+"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	repo := filepath.Join(tmp, "repo")
-	g, err := newGateShim(runtime.GOOS, data, os.Getuid(), rapt, filepath.Join(real, "claude"), flags, []string{repo, filepath.Join(repo, "web")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err = exec.Command(filepath.Join(g.dir, "claude"), "-p", "two words").CombinedOutput()
-	started, _ := os.ReadFile(got)
-	if on, _ := os.ReadFile(filepath.Join(g.dir, "gate", "on")); err != nil || string(out) != want || string(started) != "claude-start -- -p two words\n" ||
-		string(on) != repo+"\n"+filepath.Join(repo, "web")+"\n" {
-		t.Errorf("the gate shim ran %q (%v) after %q; gate/on: %v", out, err, started, on)
-	}
-	g.remove()
 
 	s.remove()
 	if _, err := os.Stat(s.dir); !os.IsNotExist(err) {
@@ -481,7 +459,7 @@ func TestRealClaudeWindows(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := realClaude("windows", tt.path, tt.pathext)
-			if got != tt.want || (err != nil) != tt.refused || err != nil && err.Error() != harness.NoCmd {
+			if got != tt.want || (err != nil) != tt.refused || err != nil && err.Error() != integration.NoCmd {
 				t.Errorf("realClaude = %q, %v; want %q", got, err, tt.want)
 			}
 		})

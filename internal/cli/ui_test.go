@@ -14,18 +14,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 )
 
 func TestPaneArgv(t *testing.T) {
 	const exe, settings = "/opt/rapt/bin/rapt", `{"sandbox":{"enabled":true}}`
-	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp","--research"]}}}`
-	agents := "--agents=" + researchAgent(exe)
-	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + wakeSettings(exe, settings), agents}; !slices.Equal(flags, want) {
+	mcp := `--mcp-config={"mcpServers":{"rapt":{"command":"/opt/rapt/bin/rapt","args":["mcp","--pane"]}}}`
+	if flags, want := claudeFlags(exe, settings), []string{mcp, "--settings=" + wakeSettings(exe, settings)}; !slices.Equal(flags, want) {
 		t.Errorf("flags %q, want %q", flags, want)
 	}
-	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp, "--settings=" + wakeSettings(exe, ""), agents}) {
+	if got := claudeFlags(exe, ""); !slices.Equal(got, []string{mcp, "--settings=" + wakeSettings(exe, "")}) {
 		t.Errorf("flags without settings %q", got)
 	}
 	const shim = "/data/shim/1/claude"
@@ -56,7 +54,7 @@ func TestPaneArgv(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(mcp, "--mcp-config=")), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.MCPServers["rapt"]; len(cfg.MCPServers) != 1 || s.Command != exe || !slices.Equal(s.Args, []string{"mcp", "--research"}) {
+	if s := cfg.MCPServers["rapt"]; len(cfg.MCPServers) != 1 || s.Command != exe || !slices.Equal(s.Args, []string{"mcp", "--pane"}) {
 		t.Errorf("the MCP config is %+v", cfg)
 	}
 }
@@ -346,7 +344,7 @@ func TestPaneClaude(t *testing.T) {
 		t.Errorf("without claude: %q, %q", real, why)
 	}
 	writeTestFile(t, filepath.Join(home, "npm", "claude.cmd"), "")
-	if real, why := paneClaude("windows", c, repo, filepath.Join(home, "npm"), getenv); real != "" || why != harness.NoCmd {
+	if real, why := paneClaude("windows", c, repo, filepath.Join(home, "npm"), getenv); real != "" || why != integration.NoCmd {
 		t.Errorf("npm's claude.cmd on Windows: %q, %q", real, why)
 	}
 }
@@ -375,17 +373,17 @@ func TestClipboard(t *testing.T) {
 	clipboard(env(filepath.Join(dir, "none")))("text")
 }
 
-// TestGateGuard: a claude-gate pane's agent may write no .claude where the
-// gate holds: the start directories' (created first on Linux, where the
+// TestClaudeGuard: a pane's agent may write no .claude where rapt ui
+// starts: the start directories' (created first on Linux, where the
 // sandbox denies only what exists), each one below the repo's top, and any
 // below it not there yet.
-func TestGateGuard(t *testing.T) {
+func TestClaudeGuard(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		root := t.TempDir()
 		web := filepath.Join(root, "web")
 		writeTestFile(t, filepath.Join(root, "docs", ".claude", "skills", "x", "SKILL.md"), "")
 		writeTestFile(t, filepath.Join(web, "main.go"), "")
-		got := gateGuard(goos, root, []string{root, web})
+		got := claudeGuard(goos, root, []string{root, web})
 		want := []string{filepath.Join(root, ".claude"), filepath.Join(web, ".claude"), filepath.Join(root, "**", ".claude"), filepath.Join(root, "docs", ".claude")}
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: %q, want %q", goos, got, want)

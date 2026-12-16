@@ -378,3 +378,36 @@ func TestUnshown(t *testing.T) {
 		}
 	}
 }
+
+// TestDocumentViews: a person's short view of a document is who sent it,
+// its title and how many of its lines it leaves out, so a gate shows its
+// exact bytes before it is sent; the gate's question names whom it goes
+// to and its own title.
+func TestDocumentViews(t *testing.T) {
+	to := message.To{Project: "core-api", Owners: []string{"bora", "cem"}}
+	open := message.Message{Kind: message.KindDocument, Seq: 1, ID: "1", From: "ada", To: to, Body: "# Refund webhook\n\n## What changes\n\nA webhook.\n"}
+	reply := message.Message{Kind: message.KindDocument, Seq: 2, ID: "2", InReplyTo: "1", From: "bora", To: to, Body: "# Re: refund webhook\n"}
+	msgs := []Msg{{Msg: open}, {Msg: reply}}
+	for _, c := range []struct {
+		m          message.Message
+		brief, ask string
+		unshown    int
+	}{
+		{open, "Ada sent a document to core-api\n  Refund webhook …", "Send your document to Bora and Cem — Refund webhook (core-api)?", 2},
+		{reply, "Bora replied with a document\n  Re: refund webhook", "Send your document to Ada — Re: refund webhook (core-api)?", 0},
+	} {
+		if got := laid(BriefIn(c.m, msgs, names), 80); got != c.brief {
+			t.Errorf("Brief = %q, want %q", got, c.brief)
+		}
+		ask := AskIn(c.m, msgs, false, names)
+		if ask != c.ask {
+			t.Errorf("Ask = %q, want %q", ask, c.ask)
+		}
+		if n := Unshown(c.m, Summary(c.m, message.Message{}, names), ask, 80); n != c.unshown {
+			t.Errorf("Unshown of seq %d = %d, want %d", c.m.Seq, n, c.unshown)
+		}
+	}
+	if req, _ := About(reply, msgs); req.ID != "1" {
+		t.Errorf("About names %q as what opens the thread, want the first document", req.ID)
+	}
+}

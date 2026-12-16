@@ -52,12 +52,19 @@ func (tm *team) register(name, handle string) {
 		tm.t.Fatal(err)
 	}
 	tm.ids[name] = id
-	// The gate in Claude Code is on by default; a team's homes start with
-	// it off, and gateEnv turns it on where a test wants it.
-	tm.run(name, "", exitOK, "", "", "experiment", "off", "claude-gate")
 }
 
 func (tm *team) fp(name string) string { return tm.ids[name].PublicKey().Fingerprint() }
+
+// runTerm is run with stdout on a terminal: what the person reads there.
+// 'rapt show' on a terminal shows its short view: pass --full for the
+// exact text.
+func (tm *team) runTerm(name, typed string, wantCode int, wantOut, wantErr string, args ...string) string {
+	tm.t.Helper()
+	outTerm = true
+	defer func() { outTerm = false }()
+	return tm.run(name, typed, wantCode, wantOut, wantErr, args...)
+}
 
 // run runs rapt as name; typed, unless "", is what they type on a terminal.
 func (tm *team) run(name, typed string, wantCode int, wantOut, wantErr string, args ...string) string {

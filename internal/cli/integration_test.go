@@ -133,11 +133,7 @@ esac`,
 	}
 	rapt("", exitOK, "Nothing to change in rapt's install for Claude Code, user scope.\n", "", "install", "--scope", "user", "claude")
 	out = rapt("", exitOK, "  ok  skill       "+filepath.Join(home, ".claude", "skills", "rapt", "SKILL.md")+"\n", "", "status", "--scope", "user")
-	gate := "  ok  claude-gate on: no hook file here could answer its dialog in a rapt ui pane\n" // on by default (TestGateCheck)
-	if runtime.GOOS == "windows" {
-		gate = ""
-	}
-	if !strings.Contains(out, "  ok  rapt ui     each Claude pane gets rapt's rules with --settings, and the sandbox starts\n"+gate+"Enforced on this system:\n") || strings.Contains(out, "Optional") {
+	if !strings.Contains(out, "  ok  rapt ui     each Claude pane gets rapt's rules with --settings, and the sandbox starts\nEnforced on this system:\n") || strings.Contains(out, "Optional") || strings.Contains(out, "claude-gate") {
 		t.Errorf("status where the sandbox works:\n%s", out)
 	}
 	rapt("", exitOK, "Claude Code, user scope:\n  ok  MCP server  registered as "+exe+" mcp\n", "", "status", "claude", "--scope", "user")
@@ -153,10 +149,6 @@ esac`,
 		t.Fatal(err)
 	}
 	rapt("", exitOK, "Claude Code, project scope:\n", "", "status")
-	Run(context.Background(), []string{"experiment", "off", "claude-gate"}, Env{Stdout: io.Discard, Stderr: io.Discard, Getenv: func(k string) string { return vars[k] }})
-	if out := rapt("", exitOK, "", "", "status", "--scope", "user"); strings.Contains(out, "claude-gate") {
-		t.Errorf("status with claude-gate off:\n%s", out)
-	}
 
 	// Where the sandbox can't start, install still works and says nothing
 	// of it; status shows the picture and the optional fix. On macOS

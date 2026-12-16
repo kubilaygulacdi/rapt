@@ -22,8 +22,8 @@ import (
 // 1️⃣ are refused: the selector after a digit shows only with the keycap,
 // and a digit alone could carry one unseen.
 //
-// It is the one rule for text other people read: the approval gate, the
-// responder's checks on an answer and a project's rules, and project cards.
+// It is the one rule for text other people read: the approval gate and
+// project cards.
 func Hidden(prev, r rune) bool {
 	if (r == 0xFE0E || r == 0xFE0F) && unicode.Is(emojiBase, prev) {
 		return false

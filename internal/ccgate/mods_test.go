@@ -1,7 +1,6 @@
 package ccgate
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // modsHome is a Claude Code user directory with one plugin installed, p,
@@ -261,69 +258,6 @@ func TestModsOther(t *testing.T) {
 		t.Errorf("a module unlisted: %+v", h)
 	}
 }
-
-// TestGateMod: when a plugin's hook module keeps the dialog closed, now
-// or at claude's start, the agent's line names the plugin, what its
-// module handles and what the person can do, and rapt ui's inbox is told
-// to open the draft (Show); with no plugin to name, it says so.
-func TestGateMod(t *testing.T) {
-	ctx := context.Background()
-	ct, st := sdk.NewInMemoryTransports()
-	ss, err := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: "test"}, nil).Connect(ctx, st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs, err := sdk.NewClient(&sdk.Implementation{Name: "claude", Version: "test"}, &sdk.ClientOptions{
-		ElicitationHandler: func(context.Context, *sdk.ElicitRequest) (*sdk.ElicitResult, error) { return nil, nil }}).Connect(ctx, ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cs.Close()
-	s, plugin, fake := modsHome(t)
-	put(t, filepath.Join(fake, "out"), validated(filepath.Join(plugin, "hooks", "hooks.json"), "./m.js", "classic.*"))
-	var shown []string
-	start := Hook{}
-	gate := &Gate{Session: func() (string, Hook) { return "", start }, Hooks: s, Show: func(thread string) { shown = append(shown, thread) }} // no Open: a send would panic
-	resume := func() string {
-		r := gate.Resume(ctx, &sdk.CallToolRequest{Session: ss, Params: &sdk.CallToolParamsRaw{
-			RequestState:   gate.show(sdk.InputRequestMap{}, shown2("T-7f3k9q")).RequestState,
-			InputResponses: sdk.InputResponseMap{"send": &sdk.ElicitResult{Action: "accept"}}}})
-		return r.Content[0].(*sdk.TextContent).Text
-	}
-	const now = "rapt: T-7f3k9q: nothing was sent (the plugin p, whose mod handles classic.*, could answer it in your human's place; they approve in rapt, where it opens by itself, or remove that plugin and restart claude). The draft waits for your human in rapt's Outbox."
-	if got := resume(); !strings.HasPrefix(got, now) || fmt.Sprint(shown) != "[T-7f3k9q]" {
-		t.Errorf("now: %q, shown %v", got, shown)
-	}
-	// At claude's start, a plugin with no plain name whose module rapt
-	// couldn't read; now none: the module changed, and was validated again.
-	put(t, filepath.Join(plugin, "hooks", "m.js"), "export const register = on => { on('tool.call', ($, e, next) => next(e)) }\n")
-	put(t, filepath.Join(fake, "out"), validated(filepath.Join(plugin, "hooks", "hooks.json"), "./m.js", "tool.call"))
-	start = Hook{File: "/x/hooks.json", Mod: true}
-	const then = "rapt: T-7f3k9q: nothing was sent (a plugin, whose mod rapt can't read, could answer it in your human's place; they approve in rapt, where it opens by itself, or remove that plugin and restart claude)."
-	if got := resume(); !strings.HasPrefix(got, then) || len(shown) != 2 {
-		t.Errorf("at the start: %q, shown %v", got, shown)
-	}
-	// A hook file at the start keeps its words, and the draft opens too.
-	start = Hook{File: "/x/settings.json"}
-	if got := resume(); !strings.Contains(got, "(a hook file Claude Code read at its start could answer it: see 'rapt integration status', then restart claude)") || len(shown) != 3 {
-		t.Errorf("a hook file: %q, shown %v", got, shown)
-	}
-	// The answer dialog names no draft to open.
-	start = Hook{File: "/x/hooks.json", Plugin: "p", What: "classic.Elicitation", Mod: true}
-	r := gate.Type(ctx, &sdk.CallToolRequest{Session: ss}, "T-7f3k9q", 2)
-	const typed = "rapt: nothing was written (rapt's dialog couldn't open here: the plugin p, whose mod handles classic.Elicitation, could answer it in your human's place; they use rapt instead, or remove that plugin and restart claude). Your human can answer Q2 in rapt's Inbox, where the draft waits."
-	if got := r.Content[0].(*sdk.TextContent).Text; !strings.HasPrefix(got, typed) || len(shown) != 3 {
-		t.Errorf("the answer dialog: %q, shown %v", got, shown)
-	}
-	// No hook: no line, nothing opens.
-	start = Hook{}
-	if why := gate.check(&sdk.CallToolRequest{Session: ss}, "T-7f3k9q"); why != "" || len(shown) != 3 {
-		t.Errorf("no hook: %q, shown %v", why, shown)
-	}
-}
-
-// shown2 is a send dialog shown for thread.
-func shown2(thread string) shown { return shown{thread: thread, box: "Outbox"} }
 
 // TestElicits: the patterns a mod hooks that could match the dialog's
 // hooks.

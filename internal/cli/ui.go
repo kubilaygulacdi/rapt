@@ -18,13 +18,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/integration"
 	"github.com/kubilaygulacdi/rapt/internal/message"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/term"
 	"github.com/kubilaygulacdi/rapt/internal/tui/app"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -65,8 +66,7 @@ says whether it runs. A line in the status bar says so once only where
 rapt's deny rules don't fully hold.
 Each pane's RAPT_PANE is <tab>:<pane>, two numbers unique in this
 workspace. Its claude also gets a hook, 'rapt wake', through which rapt can
-wake that session when something arrives for it, and a read-only subagent,
-rapt-research, kept inside the project.
+wake that session when something arrives for it.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -104,34 +104,29 @@ rapt-research, kept inside the project.
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
-			settings, warn, gate := "", "", []string(nil)
+			settings, warn := "", ""
 			c, err := claudeAt(ctx, env, "project", cwd)
 			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
-				// The claude-gate experiment's dialog opens with the
-				// sandbox or without it: without, the agent could read
-				// rapt's key, and Claude Code's permission prompt guards
-				// the approve screen and the dialog alike.
 				warn = uiWarning(c)
-				if gateOn(runtime.GOOS, experimentOn(p, ccgate.Experiment)) {
-					gate = slices.Compact([]string{c.Root, c.Cwd})
-					c.Guard = gateGuard(runtime.GOOS, c.Root, gate)
+				if runtime.GOOS != "windows" { // no sandbox there to hold it
+					c.Guard = claudeGuard(runtime.GOOS, c.Root, slices.Compact([]string{c.Root, c.Cwd}))
 				}
 				settings = c.Session()
 			}
 			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
 			warn = strings.Join(slices.DeleteFunc([]string{warn, why, rerunSetup(ctx, env, cwd)}, func(s string) bool { return s == "" }), " · ")
 			flags := claudeFlags(exe, settings)
-			sh, err := newGateShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags, gate)
+			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags)
 			if err != nil {
 				return err
 			}
 			defer sh.remove() // after the panes stop
 			argv, penv := sh.start(paneArgv(args, sh.claude()), paneShell(runtime.GOOS, env.Getenv), env.Environ())
 			pinned, _ := filepath.EvalSymlinks(real) // "" for none
-			// A new request goes to the person's own claude session in a
-			// pane of its project, if one waits for rapt, else to an agent.
+			// What arrives for the person's own claude sessions goes to them
+			// (an answer, a reply to a document, a document they gave).
 			var a *app.App
 			d := tuiDeps(env, term)
 			claudes := func() []string {
@@ -140,12 +135,14 @@ rapt-research, kept inside the project.
 				}
 				return a.Claudes()
 			}
-			d.Route, d.Answer = sessionRoute(ctx, env, sh.dir, claudes), sessionAnswer(env, sh.dir, claudes)
+			d.Answer = sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
-			d.Opens = func() []string { return wake.Opens(sh.dir) } // drafts a hook kept the dialog from
+			d.Hand = sessionHand(env, sh.dir, claudes)
+			d.Reply = sessionReply(env, sh.dir, claudes)
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
+				Claude:  map[bool][]string{true: {sh.claude()}}[sh.claude() != ""],
 				Name:    func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar: box, Warn: warn, Copy: clipboard(env),
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
@@ -164,34 +161,6 @@ rapt-research, kept inside the project.
 			return nil
 		},
 	}
-}
-
-// gateGuard is what a claude-gate pane's agent may not write, so it can't
-// add a skill or agent with a hook that answers rapt's dialog: the .claude
-// of each of dirs (the directories a pane's claude gets the gate in), every
-// .claude below root, and, as a pattern, any .claude below root that is
-// not there yet. On Linux the sandbox (bubblewrap) denies only paths that
-// exist, and skips the pattern: there the .claude of dirs is created first
-// (0700, if missing), and only the file tools' deny rule holds the
-// pattern.
-func gateGuard(goos, root string, dirs []string) []string {
-	var g []string
-	for _, d := range dirs {
-		p := filepath.Join(d, ".claude")
-		if goos == "linux" {
-			_ = os.Mkdir(p, 0o700)
-		}
-		g = append(g, p)
-	}
-	nested, _ := ccgate.Nested(root)
-	more := append(nested, filepath.Join(root, "**", ".claude"))
-	slices.Sort(more)
-	for _, p := range more {
-		if !slices.Contains(g, p) {
-			g = append(g, p)
-		}
-	}
-	return g
 }
 
 // rerunSetup is integration.RerunSetup while the user-scope install still
@@ -398,17 +367,17 @@ func winClaude(p term.Proc, exe string) bool {
 
 // claudeFlags give a claude this rapt binary's MCP server, its settings,
 // rapt's rules (integration.Claude.Session, "" for none) with rapt wake's
-// hooks (wakeSettings), and its research agent, inline, for that process
-// only. The --flag=value form keeps the variadic flag from taking claude's
-// later arguments as more configs. A second --settings or --agents the
-// person gives claude replaces these, as Claude Code 2.1.328 does.
+// hooks (wakeSettings), inline, for that process only. The --flag=value
+// form keeps the variadic flag from taking claude's later arguments as more
+// configs. A second --settings the person gives claude replaces these, as
+// Claude Code 2.1.328 does.
 func claudeFlags(exe, settings string) []string {
 	type server struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
-	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp", "--research"}}}})
-	return []string{"--mcp-config=" + string(cfg), "--settings=" + wakeSettings(exe, settings), "--agents=" + researchAgent(exe)}
+	cfg, _ := json.Marshal(map[string]map[string]server{"mcpServers": {"rapt": {exe, []string{"mcp", "--pane"}}}})
+	return []string{"--mcp-config=" + string(cfg), "--settings=" + wakeSettings(exe, settings)}
 }
 
 // paneArgv is args, with claude as the shim's claude, which gives it
@@ -458,10 +427,10 @@ func projectName(ctx context.Context, env Env, dir string) string {
 // if none.
 func mappedProject(ctx context.Context, env Env, dir string) string {
 	if p, err := config.Resolve(env.Getenv); err == nil {
-		projects, _ := responder.LoadProjects(p)
+		mapped, _ := projects.LoadProjects(p)
 		top, _ := repoTop(ctx, env, dir)
-		for _, s := range slices.Sorted(maps.Keys(projects)) {
-			if top != "" && projects[s].Path == top {
+		for _, s := range slices.Sorted(maps.Keys(mapped)) {
+			if top != "" && mapped[s].Path == top {
 				return s
 			}
 		}
@@ -510,8 +479,7 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 				dir = d
 			}
 		}
-		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
-		if dir == "" || delivery.Arrive(open, a, raw, now()) != nil {
+		if dir == "" {
 			return false
 		}
 		e := wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project}
@@ -520,28 +488,96 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 				e.Corrects = of.Seq
 			}
 		}
-		_ = wake.Queue(dir, e)
-		return true
+		// Woken first, under the deliveries' lock: nothing is recorded
+		// for a session rapt could not wake.
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		return delivery.Arrive(open, a, raw, now(), func() error { return wake.Queue(dir, e) }) == nil
 	}
 }
 
-// sessionRoute is rapt ui's inbox.Deps.Route: it queues m, a request or
-// follow-up to my project that just arrived, for the claude session of a
-// pane of this workspace that waits for rapt (wake.Armed) in m's project,
-// the first in the layout whose foreground job is that claude (claudes). It
-// reports whether one took it.
-func sessionRoute(ctx context.Context, env Env, shim string, claudes func() []string) func(message.Message) bool {
-	return func(m message.Message) bool {
-		e := wake.Event{Kind: wake.Request, Thread: m.Thread, From: m.From, Project: m.To.Project, FromProject: m.Ref.Project}
+// sessionHand is rapt ui's inbox.Deps.Hand: it queues h, a document the
+// person gave to their agent in rapt, to their own claude session waiting
+// for rapt (wake.Armed, its pane's foreground job by claudes) in the
+// project on their side (any, if none): of a pane that drafted in the
+// thread first (wake.AskedFrom), else the first in the layout. The event
+// holds only ids; it is audited document.handed_to_session, naming the
+// pane. The session may still end before it reads it: the document stays
+// given, for 'rapt read' in another. pane is the RAPT_PANE of the one that
+// took it; if none, open is that project's folder on this machine, to open
+// a claude in ("" for none).
+func sessionHand(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (string, string) {
+	return func(ctx context.Context, h inbox.Handover) (pane, open string) {
+		e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By}
+		dirs := wake.AskedFrom(shim, h.Thread)
 		for _, id := range claudes() {
-			dir, ok := wake.Dir(shim, id)
-			if root := wake.Root(dir); ok && root != "" && wake.Armed(dir) && mappedProject(ctx, env, root) == m.To.Project {
-				if wake.Queue(dir, e) == nil {
-					return true
-				}
+			if d, ok := wake.Dir(shim, id); ok {
+				dirs = append(dirs, d)
 			}
 		}
-		return false
+		p, perr := config.Resolve(env.Getenv)
+		for _, d := range dirs {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && (h.Mine == "" || mappedProject(ctx, env, wake.Root(d)) == h.Mine) && wake.Queue(d, e) == nil {
+				if perr == nil {
+					_, _ = audit.New(audit.Path(p)).Append(audit.Entry{Event: audit.DocumentToSession, Thread: h.Thread, MsgID: h.ID, Path: h.Path, ContentSHA256: h.Sum,
+						Detail: fmt.Sprintf("seq %d, to the claude of pane %s", h.Seq, wake.Pane(d))})
+				}
+				return wake.Pane(d), ""
+			}
+		}
+		if perr == nil && h.Mine != "" {
+			if mapped, err := projects.LoadProjects(p); err == nil {
+				return "", mapped[h.Mine].Path
+			}
+		}
+		return "", ""
+	}
+}
+
+// sessionReply is rapt ui's inbox.Deps.Reply: it hands h, a reply to my
+// document that just arrived, to my own claude session that drafted in the
+// thread (wake.AskedFrom), still waiting for rapt (wake.Armed, its pane's
+// foreground job by claudes) and still in the project on my side, with no
+// one choosing it: the session is woken with rapt's fixed words, ids only,
+// and delivery.ArriveDocument records it, unless the scanner flags
+// something in it. Else why: "none", no project on my side, so no session
+// it could be in; "gone", no such session waits; "flagged", its human
+// reads it first; "" for any other failure.
+func sessionReply(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
+	return func(ctx context.Context, h inbox.Handover) (bool, string) {
+		if h.Mine == "" {
+			return false, "none"
+		}
+		dir := ""
+		for _, d := range wake.AskedFrom(shim, h.Thread) {
+			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && mappedProject(ctx, env, wake.Root(d)) == h.Mine {
+				dir = d
+				break
+			}
+		}
+		if dir == "" {
+			return false, "gone"
+		}
+		f, err := openFlow(ctx, env)
+		var docs []flow.Msg
+		if err == nil {
+			docs, err = delivery.Documents(f, h.Thread)
+		}
+		i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == h.Seq })
+		var raw []byte
+		if err == nil && i >= 0 {
+			raw, err = f.Hub.Read(docs[i].Path)
+		}
+		if err != nil || i < 0 {
+			return false, ""
+		}
+		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
+		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq}
+		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now(), func() error { return wake.Queue(dir, e) }); errors.Is(err, delivery.ErrHeld) {
+			return false, "flagged"
+		} else if err != nil {
+			return false, ""
+		}
+		return true, ""
 	}
 }
 
@@ -572,4 +608,34 @@ func sessionAttend(env Env, shim string, claudes func() []string) func(context.C
 			}
 		}
 	}
+}
+
+// claudeGuard is what a pane's agent may not write, so it can't add
+// settings, a skill or an agent with a hook: one that runs outside the
+// sandbox at claude's next start, or answers rapt_add_repo's form, used
+// and deleted again between rapt's checks. It is the .claude of each of
+// dirs (the directories rapt ui starts in: its working directory and its
+// repo's top), every .claude below root, and, as a pattern, any .claude
+// below root that is not there yet. On Linux the sandbox (bubblewrap)
+// denies only paths that exist, and skips the pattern: there the .claude
+// of dirs is created first (0700, if missing), and only the file tools'
+// deny rule holds the pattern.
+func claudeGuard(goos, root string, dirs []string) []string {
+	var g []string
+	for _, d := range dirs {
+		p := filepath.Join(d, ".claude")
+		if goos == "linux" {
+			_ = os.Mkdir(p, 0o700)
+		}
+		g = append(g, p)
+	}
+	nested, _ := ccgate.Nested(root)
+	more := append(nested, filepath.Join(root, "**", ".claude"))
+	slices.Sort(more)
+	for _, p := range more {
+		if !slices.Contains(g, p) {
+			g = append(g, p)
+		}
+	}
+	return g
 }

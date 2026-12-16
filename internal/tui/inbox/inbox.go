@@ -23,7 +23,6 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -33,22 +32,10 @@ import (
 // its remote, my drafts and deliveries); nil: every check opens. Check is
 // the terminal check of 'rapt approve': it fails unless this process is
 // the foreground job of its terminal. Drain discards what was typed ahead
-// there. Edit has me edit a draft in $EDITOR as 'rapt approve --edit'
-// does, while the TUI is suspended by Exec (tea.Exec if nil). Tick
-// schedules the background loop's next check (tea.Tick if nil), and Now is
+// there. Editor is the command of my editor on a file, for the menu's
+// Edit (edit.go): $VISUAL, $EDITOR, else this system's; nil: no editing
+// here. Tick schedules the background loop's next check (tea.Tick if nil), and Now is
 // the clock.
-//
-// Research runs the responder on thread's request as 'rapt reply --agent'
-// does, off the UI goroutine: rapt's own lines go to note and the agent's
-// events to event as they come. It returns the draft it saved, and why the
-// agent's run stopped short of an answer if it did (that draft has none).
-// Cancelling ctx stops it with no draft. Nil: r does nothing.
-//
-// Route, which rapt ui sets, gives a request or follow-up to my project
-// that just arrived to my own Claude session in a pane of that project, if
-// one waits for rapt there, and reports whether one took it: its row then
-// says so. One that none takes gets an agent at once, as [ Draft answer ]
-// starts it. Nil: nothing starts by itself.
 //
 // Answer, which rapt ui sets too, hands an answer to my request that just
 // arrived to my own Claude session waiting for it, with no deliver screen,
@@ -66,27 +53,33 @@ import (
 // my draft waits for my OK, an answer for the deliver screen, a request
 // whose agent stopped without a draft. Nil: no session is told.
 //
-// Opens, which rapt ui sets, takes the threads of my drafts whose dialog
-// in Claude Code a hook kept closed (wake.Opens): the inbox opens each
-// one's approve screen by itself, once no gate screen is open or opening,
-// as if I pressed Enter on its row, with the keys typed ahead dropped.
-// Nil: none opens by itself.
+// Hand, which rapt ui sets, hands a document I gave to my agent (give.go)
+// to my own Claude session in a pane of the project on my side, waking it
+// with rapt's fixed words, and reports the pane that took it (its
+// RAPT_PANE, which then gets the focus: FocusPane); if none, the project's
+// folder on this machine to open Claude in ("" for none). Nil: the person
+// is told what to type in their Claude.
+//
+// Reply, which rapt ui sets, hands a reply to my document that just
+// arrived to my own Claude session that drafted in the thread, with no
+// one choosing it, unless the scanner flags something in it
+// (delivery.ArriveDocument), off the UI goroutine. It reports whether it
+// did, and if not why: "gone" (no such session waits) or "flagged". Nil:
+// every reply waits for Give to agent.
 type Deps struct {
-	Open     func(context.Context) (*flow.Flow, error)
-	Peek     func(context.Context) (string, error)
-	Check    func() error
-	Drain    func() error
-	Edit     func(context.Context, *flow.Flow, message.Message) (message.Message, error)
-	Exec     func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
-	Tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
-	Now      func() time.Time
-	Research func(ctx context.Context, thread string, note func(string), event func(harness.Event)) (draft message.Message, stopped string, err error)
-	Route    func(message.Message) bool
-	Answer   func(ctx context.Context, thread string, seq int) bool
-	Seen     func() (seen map[string]int, ok bool)
-	Saw      func(map[string]int)
-	Attend   func(context.Context, Attention)
-	Opens    func() []string
+	Open   func(context.Context) (*flow.Flow, error)
+	Peek   func(context.Context) (string, error)
+	Check  func() error
+	Drain  func() error
+	Editor func(file string) (argv []string, err error)
+	Tick   func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	Now    func() time.Time
+	Answer func(ctx context.Context, thread string, seq int) bool
+	Seen   func() (seen map[string]int, ok bool)
+	Saw    func(map[string]int)
+	Attend func(context.Context, Attention)
+	Hand   func(context.Context, Handover) (pane, open string)
+	Reply  func(context.Context, Handover) (ok bool, why string)
 }
 
 // Attention is what Deps.Attend tells: thread and seq, what I must do
@@ -136,16 +129,20 @@ func (a Alert) Alert() string { return string(a) }
 // A thread has one item, the first of those it has. An item shows its
 // project, its thread's title and the other person, and its state: a
 // glyph's (needs, busy or done) and its status, what happens next for me,
-// short and in full; all printable already. todo is the main button's
-// words of my draft answer not finished yet, which opens its form or my
-// editor:
-// "Answer Q6"; "" for none. label is a heading's or an invalid
+// short and in full; all printable already. todo is what is left to do in
+// my draft answer not finished yet, which Approve refuses and Edit
+// finishes in my editor: "answer Q6"; "" for none. label is a heading's or an invalid
 // message's text. ver is the seq of its latest state new to me: its own
 // seq, or a thread's last message from the other side; 0 for none. other
 // is the other side's handle, mine the project on my side, as Attention
-// has them.
+// has them. at is its thread's latest activity: its newest message on the
+// hub or draft of mine, which orders the rows, newest first. old: my draft
+// is a request or follow-up an older rapt drafted, which never goes out
+// (flow.OlderDraft): Delete is its one action.
 type row struct {
 	kind                byte
+	at                  time.Time
+	old                 bool
 	label               string
 	title, who, project string
 	glyph               int
@@ -154,12 +151,15 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	todo                string
+	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
+	from, sum           string // that document's sender, and the SHA-256 of its file as read
+	reply               bool   // that document replies to one of mine: it came after one, from the other side of the thread
 	mate
 }
 
 // The glyphs, in the order the rows of a section go: ! what needs me, a
-// spinner while something happens (an agent works, the other side
-// answers), ✓ what is done.
+// spinner while something happens (something goes to my agent, the
+// other side answers), ✓ what is done.
 const (
 	needs = iota
 	busy
@@ -176,6 +176,7 @@ type snapshot struct {
 	secs   [3][]row
 	views  map[string][]flow.Msg
 	states map[string]message.Thread
+	drafts map[string]message.Message // by thread, the draft of mine its row is about
 	panes  map[string]*pane
 	names  map[string]string // display names by handle, of the listed threads' people
 	// earlier is, by thread I asked, the line on how many other threads of
@@ -183,6 +184,7 @@ type snapshot struct {
 	earlier map[string]string
 	team    team
 	news    []news
+	me      string // my handle
 	err     error
 }
 
@@ -208,38 +210,41 @@ type Model struct {
 	snap     snapshot
 	synced   bool
 	syncing  bool
-	syncErr  string         // why the last sync failed
-	opening  bool           // a gate screen is being opened
-	auto     bool           // by itself (Deps.Opens), not by a key
-	pending  []pend         // the drafts to open by itself, in order
-	gate     *gate          // the open gate screen, or nil
-	cur      int            // the selected row
-	scroll   int            // of the thread view
-	invalid  bool           // the Invalid group is expanded
-	focused  bool           // the model has the input: its selection shows
-	thread   bool           // the selected thread is open, in a narrow box
-	cancel   bool           // the focus left while a gate screen was opening
-	queries  int            // the terminal queries (DA1) sent, one per confirm line
-	answers  int            // the terminal's answers to them so far, in order, and lost queries; never more than queries
-	agents   []*agent       // this session's agents, in the order they started
-	routed   map[string]int // the seq of each thread's request Route gave to my own session
-	ticking  bool           // the agents' loop has a tick scheduled
-	again    bool           // sync again once the running sync ends: one was asked for meanwhile
-	question *question      // a y/n question on the last line, or nil
-	help     bool           // the key list shows, until a key or a click
-	btn      int            // the thread screen's button Enter presses
-	viewed   *agent         // the agent whose transcript shows, or nil
-	shown    int            // the transcript's first line shown, as last drawn
-	tail     bool           // the transcript showed its end, and keeps to it
-	full     string         // the thread that shows its exact text, not a person's view
-	spin     int            // the spinners' frame
-	seen     map[string]int // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
-	learn    bool           // nothing was kept: the first sync takes what it lists as seen
-	needing  map[need]bool  // the rows that needed me at the last look; nil before the first sync
-	handing  map[string]int // the seq of each thread's answer Deps.Answer works on
-	told     map[need]bool  // the rows Deps.Attend told my session of, by thread and seq
+	syncErr  string             // why the last sync failed
+	opening  bool               // a gate screen is being opened
+	gate     *gate              // the open gate screen, or nil
+	cur      int                // the selected row
+	scroll   int                // of the thread view
+	invalid  bool               // the Invalid group is expanded
+	focused  bool               // the model has the input: its selection shows
+	thread   bool               // the selected thread is open, in a narrow box
+	cancel   bool               // the focus left while a gate screen was opening
+	queries  int                // the terminal queries (DA1) sent, one per confirm line
+	answers  int                // the terminal's answers to them so far, in order, and lost queries; never more than queries
+	ticking  bool               // the spinners' loop has a tick scheduled
+	again    bool               // sync again once the running sync ends: one was asked for meanwhile
+	question *question          // a y/n question on the last line, or nil
+	menu     *menu              // the actions menu, or nil
+	editing  *editing           // my draft open in my editor, or nil
+	help     bool               // the key list shows, until a key or a click
+	full     string             // the thread that shows its exact text, not a person's view
+	spin     int                // the spinners' frame
+	seen     map[string]int     // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
+	learn    bool               // nothing was kept: the first sync takes what it lists as seen
+	needing  map[need]bool      // the rows that needed me at the last look; nil before the first sync
+	handing  map[string]int     // the seq of each thread's answer Deps.Answer works on
+	told     map[need]bool      // the rows Deps.Attend told my session of, by thread and seq
+	giving   map[string]*giving // by thread, a document I gave that Deps.Hand has not handed yet
+	replying map[string]int     // by thread, the seq of a reply to my document Deps.Reply works on
+	held     map[string]held    // by thread, a reply to my document Deps.Reply did not hand, and why
 	note     string
 	bad      bool // note is an error
+
+	// By thread, my draft read to its last line on the reading screen at
+	// this size, every character of it shown: the SHA-256 of its bytes
+	// (pane.mine), which approve's popup counts as read when they are the
+	// bytes it sends.
+	reads map[string][32]byte
 
 	// The background loop's: the wait until its next check, and what
 	// arrived with the last read that brought something.
@@ -247,22 +252,12 @@ type Model struct {
 	notice string
 }
 
-// pend is a draft to open by itself (Deps.Opens): its thread, and when
-// rapt learned of it.
-type pend struct {
-	thread string
-	at     time.Time
-}
-
 // New returns the inbox; Init starts its first sync.
 func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	if d.Exec == nil {
-		d.Exec = tea.Exec
-	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, routed: map[string]int{}, handing: map[string]int{}, told: map[need]bool{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}, replying: map[string]int{}, held: map[string]held{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -274,8 +269,28 @@ func New(ctx context.Context, d Deps) *Model {
 	return m
 }
 
-// SetSize sets the size of the model's box.
-func (m *Model) SetSize(w, h int) { m.w, m.h = max(w, 1), max(h, 1) }
+// SetSize sets the box's size. A change closes approve's popup, or stops
+// its drain, back to the approve screen, and what was read on it, or on
+// the reading screen, counts no more: a click aimed at one of its buttons
+// before the change must not land on another after it, nor the popup
+// count text laid out for another width. Approve opens it again.
+func (m *Model) SetSize(w, h int) {
+	w, h = max(w, 1), max(h, 1)
+	if w == m.w && h == m.h {
+		return
+	}
+	if g := m.gate; g != nil && !g.deliver {
+		if g.popOn(m.h) {
+			g.note = "The window changed size: read to the end again, then choose Approve."
+		}
+		g.seen, g.saw, g.prior = [2]bool{}, [2]map[int]bool{}, false
+		if g.mode == 'w' || g.mode == confirming {
+			g.mode = 0
+		}
+		g.want = false
+	}
+	m.w, m.h, m.reads = w, h, nil
+}
 
 // Gated reports whether a gate screen is open: it takes every key.
 func (m *Model) Gated() bool { return m.gate != nil }
@@ -283,10 +298,17 @@ func (m *Model) Gated() bool { return m.gate != nil }
 // Focus says whether the model has the input, as in the workspace's
 // sidebar slot (app.Sidebar).
 // Losing it while a gate screen opens cancels that screen.
-// One that opens by itself (Deps.Opens) takes the focus once it shows.
+// Losing it closes the actions menu.
 func (m *Model) Focus(on bool) {
-	m.focused, m.cancel = on, m.cancel || m.opening && !on && !m.auto
+	m.focused, m.cancel = on, m.cancel || m.opening && !on
+	if !on {
+		m.menu = nil
+	}
 }
+
+// TakesEsc reports whether Esc is the inbox's own, to close its actions
+// menu, a y/n line or the key list, not the workspace's (app.escTaker).
+func (m *Model) TakesEsc() bool { return m.menu != nil || m.question != nil || m.help }
 
 // Wide reports whether the inbox shows a panel beside its rows, an open
 // thread or a gate screen: the workspace widens its slot beside the panes.
@@ -295,11 +317,14 @@ func (m *Model) Wide() bool { return m.gate != nil || m.thread }
 // Takeover reports whether a gate screen is open: it keeps all input.
 func (m *Model) Takeover() bool { return m.gate != nil }
 
-// Close releases the approve lock an open gate screen holds, and stops the
-// agents that still run, waiting for them to end.
+// Close releases the approve lock an open gate screen or an edit holds,
+// and removes the edit's file.
 func (m *Model) Close() {
 	m.closeGate("", nil)
-	m.stopAgents()
+	if m.editing != nil {
+		m.editing.done()
+		m.editing = nil
+	}
 }
 
 func (m *Model) Init() tea.Cmd { return m.load(true) }
@@ -313,7 +338,6 @@ func (m *Model) tick() tea.Cmd {
 type snapMsg struct {
 	snapshot
 	poll, same bool
-	opens      []string // Deps.Opens
 }
 
 // sync reads the hub in the background now, as after my own send.
@@ -332,39 +356,35 @@ func (m *Model) load(poll bool) tea.Cmd {
 	m.syncing = true
 	ctx, d, last, skip := m.ctx, m.deps, m.snap.ver, poll && m.synced
 	return func() tea.Msg {
-		var opens []string
-		if d.Opens != nil { // first: its drafts are saved by now, so read below
-			opens = d.Opens()
-		}
 		var ver string
 		if d.Peek != nil {
 			v, err := d.Peek(ctx)
 			switch {
 			case err != nil && poll:
-				return snapMsg{snapshot{err: err}, poll, false, opens}
+				return snapMsg{snapshot{err: err}, poll, false}
 			case err == nil && skip && v == last:
-				return snapMsg{snapshot{at: d.Now()}, poll, true, opens}
+				return snapMsg{snapshot{at: d.Now()}, poll, true}
 			}
 			ver = v
 		}
 		f, err := d.Open(ctx)
 		if err != nil {
-			return snapMsg{snapshot{err: err}, poll, false, opens}
+			return snapMsg{snapshot{err: err}, poll, false}
 		}
 		s := read(f, d.Now())
 		s.ver = ver
-		return snapMsg{s, poll, false, opens}
+		return snapMsg{s, poll, false}
 	}
 }
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
 	if err == nil {
-		reqs, answers, invalid, err = f.Inbox()
+		reqs, answers, _, invalid, err = f.Inbox()
 	}
 	if err == nil {
 		threads, invalid2, err = f.Status("")
@@ -373,7 +393,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		return s
 	}
 	me := f.Me.Handle
+	s.me = me
 	last := map[string]int{} // by thread, its last message's seq from the other side
+	latest := activity(threads, ds)
 	name := func(h string) string {
 		if _, ok := s.names[h]; !ok {
 			s.names[h] = h
@@ -423,13 +445,29 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
-		r := row{kind: kind, title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
+		r := row{kind: kind, at: latest[thread], title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
 		if who != "" {
 			r.who = name(who)
 		}
 		if kind == 't' {
 			r.ver = last[thread]
 			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
+			if t := s.states[thread]; t.Messages[0].Kind == message.KindDocument {
+				var last flow.Msg // their latest document
+				for _, x := range s.views[thread] {
+					if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != me {
+						last = x
+					}
+				}
+				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
+				r.glyph, r.status, r.full = documents(t, me, name, last.Path != "" && delivery.Given(recs, last))
+				if t.State != message.StateClosed {
+					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
+					r.reply = otherSide(t, me, last.Msg.From) && slices.ContainsFunc(t.Messages, func(x message.Message) bool {
+						return x.Kind == message.KindDocument && x.From == me && x.Seq < last.Msg.Seq
+					})
+				}
+			}
 		}
 		s.secs[sec] = append(s.secs[sec], r)
 		return &s.secs[sec][len(s.secs[sec])-1]
@@ -437,15 +475,29 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	// A thread may hold two of my drafts: only the first gets its row.
 	for _, d := range ds {
 		switch err := f.Unfinished(d); {
+		case flow.OlderDraft(d) != nil:
+			if r := item('D', d.Thread, d.Seq, d, needs, "delete it", "Drafted by an older rapt: delete it and draft a document instead"); r != nil {
+				r.todo, r.old = "delete it", true
+				s.drafts[d.Thread] = d
+			}
 		case errors.Is(err, flow.ErrPending):
-			status, full, todo := unfinished(d)
+			status, full := unfinished(d)
 			if r := item('D', d.Thread, d.Seq, d, needs, status, full); r != nil {
-				r.todo = todo
+				r.todo = status
+				s.drafts[d.Thread] = d
 			}
 		case err != nil:
-			item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error()))
+			if item('D', d.Thread, d.Seq, d, needs, "can't check", "Could not check the draft: "+one(err.Error())) != nil {
+				s.drafts[d.Thread] = d
+			}
+		case d.Kind == message.KindDocument:
+			if item('D', d.Thread, d.Seq, d, needs, "not sent yet", "Your document, not sent yet") != nil {
+				s.drafts[d.Thread] = d
+			}
 		default:
-			item('D', d.Thread, d.Seq, d, needs, "check and send", "Ready: check and send")
+			if item('D', d.Thread, d.Seq, d, needs, "check and send", "Ready: check and send") != nil {
+				s.drafts[d.Thread] = d
+			}
 		}
 	}
 	for _, a := range answers {
@@ -461,7 +513,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 	}
 	for _, r := range reqs {
-		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "new", "New "+map[bool]string{false: "request", true: "follow-up"}[r.Msg.Kind == message.KindFollowup]+": draft an answer")
+		// Asked by an older rapt: read here, answered with a document, in
+		// a thread of its own.
+		item('R', r.Msg.Thread, r.Msg.Seq, r.Msg, needs, "asked", name(r.Msg.From)+" used the old format. Both need v0.2+ for new documents.")
 	}
 	for _, t := range threads {
 		item('t', t.ID, 0, t.Messages[0], 0, "", "")
@@ -475,6 +529,27 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 	}
 	return s
+}
+
+// activity is, by thread, its latest activity: the newest Created of its
+// messages on the hub (threads) and of my drafts in it (ds), a new
+// request's draft too.
+func activity(threads []message.Thread, ds []message.Message) map[string]time.Time {
+	at := map[string]time.Time{}
+	note := func(thread string, t time.Time) {
+		if t.After(at[thread]) {
+			at[thread] = t
+		}
+	}
+	for _, t := range threads {
+		for _, x := range t.Messages {
+			note(t.ID, x.Created)
+		}
+	}
+	for _, d := range ds {
+		note(d.Thread, d.Created)
+	}
+	return at
 }
 
 // settled is the glyph and status, short and in full, of a thread in
@@ -501,25 +576,46 @@ func settled(st message.State, asked bool, who string) (glyph int, status, full 
 	return done, "answered", "You answered it"
 }
 
+// documents is the glyph and status, short and in full, of t, a thread of
+// documents, with no draft of mine, in plain words for me, by its latest
+// message of any kind: closed; mine, waiting for the other side's reply;
+// theirs, a document given to my agent (given); or theirs, which needs me:
+// a note, their first document, or a reply to a document of mine. name
+// gives a handle's name.
+func documents(t message.Thread, me string, name func(string) string, given bool) (glyph int, status, full string) {
+	last := t.Messages[len(t.Messages)-1]
+	mine := slices.ContainsFunc(t.Messages, func(x message.Message) bool { return x.Kind == message.KindDocument && x.From == me })
+	switch who := name(other(t, me)); {
+	case t.State == message.StateClosed:
+		return done, "closed", "Closed"
+	case last.From == me:
+		return busy, "waiting for " + who, "Sent · waiting for " + who + "'s reply"
+	case last.Kind != message.KindDocument:
+		return needs, "note", name(last.From) + " wrote a note"
+	case given:
+		return done, "with your agent", "With your agent"
+	case mine:
+		return needs, "replied", name(last.From) + " replied"
+	}
+	return needs, "new", "New document from " + name(last.From)
+}
+
 // unfinished is the status, short and in full, of d, my draft answer that
-// is not finished (flow.Unfinished), and the words of the main button that
-// opens its form or my editor: the questions left to me, or, with none, the
-// agent's note it holds.
-func unfinished(d message.Message) (status, full, todo string) {
-	left, todo2 := flow.Left(d)
+// is not finished (flow.Pending): the questions left to me, if it names
+// them.
+func unfinished(d message.Message) (status, full string) {
+	left, _ := flow.Left(d)
 	var qs []string
 	for _, q := range left {
 		qs = append(qs, fmt.Sprint("Q", q))
 	}
 	switch n := len(qs); {
 	case n == 1:
-		return "answer " + qs[0], qs[0] + " needs your answer", "Answer " + qs[0]
+		return "answer " + qs[0], qs[0] + " needs your answer"
 	case n > 1:
-		return "answer " + strings.Join(qs, ", "), strings.Join(qs[:n-1], ", ") + " and " + qs[n-1] + " need your answer", "Answer " + strings.Join(qs, ", ")
-	case todo2:
-		return "finish answer", "Your answer is not finished", "Finish answer"
+		return "answer " + strings.Join(qs, ", "), strings.Join(qs[:n-1], ", ") + " and " + qs[n-1] + " need your answer"
 	}
-	return "rewrite answer", "Your answer repeats the agent's note, which never goes out", "Rewrite answer"
+	return "finish answer", "Your answer is not finished"
 }
 
 // title is what a row calls req's thread: its "# " title line, else its
@@ -541,6 +637,14 @@ func title(req message.Message) string {
 // name is handle's display name, as its people card has it, else the
 // handle, as one printable line.
 func (s snapshot) name(handle string) string { return one(cmp.Or(s.names[handle], handle)) }
+
+// now is the clock's time, Deps.Now's if set.
+func (m *Model) now() time.Time {
+	if m.deps.Now != nil {
+		return m.deps.Now()
+	}
+	return time.Now()
+}
 
 // name is handle's display name (snapshot.name).
 func (m *Model) name(handle string) string { return m.snap.name(handle) }
@@ -579,6 +683,11 @@ func (s snapshot) notice(t message.Thread, x message.Message, me string) string 
 		return fmt.Sprintf("%s answered: %s", who, ti)
 	case message.KindClose:
 		return fmt.Sprintf("%s closed the thread: %s", who, ti)
+	case message.KindDocument:
+		if x.Opens() {
+			return fmt.Sprintf("New document from %s: %s", who, ti)
+		}
+		return fmt.Sprintf("%s replied: %s", who, ti)
 	}
 	return fmt.Sprintf("Note from %s: %s", who, ti)
 }
@@ -612,14 +721,14 @@ func (m *Model) arrived(ns []news) tea.Cmd {
 func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
 // rows is the sidebar's rows: the Inbox, then the Outbox, each its heading,
-// with how many of its rows need me ("INBOX (2)"), and its items, those
-// that need me first, then those busy, then those done; then the Invalid
-// group, and last the TEAM section.
+// with how many of its rows need me ("INBOX (2)"), and its items, newest
+// first (row.at), whatever their state: the glyph, bold and the count say
+// what needs me; then the Invalid group, and last the TEAM section.
 func (m *Model) rows() []row {
 	var out []row
 	for _, i := range []int{1, 0} {
 		sec := slices.Clone(m.snap.secs[i])
-		slices.SortStableFunc(sec, func(a, b row) int { return cmp.Compare(m.state(a).glyph, m.state(b).glyph) })
+		slices.SortStableFunc(sec, func(a, b row) int { return b.at.Compare(a.at) })
 		h := row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"OUTBOX", "INBOX"}[i], m.needs(sec))}
 		out = append(append(out, h), sec...)
 	}
@@ -639,34 +748,28 @@ func (r row) item() bool { return strings.IndexByte("hix-Tp", r.kind) < 0 }
 // section's.
 func (r row) pick() bool { return strings.IndexByte("h-Tp", r.kind) < 0 }
 
-// state is r with the glyph and status of the agent working on it, if it
-// is a request one works on, else of my own session if Route gave it one,
-// or, for an answer, while Answer hands it to my session.
+// state is r with the glyph and status of what works on it now: a document
+// I gave going to my agent, a reply to mine going to my Claude, or why it
+// did not, and an answer while Answer hands it to my session.
 func (m *Model) state(r row) row {
-	a := m.agentOf(r)
-	if a == nil && r.kind == 'R' && m.routed[r.thread] == r.seq {
-		r.glyph, r.status, r.full = busy, "in your Claude", "Your Claude is drafting the answer"
+	if g := m.giving[r.thread]; g != nil && r.kind == 't' {
+		r.glyph, r.status, r.full = busy, "to your agent", "Going to your agent"
+	}
+	if s, ok := m.replying[r.thread]; ok && s == r.give && r.kind == 't' {
+		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
+	}
+	if h, ok := m.held[r.thread]; ok && h.seq == r.give && r.kind == 't' && r.glyph == needs && r.status == "replied" {
+		if r.mine == "" {
+			h.why = cmp.Or(map[string]string{"gone": "none"}[h.why], h.why)
+		}
+		r.full += map[string]string{
+			"none":    " · give it to your agent",
+			"gone":    " · no Claude of yours in " + r.mine + " is waiting for rapt: give it to your agent",
+			"flagged": " · the scanner flagged it: read it, then give it to your agent",
+		}[h.why]
 	}
 	if s, ok := m.handing[r.thread]; ok && s == r.seq && r.kind == 'A' {
 		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
-	}
-	if a == nil || r.kind != 'R' {
-		return r
-	}
-	switch s := a.state(); {
-	case s == "waiting":
-		r.glyph, r.status, r.full = busy, "agent queued", fmt.Sprintf("Agent queued: at most %d run at once; it starts when one ends", MaxAgents)
-	case s == "running":
-		r.glyph, r.status, r.full = busy, "drafting "+m.elapsed(a), r.project+"'s agent is drafting · "+m.elapsed(a)
-	case s == "draft ready":
-		r.status, r.full = "check and send", "Ready: check and send"
-		a.mu.Lock()
-		if _, todo := flow.Left(a.draft); todo {
-			r.status, r.full, _ = unfinished(a.draft)
-		}
-		a.mu.Unlock()
-	default: // "failed: …" or "stopped: …"
-		r.status, r.full = "agent "+strings.TrimSuffix(strings.Fields(s)[0], ":"), "Agent "+one(s)
 	}
 	return r
 }
@@ -688,7 +791,7 @@ func (m *Model) cols(rows []row, w int) (status int) {
 			status = max(status, ansi.StringWidth(m.state(r).status))
 		}
 	}
-	if w-3-fixed-6-2-status < 12 {
+	if w-btnW-3-fixed-6-2-status < 12 {
 		status = 0
 	}
 	return status
@@ -715,12 +818,16 @@ func item(r row, w int) string {
 	}
 }
 
+// btnW is how wide the selected row's actions button is, " ⋯" at its end:
+// every item leaves it room, so no column moves with the selection.
+const btnW = 2
+
 // line is what r shows, w columns wide: a heading or an invalid message;
 // an item as its glyph after a blank column, then its project, title and
 // person (item) and, if status > 0, its status, in a column status wide;
 // bold while its latest state is new to me (unseen), faint once done and
 // seen. The section says whether I asked or am asked. sel: r is the
-// selected row, shown reversed.
+// selected row, shown reversed, with its actions button ⋯ last (button).
 func (m *Model) line(r row, w, status int, sel bool) string {
 	if strings.IndexByte("-Tp", r.kind) >= 0 {
 		return teamLine(r, w)
@@ -749,15 +856,30 @@ func (m *Model) line(r row, w, status int, sel bool) string {
 	case done:
 		g, gs = "✓", green
 	}
-	iw := w - 3 - min(status, 1)*(2+status)
+	cw, tail := w, ""
+	if w >= 4+btnW {
+		cw, tail = w-btnW, strings.Repeat(" ", btnW)
+	}
+	iw := cw - 3 - min(status, 1)*(2+status)
 	rest := " " + pad(item(r, iw), iw)
 	if status > 0 {
 		rest += "  " + r.status
 	}
-	if rest = pad(rest, w-2); sel {
-		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + slices.Clone(rs).Reverse(true).Styled(rest)
+	if rest = pad(rest, cw-2); sel {
+		if tail != "" && r.thread != "" {
+			tail = rev.Styled(" ") + slices.Clone(bold).Reverse(true).Styled("⋯")
+		}
+		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + slices.Clone(rs).Reverse(true).Styled(rest) + tail
 	}
-	return mark + gs.Styled(g) + rs.Styled(rest)
+	return mark + gs.Styled(g) + rs.Styled(rest) + tail
+}
+
+// button reports whether x, on the selected row r, is on its actions
+// button ⋯, drawn in a sidebar side columns wide (its last column, the gap
+// before the reading screen, and the one before the button count too).
+func (m *Model) button(r row, x int) bool {
+	side := m.side()
+	return m.focused && r.item() && r.thread != "" && side-1 >= 4+btnW && x >= side-1-btnW
 }
 
 // top is the first row shown in a body of n lines: the selected row and
@@ -783,7 +905,7 @@ func (m *Model) move(d int) {
 }
 
 func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
-	defer func() { cmd = tea.Batch(cmd, m.alert(), m.openPending()) }()
+	defer func() { cmd = tea.Batch(cmd, m.alert()) }()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
@@ -791,11 +913,6 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.load(true)
 	case snapMsg:
 		m.syncing = false
-		for _, t := range msg.opens {
-			if !slices.ContainsFunc(m.pending, func(p pend) bool { return p.thread == t }) {
-				m.pending = append(m.pending, pend{t, m.deps.Now()})
-			}
-		}
 		if m.again {
 			m.again, cmd = false, m.sync()
 		}
@@ -824,7 +941,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if !first {
 			cmd = tea.Batch(cmd, m.route(old))
 		}
-		cmd = tea.Batch(cmd, m.agentTick()) // its spinners turn
+		cmd = tea.Batch(cmd, m.spinTick()) // its spinners turn
 		// The same row, else one of the same thread: its draft, once an
 		// agent's lands.
 		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
@@ -834,7 +951,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.move(1)
 		}
 		return m, cmd
-	case agentTicked:
+	case spinTicked:
 		return m, m.ticked()
 	case handed:
 		if msg.ok {
@@ -842,8 +959,22 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		delete(m.handing, msg.thread) // it waits for the deliver screen
 		return m, nil
+	case editReady, edited, editSaved, deleted:
+		return m, m.editMsg(msg)
+	case gave:
+		return m, m.gaveMsg(msg)
+	case handMsg:
+		return m, m.handEnd(msg)
+	case replied:
+		return m, m.repliedMsg(msg)
 	case tea.KeyPressMsg:
-		if m.notice = ""; m.gate != nil {
+		if m.notice = ""; m.menu != nil {
+			cmd, press := m.menuKey(msg.String())
+			if press != "" && m.gate != nil { // the gate's actions: its key, pressed on the terminal
+				return m.Update(tea.KeyPressMsg{Code: []rune(press)[0], Text: press})
+			}
+			return m, cmd
+		} else if m.gate != nil {
 			return m, m.gateKey(msg)
 		} else if m.help {
 			m.help = false
@@ -860,6 +991,18 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.help = false
 			return m, nil
 		}
+		switch c := msg.Mouse(); {
+		case m.gate != nil && m.gate.popOn(m.h):
+			return m, m.dialogClick(c)
+		case m.menu != nil:
+			cmd, press := m.menuClick(c)
+			if press != "" && m.gate != nil { // the gate's actions: its key, pressed on the terminal
+				return m.Update(tea.KeyPressMsg{Code: []rune(press)[0], Text: press})
+			}
+			return m, cmd
+		case c.Button == tea.MouseRight:
+			return m, m.rightClick(c)
+		}
 		switch k := m.click(msg.Mouse()); {
 		case k == "":
 		case m.gate != nil || m.question != nil:
@@ -870,21 +1013,45 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, m.key(k)
 		}
 	case tea.MouseWheelMsg:
-		m.wheel(msg.Mouse())
+		if m.menu == nil {
+			return m, m.wheel(msg.Mouse())
+		}
+	case tea.MouseMotionMsg: // only the menu's hover: any other motion changes nothing
+		if m.menu != nil && m.menu.hover(msg.Mouse(), m.w, m.h) {
+			return m, nil
+		}
 	default:
 		return m, m.gateMsg(msg)
 	}
 	return m, nil
 }
 
-// key acts on a key pressed, or a button's (threadBar): on the rows, up
-// and down select and Enter opens what the selected row is about: the
-// approve or deliver screen of a draft or an answer, else its thread
-// screen, an agent's transcript while one works on the request. There,
-// Tab picks a button and Enter presses it. The buttons' keys are words, so
-// no single key typed presses one.
+// key acts on a key pressed, or a click's (row: a left click on a row).
+// On the rows, up and down select, Enter or a click opens the row on the
+// reading screen, m opens its actions menu. On the reading screen the
+// arrows, PgUp, PgDn, Home and End scroll, Enter or m opens the menu, and
+// Esc goes back to the rows.
 func (m *Model) key(k string) tea.Cmd {
-	r := m.selected()
+	if m.thread && k != "row" {
+		page := max(m.h-len(m.foot())-1, 1)
+		switch k {
+		case "up", "k", "down", "j", "pgup", "pgdown":
+			m.scroll = max(m.scroll+map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdown": page}[k], 0)
+		case "home":
+			m.scroll = 0
+		case "end":
+			m.scroll = 1 << 30 // the view keeps it to the last screen
+		case "enter", "m":
+			m.menuHere()
+		case "f":
+			m.fullText()
+		case "?":
+			m.help = true
+		case "esc", "q", "back":
+			m.thread = false
+		}
+		return nil
+	}
 	switch k {
 	case "up", "k":
 		m.move(-1)
@@ -896,39 +1063,53 @@ func (m *Model) key(k string) tea.Cmd {
 		m.fullText()
 	case "?":
 		m.help = true
+	case "m":
+		m.menuHere()
 	case "esc", "q", "back":
 		m.thread = false
-	case "tab":
-		if n := len(m.threadBar().keys()); m.thread {
-			m.btn = (m.btn + 1) % n
-		}
-	case "answer": // [ Answer Q6 ]: my draft answer's form, or my editor
-		if r.kind == 'D' && r.todo != "" && !m.opening {
-			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
-			return m.open(false, r.thread, r.seq, 'q')
-		}
-	case "draft":
-		if r.kind == 'R' {
-			return m.research(r)
-		}
-	case "stop":
-		if a := m.agentOf(r); a != nil && a.end.IsZero() && r.kind == 'R' {
-			m.question = &question{"Stop the agent for " + r.title + "?", func() tea.Cmd { m.stopAgent(a); return nil }}
-		}
-	case "enter", "row", "open": // row: a click on the selected row; open: [ Send ] or [ Deliver ]
+	case "enter", "row":
+		return m.act("open")
+	}
+	return nil
+}
+
+// act does what an item of the actions menu (items) does on the selected
+// row: open it on the reading screen; open the approve or deliver screen,
+// which shows the confirm line once all of it was read; edit or delete my
+// draft; give a document to my agent.
+func (m *Model) act(k string) tea.Cmd {
+	if m.gate != nil || m.opening { // never under a gate screen, open or opening
+		return nil
+	}
+	r := m.selected()
+	switch k {
+	case "open":
 		switch {
-		case m.thread && k == "enter":
-			keys := m.threadBar().keys()
-			return m.key(keys[m.btn%len(keys)])
 		case r.kind == 'i':
 			m.invalid = !m.invalid
-		case !m.opening && (r.kind == 'D' && r.todo == "" || r.kind == 'A'):
+		case r.thread != "":
 			m.saw(r)
-			m.opening, m.cancel, m.note = true, false, "opening "+r.title+"…"
-			return m.open(r.kind == 'A', r.thread, r.seq, 0)
-		case k != "open" && r.thread != "":
+			m.thread, m.scroll = true, 0
+		}
+	case "approve", "deliver":
+		if !m.opening && (k == "approve" && r.kind == 'D' && r.todo == "" || k == "deliver" && r.kind == 'A') {
 			m.saw(r)
-			m.thread, m.btn = true, 0
+			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
+			return m.open(r.kind == 'A', r.thread, r.seq, 'a')
+		}
+	case "edit":
+		if r.kind == 'D' {
+			m.saw(r)
+			return m.startEdit(r.thread, r.seq, r.title)
+		}
+	case "delete": // the draft the row shows, and only as it was read
+		if seen, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
+			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
+		}
+	case "give":
+		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil {
+			m.saw(r)
+			return m.give(r)
 		}
 	}
 	return nil
@@ -938,33 +1119,66 @@ func (m *Model) key(k string) tea.Cmd {
 // most n of them, w columns wide; for an invalid message, its path and why
 // it is invalid.
 func (m *Model) threadView(r row, top, n, w int) []string {
-	if a := m.agentOf(r); a != nil {
-		return m.transcript(a, top, n, w)
-	} else if m.viewed = nil; r.kind == 'x' {
+	if r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
 	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
 	if p == nil || p.w != w || p.full != full || p.head != head {
-		p = newPane(m.snap.states[r.thread], m.snap.views[r.thread], w, full, m.name, m.snap.earlier[r.thread], head)
+		var d *message.Message
+		if dr, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
+			d = &dr
+		}
+		p = newPane(r.thread, m.snap.states[r.thread], m.snap.views[r.thread], d, w, full, m.name, m.snap.earlier[r.thread], head)
 		m.snap.panes[r.thread] = p
 	}
 	p.fill(top + n)
 	m.scroll = min(top, max(len(p.lines)-n, 0))
+	if p.whole && p.done() && m.scroll+n >= len(p.lines) && m.menu == nil { // my draft's last line shows, and every character of it
+		if m.reads == nil {
+			m.reads = map[string][32]byte{}
+		}
+		m.reads[r.thread] = p.mine
+	}
 	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
 }
 
+// View is the box's lines, the actions menu over them while it is open.
+// Its mouse mode asks for every motion of the pointer while the menu is
+// open, for its hover, and is left unset otherwise: the workspace's, or
+// the terminal's for rapt inbox --tui, reports clicks.
 func (m *Model) View() tea.View {
+	v := m.view()
+	if m.menu != nil {
+		v = m.menu.over(v, m.w, m.h)
+	}
+	tv := tea.NewView(v)
+	if m.menu != nil {
+		tv.MouseMode = tea.MouseModeAllMotion
+	}
+	return tv
+}
+
+// view is the box's lines: the gate screen, the key list, or the rows with
+// the reading screen beside them, or alone in a narrow box, and the foot.
+func (m *Model) view() string {
 	if m.gate != nil {
-		return tea.NewView(m.gate.view(m.w, m.h, m.answers >= m.gate.fence))
+		return m.gate.view(m.w, m.h, m.answers >= m.gate.fence)
 	} else if m.help {
 		lines := append(slices.Clone(inboxKeys), make([]string, m.h)...)[:m.h-1]
 		for i := range lines {
 			lines[i] = fit(lines[i], m.w)
 		}
-		return tea.NewView(strings.Join(append(lines, bold.Styled(fit("Any key closes this list.", m.w))), "\n"))
+		return strings.Join(append(lines, bold.Styled(fit("Any key closes this list.", m.w))), "\n")
 	}
 	rows, side, foot := m.rows(), m.side(), m.foot()
 	body := m.h - len(foot)
+	if m.thread && side == m.w && m.synced && m.cur < len(rows) { // the reading screen alone
+		lines := append(m.threadView(rows[m.cur], m.scroll, body, m.w), make([]string, body)...)[:body]
+		for i := range lines {
+			lines[i] = fit(lines[i], m.w)
+		}
+		return strings.Join(append(lines, foot...), "\n")
+	}
 	var right []string
 	if !m.synced && m.syncErr != "" {
 		rows = nil
@@ -973,8 +1187,6 @@ func (m *Model) View() tea.View {
 		}
 	} else if side < m.w && m.cur < len(rows) {
 		right = m.threadView(rows[m.cur], m.scroll, body, m.w-side-1)
-	} else {
-		m.viewed = nil // a transcript opens at its end
 	}
 	top := m.top(body)
 	status := m.cols(rows, side-1)
@@ -992,7 +1204,7 @@ func (m *Model) View() tea.View {
 		b.WriteString("\n")
 	}
 	b.WriteString(strings.Join(foot, "\n"))
-	return tea.NewView(b.String())
+	return b.String()
 }
 
 // side is how wide the rows are: the box's width when there is no room for
@@ -1033,9 +1245,9 @@ func (m *Model) foot() []string {
 		status += " · " + bold.Styled(m.notice)
 	}
 	if m.note == "" && !m.thread {
-		status += " · ↑↓ select · enter open · ? keys"
+		status += " · ↑↓ select · enter open · m actions · ? keys"
 	} else if m.note == "" {
-		status += " · tab next button · enter press it"
+		status += " · ↑↓ pgup pgdn scroll · m actions · esc back"
 	}
 	if m.side() == m.w { // a narrow box: the status wraps onto up to 4 lines
 		lines := strings.Split(ansi.Wrap(status, m.w, ""), "\n")
@@ -1045,8 +1257,6 @@ func (m *Model) foot() []string {
 	}
 	if m.question != nil {
 		foot = append(foot, fit(bold.Styled(m.question.bar().String()), m.w))
-	} else if m.thread {
-		foot = append(foot, fit(m.threadBar().focus(m.btn), m.w))
 	}
 	return foot
 }
@@ -1054,11 +1264,13 @@ func (m *Model) foot() []string {
 // inboxKeys is the inbox's key list, its ? key.
 var inboxKeys = []string{
 	bold.Styled("Keys in the inbox"),
-	"  ↑↓ k j       select a row",
-	"  enter        open it; on a thread, press the selected button",
-	"  tab          on a thread, go to the next button",
-	"  f            a thread's exact text, or the short view again",
-	"  pgup pgdn    scroll the thread",
+	"  ↑↓ k j       select a row; on the reading screen, scroll",
+	"  enter        open the row on the reading screen; there, its actions",
+	"  m            the row's actions: open, approve, edit, delete, deliver…",
+	"               a right click on a row, or a click on its ⋯, too",
+	"  ↑↓ m enter   in the actions: choose one; esc closes them",
+	"  f            the reading screen's exact text, or the reading view",
+	"  pgup pgdn    scroll the reading screen; home, end: its top, its end",
 	"  esc q        back to the rows",
 	"  ?            this list",
 }

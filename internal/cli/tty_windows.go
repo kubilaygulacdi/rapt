@@ -43,3 +43,7 @@ func width(term io.Writer) int {
 	}
 	return 80
 }
+
+// fallbackEditors are the editors the inbox's Edit looks for, in order,
+// without $VISUAL and $EDITOR.
+var fallbackEditors = []string{"notepad"}

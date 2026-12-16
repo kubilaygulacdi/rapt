@@ -19,88 +19,14 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/drafts"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/message"
-	"github.com/kubilaygulacdi/rapt/internal/responder"
+	"github.com/kubilaygulacdi/rapt/internal/projects"
 	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
-
-func askCmd() *command {
-	return draftCmd("ask", "<project>", "Draft a request to a teammate's project", `Draft a request to a project. --file is its markdown, with the sections
-## Context, ## What we plan, ## What we need from <project>, ## Questions
-(a **Q1.**, **Q2.**, ... line per question), ## Rules and ## Answer format.
-rapt adds the front matter: a new thread id, you, the project's owners and,
-run in a project's repo, its HEAD commit.`,
-		func(ctx context.Context, env Env, f *flow.Flow, slug, body string) (message.Message, error) {
-			ref, err := repoRef(ctx, env, "")
-			if err != nil {
-				return message.Message{}, err
-			}
-			return f.Ask(slug, body, ref, now())
-		})
-}
-
-func replyCmd() *command {
-	var agent bool
-	var budget float64
-	c := draftCmd("reply", "<thread>", "Draft the answer to a request to your project", `Draft an answer, as an owner of the thread's project, to its latest request
-or follow-up that no answer replies to yet; answer only its questions.
---file is its markdown, with the sections ## Sources used, ## Read first,
-## Answers (an **A<n>.** [answered|not_found|by_human] line per answer) and
-## Still open. Its ref is the HEAD commit of the project's repo as mapped
-here.
-
---agent, instead of --file, has the responder agent draft it: Claude Code,
-headless and read-only, on a snapshot of the tip of the project's mapped
-branch (never HEAD, never a commit the request names), minus the paths the
-built-in list and the repo's .rapt/deny deny, with .rapt/rules.md added to
-rapt's rules. The request goes to it as untrusted data. Its progress shows
-on stderr; its transcript stays in the data directory, and only its SHA-256
-goes in the answer. Its answers, checked again by rapt, become the draft:
-sources as path:line@commit. An answer only you can give is [needs_human]
-with a TODO(rapt) line: approve refuses the draft until you write it
-('rapt approve --edit'). A run that stops (out of --budget, timed out)
-leaves a draft with every question for you; an answer that fails rapt's
-checks leaves none.`,
-		func(ctx context.Context, env Env, f *flow.Flow, thread, body string) (message.Message, error) {
-			return f.Reply(thread, body, now(), func(slug string) (message.Ref, error) { return repoRef(ctx, env, slug) })
-		})
-	flags, run := c.flags, c.run
-	var file flag.Value
-	c.flags = func(fs *flag.FlagSet) {
-		flags(fs)
-		file = fs.Lookup("file").Value
-		fs.BoolVar(&agent, "agent", false, "have the responder agent draft it, instead of --file")
-		fs.Float64Var(&budget, "budget", defaultBudget, "with --agent, the most the run may spend, in `USD`")
-	}
-	c.run = func(ctx context.Context, env Env, args []string) error {
-		if !agent {
-			return run(ctx, env, args)
-		}
-		if len(args) != 1 || file.String() != "" {
-			return usageError{"want one argument, <thread>, and --agent or --file"}
-		}
-		return agentReply(ctx, env, args[0], budget)
-	}
-	return c
-}
-
-func followupCmd() *command {
-	return draftCmd("followup", "<thread>", "Draft a follow-up to the answers in a thread you asked", `Draft a follow-up, as the thread's requester, to its latest answer. --file
-is its markdown, with the sections ## Why (naming the A<n> it follows up
-on), ## Questions (**Q<n>.** lines numbered on from the thread's last
-question: Q3 after Q1 and Q2) and ## Rules. Run in a project's repo, it
-carries its HEAD commit.`,
-		func(ctx context.Context, env Env, f *flow.Flow, thread, body string) (message.Message, error) {
-			ref, err := repoRef(ctx, env, "")
-			if err != nil {
-				return message.Message{}, err
-			}
-			return f.Followup(thread, body, ref, now())
-		})
-}
 
 func noteCmd() *command {
 	return draftCmd("note", "<thread>", "Draft a note in a thread you asked or own the project of", `Draft a note, free text from --file, as the thread's requester or an owner
@@ -499,24 +425,29 @@ func inboxCmd() *command {
 	var tui bool
 	return &command{
 		name:  "inbox",
-		short: "Sync, then list requests to your projects and answers to your requests",
+		short: "Sync, then list requests to your projects, answers to your requests and documents to you",
 		long: `Sync the hub, then list the requests and follow-ups to projects you own that
-you have not answered, in threads not closed, and the answers to your
-requests. Each message is checked: its format, its sender's signature with
+you have not answered, in threads not closed, the answers to your
+requests, and the documents to you that are their thread's latest, in
+threads not closed. Each message is checked: its format, its sender's signature with
 their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
-listed as invalid, with the reason, and never acted on.
+listed as invalid, with the reason, and never acted on. To output that is
+not a terminal (an agent's shell), each message shows without its title,
+by its thread, kind, sender, project and time, unless it is one given or
+delivered to your agent, and an invalid file only counted: what another
+person wrote reaches your agent only once you give or deliver it.
 
 --tui opens the inbox full screen: requests to your projects (INBOX) and
-yours (OUTBOX), one line per thread: ! needs you, a spinner while
-something happens, ✓ done; bold until you open it. Each thread opens, with approve and deliver
-screens with the rules of 'rapt approve' and 'rapt deliver'. It checks
-the hub every few seconds and says what arrived ("New request from Ada:
-Refund webhook"). Arrows select, enter opens a row, tab moves between a
-screen's buttons. [ Draft answer ] on a request runs 'rapt reply --agent'
-on it in the background; its row spins, enter shows what it does, live,
-with [ Stop ]; its draft waits for your OK. q quits, asking first while
-agents run.`,
+yours (OUTBOX), one line per thread, newest first: ! needs you, a spinner
+while something happens, ✓ done; bold until you open it. Arrows select;
+enter or a click opens a row on the reading screen, each message in
+full; m or a right click opens its actions: Approve and Deliver, with the
+rules of 'rapt approve' and 'rapt deliver', Edit (your $VISUAL or
+$EDITOR), Delete, Give to agent. It checks the hub every few seconds and
+says what arrived ("New document from Ada: Refund webhook"). A request an
+older rapt asked is read-only. Once both sides have v0.2 or later,
+start a new document thread. q quits.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&tui, "tui", false, "open the inbox full screen (on a terminal)") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
@@ -525,28 +456,58 @@ agents run.`,
 				return runTUI(ctx, env)
 			}
 			f, err := openFlow(ctx, env)
-			var reqs, answers, invalid []flow.Msg
+			var reqs, answers, docs, invalid []flow.Msg
 			if err == nil {
-				reqs, answers, invalid, err = f.Inbox()
+				reqs, answers, docs, invalid, err = f.Inbox()
 			}
+			agent := toAgent(env)
 			for _, s := range []struct {
 				title string
 				msgs  []flow.Msg
-			}{{"Requests to your projects", reqs}, {"Answers to your requests", answers}, {"Invalid, never acted on", invalid}} {
+			}{{"Requests to your projects", reqs}, {"Answers to your requests", answers}, {"Documents to you", docs}, {"Invalid, never acted on", invalid}} {
 				if err == nil && (len(s.msgs) > 0 || s.title[0] != 'I') {
 					fmt.Fprintf(env.Stdout, "%s (%d):\n", s.title, len(s.msgs))
 				}
-				for _, m := range s.msgs {
-					if m.Err != nil {
+				for i, m := range s.msgs {
+					switch {
+					case m.Err != nil && agent:
+						if i == 0 {
+							fmt.Fprintf(env.Stdout, "  %s\n", hubText)
+						}
+					case m.Err != nil:
 						fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
-					} else {
+					case agent && !given(f, m):
+						fmt.Fprintf(env.Stdout, "  %s  %s\n", m.Msg.Thread, about(m.Msg))
+					default:
 						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", m.Msg.Thread, about(m.Msg), flow.Printable(title(m.Msg.Body)))
 					}
 				}
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
+}
+
+// toAgent reports whether env's output is not a terminal: an agent's shell
+// may read it, so the commands print there no text another person wrote
+// that was not given or delivered to the agent, and no text of the hub's
+// invalid files, whose names and contents anyone who can push chose.
+func toAgent(env Env) bool { return env.OutIsTerminal == nil || !env.OutIsTerminal() }
+
+// hubText is what an agent's shell reads in place of the hub's invalid
+// files.
+const hubText = "not shown to your agent: your human reads them in rapt, or in their own terminal"
+
+// given reports whether m, someone's message, was given or delivered to my
+// agent as it is on the hub (delivery.Given): a document or an answer,
+// never a request or follow-up someone else asked; false if the records
+// can't be read.
+func given(f *flow.Flow, m flow.Msg) bool {
+	if m.Msg.Kind != message.KindDocument && m.Msg.Kind != message.KindAnswer {
+		return false
+	}
+	recs, err := delivery.Of(delivery.Dir(f.Data), m.Msg.Thread)
+	return err == nil && delivery.Given(recs, m)
 }
 
 // oneLine is s, text from the hub such as why a file is invalid, as one
@@ -562,7 +523,13 @@ func showCmd() *command {
 		short: "Show a thread's messages, each checked as in the inbox",
 		long: `Show a thread's messages, each checked as in the inbox. On a terminal it
 shows what each says in short, plain words; --full, or any output that is
-not a terminal (an agent's shell), shows each message's exact text.`,
+not a terminal (an agent's shell), shows each message's exact text. To
+output that is not a terminal, a thread of documents shows the text of a
+message someone else wrote only if it is a document you gave to your
+agent in rapt (Give to agent), as it was given, and a question thread an
+older rapt asked only if it is an answer delivered to your agent, as it
+was delivered: never a request or follow-up someone else asked, nor an
+invalid file's name or why it is invalid.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) != 1 || !message.ValidThreadID(args[0]) {
@@ -576,7 +543,35 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 			if err == nil && len(msgs) == 0 {
 				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", args[0])
 			}
-			brief := !full && env.OutIsTerminal != nil && env.OutIsTerminal()
+			tty := env.OutIsTerminal != nil && env.OutIsTerminal()
+			brief := !full && tty
+			// To an agent's shell, only what rapt_read would show: my own
+			// messages, and of someone else's, in a thread of documents
+			// the documents I gave to my agent (delivery.Given), in a
+			// question thread the answers delivered to it, byte for byte.
+			// Never a request or follow-up someone else asked: its person
+			// reads it in rapt and replies with a document.
+			asked := func(m flow.Msg) bool {
+				return !tty && m.Err == nil && m.Msg.From != f.Me.Handle && (m.Msg.Kind == message.KindRequest || m.Msg.Kind == message.KindFollowup)
+			}
+			ungiven, undelivered := func(flow.Msg) bool { return false }, func(flow.Msg) bool { return false }
+			if i := slices.IndexFunc(msgs, func(m flow.Msg) bool { return m.Err == nil }); !tty && i >= 0 {
+				p, perr := config.Resolve(env.Getenv)
+				var recs []delivery.Record
+				if perr == nil {
+					recs, perr = delivery.Of(delivery.Dir(p.Data), args[0])
+				}
+				theirs := func(m flow.Msg) bool { return m.Msg.From != f.Me.Handle }
+				if msgs[i].Msg.Kind == message.KindDocument {
+					ungiven = func(m flow.Msg) bool {
+						return theirs(m) && (perr != nil || m.Msg.Kind != message.KindDocument || !delivery.Given(recs, m))
+					}
+				} else {
+					undelivered = func(m flow.Msg) bool {
+						return theirs(m) && (perr != nil || m.Msg.Kind != message.KindAnswer || !delivery.Given(recs, m))
+					}
+				}
+			}
 			for _, m := range msgs {
 				if brief {
 					lines := flow.BriefIn(m.Msg, msgs, func(h string) string { return h })
@@ -584,8 +579,20 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: oneLine(m.Err.Error())}, {Lead: "  ", Text: oneLine(m.Path)}}
 					}
 					fmt.Fprintf(env.Stdout, "%s\n\n", strings.Join(flow.Lay(lines, width(env.Stdout)), "\n"))
+				} else if m.Err != nil && !tty {
+					fmt.Fprintf(env.Stdout, "== an invalid file of the thread\nINVALID, never acted on: %s\n\n", strings.Replace(hubText, "them", "it", 1))
 				} else if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", oneLine(m.Path), oneLine(m.Err.Error()))
+				} else if asked(m) {
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not shown to your agent: your human reads it in rapt and replies with a document\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
+				} else if ungiven(m) {
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not given to your agent: your human gives it in rapt (Give to agent)\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
+				} else if undelivered(m) {
+					why := "not shown to your agent: your human reads it in rapt"
+					if m.Msg.Kind == message.KindAnswer {
+						why = "not delivered to your agent: your human delivers it in rapt"
+					}
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: %s\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq, why)
 				} else {
 					// Each line of the text after the gutter, so none passes for
 					// rapt's own "== " and "valid, signed by" lines; wrapped to a
@@ -597,7 +604,7 @@ not a terminal (an agent's shell), shows each message's exact text.`,
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Screen(flow.Printable(m.Msg.Body), w))
 				}
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }
@@ -608,10 +615,12 @@ func statusCmd() *command {
 		args:  "[<thread>]",
 		short: "Show the state and open questions of your threads",
 		long: `Sync the hub, then show each thread you asked in or own the project of: its
-state (open, partly_answered, answered or closed) and its open questions.
+state (open, partly_answered, answered or closed) and its open questions;
+for a thread of documents, who opened it and how many documents it holds.
 With a thread, show that thread, and each open question's latest status.
 The state is computed from the thread's valid messages only; a thread whose
-state can't be computed is listed invalid, with the reason.`,
+state can't be computed is listed invalid, with the reason, which to
+output that is not a terminal (an agent's shell) is only counted.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if len(args) > 1 || len(args) == 1 && !message.ValidThreadID(args[0]) {
 				return usageError{"want at most one argument, a <thread> id like T-7f3k9q"}
@@ -634,16 +643,32 @@ state can't be computed is listed invalid, with the reason.`,
 						fmt.Fprintf(&b, "  Q%d  %s\n", q, cmp.Or(string(t.Status[q]), "not answered yet"))
 					}
 				}
-				first := t.Messages[0]
+				first, last := t.Messages[0], t.Messages[len(t.Messages)-1]
+				if first.Kind == message.KindDocument {
+					n := 0
+					for _, m := range t.Messages {
+						if m.Kind == message.KindDocument {
+							n, last = n+1, m
+						}
+					}
+					fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s wrote to %s  documents: %d, the latest from %s\n", t.ID, t.State, first.From, first.To.Project, n, last.From)))
+					continue
+				}
 				fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s asked %s  open: %s\n%s", t.ID, t.State, first.From, first.To.Project, strings.Join(open, " "), b.String())))
 			}
 			if len(invalid) > 0 {
 				fmt.Fprintf(env.Stdout, "Invalid, never acted on (%d):\n", len(invalid))
 			}
-			for _, m := range invalid {
+			for i, m := range invalid {
+				if toAgent(env) {
+					if i == 0 {
+						fmt.Fprintf(env.Stdout, "  %s\n", hubText)
+					}
+					continue
+				}
 				fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
 			}
-			return err
+			return fromHub(err) // a read of the hub's
 		},
 	}
 }
@@ -662,36 +687,32 @@ func openFlow(ctx context.Context, env Env) (*flow.Flow, error) {
 	return &flow.Flow{Hub: g, Reg: r, Me: id, Drafts: drafts.New(drafts.Dir(o.Paths), log), Log: log, Data: o.Paths.Data}, nil
 }
 
-// repoRef is the ref of slug's repo as mapped on this machine: the slug and
-// its HEAD commit. With slug "" it is that of the repo the working
-// directory is in, or none if that is no mapped project.
-func repoRef(ctx context.Context, env Env, slug string) (message.Ref, error) {
+// repoRef is the ref of the repo the working directory is in, if it is a
+// project mapped on this machine: its slug and HEAD commit; none if not.
+func repoRef(ctx context.Context, env Env) (message.Ref, error) {
 	p, err := config.Resolve(env.Getenv)
-	projects := map[string]responder.LocalProject{}
+	mapped := map[string]projects.LocalProject{}
 	if err == nil {
-		projects, err = responder.LoadProjects(p)
+		mapped, err = projects.LoadProjects(p)
 	}
-	optional, top := slug == "", ""
-	if env.Getwd != nil && optional {
+	top := ""
+	if env.Getwd != nil {
 		if wd, werr := env.Getwd(); werr == nil {
 			top, _ = repoTop(ctx, env, wd)
 		}
 	}
-	for _, s := range slices.Sorted(maps.Keys(projects)) {
-		if slug == "" && top != "" && projects[s].Path == top {
+	slug := ""
+	for _, s := range slices.Sorted(maps.Keys(mapped)) {
+		if top != "" && mapped[s].Path == top {
 			slug = s
 		}
 	}
-	l, ok := projects[slug]
-	switch {
-	case err != nil || !ok && optional:
+	if err != nil || slug == "" {
 		return message.Ref{}, err
-	case !ok:
-		return message.Ref{}, fmt.Errorf("%s is not mapped to a repo on this machine: run 'rapt register project' in it", slug)
 	}
-	head, err := repoGit(ctx, env, l.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := repoGit(ctx, env, top, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return message.Ref{}, fmt.Errorf("read the HEAD commit of %s in %s: %w", slug, l.Path, err)
+		return message.Ref{}, fmt.Errorf("read the HEAD commit of %s in %s: %w", slug, top, err)
 	}
 	return message.Ref{Project: slug, Commit: head}, nil
 }

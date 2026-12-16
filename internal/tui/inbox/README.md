@@ -1,0 +1,215 @@
+# internal/tui/inbox
+
+rapt's inbox in the terminal: the sidebar of `rapt ui` and, alone and full
+screen, `rapt inbox --tui`. The package doc in `inbox.go` and the comments
+on each type say how it works; this page is the person's view of it.
+
+## Rows
+
+INBOX (threads to my projects) and OUTBOX (threads I opened), one row per
+thread, **newest first**: by the thread's latest activity, its newest
+message on the hub or draft of mine (`row.at`), whatever its state. The
+glyph (`!` needs me, a spinner while something happens, `✓` done), bold
+until opened, and the heading counts show what needs me. The TEAM
+section below them is display only.
+
+A thread of documents (docs/design.md §6) is in OUTBOX if I opened it,
+else in INBOX. Its row says what happens next for me: `Your document, not
+sent yet` (my draft: Approve, Edit, Delete), `Sent · waiting for Bora's
+reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`
+(these need me: bold, counted, a bell), `Going to your agent` and `With
+your agent` (given to my agent), `Closed`. In rapt ui a reply to my
+document goes by itself to my Claude that drafted in the thread (`Going
+to your Claude`, then `With your agent`); if it can't, the row says why:
+`Bora replied · no Claude of yours in checkout-web is waiting for rapt:
+give it to your agent`, `· give it to your agent` (no project on my
+side), or `· the scanner flagged it: read it, then give it to your
+agent`.
+
+## Keys and mouse
+
+| On the rows | |
+|---|---|
+| ↑ ↓ (k j) | select a row |
+| Enter, or a left click on a row | open it on the reading screen |
+| m, a right click on a row, or a click on the selected row's ⋯ | its actions menu |
+| ? | the key list |
+
+| On the reading screen | |
+|---|---|
+| ↑ ↓ PgUp PgDn Home End, the wheel | scroll |
+| Enter, m, or a right click | the row's actions menu |
+| f | the exact text of each message (as `rapt show --full`), or the reading view |
+| Esc, q | back to the rows |
+
+| In the actions menu | |
+|---|---|
+| ↑ ↓ then Enter, or a click on an item | choose it (the pointer over an item highlights it) |
+| Esc, or a click outside | close it |
+
+## The actions menu
+
+Open, then only what applies to the row:
+
+- my draft, ready: **Approve**, **Edit**, **Delete**
+- my draft answer not finished (one an older rapt's agent left, with
+  questions left to me): **Edit** (my editor), **Delete**; Approve once
+  it is finished
+- my draft request or follow-up an older rapt left: **Delete** only; its
+  row says `Drafted by an older rapt: delete it and draft a document
+  instead`, and `rapt approve` refuses it the same way
+- an answer arrived: **Deliver**
+- a thread of documents, not closed, with a document someone else wrote:
+  **Give to agent** (it is recorded here, and in rapt ui the person's
+  Claude in the project reads it, and gets the focus; see docs/design.md
+  §6)
+- a request an older rapt asked: Open only; its row says to reply with a
+  document, which opens a thread of its own
+- a draft open in my editor: Open only
+
+The selected row ends in a `⋯` button: a left click on it opens the
+menu below it, for a terminal or multiplexer that keeps the right click
+for itself. Every row leaves the button's columns free, so nothing moves
+with the selection.
+
+No row's menu opens, and no row's action runs, while a gate screen is open
+or opening; a menu open when one opens closes.
+
+On a gate screen (approve or deliver) a right click, or m, opens its own
+menu: Approve (or Deliver), Full text / Short view, Edit, Delete, Back.
+
+## Approve and Deliver
+
+The gate's rules are those of `rapt approve` and `rapt deliver`, unchanged:
+the person confirms only bytes they have seen in full. Approve opens the
+approve screen asking to confirm: it does once every scanner flag is
+acknowledged and the last line of the view has been on screen; when the
+short view leaves lines out (`flow.Unshown`), the exact bytes show first,
+from their top, and the confirm comes once their last line has been on
+screen (scrolling to the end shows it). The a (d) key on the gate screen
+asks as Approve (Deliver) does. No button on the gate screen's last line
+sends.
+
+Approve's confirm is a popup, centered over the gate screen, that opens
+at once. When the draft has been read to its end (here, or on the
+reading screen, see below) and every flag is acknowledged, it has Yes
+(after the drain and the terminal's answer, below):
+
+```
+│ What we ask of core-api
+│ - Which states do you send, and how often?
+│ ┌────────────────────────────────────────────────────────────────────┐
+│ │  Send this to Bora (core-api)?                                     │
+│ │                                                                    │
+│ │               [ Yes ]   [ No ]                                     │
+│ │  Only a click on Yes sends. Esc closes this.                       │
+│ │  No mouse? Esc, then in a shell run: rapt approve T-…              │
+│ └────────────────────────────────────────────────────────────────────┘
+│ Thanks.
+665 bytes · lines 3-30 of 30
+sha256 5c39…
+0 of 0 scanner flags acknowledged
+Approve: only a click on Yes in the popup sends · esc closes it
+```
+
+Otherwise it says what is left, with a button right of `[ No ]`:
+`Read to the end first: N lines not seen yet` and `[ Go to the end ]`,
+which scrolls the text to its end (then the drain, then Yes once the
+terminal answered); or `N scanner flags aren't acknowledged yet` and
+`[ Go to the flag ]`, which closes the popup on the first flag left
+(acknowledge it, then Approve again). The popup's size and its buttons'
+columns never change: `[ No ]` in the middle, Yes left of it, the Go to
+buttons right of it, so Yes never shows where one of those was. And Yes
+counts only once the terminal answered a second query, sent 600 ms after
+the answer that showed it (the frame drawing Yes written, then a double
+click's interval): a click as Yes shows says it came too early. The rows
+the popup covers count as not seen (N counts every line not seen yet):
+the end of the text is never under it (Go to the end puts the last line
+in the bottom row, or, for a short text the popup covers, just above
+it), and space acknowledges a flag only when it and the line it is on
+show whole, uncovered (in a 13-row window, only with the popup closed). The arrows and the
+wheel scroll the text under it. A window under 13 rows can't approve
+here; `rapt approve` in a shell does. A change of the window's size
+closes the popup, and what was read counts no more: read to the end
+again, then Approve.
+
+**Read on the reading screen.** My draft read to its last line on the
+reading screen counts as read when the bytes approve sends are the same
+(the SHA-256 of `message.Render` of the draft the reading screen held,
+against the gate's) and the reading screen showed every character of it:
+its markdown (`md.go`) drops marks, and `layout` says, erring on the side
+of hiding, when it can hide more or change what text reads as: a heading
+ending in `#`, any `__` pair, a `**` pair but plain emphasis (`x ** 2`,
+`src/**/*.go`), a rule of mixed marks, a quote's `>` followed by text, an
+item marked `+`, a table's line of dashes other than its second, a line
+that may not fit the width as `flow.Screen` counts it (non-ASCII as two
+columns); such a draft is read on the approve screen. A menu open over the end, an edit,
+or a resize makes it count no more; a redrafted or renumbered draft has
+other bytes.
+
+It names everyone the draft reaches (`Bora and Cem`, `Bora and 2
+others`). Only a left click on `[ Yes ]` sends; no key does (`y`, `n`,
+Enter and Space do nothing). Esc, or a click on `[ No ]`, closes it and
+leaves the draft as it was; a click elsewhere does nothing. Keys typed
+ahead are drained before it shows, and its buttons show, and a click
+counts, only once the terminal answered the query sent after it was drawn
+(before, the buttons' row is `…`, and a click on the popup says it came
+too early). A terminal that reports no mouse can't send from here: `rapt
+approve <thread>` in a shell does.
+
+Deliver's confirm stays a line: `Deliver this answer from Bora to your
+Claude? y / n  [ Yes ] [ No ]`; y, or a click on Yes, delivers, after the
+same drain and query; any other key stops it.
+
+A click is a mouse report on the terminal's input, as a key is a byte
+there: a program that can write to that input (a multiplexer's
+`send-keys`) can forge either. `rapt ui`'s own panes can't reach it.
+
+## Delete
+
+`Delete this draft? y / n  [ Yes ] [ No ]`: y or a click on Yes deletes
+the draft through the drafts store, audited (`draft.deleted`), holding the
+thread's approve lock, and only as it was read: one that changed since
+(an agent's edit, a new version) stays, and the note says so. Anything
+else keeps it. Nothing is sent.
+
+## Edit
+
+The draft's text, the markdown below rapt's front matter, opens in my
+editor: `$VISUAL`, else `$EDITOR`, else `nano` or `vi` on Unix and
+`notepad` on Windows. In `rapt ui` it runs in a new pane beside the
+others (`app.Runner`), which closes when the editor exits; `rapt inbox
+--tui` runs it on the terminal. The file is `<data>/.edit-<thread>-*.md`,
+0600, never in the system's temp directory, and is removed afterwards.
+The thread's approve lock is held meanwhile.
+
+The editable form is the message body as it is sent:
+
+```markdown
+# Refund webhook: checkout-web and core-api
+
+What changes, the fields and contracts, what we ask of you, the open
+questions…
+```
+
+Keep the `# ` title line. In a draft answer an older rapt's agent left,
+keep the `**A<n>.** [status]` markers: rapt reads the answers from them
+again. On exit rapt saves the text as the draft (`flow.Edit`, audited
+`draft.edited`); text it can't read (no title, no answer marker, over the
+size limit) or an editor that exits with an error keeps
+the earlier draft and says why. An editor that returns within 2 s with
+nothing changed (as notepad on Windows 11 does with a window already open)
+gets the note `Your editor returned at once; nothing was changed. Set
+EDITOR to an editor that waits (for example code --wait).`, and an edit
+that starts removes `.edit-*.md` files over a day old left by one. What is
+sent is still only what is then approved.
+
+## The reading screen
+
+Each message in order under a line `── Ada · request · 3 Dec 10:04 ──`,
+its full text as markdown, through `flow.Printable` first: headings bold,
+list items with a bullet and a hanging indent, quotes and code blocks
+behind a faint bar, code never reflowed, tables aligned (as they are when
+too wide), `**bold**` bold. Each source line stays a line, wrapped at the
+width. My draft the row is about comes last, `Your request, not sent
+yet`. It uses only x/ansi (`md.go`).

@@ -1,6 +1,6 @@
 # Installing rapt
 
-One line installs the latest release (v0.1.0). You can also [build from source](#build-from-source).
+One line installs the [latest release](https://github.com/kubilaygulacdi/rapt/releases/latest). You can also [build from source](#build-from-source).
 
 ## One-line install
 
@@ -20,9 +20,26 @@ Both download the latest release for your system from GitHub Releases, check it 
 
 If the folder isn't on your PATH, `install.sh` prints the line that adds it for your shell, and `install.ps1` adds it to your user PATH. Then open a new terminal and run `rapt version`.
 
-For a given release, set `RAPT_VERSION`: `curl … | RAPT_VERSION=v0.1.0 sh`, or `$env:RAPT_VERSION = 'v0.1.0'` in PowerShell.
+For a given release, set `RAPT_VERSION`: `curl … | RAPT_VERSION=v0.2.0 sh`, or `$env:RAPT_VERSION = 'v0.2.0'` in PowerShell.
 
 At the end, on a terminal, both run `rapt setup`, which walks you through setup one screen per step (`install.sh` reads your keys from `/dev/tty`, so this works under `curl … | sh` too). To leave it out, set `RAPT_NO_SETUP=1` (`curl … | RAPT_NO_SETUP=1 sh`, or `$env:RAPT_NO_SETUP = '1'`), and run `rapt setup` yourself later.
+
+## Upgrading from v0.1.x
+
+**Coordinate the switch with everyone on the hub.** A v0.1.x client lists a new document as an invalid message path and can omit the entire thread from `rapt status`. If you see this, upgrade and reopen the inbox. The signed document is already on the hub. You can leave it there.
+
+1. Before upgrading, finish any outstanding question threads you want to answer in the old format. Save the text of any unsent questions or follow-ups you plan to reuse.
+2. In a regular terminal, run `rapt version`. On **v0.1.2**, run `rapt update`. On **v0.1.0 or v0.1.1**, repeat the [one-line install](#one-line-install). For a source build, rebuild from the new tag.
+3. Choose **Update** when rapt offers to refresh its Claude Code integration. If you skipped that step, run `rapt setup`. If you installed the integration separately in a project, run `rapt integration install claude` there too. Restart rapt and Claude Code so they use the new tools.
+4. Check that `rapt version` reports v0.2.0 or later on both sides. Run `rapt hub status` to check your existing hub. Your keys, membership and project registrations stay in place.
+5. Ask Claude to draft a document for a teammate. Review it in the outbox and approve it. The recipient opens it and chooses **Give to agent**. [Follow the exchange](workspace.md#exchanging-documents).
+
+### What happens to earlier work
+
+- Existing threads stay readable. You can still deliver an incoming answer and approve or delete a saved answer draft. Keep `agent-notes/` in the data directory until those drafts are resolved.
+- A request or follow-up from an earlier version is read-only. Start a new document thread to continue the discussion. An unsent question or follow-up draft cannot be approved. Reuse its text in a new document before deleting the old draft.
+- `rapt ask`, `rapt reply` and `rapt followup` have been retired. Claude uses `rapt_draft_document` to start a thread or reply. `rapt known` still searches answers from older question threads.
+- The background responder is gone. rapt ignores its old `.rapt/deny`, `.rapt/include` and `.rapt/rules.md` files and its `transcripts/` and `tmp/` data directories. You can leave them in place.
 
 ## Update
 

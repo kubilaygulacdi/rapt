@@ -10,7 +10,7 @@ import (
 // Paths are the directories rapt keeps its files in.
 type Paths struct {
 	Config string // identity, project mappings, settings
-	Data   string // drafts, transcripts, audit log, hub checkout
+	Data   string // drafts, deliveries, audit log, hub checkout
 }
 
 // Resolve works out rapt's directories from the environment:

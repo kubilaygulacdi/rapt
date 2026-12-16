@@ -21,7 +21,7 @@ import (
 )
 
 // Mods tells whether a plugin's hook modules (a hooks file's "modules":
-// JavaScript Claude Code loads, a "mod") could answer rapt's dialog. Only
+// JavaScript Claude Code loads, a "mod") could answer rapt's form. Only
 // an Elicitation or ElicitationResult hook can answer an MCP elicitation,
 // and a mod handles one only as a settings hook event, with the classic.
 // prefix (classic.Elicitation, or a pattern such as classic.*). rapt can't
@@ -60,7 +60,7 @@ const (
 // module as written there.
 type module struct{ file, name string }
 
-// verdict is whether a plugin's modules could answer rapt's dialog, and
+// verdict is whether a plugin's modules could answer rapt's form, and
 // What: the event pattern a module hooks that could ("" if rapt can't
 // tell). Kept as JSON in Mods.Cache.
 type verdict struct {

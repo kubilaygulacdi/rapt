@@ -23,7 +23,6 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
-	"github.com/kubilaygulacdi/rapt/internal/harness"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
@@ -44,31 +43,33 @@ type tui struct {
 	peekErr error
 	waits   []time.Duration
 	notices []string
+	alerts  []string // each Alert: the workspace's bell
+	claudes []string // each OpenClaude: a folder the workspace opens Claude in
+	focused []string // each FocusPane: a pane the workspace gives the focus to
 	drains  int
 	noTTY   bool // the terminal check fails
 	looks   []func(time.Time) tea.Msg
-	quiets  []func(time.Time) tea.Msg // the send screen's after the answer form
 	lost    []func(time.Time) tea.Msg
 	ticks   []func(time.Time) tea.Msg
-	out     *bytes.Buffer // what rapt wrote on stdout, stderr and the terminal
+	out     *bytes.Buffer           // what rapt wrote on stdout, stderr and the terminal
+	editor  func(file string) error // my editor, run on the file of an Edit; nil: it fails
 }
 
 var clock = time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 
 func newTUI(t *testing.T, tm *team, name string) *tui {
 	t.Helper()
-	return newTUIWith(t, tm, name, nil)
+	return newTUIWith(t, tm, name)
 }
 
-// newTUIWith is newTUI with h as the responder harness r runs, and its
-// deps changed by mods.
-func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness, mods ...func(*inbox.Deps)) *tui {
+// newTUIWith is newTUI with its deps changed by mods.
+func newTUIWith(t *testing.T, tm *team, name string, mods ...func(*inbox.Deps)) *tui {
 	t.Helper()
 	home := tm.homes[name]
 	out := &bytes.Buffer{}
 	env := Env{
-		Stdout: out, Stderr: out, Harness: h,
-		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Stdout: out, Stderr: out,
+		Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home, "EDITOR": "fake-editor"}[k] },
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		},
@@ -95,9 +96,7 @@ func newTUIWith(t *testing.T, tm *team, name string, h harness.Harness, mods ...
 	d.Tick = func(d time.Duration, f func(time.Time) tea.Msg) tea.Cmd {
 		if d == time.Second {
 			u.looks = append(u.looks, f)
-		} else if d == inbox.QuietAfter {
-			u.quiets = append(u.quiets, f)
-		} else if d == inbox.AgentEvery || d == inbox.SpinEvery {
+		} else if d == inbox.SpinEvery {
 			u.ticks = append(u.ticks, f)
 		} else if d >= inbox.Every {
 			u.waits = append(u.waits, d)
@@ -130,6 +129,20 @@ func (u *tui) send(msgs ...tea.Msg) {
 			msgs = append(msgs, uv.PrimaryDeviceAttributesEvent{62, 22})
 		} else if n, ok := msg.(inbox.Notice); ok {
 			u.notices = append(u.notices, string(n))
+		} else if a, ok := msg.(inbox.Alert); ok {
+			u.alerts = append(u.alerts, string(a))
+		} else if o, ok := msg.(inbox.OpenClaude); ok {
+			u.claudes = append(u.claudes, o.ClaudeIn())
+		} else if f, ok := msg.(inbox.FocusPane); ok {
+			u.focused = append(u.focused, f.FocusPane())
+		} else if r, ok := msg.(inbox.EditRun); ok { // the workspace's pane, or the terminal, runs my editor
+			argv, _, _ := r.Run()
+			err := errors.New("no editor in this test")
+			if u.editor != nil {
+				err = u.editor(argv[len(argv)-1])
+			}
+			u.now = u.now.Add(time.Minute) // a person edits: the editor did not return at once
+			msgs = append(msgs, r.Done(err))
 		} else if msg != nil {
 			if _, cmd := u.m.Update(msg); cmd != nil {
 				msgs = append(msgs, cmd())
@@ -151,9 +164,36 @@ func (u *tui) keys(keys ...string) {
 }
 
 // read opens the gate's full text, reads it to its end and shows the short
-// view again: what a short view that leaves out lines of the message asks
-// before a or d count.
+// view again.
 func (u *tui) read() { u.keys("f", "end", "f") }
+
+// apply gives the model msg, each message of a batch, and returns the last
+// command it returned.
+func (u *tui) apply(msg tea.Msg) (last tea.Cmd) {
+	msgs := []tea.Msg{msg}
+	if b, ok := msg.(tea.BatchMsg); ok {
+		msgs = nil
+		for _, c := range b {
+			msgs = append(msgs, c())
+		}
+	}
+	for _, m := range msgs {
+		if _, cmd := u.m.Update(m); cmd != nil {
+			last = cmd
+		}
+	}
+	return last
+}
+
+// menu chooses the i-th item, from 0, of the selected row's actions menu
+// (m, then Down and Enter): on my draft 1 is Approve, on an answer Deliver.
+func (u *tui) menu(i int) {
+	u.keys("m")
+	for range i {
+		u.keys("down")
+	}
+	u.keys("enter")
+}
 
 // typed types s, a key press per rune.
 func (u *tui) typed(s string) {
@@ -168,9 +208,12 @@ func (u *tui) view() string { return ansi.Strip(u.m.View().Content) }
 func (u *tui) poll() { u.send(inbox.TickMsg(u.now)) }
 
 // pick selects the first sidebar row of thread ("": any) whose lines
-// hold text.
+// hold text, from the rows (the reading screen closed first).
 func (u *tui) pick(thread, text string) {
 	u.t.Helper()
+	if u.m.Wide() && !u.m.Gated() { // the reading screen: back to the rows, where the arrows select
+		u.keys("esc")
+	}
 	u.keys(strings.Split(strings.Repeat("up ", 50), " ")[:50]...)
 	for range 50 {
 		if th, _ := u.m.Selected(); (thread == "" || th == thread) && strings.Contains(u.selected(), text) {
@@ -204,9 +247,9 @@ func (u *tui) not(nots ...string) {
 // TestTUISidebar: Ada asked core-api, Bora answered, and Ada drafted a
 // note. Each sidebar lists what the flow verified, one row per thread: its
 // title, the other person and what is going on, never a thread id or a
-// state word, in full below rows too narrow for it; the thread pane shows
-// each message checked and each
-// question's status; a tick checks again and shows the time, reading
+// state word, in full below rows too narrow for it; the reading screen
+// shows each message's full text, my note not sent yet last, and the
+// exact text each message checked and each question's status; a tick checks again and shows the time, reading
 // nothing when nothing moved.
 func TestTUISidebar(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
@@ -217,15 +260,15 @@ func TestTUISidebar(t *testing.T) {
 	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(30, 40) // the rows alone
-	ada.want("OUTBOX", " ! core-api · Refund … · Bora", "INBOX", "\nReady: check and send\n", "synced 12:00:00")
+	ada.want("OUTBOX", " ! core-api · Refun… · Bora", "INBOX", "\nReady: check and send\n", "synced 12:00:00")
 	ada.not(thread, "partly", "note", "deliver")
 	if n := strings.Count(ada.view(), "· Bora"); n != 1 {
 		t.Errorf("%d rows for the thread, want 1:\n%s", n, ada.view())
 	}
 	ada.m.SetSize(160, 400)
 	ada.pick(thread, "! core-api")
-	ada.want("│Ready: check and send · "+thread, "Ada asks about core-api", "  1. Where does a refund change state?", "Bora answered",
-		"  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.", "  2. Which refund fields are safe to send? — not found")
+	ada.want("│Ready: check and send · "+thread, "│── Ada · request · ", "│Q1. Where does a refund change state?", "│── Bora · answer · ",
+		"│A1. [answered] In advance(), src/refunds/job.go:40.", "│A2. [not_found] There is no field list yet.", "│── Your note, not sent yet · ", "│Thanks.")
 	ada.not("valid, signed by", "**A1.**")
 	ada.keys("f") // [ Full text ]: each message checked, its exact text
 	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
@@ -233,7 +276,7 @@ func TestTUISidebar(t *testing.T) {
 	ada.keys("f")
 	ada.want("│Ready: check and send · " + thread)
 	bora := newTUI(t, tm, "bora")
-	bora.want("OUTBOX", "INBOX", " ✓ core-api · Refund webhook: checkout… · Ada  answered in part")
+	bora.want("OUTBOX", "INBOX", " ✓ core-api · Refund webhook: checko… · Ada  answered in part")
 	bora.not("→ ", "← ")
 	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
@@ -252,78 +295,90 @@ var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "
 // sizeRe finds the gate's size and SHA-256 lines.
 var sizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\nsha256 ([0-9a-f]{64})\n`)
 
-// TestTUIApprove: Ada drafts a request with a scanner flag. Her inbox lists
-// it under Needs me; the approve screen shows its exact bytes and the flag
-// inline, shows no confirm line until the flag is acknowledged, sends
-// nothing on Enter, Esc or n there, and sends exactly the bytes it showed
-// on y, auditing the acknowledgement with the approval.
+// TestTUIApprove: Ada drafts a document with a scanner flag. Her inbox lists
+// it in the Outbox; Enter opens it on the reading screen, never the approve
+// screen. Approve, in its actions menu, opens the approve screen on its
+// short view and the flag inline, and shows no confirm line until the flag
+// is acknowledged and the full text, which the short view leaves lines of
+// out, was on screen; then its dialog. No key sends there: y, n, Enter
+// and Space do nothing, Esc and [ No ] close it; a click on [ Yes ] sends
+// exactly the bytes it showed, auditing the acknowledgement with the
+// approval.
 func TestTUIApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(flagged)
-	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
+	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-… · Bora  check and send", "INBOX", "synced 12:00:00")
+	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-… · Bora  not sent yet", "INBOX", "synced 12:00:00")
 
-	// Unacknowledged flags block approval.
+	// Enter reads it; Approve is in the menu. Unacknowledged flags block it.
 	u.pick(thread, "! core-api")
 	u.keys("enter")
-	u.want("\nEach line with a scanner flag, in full:\n", "\n  1. Where does a refund change state?\n", "[ Full text ] shows all ",
-		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged")
+	u.want("Your document, not sent yet", "Q1. Where does a refund change state?")
+	if u.m.Gated() {
+		t.Fatal("Enter opened the approve screen")
+	}
+	u.keys("esc")
+	u.menu(1)
+	u.want("\nEach line with a scanner flag, in full:\n", "\n  Refund webhook: checkout-web and core-api …\n", "[ Full text ] shows all ",
+		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged", "1 scanner flag isn't acknowledged yet", "[ Go to the flag ]")
 	u.keys("a", "y")
-	u.want("Acknowledge every flag first")
-	u.not(ask)
+	u.not(yesNo)
 	u.m.SetSize(160, 7) // the flag is off screen: space goes to it first
-	u.keys("end", "space")
-	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
-	u.m.SetSize(160, 400)
 	u.keys("space")
-	u.want("1 of 1 scanner flags acknowledged", "⚑ [x] pii email")
-	u.read()
+	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
+	u.m.SetSize(160, 400) // the resize closed the popup: Approve again
+	u.keys("a")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
 
-	// A y typed while the drain runs, or before the terminal answered the
-	// query sent with the confirm line, is dropped: it never confirms.
-	_, drain := u.m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	// The last flag acknowledged, the full text shows, as the short view
+	// leaves lines out, here all on screen, and the dialog follows. Keys
+	// typed while the drain runs, or before the terminal answered the query
+	// sent after the dialog, do nothing.
+	_, drain := u.m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+	u.want("1 of 1 scanner flags acknowledged")
+	drained := drain() // the drain ran; what it returns is not handed over yet
 	u.keys("y", "enter", "q")
-	u.not(ask)
-	_, fence := u.m.Update(drain())
-	u.want("Send " + thread + " to core-api? …")
+	u.not(yesNo)
+	fence := u.apply(drained)
+	u.want(ask, "…")
+	u.not(yesNo)
 	u.keys("y", "n", "enter")
-	u.want("Send "+thread+" to core-api? …", "Nothing was sent: that y came before this question showed. Press y again.")
+	u.want(ask, "…")
 	u.send(fence())
-	u.want(ask)
+	u.want(ask, yesNo)
 	if files := hubFiles(t, r.tm); u.drains != 1 || strings.Contains(files, "threads/") {
 		t.Fatalf("%d drains before the confirm line, want 1; the hub:\n%s", u.drains, files)
 	}
 
 	// The terminal check runs again before sending.
 	u.noTTY = true
-	u.keys("y")
+	u.click("[ Yes ]", false)
 	u.want("reads your confirmation only on the terminal it runs in the foreground of")
 	u.noTTY = false
 	u.pick(thread, "! core-api")
-	u.keys("enter", "space")
-	u.read()
-	u.keys("a")
+	u.menu(1)
+	u.keys("space") // a new screen: the flag again, then the full text and the dialog
 
-	// Enter, Esc and n stop the confirm line: nothing is sent, the screen
-	// and the draft stay.
-	for _, k := range []string{"enter", "esc", "n"} {
-		u.want(ask)
-		u.keys(k)
+	// No key sends from the dialog; Esc and [ No ] close it: nothing is
+	// sent, the screen and the draft stay, and no button on it sends.
+	u.keys("y", "Y", "n", "enter", "space", "a")
+	u.want(ask, yesNo)
+	for _, close := range []func(){func() { u.keys("esc") }, func() { u.click("[ No ]", false) }} {
+		u.want(ask, yesNo)
+		close()
 		u.not(ask)
-		u.want("[ Full text ] shows all ", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+		u.want("Each line follows", "[ Short view ] [ Back ] [ ? keys ]  right-click or m: approve, edit, delete")
 		u.keys("a")
 	}
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
-		t.Fatalf("a stopped confirm line sent:\n%s", files)
+		t.Fatalf("a closed dialog sent:\n%s", files)
 	}
 
-	// y sends the bytes shown, here as they are.
-	u.keys("esc", "f", "a")
-	u.want(ask, flow.Gutter+"**Q1.** Where does a refund change state?")
+	// A click on [ Yes ] sends the bytes shown, here as they are.
+	u.want(ask, yesNo, flow.Gutter+"**Q1.** Where does a refund change state?")
 	shown := u.view()
-	u.keys("y")
+	u.click("[ Yes ]", false)
 	m := regexp.MustCompile(`Sent (\S+) \(hub commit`).FindStringSubmatch(u.view())
 	if m == nil {
 		t.Fatalf("not sent:\n%s", u.view())
@@ -338,7 +393,7 @@ func TestTUIApprove(t *testing.T) {
 		t.Errorf("the screen showed:\n%s\nthe hub has:\n%s", shown, blob)
 	}
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
-	if err != nil || !strings.Contains(fmt.Sprint(es), "flag.acknowledged") || !strings.Contains(fmt.Sprint(es), "email line 35") ||
+	if err != nil || !strings.Contains(fmt.Sprint(es), "flag.acknowledged") || !strings.Contains(fmt.Sprint(es), "email line 34") ||
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
@@ -353,59 +408,66 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
 	u.pick(thread, "! core-api")
-	u.keys("enter")
+	u.menu(1)
 	shown, opens := u.view(), u.opens
 	second := r.ask(reqBody)
 	u.send(pending(), inbox.TickMsg(clock.Add(time.Hour)))
 	if v := u.view(); v != shown || u.opens != opens+1 {
 		t.Fatalf("a refresh under the approve screen (%d syncs, want %d) changed it from:\n%s\nto:\n%s", u.opens, opens+1, shown, v)
 	}
-	u.keys("q")
+	u.keys("esc", "q")
 	u.pick(second, "! core-api")
 }
 
 // TestTUIRenumber: Bora's note takes seq 2 while Ada's approve screen
-// shows hers there. Her y sends nothing; the screen shows her note moved to
-// seq 3, and only a and y again send it.
+// shows hers there. Her Yes sends nothing; the screen shows her note moved
+// to seq 3, and only a and Yes again send it.
 func TestTUIRenumber(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
 	r.tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Ada.\n"), thread)
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n")
+	u.menu(1)
+	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n", "Send this to Bora (core-api)?", yesNo)
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
-	u.keys("a", "y")
-	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
+	u.click("[ Yes ]", false)
+	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "[ Full text ] [ Back ] [ ? keys ]")
 	u.keys("f")
 	u.want("/003-note.v1.md\n")
 	u.keys("f")
-	u.not("? [ y ] [ n ]", "Sent ")
+	u.not(yesNo, "Sent ")
 	u.keys("y")
 	u.not("Sent ")
-	u.keys("a", "y")
+	u.keys("a")
+	u.click("[ Yes ]", false)
 	u.want("/003-note.v1.md (hub commit")
 }
 
-// TestTUIDeliver: Bora's answer waits in Ada's Sent. d then n delivers
-// nothing; d then y lets her agent read it with rapt_read.
+// TestTUIDeliver: Bora's answer waits in Ada's Outbox. Enter reads it;
+// Deliver, in its actions, opens the deliver screen on its exact bytes,
+// which the short view leaves lines of out, and, read, the confirm line.
+// n delivers nothing; d then y lets her agent read it with rapt_read.
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
 	u.want("· Bora  deliver")
 	u.pick(thread, "  deliver")
 	u.keys("enter")
+	u.want("── Bora · answer · ", "A1. [answered] In advance(), src/refunds/job.go:40.")
+	if u.m.Gated() {
+		t.Fatal("Enter opened the deliver screen")
+	}
+	u.keys("esc")
+	u.menu(1)
+	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.",
+		"Deliver this answer from Bora to your Claude? y / n  [ Yes ] [ No ]")
+	u.keys("n")
+	u.not("[ Yes ] [ No ]")
+	u.keys("f")
 	u.want("Deliver Bora's answer — Refund webhook: checkout-web and core-api — to your agent?\n",
 		"\n  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n", "[ Full text ] shows all ")
-	u.keys("f")
-	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
-	u.keys("f")
-	u.keys("d")
-	u.want("Deliver " + thread + " answer 2 from bora to your agent? [ y ] [ n ]")
-	u.keys("n")
-	u.not("? [ y ] [ n ]")
 	cs := mcpSession(t, tm, "ada")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.keys("d", "y")
@@ -437,8 +499,8 @@ func TestTUIInvalid(t *testing.T) {
 	}
 }
 
-// TestTUISmoke runs 'rapt inbox --tui' in tmux: Ada sends a flagged draft
-// from the approve screen.
+// TestTUISmoke runs 'rapt inbox --tui' in tmux: Ada reads her flagged
+// draft, then sends it with Approve in its actions menu.
 func TestTUISmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil || testing.Short() {
@@ -471,20 +533,24 @@ func TestTUISmoke(t *testing.T) {
 		return ""
 	}
 	t.Logf("sidebar:\n%s", wait("! core-api"))
-	run("send-keys", "-t", "rapt", "Enter")
+	run("send-keys", "-t", "rapt", "Enter") // the reading screen
+	t.Logf("reading screen:\n%s", wait("Your document, not sent yet"))
+	run("send-keys", "-t", "rapt", "m")
+	t.Logf("menu:\n%s", wait("│ Approve │"))
+	run("send-keys", "-t", "rapt", "Down", "Enter")
 	t.Logf("approve screen:\n%s", wait("⚑ [ ] pii email"))
-	run("send-keys", "-t", "rapt", "Space")
-	wait("⚑ [x] pii email")
-	run("send-keys", "-t", "rapt", "End", "a") // the short view leaves lines out: a opens the full text
-	wait("Read the full text to its end, then press a again.")
-	run("send-keys", "-t", "rapt", "End", "a")
-	t.Logf("confirm line:\n%s", wait("Send "+thread+" to core-api? [ y ] [ n ]"))
-	run("send-keys", "-t", "rapt", "y")
+	run("send-keys", "-t", "rapt", "Space") // the flag acknowledged, the full text from its top, under the popup
+	wait("Send this to Bora (core-api)?")
+	run("send-keys", "-t", "rapt", "End") // read on the reading screen already, or not: Yes follows
+	t.Logf("dialog:\n%s", wait(yesNo))
+	shown := wait(yesNo)
+	time.Sleep(time.Second) // Yes counts once its own query is answered, a double click's interval after it showed
+	clickAt(t, run, shown, "[ Yes ]")
 	wait("Sent threads/")
 	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")
-	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-request.v1.md") {
-		t.Errorf("the hub lacks the request:\n%s", hubFiles(t, r.tm))
+	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
+		t.Errorf("the hub lacks the document:\n%s", hubFiles(t, r.tm))
 	}
 }
 
@@ -518,47 +584,38 @@ func TestTUITeam(t *testing.T) {
 	}
 }
 
-// TestTUIFullAfterEdit: on the approve screen of a draft whose short view
-// leaves out lines, a opens the full text; once it was read, a shows the
-// confirm line. Edited, the draft is new to the screen: it asks for the
-// full text again, counting the lines the short view now leaves out.
-func TestTUIFullAfterEdit(t *testing.T) {
+// TestTUIEditThenApprove: Approve, in my draft's menu, opens its full
+// text first when the short view leaves lines out, and the confirm line
+// once it was read. e on the approve screen has my editor change the
+// draft's text, saved as the draft; the edited draft is new: Approve shows
+// its full text again, with what the edit added, before y sends it.
+func TestTUIEditThenApprove(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
-	u := newTUIWith(t, r.tm, "ada", nil, func(d *inbox.Deps) {
-		d.Exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
-		d.Edit = func(_ context.Context, f *flow.Flow, m message.Message) (message.Message, error) {
-			b, err := message.Render(m)
-			if err != nil {
-				return m, err
-			}
-			return f.Edit(m, []byte(strings.Replace(string(b), "## What we plan\n", "One more line of context.\n\n## What we plan\n", 1)))
+	u := newTUI(t, r.tm, "ada")
+	u.editor = func(file string) error {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
 		}
-	})
-	ask := "Send " + thread + " to core-api? [ y ] [ n ]"
+		return os.WriteFile(file, []byte(strings.Replace(string(b), "## What we plan\n", "One more line of context.\n\n## What we plan\n", 1)), 0o600)
+	}
+	ask := "Send this to Bora (core-api)?"
 	u.pick(thread, "! core-api")
-	u.keys("enter")
-	u.want("Open the full text first: 5 lines aren't in this view", "[ Send ] [ Full text ] [ Back ] [ ? keys ]")
-	if u.keys("a"); u.drains != 0 {
-		t.Fatal("a drained before the full text showed")
+	u.menu(1)
+	u.want("Each line follows", ask, yesNo)
+	u.not("One more line of context.")
+	u.keys("esc", "e")
+	u.want("Saved your edit of ")
+	if u.m.Gated() || u.drains != 1 {
+		t.Fatalf("after the edit: gated %v, %d drains", u.m.Gated(), u.drains)
 	}
-	u.want("Each line follows", "[ Send ] [ Short view ] [ Back ] [ ? keys ]")
-	u.not(ask, "Open the full text first")
-	u.keys("f")
-	u.not("Open the full text first")
-	u.keys("a")
-	u.want(ask)
-	u.keys("n", "e") // edited: a new draft to read
-	u.want("Open the full text first: 6 lines aren't in this view")
-	if u.keys("a"); u.drains != 1 {
-		t.Fatalf("%d drains: a confirmed the edited draft before its full text showed", u.drains)
+	u.pick(thread, "! core-api")
+	u.menu(1)
+	u.want("Each line follows", flow.Gutter+"One more line of context.", ask, yesNo)
+	if u.drains != 2 {
+		t.Fatalf("%d drains, want 2", u.drains)
 	}
-	u.want("Each line follows")
-	u.keys("a")
-	u.want(ask)
-	u.keys("y")
+	u.click("[ Yes ]", false)
 	u.want("Sent threads/")
-	if blob := hubFiles(t, r.tm); !strings.Contains(blob, thread) {
-		t.Errorf("not sent:\n%s", blob)
-	}
 }

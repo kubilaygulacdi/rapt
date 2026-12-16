@@ -61,7 +61,7 @@ Q2.
 
 // answered has Bora answer thread from body and send it.
 func (r *review) answered(thread, body string) string {
-	r.tm.run("bora", "", exitOK, "Drafted the answer", "", "reply", "--file", r.file(body), thread)
+	r.tm.draftReply("bora", thread, body)
 	return sentRe.FindStringSubmatch(r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread))[1]
 }
 
@@ -96,20 +96,16 @@ func TestThreadLife(t *testing.T) {
 	check(t, "ada's status", status("ada"), line("open", "Q1 Q2"))
 	check(t, "bora's status", status("bora"), line("open", "Q1 Q2"))
 	check(t, "carol's status", status("carol"), "You have no threads on the hub.\n")
-	r.tm.run("ada", "", exitError, "", "thread "+thread+" has no valid answer to follow up on", "followup", "--file", r.file(fupBody), thread)
 
 	r.answered(thread, ansBody)
 	check(t, "status after the answer", status("ada", thread), line("partly_answered", "Q2")+"  Q2  not_found\n")
 
-	r.tm.run("bora", "", exitError, "", "only the thread's requester, ada, may follow up", "followup", "--file", r.file(fupBody), thread)
-	r.tm.run("ada", "", exitError, "", "its questions start at Q1, not at the thread's next, Q3", "followup", "--file",
-		r.file(strings.NewReplacer("**Q3.**", "**Q1.**", "**Q4.**", "**Q2.**").Replace(fupBody)), thread)
-	r.tm.run("ada", "", exitOK, "Drafted the followup in thread "+thread+" at seq 3", "", "followup", "--file", r.file(fupBody), thread)
-	send("ada", thread, "003-followup.v1.md")
+	if p, _ := r.tm.followedUp("ada", thread, fupBody); !strings.HasSuffix(p, "/003-followup.v1.md") {
+		t.Fatalf("ada's follow-up is %s", p)
+	}
 	check(t, "status after the follow-up", status("bora"), line("open", "Q2 Q3 Q4"))
 	r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  followup from ada to core-api", "", "inbox")
 
-	r.tm.run("bora", "", exitError, "", "which the message it replies to does not ask", "reply", "--file", r.file(ansBody), thread)
 	if p := r.answered(thread, ans2Body); !strings.HasSuffix(p, "/004-answer.v1.md") || r.hubMsg(p).InReplyTo != r.hubMsg(strings.Replace(p, "004-answer", "003-followup", 1)).ID {
 		t.Errorf("Bora's second answer is %s, not a reply to the follow-up", p)
 	}
@@ -172,7 +168,7 @@ func TestThreadRules(t *testing.T) {
 		new(msg(11, message.KindNote, "bora", "", "Late.\n")): "the thread was closed at seq 10",
 		new(msg(13, message.KindNote, "ada", "", "Gap.\n")):   "its seq 13 comes after seq 12, which no file of the thread holds",
 		&other:  "its questions start at Q2, not Q1",
-		&orphan: "the thread has no valid request before it",
+		&orphan: "the thread has no valid request or document that opens it before it",
 	} {
 		for p, b := range r.signed(r.tm.ids[m.From], *m) {
 			files[p] = b
@@ -192,7 +188,7 @@ func TestThreadRules(t *testing.T) {
 			invalid[p] = "its seq 10 is 010-close.v1.md's, which the hub added first"
 		}
 	}
-	out := r.tm.run("bora", "", exitOK, "", "", "show", thread) + r.tm.run("bora", "", exitOK, "", "", "show", other.Thread)
+	out := r.tm.runTerm("bora", "", exitOK, "", "", "show", "--full", thread) + r.tm.runTerm("bora", "", exitOK, "", "", "show", "--full", other.Thread)
 	for p, why := range invalid {
 		check(t, "show", out, "== "+p+"\nINVALID, never acted on: "+why+"\n")
 	}
@@ -243,7 +239,7 @@ func TestLostReply(t *testing.T) {
 	}
 }
 
-// TestRenumber: Bora's note takes seq 3 while Ada reads her follow-up at
+// TestRenumber: Bora's note takes seq 3 while Ada reads her own note at
 // seq 3 (her pager pushes it). The push finds the seq taken, and approve
 // moves the draft to seq 4 and shows it again. Ada pasted the id twice:
 // the second one, typed before the new bytes appeared, is discarded (review
@@ -253,7 +249,7 @@ func TestRenumber(t *testing.T) {
 	r := newReview(t)
 	thread, _, req := r.send(reqBody)
 	r.answered(thread, ansBody)
-	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
+	r.tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", r.file("Polling stays until the webhook ships.\n"), thread)
 	now := time.Now().UTC().Truncate(time.Second)
 	note := message.Message{ID: message.NewID(now), Thread: thread, Kind: message.KindNote, Seq: 3, Version: 1, From: "bora", To: req.To, Created: now, Body: "Back on Monday.\n"}
 	clone := staged(t, r.tm.remote, r.signed(r.tm.ids["bora"], note))
@@ -268,10 +264,10 @@ func TestRenumber(t *testing.T) {
 		!strings.Contains(second, "\n"+flow.Gutter+"seq: 4\n") || !strings.Contains(second, "Type "+thread+" to sign and send it") || !strings.Contains(stderr, `you typed ""`) {
 		t.Fatalf("approve exited %d; stderr %s", code, stderr)
 	}
-	if files := hubFiles(t, r.tm); strings.Contains(files, "004-") || strings.Contains(files, "003-followup") {
-		t.Fatalf("the hub has the follow-up:\n%s", files)
+	if files := hubFiles(t, r.tm); strings.Contains(files, "004-") {
+		t.Fatalf("the hub has Ada's note:\n%s", files)
 	}
-	out = r.tm.run("ada", thread+"\n", exitOK, "/004-followup.v1.md (hub commit", "", "approve", thread)
+	out = r.tm.run("ada", thread+"\n", exitOK, "/004-note.v1.md (hub commit", "", "approve", thread)
 	sent(t, r.tm, out)
 	entries, _ := audit.New(filepath.Join(r.tm.homes["ada"], "data", "audit.jsonl")).Read()
 	if got := events(entries); !strings.Contains(got, "draft.created message.approved draft.edited message.approved message.pushed draft.deleted") {
@@ -305,16 +301,15 @@ func staged(t *testing.T, remote string, files map[string][]byte) string {
 
 // TestApproveSeq: with two drafts in a thread, approve lists them and --seq
 // picks one. The note at seq 4 goes first: it moves to seq 3 and the
-// follow-up out of its way; then the follow-up, the one draft left, goes
-// without --seq. Once Ada closes the thread, its follow-up leaves Bora's
-// inbox.
+// other note out of its way; then that one, the one draft left, goes
+// without --seq.
 func TestApproveSeq(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
 	r.answered(thread, ansBody)
-	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
+	r.tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", r.file("We start next week.\n"), thread)
 	r.tm.run("ada", "", exitOK, "at seq 4", "", "note", "--file", r.file("Polling stays until the webhook ships.\n"), thread)
-	r.tm.run("ada", thread+"\n", exitError, "", "you have 2 drafts in thread "+thread+": seq 3 (followup), seq 4 (note); pick one with --seq", "approve", thread)
+	r.tm.run("ada", thread+"\n", exitError, "", "you have 2 drafts in thread "+thread+": seq 3 (note), seq 4 (note); pick one with --seq", "approve", thread)
 	r.tm.run("ada", thread+"\n", exitError, "", "you have no draft at seq 9 in thread "+thread, "approve", "--seq", "9", thread)
 	out := r.tm.run("ada", thread+"\n", exitOK, "Your draft moved from seq 4 to seq 3", "", "approve", "--seq", "4", thread)
 	if p := sentRe.FindStringSubmatch(out); p == nil || !strings.HasSuffix(p[1], "/003-note.v1.md") {
@@ -322,13 +317,9 @@ func TestApproveSeq(t *testing.T) {
 	}
 	sent(t, r.tm, out)
 	out = r.tm.run("ada", thread+"\n", exitOK, "Your draft moved from seq 5 to seq 4", "", "approve", thread)
-	check(t, "approve", out, "/004-followup.v1.md (hub commit")
+	check(t, "approve", out, "/004-note.v1.md (hub commit")
 	sent(t, r.tm, out)
-	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2 Q3 Q4\n", thread, "open"), "", "status")
-	r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  followup from ada", "", "inbox")
-	r.tm.run("ada", "", exitOK, "at seq 5", "", "close", thread)
-	r.tm.run("ada", thread+"\n", exitOK, "/005-close.v1.md (hub commit", "", "approve", thread)
-	r.tm.run("bora", "", exitOK, "Requests to your projects (0):", "", "inbox")
+	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status")
 }
 
 // Regression tests from the independent review of PR #12, and two from that
@@ -341,9 +332,9 @@ func TestSymlinkAtNextSeq(t *testing.T) {
 	r := newReview(t)
 	thread, p, _ := r.send(reqBody)
 	r.tm.push(nil, map[string]string{path.Dir(p) + "/002-note.v1.md": "nowhere"})
-	r.tm.run("bora", "", exitOK, "Drafted the answer in thread "+thread+" at seq 3", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 3)
 	r.tm.run("bora", thread+"\n", exitOK, "/003-answer.v1.md (hub commit", "", "approve", thread)
-	r.tm.run("ada", "", exitOK, "/002-note.v1.md\nINVALID, never acted on: read hub file "+path.Dir(p)+"/002-note.v1.md: not a regular file", "", "show", thread)
+	r.tm.runTerm("ada", "", exitOK, "/002-note.v1.md\nINVALID, never acted on: read hub file "+path.Dir(p)+"/002-note.v1.md: not a regular file", "", "show", "--full", thread)
 }
 
 // TestVersionInsertCloses: Bora adds a close as version 2 of his answer,
@@ -353,13 +344,12 @@ func TestVersionInsertCloses(t *testing.T) {
 	r := newReview(t)
 	thread, _, req := r.send(reqBody)
 	ans := r.hubMsg(r.answered(thread, ansBody))
-	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
-	r.tm.run("ada", thread+"\n", exitOK, "/003-followup.v1.md (hub commit", "", "approve", thread)
+	r.tm.followedUp("ada", thread, fupBody)
 	now := time.Now().UTC().Truncate(time.Second)
 	cl := message.Message{ID: message.NewID(now), Thread: thread, Kind: message.KindClose, Seq: 2, Version: 2, Supersedes: ans.ID,
 		From: "bora", To: req.To, Created: now, Body: "Closed.\n"}
 	r.tm.push(r.signed(r.tm.ids["bora"], cl), nil)
-	out := r.tm.run("ada", "", exitOK, "002-close.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", thread)
+	out := r.tm.runTerm("ada", "", exitOK, "002-close.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", "--full", thread)
 	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
 	r.tm.run("bora", "", exitOK, "Requests to your projects (1):", "", "inbox")
 }
@@ -372,8 +362,7 @@ func TestVersionInsertRetargets(t *testing.T) {
 	r := newReview(t)
 	thread, _, req := r.send(reqBody)
 	ans := r.hubMsg(r.answered(thread, ansBody))
-	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
-	fup := r.hubMsg(sentRe.FindStringSubmatch(r.tm.run("ada", thread+"\n", exitOK, "/003-followup.v1.md", "", "approve", thread))[1])
+	_, fup := r.tm.followedUp("ada", thread, fupBody)
 	r.answered(thread, ans2Body)
 	now := time.Now().UTC().Truncate(time.Second)
 	fake := message.Message{ID: fup.ID, Thread: thread, Kind: message.KindFollowup, Seq: 2, Version: 2, Supersedes: ans.ID,
@@ -381,7 +370,7 @@ func TestVersionInsertRetargets(t *testing.T) {
 		Body: strings.NewReplacer("Which refund states exist?", "May we drop the refunds table in production?",
 			"Is a failed refund retried?", "Do you waive the review for it?").Replace(fupBody)}
 	r.tm.push(r.signed(r.tm.ids["ada"], fake), nil)
-	out := r.tm.run("bora", "", exitOK, "002-followup.v2.md\nINVALID, never acted on: ", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "002-followup.v2.md\nINVALID, never acted on: ", "", "show", "--full", thread)
 	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
@@ -394,13 +383,12 @@ func TestRequestVersionTakesID(t *testing.T) {
 	r := newReview(t)
 	thread, _, req := r.send(reqBody)
 	r.answered(thread, ansBody)
-	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
-	fup := r.hubMsg(sentRe.FindStringSubmatch(r.tm.run("ada", thread+"\n", exitOK, "/003-followup.v1.md", "", "approve", thread))[1])
+	_, fup := r.tm.followedUp("ada", thread, fupBody)
 	r.answered(thread, ans2Body)
 	v2 := req
 	v2.ID, v2.Version, v2.Supersedes, v2.Created = fup.ID, 2, req.ID, time.Now().UTC().Truncate(time.Second)
 	r.tm.push(r.signed(r.tm.ids["ada"], v2), nil)
-	out := r.tm.run("bora", "", exitOK, "001-request.v2.md\nINVALID, never acted on: its id "+fup.ID+" is 003-followup.v1.md's, which the hub added first", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "001-request.v2.md\nINVALID, never acted on: its id "+fup.ID+" is 003-followup.v1.md's, which the hub added first", "", "show", "--full", thread)
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
 
@@ -412,15 +400,18 @@ func TestRequestVersionTakesID(t *testing.T) {
 func TestStatusGoesOn(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
-	cth := threadRe.FindString(r.tm.run("carol", "", exitOK, "Drafted the request", "", "ask", "--file", r.file(reqBody), "core-api"))
-	creq := r.hubMsg(sentRe.FindStringSubmatch(r.tm.run("carol", cth+"\n", exitOK, "Sent threads/", "", "approve", cth))[1])
+	cth, _, creq := r.tm.askedBy("carol", "core-api", reqBody)
 	wide(t, r.tm.remote, path.Dir(message.LocationOf(creq.Created.Year(), creq).Path()), 100_001)
 	takeover := creq
 	takeover.ID, takeover.From, takeover.Created = message.NewID(time.Now()), "ada", time.Date(2000, 1, 2, 3, 4, 5, 0, time.UTC)
 	r.tm.push(r.signed(r.tm.ids["ada"], takeover), nil)
 	for _, name := range []string{"bora", "ada"} {
-		out := r.tm.run(name, "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q1 Q2\n", thread, "open"), "", "status")
+		out := r.tm.runTerm(name, "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q1 Q2\n", thread, "open"), "", "status")
 		check(t, name+"'s status", out, "Invalid, never acted on (1):\n  threads/*/"+cth+": list hub directory ")
+		// To an agent's shell: counted, never named or why.
+		if out = r.tm.run(name, "", exitOK, "Invalid, never acted on (1):\n  not shown to your agent: your human reads them in rapt, or in their own terminal\n", "", "status"); strings.Contains(out, cth+":") {
+			t.Errorf("%s's agent reads the invalid folder:\n%s", name, out)
+		}
 		if strings.Contains(out, cth+"  open") {
 			t.Errorf("%s's status shows a thread whose home folder can't be read:\n%s", name, out)
 		}
@@ -462,7 +453,7 @@ func TestUnreadableFolder(t *testing.T) {
 	r := newReview(t)
 	thread, _, _ := r.send(reqBody)
 	wide(t, r.tm.remote, "threads/2000/"+thread, 100_001)
-	out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
+	out := r.tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
 	check(t, "inbox", out, "Invalid, never acted on (1):\n  threads/2000/"+thread+": this folder of thread "+thread+" can't be read: list hub directory ")
 	r.tm.run("bora", "", exitOK, "/001-request.v1.md\nvalid, signed by ada: request", "", "show", thread)
 }
@@ -528,14 +519,13 @@ func TestLateRequestVersion(t *testing.T) {
 	r := newReview(t)
 	thread, _, req := r.send(reqBody)
 	r.answered(thread, ansBody)
-	r.tm.run("ada", "", exitOK, "at seq 3", "", "followup", "--file", r.file(fupBody), thread)
-	r.tm.run("ada", thread+"\n", exitOK, "/003-followup.v1.md", "", "approve", thread)
+	r.tm.followedUp("ada", thread, fupBody)
 	r.answered(thread, ans2Body)
 	v2 := req
 	v2.ID, v2.Version, v2.Supersedes, v2.Questions = message.NewID(time.Now()), 2, req.ID, []int{1, 2, 3, 4, 5}
 	v2.Body = strings.Replace(reqBody, "**Q2.** Which refund fields are safe to send?\n", "**Q2.** Which refund fields are safe to send?\n**Q3.** a?\n**Q4.** b?\n**Q5.** c?\n", 1)
 	r.tm.push(r.signed(r.tm.ids["ada"], v2), nil)
-	out := r.tm.run("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", thread)
+	out := r.tm.runTerm("bora", "", exitOK, "/001-request.v2.md\nINVALID, never acted on: corrections are not supported yet", "", "show", "--full", thread)
 	check(t, "show", out, "003-followup.v1.md\nvalid, signed by ada")
 	check(t, "show", out, "004-answer.v1.md\nvalid, signed by bora")
 }
@@ -554,8 +544,9 @@ func TestSeqPast999(t *testing.T) {
 	if a := r.answered(thread, ansBody); !strings.HasSuffix(a, "/999-answer.v1.md") {
 		t.Fatalf("the answer went to %s", a)
 	}
-	r.tm.run("ada", "", exitOK, "at seq 1000", "", "followup", "--file", r.file(fupBody), thread)
-	r.tm.run("ada", thread+"\n", exitOK, "/1000-followup.v1.md (hub commit", "", "approve", thread)
+	if p, _ := r.tm.followedUp("ada", thread, fupBody); !strings.HasSuffix(p, "/1000-followup.v1.md") {
+		t.Fatalf("ada's follow-up is %s", p)
+	}
 	r.tm.run("bora", "", exitOK, "/1000-followup.v1.md\nvalid, signed by ada", "", "show", thread)
 	r.tm.run("bora", "", exitOK, "Requests to your projects (1):", "", "inbox")
 	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2 Q3 Q4\n", thread, "open"), "", "status")
@@ -572,7 +563,7 @@ func TestAnswerRefProject(t *testing.T) {
 		Ref: message.Ref{Project: "auth-service", Commit: "0123456789abcdef0123456789abcdef01234567"}, InReplyTo: req.ID,
 		Answers: map[int]message.AnswerStatus{1: message.Answered, 2: message.NotFound}, Body: ansBody}
 	r.tm.push(r.signed(r.tm.ids["bora"], a), nil)
-	r.tm.run("ada", "", exitOK, "/002-answer.v1.md\nINVALID, never acted on: its ref is auth-service's code, not core-api's\n", "", "show", thread)
+	r.tm.runTerm("ada", "", exitOK, "/002-answer.v1.md\nINVALID, never acted on: its ref is auth-service's code, not core-api's\n", "", "show", "--full", thread)
 	r.tm.run("ada", "", exitOK, "Answers to your requests (0):", "", "inbox")
 }
 
@@ -662,17 +653,17 @@ func TestFatYear(t *testing.T) {
 	check := func(phase string) {
 		t.Helper()
 		r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
-		out := r.tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
+		out := r.tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  "+thread, "", "inbox")
 		want := "  threads/2099: year folder threads/2099 is too large to read\n"
 		if !strings.Contains(out, "Invalid, never acted on (1):\n"+want) {
 			t.Errorf("%s: bora's inbox:\n%.600s", phase, out)
 		}
-		out = r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api", thread, "open"), "", "status")
+		out = r.tm.runTerm("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api", thread, "open"), "", "status")
 		check(t, phase+": ada's status", out, "Invalid, never acted on (1):\n"+want)
 	}
 	fatPush(t, r.tm.remote, []string{"2099"}, false)
 	check("a fat year")
-	r.tm.run("bora", "", exitOK, "at seq 2", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 2)
 	fatPush(t, r.tm.remote, nil, true)
 	check("a fat threads/")
 	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
@@ -689,8 +680,8 @@ func TestFatHomeYear(t *testing.T) {
 	year := path.Dir(path.Dir(p))
 	fatPush(t, r.tm.remote, []string{path.Base(year)}, false)
 	r.tm.run("bora", "", exitOK, "valid, signed by ada: request", "", "show", thread)
-	r.tm.run("bora", "", exitOK, "at seq 2", "", "reply", "--file", r.file(ansBody), thread)
+	r.tm.atSeq(r.tm.draftReply("bora", thread, ansBody), 2)
 	r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md (hub commit", "", "approve", thread)
-	r.tm.run("bora", "", exitOK, "Invalid, never acted on (1):\n  "+year+": year folder "+year+" is too large to read\n", "", "inbox")
+	r.tm.runTerm("bora", "", exitOK, "Invalid, never acted on (1):\n  "+year+": year folder "+year+" is too large to read\n", "", "inbox")
 	r.tm.run("ada", "", exitOK, fmt.Sprintf("%s  %-15s  ada asked core-api  open: Q2\n", thread, "partly_answered"), "", "status", thread)
 }

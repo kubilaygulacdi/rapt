@@ -61,7 +61,7 @@ func (d Deps) known(ctx context.Context, _ *sdk.CallToolRequest, a knownArgs) (*
 	}
 	var b strings.Builder
 	if len(all) == 0 {
-		fmt.Fprintf(&b, "Nothing from %s%s has been delivered to you yet: ask it with rapt_draft_request.\n", a.Project, about)
+		fmt.Fprintf(&b, "Nothing from %s%s has been delivered to you yet: send it a document with rapt_draft_document.\n", a.Project, about)
 	}
 	nonce := rand.Text()
 	var entries []string
