@@ -292,9 +292,6 @@ func TestTUISidebar(t *testing.T) {
 // flags: a made-up one at a reserved name, built from parts.
 var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "+"bora"+"@"+"refunds"+".internal"+" if stuck.", 1)
 
-// sizeRe finds the gate's size and SHA-256 lines.
-var sizeRe = regexp.MustCompile(`([0-9]+) bytes · lines [0-9]+-[0-9]+ of [0-9]+.*\nsha256 ([0-9a-f]{64})\n`)
-
 // TestTUIApprove: Ada drafts a document with a scanner flag. Her inbox lists
 // it in the Outbox; Enter opens it on the reading screen, never the approve
 // screen. Approve, in its actions menu, opens the approve screen on its
@@ -324,7 +321,7 @@ func TestTUIApprove(t *testing.T) {
 		"⚑ [ ] pii email at line", ": bora…(21)", "0 of 1 scanner flags acknowledged", "1 scanner flag isn't acknowledged yet", "[ Go to the flag ]")
 	u.keys("a", "y")
 	u.not(yesNo)
-	u.m.SetSize(160, 7) // the flag is off screen: space goes to it first
+	u.m.SetSize(160, 6) // the flag is off screen: space goes to it first
 	u.keys("space")
 	u.want("0 of 1 scanner flags acknowledged", "⚑ [ ] pii email")
 	u.m.SetSize(160, 400) // the resize closed the popup: Approve again
@@ -377,22 +374,26 @@ func TestTUIApprove(t *testing.T) {
 
 	// A click on [ Yes ] sends the bytes shown, here as they are.
 	u.want(ask, yesNo, flow.Gutter+"**Q1.** Where does a refund change state?")
+	u.not(" bytes ·", "sha256 ")
 	shown := u.view()
 	u.click("[ Yes ]", false)
-	m := regexp.MustCompile(`Sent (\S+) \(hub commit`).FindStringSubmatch(u.view())
+	u.not("hub commit")
+	m := sentRe.FindStringSubmatch(u.view())
 	if m == nil {
 		t.Fatalf("not sent:\n%s", u.view())
 	}
 	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+m[1])
-	size := sizeRe.FindStringSubmatch(shown)
-	if size == nil || size[1] != fmt.Sprint(len(blob)) || size[2] != fmt.Sprintf("%x", sha256.Sum256([]byte(blob))) {
-		t.Errorf("the screen showed %q; the hub has %d bytes, sha256 %x", size, len(blob), sha256.Sum256([]byte(blob)))
-	}
 	body := regexp.MustCompile(`(?m)^  ⚑ .*\n`).ReplaceAllString(shown, "")
 	if !strings.Contains(body, flow.Screen(blob, 160)) {
 		t.Errorf("the screen showed:\n%s\nthe hub has:\n%s", shown, blob)
 	}
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(blob)))
+	if !slices.ContainsFunc(es, func(e audit.Entry) bool {
+		return e.Event == audit.MessageApproved && e.ContentSHA256 == sum
+	}) {
+		t.Error("the approval record does not match the document on the hub")
+	}
 	if err != nil || !strings.Contains(fmt.Sprint(es), "flag.acknowledged") || !strings.Contains(fmt.Sprint(es), "email line 34") ||
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
@@ -431,7 +432,7 @@ func TestTUIRenumber(t *testing.T) {
 	u.menu(1)
 	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n", "Send this to Bora (core-api)?", yesNo)
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
-	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md (hub commit", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md.", "", "approve", thread)
 	u.click("[ Yes ]", false)
 	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "[ Full text ] [ Back ] [ ? keys ]")
 	u.keys("f")
@@ -442,7 +443,7 @@ func TestTUIRenumber(t *testing.T) {
 	u.not("Sent ")
 	u.keys("a")
 	u.click("[ Yes ]", false)
-	u.want("/003-note.v1.md (hub commit")
+	u.want("/003-note.v1.md.")
 }
 
 // TestTUIDeliver: Bora's answer waits in Ada's Outbox. Enter reads it;
@@ -461,7 +462,8 @@ func TestTUIDeliver(t *testing.T) {
 	}
 	u.keys("esc")
 	u.menu(1)
-	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver exactly these bytes", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.",
+	u.not(" bytes ·", "sha256 ")
+	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver this text", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.",
 		"Deliver this answer from Bora to your Claude? y / n  [ Yes ] [ No ]")
 	u.keys("n")
 	u.not("[ Yes ] [ No ]")

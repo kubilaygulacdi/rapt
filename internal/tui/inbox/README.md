@@ -106,9 +106,8 @@ reading screen, see below) and every flag is acknowledged, it has Yes
 │ │  No mouse? Esc, then in a shell run: rapt approve T-…              │
 │ └────────────────────────────────────────────────────────────────────┘
 │ Thanks.
-665 bytes · lines 3-30 of 30
-sha256 5c39…
-0 of 0 scanner flags acknowledged
+lines 3-30 of 30
+No scanner flags
 Approve: only a click on Yes in the popup sends · esc closes it
 ```
 
@@ -128,7 +127,7 @@ the end of the text is never under it (Go to the end puts the last line
 in the bottom row, or, for a short text the popup covers, just above
 it), and space acknowledges a flag only when it and the line it is on
 show whole, uncovered (in a 13-row window, only with the popup closed). The arrows and the
-wheel scroll the text under it. A window under 13 rows can't approve
+wheel scroll the text under it. A window under 12 rows can't approve
 here; `rapt approve` in a shell does. A change of the window's size
 closes the popup, and what was read counts no more: read to the end
 again, then Approve.

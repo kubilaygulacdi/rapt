@@ -123,11 +123,11 @@ func TestDocuments(t *testing.T) {
 	u.keys("esc")
 	u.menu(1)
 	ask := "Send this to Bora (core-api)?"
-	u.want("rapt will sign and push exactly these bytes as threads/", "│ kind: document\n", "│ - Which states do you send, and how often?\n", "0 of 0 scanner flags acknowledged", ask, yesNo)
+	u.want("rapt will sign and send this text as threads/", "│ kind: document\n", "│ - Which states do you send, and how often?\n", "No scanner flags", ask, yesNo)
 	callTool(t, ada, "rapt_draft_document", map[string]any{"thread": thread, "body": docBody}, true,
 		"no draft was made: the draft in thread "+thread+" is being sent or edited right now; try again in a moment")
 	u.click("[ Yes ]", false)
-	if !regexp.MustCompile(`Sent threads/\d{4}/` + thread + `/001-document\.v1\.md \(hub commit`).MatchString(u.view()) {
+	if !regexp.MustCompile(`Sent threads/\d{4}/` + thread + `/001-document\.v1\.md\.`).MatchString(u.view()) {
 		t.Fatalf("not sent:\n%s", u.view())
 	}
 	u.want("· Bora  waiting for Bora")
@@ -169,7 +169,7 @@ func TestDocuments(t *testing.T) {
 	callTool(t, carol, "rapt_draft_document", map[string]any{"thread": thread, "body": reply}, true, "carol is neither the thread's requester nor an owner of core-api")
 	qa, _, _ := r.send(reqBody)
 	callTool(t, ada, "rapt_draft_document", map[string]any{"thread": qa, "body": reply}, true, "thread "+qa+" is a thread of questions and answers, not of documents")
-	tm.run("bora", thread+"\n", exitOK, "/002-document.v1.md (hub commit", "", "approve", thread)
+	tm.run("bora", thread+"\n", exitOK, "/002-document.v1.md.", "", "approve", thread)
 	d, err := message.Parse([]byte(gitIn(t, tm.remote, "cat-file", "blob", "main:"+regexp.MustCompile(`threads/\d{4}/`+thread).FindString(hubFiles(t, tm))+"/002-document.v1.md")))
 	if err != nil || d.InReplyTo == "" || d.From != "bora" || d.To.Project != "core-api" || !slices.Equal(d.To.Owners, []string{"bora"}) {
 		t.Errorf("bora's reply on the hub: %+v, %v", d, err)

@@ -24,8 +24,7 @@ import (
 // of one flow.Prepare (approve) or one delivery.Pick (deliver), held here
 // until the screen closes: nothing else changes them. It shows them short
 // (flow.Ask, the lines with a scanner flag in full, flow.Summary), or with
-// full as they are. Their size and SHA-256 stay on screen. No button on it
-// sends: Approve (or Deliver) in its actions menu, or the a (d) key, asks
+// full as they are. Approve (or Deliver) in the actions menu or the a (d) key asks
 // to confirm, which shows once the last line of the view shown has been on
 // screen and every scanner flag is acknowledged (want keeps the ask while
 // I read on: reaching the end shows it). Deliver's confirm is the last
@@ -179,7 +178,7 @@ func (g *gate) show(dr message.Message) error {
 		g.out, err = g.f.Prepare(n)
 	}
 	g.data, g.flags = g.out.Bytes, scan.Scan(string(g.out.Bytes))
-	g.acked, g.header = make([]bool, len(g.flags)), "rapt will sign and push exactly these bytes as "+g.out.Path
+	g.acked, g.header = make([]bool, len(g.flags)), "rapt will sign and send this text as "+g.out.Path
 	g.short(g.out.Msg)
 	return err
 }
@@ -660,9 +659,9 @@ func (m *Model) approveGate(g *gate) tea.Cmd {
 		if err := d.Check(); err != nil {
 			return result{g: g, err: err}
 		}
-		sent, commit, err := g.f.Approve(ctx, o, o.Msg.Thread)
+		sent, _, err := g.f.Approve(ctx, o, o.Msg.Thread)
 		if sent {
-			note := fmt.Sprintf("Sent %s (hub commit %s).", o.Path, cmp.Or(commit, "unknown"))
+			note := fmt.Sprintf("Sent %s.", o.Path)
 			if err != nil {
 				note += " Warning: the message was sent, but " + err.Error()
 			}
@@ -698,14 +697,11 @@ func (g *gate) keys() []string {
 		"  q esc          back to the inbox"})
 }
 
-// footer is how many rows the gate keeps below the lines: their size and
-// place, their SHA-256, the flags and a note, the prompt or the keys.
-const footer = 4
+// The footer keeps the reading position, scanner status and controls visible.
+const footer = 3
 
-// gateW and gateH are the smallest box a gate screen works in: the full
-// SHA-256 line, the footer and 3 lines of text. In a smaller one it shows
-// only that it is too small, and takes no key but Esc.
-const gateW, gateH = len("sha256 ") + 64, footer + 3
+// Keep enough room for the confirmation controls and three rows of text.
+const gateW, gateH = 71, footer + 3
 
 // lines lays out what the gate shows, w columns wide: by default its short
 // view (docs/design.md §2.4), rapt's question, the lines with a scanner
@@ -830,9 +826,17 @@ func (g *gate) bar(answered bool, w int) bar {
 	return bar{{"…", ""}}
 }
 
-// view is the gate screen, w by h: the lines from top, then, pinned, the
-// size of the bytes, which lines are shown and whether more follow, their
-// SHA-256, the flags and a note, and the bar.
+func (g *gate) acknowledged() int {
+	n := 0
+	for _, ack := range g.acked {
+		if ack {
+			n++
+		}
+	}
+	return n
+}
+
+// view pins the reading position, status and controls below the text.
 func (g *gate) view(w, h int, answered bool) string {
 	if w < gateW || h < gateH {
 		return "window too small for this screen (Esc closes it)"
@@ -850,13 +854,15 @@ func (g *gate) view(w, h int, answered bool) string {
 	n, body := len(lines), g.body(h)
 	g.window(n, h)
 	lines = append(lines[g.top:min(n, g.top+body)], make([]string, h)...)[:body]
-	size := fmt.Sprintf("%d bytes · lines %d-%d of %d", len(g.data), g.top+1, min(n, g.top+body), n)
+	position := fmt.Sprintf("lines %d-%d of %d", g.top+1, min(n, g.top+body), n)
 	if g.top+body < n {
-		size += red.Styled(" · more below: pgdn, end")
+		position += red.Styled(" · more below: pgdn, end")
 	}
-	status := fmt.Sprintf("%d of %d scanner flags acknowledged", len(g.acked)-strings.Count(fmt.Sprint(g.acked), "false"), len(g.flags))
+	status := "No scanner flags"
 	if g.deliver {
 		status = "untrusted data from " + g.ans.Msg.From
+	} else if len(g.flags) > 0 {
+		status = fmt.Sprintf("%d of %d scanner flags acknowledged", g.acknowledged(), len(g.flags))
 	}
 	last, untold := bold.Styled(g.bar(answered, w).String()), g.untold(w)
 	if untold > 0 && g.mode == 0 && g.note == "" { // why approving opens the full text first
@@ -869,7 +875,7 @@ func (g *gate) view(w, h int, answered bool) string {
 		last = bold.Styled(popBar)
 	}
 	out := make([]string, 0, h)
-	for _, l := range append(lines, bold.Styled(size), bold.Styled(fmt.Sprintf("sha256 %x", sha256.Sum256(g.data))), status, last) {
+	for _, l := range append(lines, bold.Styled(position), status, last) {
 		out = append(out, fit(l, w))
 	}
 	v := strings.Join(out, "\n")
