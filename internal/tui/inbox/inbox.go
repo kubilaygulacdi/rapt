@@ -172,6 +172,8 @@ const (
 // messages and state, the thread panes laid out so far, and a notice for
 // each message of my threads, by thread and seq.
 type snapshot struct {
+	dismissals flow.Dismissals
+
 	at     time.Time
 	ver    string
 	secs   [3][]row
@@ -246,6 +248,8 @@ type Model struct {
 	// (pane.mine), which approve's popup counts as read when they are the
 	// bytes it sends.
 	reads map[string][32]byte
+
+	recheckDismissals bool // the pending sync may predate a local deletion
 
 	// The background loop's: the wait until its next check, and what
 	// arrived with the last read that brought something.
@@ -540,6 +544,8 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	for _, t := range threads {
 		item('t', t.ID, 0, t.Messages[0], 0, "", "")
 	}
+	s.dismissals = f.Dismissals()
+	s.filterDismissed()
 	s.team = readTeam(f)
 	seen := map[string]bool{}
 	for _, x := range append(invalid, invalid2...) {
@@ -933,6 +939,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.load(true)
 	case snapMsg:
 		m.syncing = false
+		if m.recheckDismissals {
+			m.recheckDismissals = false
+			msg.filterDismissed()
+		}
 		if m.again {
 			m.again, cmd = false, m.sync()
 		}
@@ -966,6 +976,9 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// agent's lands.
 		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
 			m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
+		}
+		if sel.thread != "" && m.selected().thread != sel.thread {
+			m.thread, m.scroll = false, 0
 		}
 		if !m.rows()[m.cur].pick() {
 			m.move(1)

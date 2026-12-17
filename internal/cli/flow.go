@@ -443,7 +443,9 @@ while something happens, ✓ done; bold until you open it. Arrows select;
 enter or a click opens a row on the reading screen, each message in
 full; m or a right click opens its actions: Approve and Deliver, with the
 rules of 'rapt approve' and 'rapt deliver', Edit (your $VISUAL or
-$EDITOR), Delete, Give to agent. It checks the hub every few seconds and
+$EDITOR), Delete, Give to agent. Delete for me removes a sent or received
+thread from your local lists until the next message. The shared history
+stays on the hub. It checks the hub every few seconds and
 says what arrived ("New document from Ada: Refund webhook"). A request an
 older rapt asked is read-only. Once both sides have v0.2 or later,
 start a new document thread. q quits.`,
@@ -457,7 +459,7 @@ start a new document thread. q quits.`,
 			f, err := openFlow(ctx, env)
 			var reqs, answers, docs, invalid []flow.Msg
 			if err == nil {
-				reqs, answers, docs, invalid, err = f.Inbox()
+				reqs, answers, docs, invalid, err = f.VisibleInbox()
 			}
 			agent := toAgent(env)
 			for _, s := range []struct {

@@ -6,6 +6,8 @@ Status: public preview. The core flow and the pane workspace work on Linux and m
 
 `rapt demo` runs both sides of a local exchange in the real inbox. It uses sample drafts, temporary identities and a local Git hub. Keep it independent of the user's setup and any agent login. The README recording shows live sessions. Use Alex in `merchant-ui` and Emma in `payments-api` consistently across the tour, recording and landing page.
 
+In Inbox and Outbox, `Delete for me` removes the current revision of a sent or received thread from local lists. Shared history stays intact. A changed thread or new draft appears again. Keep this separate from the audited `Delete` action for unsent drafts.
+
 ## Open source
 - rapt is a generic open-source project under Apache-2.0. The repo is public (preview since v0.1.0); outside reports and contributions follow `SECURITY.md` and `CONTRIBUTING.md`.
 - Everything is public. No company names, work-project names, hosts, IPs or personal paths in code, docs, tests, fixtures, branch names, commits or PRs. Use generic examples (Ada/Bora, `checkout-web`/`core-api`, `example.com`).

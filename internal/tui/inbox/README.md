@@ -63,8 +63,8 @@ Open, then only what applies to the row:
   **Give to agent** (it is recorded here, and in rapt ui the person's
   Claude in the project reads it, and gets the focus; see docs/design.md
   §6)
-- a request an older rapt asked: Open only; its row says to reply with a
-  document, which opens a thread of its own
+- any sent or received thread, including older requests: **Delete for me**
+  once no handoff is running
 - a draft open in my editor: Open only
 
 The selected row ends in a `⋯` button: a left click on it opens the
@@ -165,6 +165,18 @@ there: a program that can write to that input (a multiplexer's
 `send-keys`) can forge either. `rapt ui`'s own panes can't reach it.
 
 ## Delete
+
+**Delete for me** removes a sent or received thread from your local Inbox
+or Outbox. Press `y` or click **Yes** to confirm. Press Esc to cancel.
+The shared messages stay on the Git hub, and teammates keep their own
+lists. A new message, revision or draft brings the thread back. A change
+while the menu or confirmation is open leaves the updated thread visible.
+
+A private marker under `<data>/dismissed/` records a digest of the current
+messages for this hub, identity and thread. The marker contains no message
+text. `rapt show <thread>` still opens the history.
+
+For unsent drafts, **Delete** works as before.
 
 `Delete this draft? y / n  [ Yes ] [ No ]`: y or a click on Yes deletes
 the draft through the drafts store, audited (`draft.deleted`), holding the

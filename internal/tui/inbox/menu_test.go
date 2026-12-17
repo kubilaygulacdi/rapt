@@ -44,9 +44,9 @@ func TestMenuItems(t *testing.T) {
 		{"my draft answer, not finished", row{kind: 'D', thread: "T-1", seq: 2, todo: "answer Q6"}, false, []string{"open", "edit", "delete"}, []string{"Open", "Edit", "Delete"}},
 		{"my request an older rapt drafted", row{kind: 'D', thread: "T-1", seq: 1, todo: "delete it", old: true}, false, []string{"open", "delete"}, []string{"Open", "Delete"}},
 		{"my draft, in my editor", row{kind: 'D', thread: "T-1", seq: 1}, true, []string{"open"}, []string{"Open"}},
-		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, false, []string{"open", "deliver"}, []string{"Open", "Deliver"}},
-		{"a request an older rapt asked", row{kind: 'R', thread: "T-5", seq: 1}, false, []string{"open"}, []string{"Open"}},
-		{"a thread", row{kind: 't', thread: "T-1"}, false, []string{"open"}, []string{"Open"}},
+		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, false, []string{"open", "deliver", "dismiss"}, []string{"Open", "Deliver", "Delete for me"}},
+		{"a request an older rapt asked", row{kind: 'R', thread: "T-5", seq: 1}, false, []string{"open", "dismiss"}, []string{"Open", "Delete for me"}},
+		{"a thread", row{kind: 't', thread: "T-1"}, false, []string{"open", "dismiss"}, []string{"Open", "Delete for me"}},
 	} {
 		m := New(context.Background(), Deps{})
 		if c.editing {
@@ -139,8 +139,8 @@ func TestRowButton(t *testing.T) {
 		items   []string
 	}{
 		{120, 48, 7, []string{"open", "approve", "edit", "delete"}}, // my draft
-		{60, 24, 9, []string{"open", "deliver"}},                    // an answer arrived
-		{30, 30, 3, []string{"open"}},                               // the sidebar alone, a request an older rapt asked
+		{60, 24, 9, []string{"open", "deliver", "dismiss"}},         // an answer arrived
+		{30, 30, 3, []string{"open", "dismiss"}},                    // the sidebar alone, a request an older rapt asked
 		{24, 24, 7, []string{"open", "approve", "edit", "delete"}},
 	} {
 		fresh := func() *Model {
@@ -205,7 +205,7 @@ func TestRightClickReading(t *testing.T) {
 		t.Fatalf("a left click on a row: selected %s, reading screen %v", th, m.thread)
 	}
 	m.Update(tea.MouseClickMsg{X: 90, Y: 4, Button: tea.MouseRight})
-	if m.menu == nil || !slices.Equal(keysOf(m.menu.items), []string{"open", "deliver"}) {
+	if m.menu == nil || !slices.Equal(keysOf(m.menu.items), []string{"open", "deliver", "dismiss"}) {
 		t.Fatalf("a right click on the reading screen: %+v", m.menu)
 	}
 }

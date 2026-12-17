@@ -68,13 +68,17 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 				return "", joined(err)
 			}
 			tip, err := g.Remote(ctx)
-			var size int64
+			var size, dismissed int64
 			if p, perr := config.Resolve(env.Getenv); perr == nil {
 				if st, serr := os.Stat(audit.Path(p)); serr == nil {
 					size = st.Size()
 				}
+				// A local deletion in another workspace changes neither the hub nor the audit log.
+				if st, err := os.Lstat(flow.DismissalsDir(p.Data)); err == nil && st.IsDir() {
+					dismissed = st.ModTime().UnixNano()
+				}
 			}
-			return fmt.Sprintf("%s %d", tip, size), err
+			return fmt.Sprintf("%s %d %d", tip, size, dismissed), err
 		},
 		Check: func() error {
 			t, err := terminal(env, "inbox", "your drafts and answers", "--tui", "Nothing was sent")
