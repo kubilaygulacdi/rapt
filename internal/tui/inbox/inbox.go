@@ -1289,7 +1289,7 @@ func (m *Model) foot() []string {
 		foot = append(foot, fit(status, m.w))
 	}
 	if m.question != nil {
-		foot = append(foot, fit(bold.Styled(m.question.bar().String()), m.w))
+		foot = append(foot, fit(bold.Styled(m.question.bar(m.w).String()), m.w))
 	}
 	return foot
 }

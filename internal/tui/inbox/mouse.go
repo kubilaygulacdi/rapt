@@ -89,7 +89,7 @@ func (m *Model) click(c tea.Mouse) string {
 		}
 		return g.bar(m.answers >= g.fence, m.w).at(c.X, m.w)
 	} else if a := m.question; a != nil {
-		if k := a.bar().at(c.X, m.w); c.Y == m.h-1 && k != "" {
+		if k := a.bar(m.w).at(c.X, m.w); c.Y == m.h-1 && k != "" {
 			return k
 		}
 		m.question = nil

@@ -56,8 +56,11 @@ func (m *Model) confirmDismiss(mn *menu) {
 			if !m.selected().pick() {
 				m.move(-1)
 			}
+			if !m.selected().pick() {
+				m.cur = 0 // no rows left: do not anchor the next sync to TEAM
+			}
 		}
-		m.note, m.bad = "Deleted here. New messages bring the thread back.", false
+		m.note, m.bad, m.notice = "", false, "Deleted here."
 		return nil
 	}}
 }

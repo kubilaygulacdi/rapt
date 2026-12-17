@@ -63,6 +63,10 @@ func TestDeleteForMe(t *testing.T) {
 	in.keys("esc")
 	tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 	out.poll()
+	if got, _ := out.m.Selected(); got != thread {
+		t.Fatal("new reply was not selected after the last row was deleted")
+	}
+	out.not("Deleted here.")
 	out.pick(thread, "replied")
 	out.want("OUTBOX (1)", "refund.updated")
 	if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "replied") {

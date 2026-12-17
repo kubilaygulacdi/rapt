@@ -486,3 +486,36 @@ func TestGateMenu(t *testing.T) {
 		t.Errorf("the menu is not drawn over the gate:\n%s", v)
 	}
 }
+
+// The workspace's narrow sidebar still has room for both mouse targets.
+func TestDismissNarrow(t *testing.T) {
+	for _, button := range []string{"[ Yes ]", "[ No ]"} {
+		m := sidebar()
+		m.SetSize(30, 20)
+		yes := false
+		m.question = &question{"Delete for me?", func() tea.Cmd { yes = true; return nil }}
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		line := lines[len(lines)-1]
+		if !strings.Contains(line, "Delete for me? [ Yes ] [ No ]") {
+			t.Fatalf("truncated confirmation %q", line)
+		}
+		m.Update(tea.MouseClickMsg{X: strings.Index(line, button) + 2, Y: 19, Button: tea.MouseLeft})
+		if m.question != nil || yes != (button == "[ Yes ]") {
+			t.Fatalf("wrong action for %s", button)
+		}
+	}
+}
+
+// Another window can remove the last row while an agent is starting.
+func TestDismissDuringHandoff(t *testing.T) {
+	m := New(t.Context(), Deps{})
+	m.giving["T-1"] = &giving{}
+	if m.spinTick() == nil {
+		t.Fatal("removing the row stopped retries for a pending handoff")
+	}
+	delete(m.giving, "T-1")
+	m.ticking = false
+	if m.spinTick() != nil {
+		t.Fatal("kept retrying after the handoff finished")
+	}
+}
