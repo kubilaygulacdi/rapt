@@ -211,7 +211,7 @@ func TestTUIClickRows(t *testing.T) {
 
 // TestTUIRequestMenu: a request an older rapt asked shows read only: Enter
 // opens it on the reading screen, with no buttons, its row says to reply
-// with a document, and its only action is Open. A typed letter does
+// with a document, and it can be removed locally. A typed letter does
 // nothing, on the rows or there.
 func TestTUIRequestMenu(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
@@ -227,7 +227,7 @@ func TestTUIRequestMenu(t *testing.T) {
 		t.Fatalf("a letter acted: gated %v, reading %v:\n%s", u.m.Gated(), u.m.Wide(), u.view())
 	}
 	u.keys("m")
-	u.want("│ Open │")
+	u.want("│ Open          │", "│ Delete for me │")
 	u.not("Draft answer")
 	u.keys("esc")
 	u.keys("esc")

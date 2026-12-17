@@ -229,6 +229,11 @@ func (s *demoScreen) View() tea.View {
 		"Enter to review the sample reply, then m > Approve and click Yes.",
 		"Enter to read Emma's signed reply. Press q to finish.",
 	}[s.step]
+	if thread, _ := s.Selected(); thread == "" && (s.step == 1 || s.step == 3) {
+		if sent, _ := s.DocumentProgress(s.thread); sent > 0 {
+			hint = "Thread removed. Press q to exit and run rapt demo to start over."
+		}
+	}
 	if s.Gated() {
 		hint = "Review the text. Click Yes to send locally or press Esc to go back."
 	}
