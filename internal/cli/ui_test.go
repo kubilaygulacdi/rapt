@@ -163,7 +163,12 @@ func TestUISmoke(t *testing.T) {
 // can't run. The status bar says nothing of the sandbox, only, in one
 // line, that rapt's deny rules don't fully hold.
 func TestUISettings(t *testing.T) {
-	dir := t.TempDir()
+	// Use the physical directory so a symlinked TMPDIR (macOS /var)
+	// doesn't add a second set of paths to the sandbox rules.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := integration.Claude{Scope: "project", Home: filepath.Join(dir, ".claude"), HomeDir: dir, Root: dir, Cwd: dir, GOOS: "linux",
 		Rapt: config.Paths{Config: filepath.Join(dir, "config"), Data: filepath.Join(dir, "data")}, Exe: "/opt/rapt/bin/rapt",
 		Look: func(string) error { return nil }, Probe: func() error { return nil }}
