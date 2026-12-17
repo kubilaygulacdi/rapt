@@ -43,7 +43,7 @@ type Flow struct {
 	Me     identity.Identity
 	Drafts *drafts.Store
 	Log    *audit.Log
-	Data   string // the data directory, for the approve locks
+	Data   string // the data directory, for the approve locks and local dismissals
 }
 
 // Msg is a hub message file as Thread checked it. Msg is zero unless Err is
@@ -1041,6 +1041,16 @@ func state(valid []message.Message) (message.Thread, error) {
 // them that are their thread's latest document, in threads not closed:
 // waiting for me.
 func (f *Flow) Inbox() (requests, answers, documents, invalid []Msg, err error) {
+	return f.inbox(Dismissals{})
+}
+
+// VisibleInbox is Inbox for the local listing. It leaves out dismissed
+// threads, still auditing every receipt and reporting every invalid file.
+func (f *Flow) VisibleInbox() (requests, answers, documents, invalid []Msg, err error) {
+	return f.inbox(f.Dismissals())
+}
+
+func (f *Flow) inbox(d Dismissals) (requests, answers, documents, invalid []Msg, err error) {
 	entries, err := f.Log.Read()
 	if errors.As(err, new(audit.Breaks)) {
 		err = nil // a broken chain still names the messages it logged
@@ -1069,6 +1079,11 @@ func (f *Flow) Inbox() (requests, answers, documents, invalid []Msg, err error) 
 		valid := checked(msgs)
 		closed := slices.ContainsFunc(valid, func(x message.Message) bool { return x.Kind == message.KindClose })
 		latest := latestDocument(valid) // a thread of documents' latest document
+		dismissed := false
+		if d.data != "" && dir != "" {
+			t, err := state(valid)
+			dismissed = err == nil && d.Dismissed(t)
+		}
 		mine := func(kind message.Kind, p string) bool {
 			return slices.ContainsFunc(msgs, func(x Msg) bool {
 				return x.Err == nil && x.Msg.Kind == kind && x.Msg.From == f.Me.Handle && (p == "" || x.Path == p)
@@ -1083,12 +1098,18 @@ func (f *Flow) Inbox() (requests, answers, documents, invalid []Msg, err error) 
 			case m.Err != nil:
 				invalid = append(invalid, m)
 			case (m.Msg.Kind == message.KindRequest || m.Msg.Kind == message.KindFollowup) && slices.Contains(owners, f.Me.Handle) && !answered && !closed:
-				requests, ev = append(requests, m), audit.RequestReceived
+				ev = audit.RequestReceived
+				if !dismissed {
+					requests = append(requests, m)
+				}
 			case m.Msg.Kind == message.KindAnswer && mine(message.KindRequest, dir+"/001-request.v1.md"):
-				answers, ev = append(answers, m), audit.AnswerReceived
+				ev = audit.AnswerReceived
+				if !dismissed {
+					answers = append(answers, m)
+				}
 			case m.Msg.Kind == message.KindDocument && m.Msg.From != f.Me.Handle && len(valid) > 0 && valid[0].Kind == message.KindDocument &&
 				(valid[0].From == f.Me.Handle || slices.Contains(owners, f.Me.Handle)):
-				if ev = audit.DocumentReceived; m.Msg.ID == latest && !closed {
+				if ev = audit.DocumentReceived; !dismissed && m.Msg.ID == latest && !closed {
 					documents = append(documents, m)
 				}
 			}

@@ -5,6 +5,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // menu is the actions menu: a right click on a thread's row, on the
@@ -15,12 +17,13 @@ import (
 // words only. Each presses a key of the row (Model.act) or of the gate
 // screen (gateKey).
 type menu struct {
-	thread string
-	seq    int
-	gate   bool   // the gate screen's
-	items  []part // an item's words and the key it presses
-	x, y   int    // its top-left cell in the box
-	sel    int
+	thread   string
+	messages []message.Message // the signed thread when this menu opened
+	seq      int
+	gate     bool   // the gate screen's
+	items    []part // an item's words and the key it presses
+	x, y     int    // its top-left cell in the box
+	sel      int
 }
 
 // items are the actions of r, a thread's row, by its state: Open, then
@@ -28,8 +31,8 @@ type menu struct {
 // Edit finishes it in my editor), Edit and Delete, and on a request or
 // follow-up an older rapt drafted, Delete alone; on an answer
 // arrived, Deliver; on a thread of documents with one someone else wrote,
-// Give to agent; on a request an older rapt asked, Open alone. A draft
-// open in my editor has Open alone.
+// Give to agent. Sent and received threads also have Delete for me.
+// A draft open in my editor has Open alone.
 func (m *Model) items(r row) []part {
 	it := []part{{"Open", "open"}}
 	if m.editing != nil && m.editing.thread == r.thread {
@@ -51,6 +54,9 @@ func (m *Model) items(r row) []part {
 			it = append(it, part{"Give to agent", "give"})
 		}
 	}
+	if m.canDismiss(r) {
+		it = append(it, part{"Delete for me", "dismiss"})
+	}
 	return it
 }
 
@@ -71,7 +77,7 @@ func (m *Model) openMenu(r row, x, y int) {
 	if !r.item() || r.thread == "" || m.gate != nil || m.opening {
 		return
 	}
-	m.menu = &menu{thread: r.thread, seq: r.seq, items: m.items(r), x: x, y: y}
+	m.menu = &menu{thread: r.thread, seq: r.seq, messages: m.snap.states[r.thread].Messages, items: m.items(r), x: x, y: y}
 }
 
 // size is the menu's width and height: its widest item in a frame.
@@ -220,6 +226,10 @@ func (m *Model) choose(k string) (cmd tea.Cmd, press string) {
 		return nil, ""
 	}
 	m.cur = i
+	if k == "dismiss" {
+		m.confirmDismiss(mn)
+		return nil, ""
+	}
 	return m.act(k), ""
 }
 

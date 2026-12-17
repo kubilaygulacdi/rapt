@@ -51,9 +51,10 @@ func (m *Model) route(old snapshot) tea.Cmd {
 // spinTicked is the tick of the spinners' loop.
 type spinTicked struct{}
 
-// spinTick schedules the next turn of the spinners while a row spins.
+// spinTick also drives handoff retries, even if another workspace
+// removed the last visible row while the agent was starting.
 func (m *Model) spinTick() tea.Cmd {
-	if m.ticking || !slices.ContainsFunc(m.rows(), func(r row) bool { return r.item() && m.state(r).glyph == busy }) {
+	if m.ticking || len(m.giving) == 0 && !slices.ContainsFunc(m.rows(), func(r row) bool { return r.item() && m.state(r).glyph == busy }) {
 		return nil
 	}
 	m.ticking = true
@@ -75,8 +76,12 @@ type question struct {
 	yes func() tea.Cmd
 }
 
-func (a *question) bar() bar {
-	return bar{{a.q + " y / n  ", ""}, {"[ Yes ]", "y"}, {" ", ""}, {"[ No ]", "n"}}
+func (a *question) bar(width int) bar {
+	b := bar{{a.q + " y / n  ", ""}, {"[ Yes ]", "y"}, {" ", ""}, {"[ No ]", "n"}}
+	if len(b.String()) > width {
+		b[0].text = a.q + " "
+	}
+	return b
 }
 
 // keep selects sel's thread's row again, after the rows' order changed.

@@ -44,9 +44,9 @@ func TestMenuItems(t *testing.T) {
 		{"my draft answer, not finished", row{kind: 'D', thread: "T-1", seq: 2, todo: "answer Q6"}, false, []string{"open", "edit", "delete"}, []string{"Open", "Edit", "Delete"}},
 		{"my request an older rapt drafted", row{kind: 'D', thread: "T-1", seq: 1, todo: "delete it", old: true}, false, []string{"open", "delete"}, []string{"Open", "Delete"}},
 		{"my draft, in my editor", row{kind: 'D', thread: "T-1", seq: 1}, true, []string{"open"}, []string{"Open"}},
-		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, false, []string{"open", "deliver"}, []string{"Open", "Deliver"}},
-		{"a request an older rapt asked", row{kind: 'R', thread: "T-5", seq: 1}, false, []string{"open"}, []string{"Open"}},
-		{"a thread", row{kind: 't', thread: "T-1"}, false, []string{"open"}, []string{"Open"}},
+		{"an answer arrived", row{kind: 'A', thread: "T-1", seq: 2}, false, []string{"open", "deliver", "dismiss"}, []string{"Open", "Deliver", "Delete for me"}},
+		{"a request an older rapt asked", row{kind: 'R', thread: "T-5", seq: 1}, false, []string{"open", "dismiss"}, []string{"Open", "Delete for me"}},
+		{"a thread", row{kind: 't', thread: "T-1"}, false, []string{"open", "dismiss"}, []string{"Open", "Delete for me"}},
 	} {
 		m := New(context.Background(), Deps{})
 		if c.editing {
@@ -139,8 +139,8 @@ func TestRowButton(t *testing.T) {
 		items   []string
 	}{
 		{120, 48, 7, []string{"open", "approve", "edit", "delete"}}, // my draft
-		{60, 24, 9, []string{"open", "deliver"}},                    // an answer arrived
-		{30, 30, 3, []string{"open"}},                               // the sidebar alone, a request an older rapt asked
+		{60, 24, 9, []string{"open", "deliver", "dismiss"}},         // an answer arrived
+		{30, 30, 3, []string{"open", "dismiss"}},                    // the sidebar alone, a request an older rapt asked
 		{24, 24, 7, []string{"open", "approve", "edit", "delete"}},
 	} {
 		fresh := func() *Model {
@@ -205,7 +205,7 @@ func TestRightClickReading(t *testing.T) {
 		t.Fatalf("a left click on a row: selected %s, reading screen %v", th, m.thread)
 	}
 	m.Update(tea.MouseClickMsg{X: 90, Y: 4, Button: tea.MouseRight})
-	if m.menu == nil || !slices.Equal(keysOf(m.menu.items), []string{"open", "deliver"}) {
+	if m.menu == nil || !slices.Equal(keysOf(m.menu.items), []string{"open", "deliver", "dismiss"}) {
 		t.Fatalf("a right click on the reading screen: %+v", m.menu)
 	}
 }
@@ -484,5 +484,38 @@ func TestGateMenu(t *testing.T) {
 	}
 	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "│ Deliver") {
 		t.Errorf("the menu is not drawn over the gate:\n%s", v)
+	}
+}
+
+// The workspace's narrow sidebar still has room for both mouse targets.
+func TestDismissNarrow(t *testing.T) {
+	for _, button := range []string{"[ Yes ]", "[ No ]"} {
+		m := sidebar()
+		m.SetSize(30, 20)
+		yes := false
+		m.question = &question{"Delete for me?", func() tea.Cmd { yes = true; return nil }}
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		line := lines[len(lines)-1]
+		if !strings.Contains(line, "Delete for me? [ Yes ] [ No ]") {
+			t.Fatalf("truncated confirmation %q", line)
+		}
+		m.Update(tea.MouseClickMsg{X: strings.Index(line, button) + 2, Y: 19, Button: tea.MouseLeft})
+		if m.question != nil || yes != (button == "[ Yes ]") {
+			t.Fatalf("wrong action for %s", button)
+		}
+	}
+}
+
+// Another window can remove the last row while an agent is starting.
+func TestDismissDuringHandoff(t *testing.T) {
+	m := New(t.Context(), Deps{})
+	m.giving["T-1"] = &giving{}
+	if m.spinTick() == nil {
+		t.Fatal("removing the row stopped retries for a pending handoff")
+	}
+	delete(m.giving, "T-1")
+	m.ticking = false
+	if m.spinTick() != nil {
+		t.Fatal("kept retrying after the handoff finished")
 	}
 }
