@@ -45,7 +45,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 		u.not(yesNo)
 	}
 	sent := func() bool { return strings.Contains(hubFiles(t, r.tm), "threads/") }
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1) // Approve: read, the dialog shows
 	yx, yy := u.at("[ Yes ]", false)
 	yes := func() { u.send(click(yx, yy)) } // a click where [ Yes ] is once drawn
@@ -77,7 +77,7 @@ func TestReview28StrayAnswer(t *testing.T) {
 	}
 	u.not(yesNo)
 	u.keys("esc", "q") // its answer is lost
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)     // Approve: read, the dialog shows
 	u.keys("esc") // closed, answered or not: the screen reads, all of it seen
 	line()
@@ -107,7 +107,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	query := func() {
 		t.Helper()
-		u.pick(thread, "! core-api")
+		u.pick(thread, "● ")
 		u.menu(1)
 		if yx == 0 { // the first gate's dialog, answered: where [ Yes ] goes
 			yx, yy = u.at("[ Yes ]", false)
@@ -168,7 +168,7 @@ func TestReview28QueryAfterLine(t *testing.T) {
 		}
 		t.Fatalf("never wrote %q:\n%s", want, ansi.Strip(out.String()))
 	}
-	wait("! core-api")
+	wait("● ")
 	_, _ = keys.Write([]byte("m"))
 	wait("│ Approve │")
 	mark := len(out.String())

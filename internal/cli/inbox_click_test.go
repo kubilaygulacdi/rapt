@@ -37,7 +37,7 @@ func (u *tui) selected() string {
 	var out []string
 	lines := strings.Split(u.m.View().Content, "\n")
 	for _, l := range lines[:len(lines)-1] {
-		if strings.HasPrefix(l, "\x1b[7m") {
+		if strings.HasPrefix(l, "\x1b[7m") || strings.HasPrefix(l, "\x1b[2;7m") { // a thread's second line is faint too
 			out = append(out, ansi.Strip(l))
 		}
 	}
@@ -95,8 +95,8 @@ func TestTUIClickApprove(t *testing.T) {
 	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick(thread, "! core-api")
-	u.rightClick("! core-api", false)
+	u.pick(thread, "● ")
+	u.rightClick("● ", false)
 	u.want("│ Approve │")
 	u.click("Approve", false)
 	u.want("Each line follows", "more below", "Read to the end first: ", "[ No ]   [ Go to the end ]", "Approve: only a click on Yes in the popup sends")
@@ -170,17 +170,17 @@ func TestTUIClickRows(t *testing.T) {
 	tm.draftDocument("ada", "core-api", reqBody)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
-	u.pick("", "not sent yet")
-	x, y := u.at("  deliver", false)
+	u.pick("", "Approve draft")
+	x, y := u.at("Deliver answer", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
+	if sel := u.selected(); !strings.Contains(sel, "Approve draft") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
-	if sel := u.selected(); !strings.Contains(sel, "  deliver") || !u.m.Wide() || u.m.Gated() {
+	if sel := u.selected(); !strings.Contains(sel, "Deliver answer") || !u.m.Wide() || u.m.Gated() {
 		t.Fatalf("a click on a row selected %q; reading %v, gated %v", sel, u.m.Wide(), u.m.Gated())
 	}
-	u.want("│Answer arrived: deliver it to your Claude · "+thread, "── Ada · request · ")
+	u.want("│Answer arrived: deliver it to your Claude\n", "core-api · "+thread, "── Ada · request · ")
 	u.keys("f") // the exact text, longer than the screen
 	head := thread + "  partly_answered  ada asked core-api"
 	u.want(head)
@@ -190,13 +190,13 @@ func TestTUIClickRows(t *testing.T) {
 	u.want(head)
 	u.keys("f")
 	u.wheel(x, y, tea.MouseWheelUp)
-	if sel := u.selected(); !strings.Contains(sel, "not sent yet") {
+	if sel := u.selected(); !strings.Contains(sel, "Approve draft") {
 		t.Fatalf("the wheel up selected %q", sel)
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
 
-	u.rightClick("  deliver", false)
-	u.click("Deliver", false)
+	u.rightClick("Deliver answer", false)
+	u.click("│ Deliver ", false) // the menu's item, not the row's words above it
 	u.want("rapt will deliver this text")
 	for range 50 {
 		if strings.Contains(u.view(), "to your Claude? y / n  [ Yes ] [ No ]") {
@@ -206,7 +206,7 @@ func TestTUIClickRows(t *testing.T) {
 	}
 	u.click("[ Yes ]", true)
 	u.want("Delivered seq 2 of " + thread)
-	u.not("  deliver")
+	u.not("Deliver answer")
 }
 
 // TestTUIRequestMenu: a request an older rapt asked shows read only: Enter
@@ -217,7 +217,7 @@ func TestTUIRequestMenu(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	u := newTUI(t, tm, "bora")
-	u.pick(thread, "asked")
+	u.pick(thread, "Old format")
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
@@ -243,10 +243,10 @@ func TestTUINewRows(t *testing.T) {
 	r := newReview(t)
 	first := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! core-api · Refund")
+	u.want("NEEDS YOU", " ● Refund")
 	bold := func() int { // bold rows, selected (reversed) or not
 		v := u.m.View().Content
-		return strings.Count(v, "\x1b[1m core-api · Refund webhook") + strings.Count(v, "\x1b[1;7m core-api · Refund webhook")
+		return strings.Count(v, "\x1b[1m Refund webhook") + strings.Count(v, "\x1b[1;7m Refund webhook")
 	}
 	if n := bold(); n != 0 {
 		t.Fatalf("%d rows bold after the first sync:\n%q", n, u.m.View().Content)
@@ -260,13 +260,13 @@ func TestTUINewRows(t *testing.T) {
 	if n := bold(); n != 1 {
 		t.Fatalf("%d rows bold, want 1:\n%q", n, u.m.View().Content)
 	}
-	u.pick(first, " ! core-api")
-	u.pick(second, " ! core-api")
+	u.pick(first, " ● ")
+	u.pick(second, " ● ")
 	if n := bold(); n != 1 {
 		t.Fatalf("selected, %d rows bold, want 1", n)
 	}
 	u.keys("enter", "q") // its approve screen, and back
-	if n := bold(); n != 0 || strings.Contains(u.view(), "●") {
+	if n := bold(); n != 0 {
 		t.Fatalf("opened: %d rows bold, want 0:\n%s", n, u.view())
 	}
 }
@@ -320,7 +320,7 @@ func TestOlderDraftRefused(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "delete it")
 	u.keys("enter")
-	u.want("│Drafted by an older rapt: delete it and draft a document instead · " + thread)
+	u.want("│Drafted by an older rapt: delete it and draft a document instead\n", "core-api · "+thread)
 	u.keys("m")
 	u.want("│ Open   │", "│ Delete │")
 	u.not("Approve", "│ Edit")

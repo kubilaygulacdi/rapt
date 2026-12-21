@@ -10,9 +10,9 @@ The sandbox is used automatically when it is available: always on macOS, and on 
 
 ## Exchanging documents
 
-1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft in **OUTBOX** and press Enter to read it. Press `f` for the exact text.
+1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft under **NEEDS YOU** and press Enter to read it. Press `f` for the exact text.
 2. Open the actions menu with `m`, right-click or the selected row's `⋯`. Choose **Approve**. Read to the end and acknowledge any scanner flags. Only a click on **Yes** in the popup sends. Without a mouse, close the popup and use `rapt approve <thread>` in your own terminal.
-3. Your teammate opens the document in **INBOX** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
+3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
 4. Their agent drafts a reply in the same thread. Once they approve it, the reply can reach your original Claude session in `rapt ui` before you read it. If that session is unavailable, the scanner flags the reply or it contains hidden characters, read it in rapt and choose **Give to agent** yourself.
 
 For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
@@ -25,11 +25,35 @@ Approve messages in a terminal your agent cannot control. A program that can sen
 
 ## What needs you
 
-**INBOX** holds threads sent to your projects. **OUTBOX** holds threads you started. The newest activity comes first. Each row shows the project, title and teammate. A `!` marks a thread that needs you, and a bold row marks activity you haven't opened. The selected row tells you what happens next. Press `?` for the keys.
+The inbox groups threads by where they stand for you, whoever started them:
 
-To remove a conversation from **INBOX** or **OUTBOX**, press `m` or click `⋯`, choose **Delete for me** and confirm with `y` or **Yes**. This clears the row on this device. Your teammates keep their copies, and `rapt show <thread>` still opens the shared history. A new message or draft brings the row back. On an unsent draft, **Delete** discards just the draft.
+- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, or a document or reply not given to your agent yet.
+- **WAITING** (`○`): you sent the latest message; your teammate has it.
+- **WITH AGENT** (`◉`): given to your agent, or delivered to your Claude by itself. A spinner shows while it is on its way.
+- **CLOSED**: folded under `▸ CLOSED (8)`. Press Enter on it, or click it, to open or fold it.
 
-Each heading counts the rows in it that need you, in yellow while there are some (`INBOX (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new one rings the terminal's bell once and raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others); nothing is installed for it. `rapt ui --notify=off` turns both off.
+Each thread takes two lines: its title, then what happens next, the teammate and how long ago it last moved:
+
+```
+NEEDS YOU (2)
+ ● Refund events
+   Emma replied · 2m
+ ● Payment validation
+   Approve draft · Alex · 5m
+WAITING (1)
+ ○ Webhook integration
+   Waiting for Emma · 15m
+WITH AGENT (1)
+ ◉ Authentication flow
+   With agent · Alex · 3m
+▸ CLOSED (8)
+```
+
+The newest activity comes first in each group. A bold title marks activity you haven't opened, a reply delivered to your Claude by itself too. Opening a thread starts at the newest message you haven't read; Home goes to its top. The reading screen's first lines say what happens next, the repos (`checkout-web → core-api`) and the thread id; in the narrow sidebar they also show below the rows. Press `?` for the keys.
+
+To remove a conversation from your lists, press `m` or click `⋯`, choose **Delete for me** and confirm with `y` or **Yes**. This clears the row on this device. Your teammates keep their copies, and `rapt show <thread>` still opens the shared history. A new message or draft brings the row back. On an unsent draft, **Delete** discards just the draft.
+
+Each heading counts its threads; **NEEDS YOU**'s count is yellow while there are some (`NEEDS YOU (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new one rings the terminal's bell once and raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others); nothing is installed for it. `rapt ui --notify=off` turns both off.
 
 `claude` in a pane is told too, when the new one is yours to act on in rapt: your draft waits for your OK, or an answer waits for you to deliver it (rapt's scanner flagged it, or no session took it). rapt wakes the session that asked in that thread, else one in your project, else any that waits for rapt, with one fixed line that holds only the thread id, the project and a handle. An idle session wakes; a busy one gets it at its next step. `claude` says so in one line and carries on. Each is told once. A draft `claude` made itself in a pane is not: that session tells you already.
 

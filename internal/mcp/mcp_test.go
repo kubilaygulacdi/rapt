@@ -12,7 +12,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 )
 
-// TestPaneHints: a rapt ui pane's agent is pointed to rapt's Outbox and
+// TestPaneHints: a rapt ui pane's agent is pointed to NEEDS YOU in rapt's inbox and
 // asked to tell its human briefly, never given a command; any other
 // agent gets the commands for its human's terminal.
 func TestPaneHints(t *testing.T) {
@@ -42,7 +42,7 @@ func TestPaneHints(t *testing.T) {
 		cs.Close()
 		ss.Wait()
 		want, not := []string{"approves and sends it in rapt's inbox", "your human approves it in rapt.",
-			"delivers it to you in rapt's Outbox; nothing else is shown", "delivered to you in rapt,"}, []string{"rapt approve", "rapt deliver", "terminal"}
+			"delivers it to you under NEEDS YOU in rapt's inbox; nothing else is shown", "delivered to you in rapt,"}, []string{"rapt approve", "rapt deliver", "terminal"}
 		if !pane {
 			want, not = []string{"runs 'rapt approve <thread>' in their own terminal", "in rapt, or with 'rapt approve'.",
 				"delivers it with 'rapt deliver T-7f3k9q'; nothing else is shown", "with 'rapt deliver --seq 2 T-7f3k9q'"}, []string{"Outbox", "one line"}

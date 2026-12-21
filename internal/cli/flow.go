@@ -437,14 +437,16 @@ by its thread, kind, sender, project and time, unless it is one given or
 delivered to your agent, and an invalid file only counted: what another
 person wrote reaches your agent only once you give or deliver it.
 
---tui opens the inbox full screen: requests to your projects (INBOX) and
-yours (OUTBOX), one line per thread, newest first: ! needs you, a spinner
-while something happens, ✓ done; bold until you open it. Arrows select;
-enter or a click opens a row on the reading screen, each message in
-full; m or a right click opens its actions: Approve and Deliver, with the
-rules of 'rapt approve' and 'rapt deliver', Edit (your $VISUAL or
-$EDITOR), Delete, Give to agent. Delete for me removes a sent or received
-thread from your local lists until the next message. The shared history
+--tui opens the inbox full screen, threads grouped by where they stand
+for you: NEEDS YOU, WAITING, WITH AGENT, and CLOSED (folded; enter
+opens it). Each thread is two lines, newest first: its title, then what
+happens next, the other person and how long ago; bold until you open
+it. Arrows select; enter or a click opens a row on the reading screen,
+at the newest message you have not read; m or a right click opens its
+actions: Approve and Deliver, with the rules of 'rapt approve' and
+'rapt deliver', Edit (your $VISUAL or $EDITOR), Delete, Give to agent.
+Delete for me removes a sent or received thread from your local lists
+until the next message. The shared history
 stays on the hub. It checks the hub every few seconds and
 says what arrived ("New document from Ada: Refund webhook"). A request an
 older rapt asked is read-only. Once both sides have v0.2 or later,

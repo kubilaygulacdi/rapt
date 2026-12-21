@@ -1,14 +1,17 @@
 package inbox
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
 // What needs me (docs/design.md §2.4): a row is bold while its latest
-// state is new to me, until I open it; the headings count the rows that
-// need me, and the workspace says how many (Needs) and rings once for each
+// state is new to me, until I open it; NEEDS YOU's heading counts the
+// rows that need me, and the workspace says how many (Needs) and rings once for each
 // new one (Alert).
 
 // need is a row that needs me, at its seq.
@@ -35,6 +38,46 @@ func (m *Model) saw(rs ...row) {
 	}
 }
 
+// learnSeen takes what the first sync with nothing kept lists as seen,
+// here and through Deps.Saw, but a reply to my document in an open thread
+// of documents: it stays new to me until I open it, given to my agent or
+// not, so its thread opens at it (replyTo).
+func (m *Model) learnSeen(s snapshot) {
+	got := map[string]int{}
+	for _, r := range slices.Concat(s.secs[0], s.secs[1]) {
+		v := r.ver
+		if seq := replyTo(s.states[r.thread], s.me); seq > 0 {
+			v = min(v, seq-1)
+		}
+		if r.item() && v > m.seen[r.thread] {
+			m.seen[r.thread], got[r.thread] = v, v
+		}
+	}
+	if len(got) > 0 && m.deps.Saw != nil {
+		m.deps.Saw(got)
+	}
+}
+
+// replyTo is the seq of the latest document in t, an open thread, from
+// the other side, after my latest (me): a reply to my document I have not
+// answered; 0 for none.
+func replyTo(t message.Thread, me string) (seq int) {
+	if t.State == message.StateClosed || len(t.Messages) == 0 {
+		return 0
+	}
+	mine := false
+	for _, x := range t.Messages {
+		switch {
+		case x.Kind != message.KindDocument:
+		case x.From == me: // a reply I answered since is not new
+			mine, seq = true, 0
+		case mine && otherSide(t, me, x.From):
+			seq = x.Seq
+		}
+	}
+	return seq
+}
+
 // needs is how many of rs need me.
 func (m *Model) needs(rs []row) int {
 	n := 0
@@ -46,7 +89,7 @@ func (m *Model) needs(rs []row) int {
 	return n
 }
 
-// Needs is how many rows need me, Inbox and Outbox: the workspace's status
+// Needs is how many rows need me, NEEDS YOU's: the workspace's status
 // bar and window title say so.
 func (m *Model) Needs() int { return m.needs(m.snap.secs[0]) + m.needs(m.snap.secs[1]) }
 

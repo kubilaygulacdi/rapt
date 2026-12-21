@@ -105,9 +105,10 @@ func TestTeamView(t *testing.T) {
 		}},
 	} {
 		m := sidebar()
+		m.snap.secs[0] = nil // 10 lines of threads: NEEDS YOU's 3, WAITING's 1
 		m.snap.team = newTeam("team-hub", ps, 0, prs, "ada", true, func(h string) bool { return h == "ada" })
 		m.SetSize(c.w, 24)
-		m.cur = 9 // Refund states, the oldest of the Outbox: the last row I can select
+		m.cur = 5 // Taxes, the last row I can select
 		lines := strings.Split(m.View().Content, "\n")
 		for i, w := range c.want {
 			row, _, _ := strings.Cut(lines[10+i], "│")
@@ -121,8 +122,8 @@ func TestTeamView(t *testing.T) {
 		m.move(1)
 		m.Update(tea.MouseClickMsg{X: 3, Y: 13, Button: tea.MouseLeft})
 		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		if th, _ := m.Selected(); m.cur != 9 || th != "T-4" || m.thread {
-			t.Errorf("at %d, selected row %d (%s), thread open %v; want 9 (T-4), closed", c.w, m.cur, th, m.thread)
+		if th, _ := m.Selected(); m.cur != 5 || th != "T-8" || m.thread {
+			t.Errorf("at %d, selected row %d (%s), thread open %v; want 5 (T-8), closed", c.w, m.cur, th, m.thread)
 		}
 	}
 
@@ -195,8 +196,9 @@ func TestTeamMany(t *testing.T) {
 		ps = append(ps, p)
 	}
 	m := sidebar()
+	m.snap.secs[0] = nil
 	m.snap.team = newTeam("team-hub", ps, 5, nil, "p00", false, func(string) bool { return false })
-	m.SetSize(60, 18) // 17 rows: 10 of threads, the blank line, the heading, 5 left
+	m.SetSize(60, 18) // 17 lines: 10 of threads, the blank line, the heading, 5 left
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 	want := []string{"TEAM · team-hub (30)", " ├ Person 00 · you", " ├ Person 01", " ├ Person 02", " ├ Person 03", " └ +31 more"}
 	for i, w := range want {

@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -102,7 +103,7 @@ var clock = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 // them, newest first: T-5, T-8, T-6, T-7 in the Inbox, T-2, T-3, T-1, T-4
 // in the Outbox.
 func sidebar() *Model {
-	m := New(context.Background(), Deps{Now: func() time.Time { return clock.Add(8 * time.Second) }})
+	m := New(context.Background(), Deps{Now: func() time.Time { return clock.Add(10 * time.Minute) }})
 	m.synced, m.focused = true, true
 	age := map[string]int{"T-5": 8, "T-8": 7, "T-6": 6, "T-7": 5, "T-2": 4, "T-3": 3, "T-1": 2, "T-4": 1}
 	r := func(kind byte, thread, title, who string, glyph int, status, full string) row {
@@ -123,28 +124,37 @@ func sidebar() *Model {
 	return m
 }
 
-// TestRows: one line per thread, the glyph first: ! (yellow) what needs
-// me, a spinner while an agent works or the other side answers, ✓ (green)
-// what is done; in each section the newest first, whatever its state.
-// Each row has its title, the other person after → (I
-// asked) or ← (I am asked), and its status where there is room; the
-// selected one is reversed, its actions button ⋯ last.
+// TestRows: the rows go by where each thread stands for me, NEEDS YOU,
+// WAITING, WITH AGENT, each heading with its count, newest first within
+// it, whoever opened the thread. A thread is two lines: its glyph (●
+// yellow needs me, ○ waiting, ◉ green with my agent) and title, then
+// what happens next, the other person and its age. The selected row is
+// reversed, both lines, its actions button ⋯ last on its first.
 func TestRows(t *testing.T) {
 	m := sidebar()
-	m.SetSize(120, 14)
-	m.cur = 7 // Payment retries
+	m.SetSize(120, 24)
+	m.cur = 4 // Payment retries
 	lines := strings.Split(m.View().Content, "\n")
 	want := []string{
-		"INBOX (3)",
-		" ! core-api · Refund page · Ada",
-		" ✓ core-api · Taxes · Ada",
-		" ! core-api · Order ids · Ada",
-		" ! core-api · Coupons · Ada",
-		"OUTBOX (2)",
-		" ⠋ core-api · Refund webhook · Bora",
-		" ! core-api · Payment retries · Bora          ⋯",
-		" ✓ core-api · Order export · Bora",
-		" ! core-api · Refund states for the r… · Bora",
+		"NEEDS YOU (5)",
+		" ● Refund page",
+		"   Old format · Ada · 2m",
+		" ● Order ids",
+		"   Old format · Ada · 4m",
+		" ● Coupons",
+		"   Old format · Ada · 5m",
+		" ● Payment retries                            ⋯",
+		"   Approve draft · Bora · 7m",
+		" ● Refund states for the refund page",
+		"   Deliver answer · Bora · 9m",
+		"WAITING (2)",
+		" ○ Taxes",
+		"   You answered · Ada · 3m",
+		" ○ Refund webhook",
+		"   Waiting for Bora · 6m",
+		"WITH AGENT (1)",
+		" ◉ Order export",
+		"   With agent · Bora · 8m",
 	}
 	for i, w := range want {
 		row, _, _ := strings.Cut(lines[i], "│")
@@ -152,41 +162,47 @@ func TestRows(t *testing.T) {
 			t.Errorf("line %d = %q, want %q", i, got, w)
 		}
 	}
-	for i, glyph := range map[int]string{7: yellow.Reverse(true).Styled("!"), 9: yellow.Styled("!"), 8: green.Styled("✓"), 6: " ⠋ "} {
+	for i, glyph := range map[int]string{7: yellow.Reverse(true).Styled("●"), 9: yellow.Styled("●"), 17: green.Styled("◉")} {
 		if !strings.Contains(lines[i], glyph) {
 			t.Errorf("line %d lacks the glyph %q: %q", i, glyph, lines[i])
 		}
 	}
-	if !strings.HasPrefix(lines[7], "\x1b[7m") || strings.HasPrefix(lines[8], "\x1b[7m") {
-		t.Errorf("want only line 7 reversed:\n%q\n%q", lines[7], lines[8])
+	for i, l := range lines[:19] {
+		if rev := strings.HasPrefix(l, "\x1b[7m") || strings.HasPrefix(l, "\x1b[2;7m"); rev != (i == 7 || i == 8) {
+			t.Errorf("line %d reversed %v: %q", i, rev, l)
+		}
 	}
 	if th, _ := m.Selected(); th != "T-3" {
 		t.Errorf("selected %s, want T-3", th)
 	}
+	// The details beside them: what happens next, then its projects.
+	if right := ansi.Strip(lines[1]); !strings.Contains(right, "│core-api · T-3") {
+		t.Errorf("no projects in the details: %q", right)
+	}
 
-	// A tick turns the spinners; nothing else changes.
+	// Only a handoff spins, and a tick turns it; a thread waiting for the
+	// other side does not.
+	m.giving["T-1"] = &giving{}
 	m.ticked()
 	turned := ansi.Strip(m.View().Content)
-	if !strings.Contains(turned, " ⠙ core-api · Refund webhook") || strings.Count(turned, "⠋") > 0 {
+	if !strings.Contains(turned, " ⠙ Order export") || !strings.Contains(turned, "Going to your agent · Bora") || !strings.Contains(turned, " ○ Refund webhook") {
 		t.Errorf("after a turn:\n%s", turned)
 	}
 }
 
-// TestRowsNarrow: in the workspace's 30-column sidebar a row has no room
-// for its status; the selected row's goes, in full with its project, on
-// the lines above the inbox's status line.
+// TestRowsNarrow: in the workspace's 30-column sidebar both lines fit,
+// the title cut first, never the age; below the rows, the selected row's
+// details: what happens next in full and its projects.
 func TestRowsNarrow(t *testing.T) {
 	m := sidebar()
-	m.SetSize(30, 16)
-	m.cur = 3 // Order ids, asked by an older rapt
+	m.SetSize(30, 30)
+	m.cur = 2 // Order ids, asked by an older rapt
 	v := ansi.Strip(m.View().Content)
 	for _, w := range []string{
-		"INBOX (3)                     \n",
-		" ! core-api · Order … · Ada ⋯ \n",
-		" ! core-api · Refund… · Ada   \n",
-		"OUTBOX (2)                    \n",
-		" ! core-api · Payme… · Bora   \n",
-		" ⠋ core-api · Refun… · Bora   \n",
+		"NEEDS YOU (5)                 \n",
+		" ● Order ids                ⋯ \n   Old format · Ada · 4m      \n",
+		" ● Refund states for the r…   \n   Deliver answer · Bora · 9m \n",
+		"WAITING (2)                   \n",
 		"Ada used the old format. Both\nneed v0.2+ for new documents.\n",
 		"synced 00:00:00 · ↑↓ select ·\nenter open · m actions · ?\nkeys",
 	} {
@@ -194,28 +210,24 @@ func TestRowsNarrow(t *testing.T) {
 			t.Errorf("the sidebar lacks %q:\n%s", w, v)
 		}
 	}
-	for _, n := range []string{"check and send", "waiting for Bora", "Ada  asked"} {
-		if strings.Contains(v, n) {
-			t.Errorf("a 30-column row shows its status %q:\n%s", n, v)
+	for _, l := range strings.Split(v, "\n") {
+		if ansi.StringWidth(l) > 30 {
+			t.Errorf("a line wider than 30: %q", l)
 		}
 	}
 }
 
 // TestRowsKeep: the selection stays on its thread when the rows' order
-// changes: a turn of the spinners leaves the order as it was, and a sync
-// that brings newer messages moves those threads up, the selection with
-// its own.
+// changes: a sync that brings newer messages moves those threads up, and
+// a handoff that starts or ends moves its row to another group, the
+// selection with it, whether the handoff worked or not.
 func TestRowsKeep(t *testing.T) {
 	m := sidebar()
 	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
-	m.SetSize(30, 20)
-	m.cur = 4 // Coupons, the oldest of the Inbox
+	m.SetSize(30, 30)
+	m.cur = 3 // Coupons, the oldest request
 	if th, _ := m.Selected(); th != "T-7" {
 		t.Fatalf("selected %s, want T-7", th)
-	}
-	m.ticked()
-	if th, _ := m.Selected(); th != "T-7" || m.cur != 4 {
-		t.Fatalf("after a turn, selected %s at %d, want T-7 at 4", th, m.cur)
 	}
 	s := m.snap
 	s.secs = [3][]row{slices.Clone(m.snap.secs[0]), slices.Clone(m.snap.secs[1])}
@@ -231,13 +243,65 @@ func TestRowsKeep(t *testing.T) {
 	if th, _ := m.Selected(); th != "T-7" || m.cur != 2 {
 		t.Fatalf("after a sync, selected %s at %d, want T-7 at 2, below T-6:\n%s", th, m.cur, ansi.Strip(m.View().Content))
 	}
+
+	// An answer my session takes, or does not: its row goes with my
+	// agent, then back, the selection on it.
+	sel := func() string { th, _ := m.Selected(); return th }
+	m.cur = slices.IndexFunc(m.rows(), func(r row) bool { return r.thread == "T-4" })
+	m.handing["T-4"] = 1
+	m.keep(m.snap.secs[0][3])
+	if sel() != "T-4" || m.group(m.selected()) != gAgent {
+		t.Fatalf("handing: selected %s", sel())
+	}
+	m.Update(handed{"T-4", false})
+	if sel() != "T-4" || m.group(m.selected()) != gNeeds {
+		t.Errorf("not taken: selected %s, group %d", sel(), m.group(m.selected()))
+	}
+	m.handing["T-4"] = 1
+	m.keep(m.snap.secs[0][3])
+	m.Update(handed{"T-4", true})
+	if sel() != "T-4" {
+		t.Errorf("taken: selected %s", sel())
+	}
+}
+
+// TestGroups: a row's group is where its thread stands for me now, by its
+// state: a handoff under way is with my agent, a closed thread CLOSED, a
+// legacy thread I answered waits for the other side, one whose answers
+// are in my Claude is with my agent.
+func TestGroups(t *testing.T) {
+	m := sidebar()
+	for _, c := range []struct {
+		r    row
+		out  bool
+		want int
+	}{
+		{row{kind: 'D', glyph: needs, status: "not sent yet"}, true, gNeeds},
+		{row{kind: 't', glyph: needs, status: "replied"}, true, gNeeds},
+		{row{kind: 't', glyph: busy, status: "waiting for Bora"}, true, gWaiting},
+		{row{kind: 't', glyph: done, status: "with your agent"}, false, gAgent},
+		{row{kind: 't', glyph: done, status: "in your Claude"}, true, gAgent},
+		{row{kind: 't', glyph: done, status: "answered in part"}, true, gAgent},
+		{row{kind: 't', glyph: done, status: "answered in part"}, false, gWaiting},
+		{row{kind: 't', glyph: done, status: "answered"}, false, gWaiting},
+		{row{kind: 't', glyph: busy, status: "not answered"}, false, gWaiting},
+		{row{kind: 't', glyph: done, status: "closed"}, true, gClosed},
+		{row{kind: 't', thread: "T-9", give: 2, glyph: needs, status: "replied"}, true, gNeeds},
+	} {
+		c.r.out = c.out
+		if g := m.group(c.r); g != c.want {
+			t.Errorf("%q, out %v: group %d, want %d", c.r.status, c.out, g, c.want)
+		}
+	}
+	m.replying["T-9"] = 2
+	if g := m.group(row{kind: 't', thread: "T-9", give: 2, glyph: needs, status: "replied"}); g != gAgent {
+		t.Errorf("a reply going to my Claude: group %d, want with my agent", g)
+	}
 }
 
 // TestNewestFirst: a thread's latest activity is its newest message on
-// the hub or draft of mine, and the rows of a section go by it, newest on
-// top, whatever their state or thread id. Before, they went by state
-// first, then by thread id, which is random: a request or answer that just
-// arrived could sit below older ones.
+// the hub or draft of mine, and the rows of a group go by it, newest on
+// top, whatever their thread id.
 func TestNewestFirst(t *testing.T) {
 	at := func(min int) time.Time { return clock.Add(time.Duration(min) * time.Minute) }
 	msg := func(thread string, seq, min int) message.Message {
@@ -252,47 +316,138 @@ func TestNewestFirst(t *testing.T) {
 	if got, want := activity(threads, ds), map[string]time.Time{"T-a": at(7), "T-b": at(9), "T-c": at(5), "T-new": at(8)}; !maps.Equal(got, want) {
 		t.Errorf("activity = %v, want %v", got, want)
 	}
-	for _, c := range []struct {
-		name string
-		sec  []row // as read lists them: drafts, answers, requests, then threads by id
-		want []string
-	}{
-		{"needs me first no more", []row{
-			{kind: 'D', thread: "T-a", title: "Older", glyph: needs, at: at(7)},
-			{kind: 'R', thread: "T-c", title: "Oldest", glyph: needs, at: at(5)},
-			{kind: 't', thread: "T-b", title: "Newest", glyph: done, at: at(9)},
-		}, []string{"T-b", "T-a", "T-c"}},
-		{"not by thread id", []row{
-			{kind: 'R', thread: "T-a", title: "Old", glyph: needs, at: at(1)},
-			{kind: 'R', thread: "T-z", title: "New", glyph: needs, at: at(3)},
-			{kind: 'R', thread: "T-m", title: "Mid", glyph: needs, at: at(2)},
-		}, []string{"T-z", "T-m", "T-a"}},
-	} {
-		m := New(context.Background(), Deps{Now: func() time.Time { return clock }})
-		m.synced, m.snap.secs[1] = true, c.sec
-		var got []string
-		for _, r := range m.rows() {
-			if r.item() {
-				got = append(got, r.thread)
-			}
-		}
-		if !slices.Equal(got, c.want) {
-			t.Errorf("%s: the Inbox goes %v, want %v", c.name, got, c.want)
-		}
+	m := New(context.Background(), Deps{Now: func() time.Time { return clock }})
+	m.synced = true
+	m.snap.secs[0] = []row{
+		{kind: 't', thread: "T-w", title: "Old wait", glyph: busy, status: "waiting for Bora", at: at(1)},
+		{kind: 'D', thread: "T-a", title: "Older", glyph: needs, at: at(7)},
+	}
+	m.snap.secs[1] = []row{
+		{kind: 'R', thread: "T-z", title: "New", glyph: needs, at: at(3)},
+		{kind: 'R', thread: "T-m", title: "Mid", glyph: needs, at: at(2)},
+		{kind: 't', thread: "T-b", title: "Newest", glyph: busy, status: "waiting for Ada", at: at(9)},
+	}
+	var got []string
+	for _, r := range m.rows() {
+		got = append(got, cmp.Or(r.thread, r.label))
+	}
+	if want := []string{"NEEDS YOU (3)", "T-a", "T-z", "T-m", "WAITING (2)", "T-b", "T-w"}; !slices.Equal(got, want) {
+		t.Errorf("the rows go %v, want %v", got, want)
 	}
 }
 
-// TestSpinTick: the spinners turn every SpinEvery while a row spins, one
-// tick at a time, and not at all when no row spins.
+// TestClosed: CLOSED is folded, its heading counting its threads; Enter
+// or a click on it opens it, and again folds it. A selected thread that
+// closes on a sync opens it: the selection stays on its thread.
+func TestClosed(t *testing.T) {
+	m := sidebar()
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.SetSize(40, 40)
+	m.snap.secs[0] = append(m.snap.secs[0], row{kind: 't', thread: "T-c", seq: 1, title: "Old one", who: "Bora", glyph: done, status: "closed", full: "Closed", at: clock})
+	labels := func() (out []string) {
+		for _, r := range m.rows() {
+			out = append(out, cmp.Or(r.thread, r.label))
+		}
+		return out
+	}
+	if got := labels(); !slices.Equal(got[len(got)-1:], []string{"▸ CLOSED (1)"}) {
+		t.Fatalf("rows %v", got)
+	}
+	m.cur = len(m.rows()) - 1
+	m.key("enter")
+	if got := labels(); !slices.Equal(got[len(got)-2:], []string{"▾ CLOSED (1)", "T-c"}) || !strings.Contains(ansi.Strip(m.View().Content), " ✓ Old one") {
+		t.Fatalf("opened: %v", got)
+	}
+	// A click on the heading folds it again.
+	body := m.h - len(m.foot())
+	off := offsets(m.rows())
+	m.Update(tea.MouseClickMsg{X: 3, Y: off[m.cur] - m.top(body), Button: tea.MouseLeft})
+	if m.closed {
+		t.Fatal("a click on ▾ CLOSED did not fold it")
+	}
+	// The selected thread closes: CLOSED opens on it.
+	m.cur = slices.IndexFunc(m.rows(), func(r row) bool { return r.thread == "T-2" })
+	s := m.snap
+	s.secs = [3][]row{slices.Clone(m.snap.secs[0]), slices.Clone(m.snap.secs[1])}
+	s.secs[0][1].glyph, s.secs[0][1].status, s.secs[0][1].full = done, "closed", "Closed"
+	m.Update(snapMsg{snapshot: s})
+	if th, _ := m.Selected(); th != "T-2" || !m.closed {
+		t.Errorf("closed on a sync: selected %s, CLOSED open %v", th, m.closed)
+	}
+}
+
+// TestRowsMouse: a click on either line of a row selects and opens it;
+// on the selected row's ⋯ (its first line) it opens the menu below the
+// row; a right click on its second line opens its menu, and m opens it
+// below the row. The selected row clicked again keeps where its reading
+// screen was.
+func TestRowsMouse(t *testing.T) {
+	m := sidebar()
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.SetSize(30, 30)
+	m.cur = 1
+	click := func(x, y int, b tea.MouseButton) { m.Update(tea.MouseClickMsg{X: x, Y: y, Button: b}) }
+	click(5, 4, tea.MouseLeft) // Order ids' second line
+	if th, _ := m.Selected(); th != "T-6" || !m.thread {
+		t.Fatalf("a click on a second line: selected %s, open %v", th, m.thread)
+	}
+	m.thread = false
+	click(27, 3, tea.MouseLeft) // its ⋯
+	if m.menu == nil || m.menu.thread != "T-6" || m.menu.y != 5 {
+		t.Fatalf("⋯: menu %+v", m.menu)
+	}
+	m.menu = nil
+	click(27, 4, tea.MouseLeft) // the second line under ⋯: the row, not its menu
+	if m.menu != nil || !m.thread {
+		t.Errorf("under ⋯: menu %v, open %v", m.menu, m.thread)
+	}
+	m.thread = false
+	click(5, 8, tea.MouseRight) // Payment retries' second line
+	if th, _ := m.Selected(); th != "T-3" || m.menu == nil || m.menu.thread != "T-3" {
+		t.Fatalf("a right click: selected %s, menu %+v", th, m.menu)
+	}
+	m.menu = nil
+	m.key("m")
+	if m.menu == nil || m.menu.y != 9 {
+		t.Errorf("m: menu %+v, want below the row", m.menu)
+	}
+	m.menu = nil
+	m.scroll = 5
+	click(5, 7, tea.MouseLeft)
+	if m.scroll != 5 {
+		t.Errorf("the selected row clicked again: scroll %d, want 5", m.scroll)
+	}
+}
+
+// TestRowsScroll: the selected row and the one after it show whole, the
+// rows scrolling with the selection; a line maps back to its row (rowAt).
+func TestRowsScroll(t *testing.T) {
+	m := sidebar()
+	m.SetSize(30, 10) // 8 lines of rows
+	m.cur = 10        // Order export, the last
+	v := ansi.Strip(m.View().Content)
+	if !strings.Contains(v, " ◉ Order export") || !strings.Contains(v, "With agent · Bora") || strings.Contains(v, "Refund page") {
+		t.Errorf("scrolled to the last row:\n%s", v)
+	}
+	m.cur = 1
+	if v := ansi.Strip(m.View().Content); !strings.HasPrefix(v, "NEEDS YOU (5)") {
+		t.Errorf("back at the top:\n%s", v)
+	}
+	if n, sub := rowAt(m.rows(), 0, 4); n != 2 || sub != 1 {
+		t.Errorf("line 4 is row %d, line %d, want 2, 1", n, sub)
+	}
+}
+
+// TestSpinTick: the spinners turn every SpinEvery while a handoff runs,
+// one tick at a time, and not at all while threads only wait.
 func TestSpinTick(t *testing.T) {
 	m := sidebar()
 	var got []time.Duration
 	m.deps.Tick = func(d time.Duration, _ func(time.Time) tea.Msg) tea.Cmd { got = append(got, d); return nil }
+	m.spinTick() // T-2 waits for Bora: no spinner
+	m.handing["T-4"] = 1
 	m.spinTick()
 	m.spinTick() // one at a time
-	m.ticking = false
-	m.snap.secs[0], m.snap.secs[1] = m.snap.secs[0][:1], nil // only Order export: done
-	m.spinTick()
 	if want := []time.Duration{SpinEvery}; !slices.Equal(got, want) {
 		t.Errorf("ticks %v, want %v", got, want)
 	}
@@ -336,41 +491,32 @@ func run(cmd tea.Cmd) {
 	}
 }
 
-// TestItem: a row is its project, title and person; where it has no
-// room, the title is cut first, then the project, never the person, and
-// a person over 14 columns is cut to 14. With no person, project and
-// title. Wide enough, the status goes in its own column.
-func TestItem(t *testing.T) {
-	r := row{kind: 'R', thread: "T-9", seq: 1, project: "core-api", title: "Refund webhook", who: "Kubilay", glyph: needs, status: "new"}
+// TestSecond: a row's second line is what happens next, the other person
+// unless named already, and its age, never cut; a long name is cut before
+// the words around it.
+func TestSecond(t *testing.T) {
+	m := sidebar()
+	now := m.now()
 	for _, c := range []struct {
 		r    row
 		w    int
 		want string
 	}{
-		{r, 40, "core-api · Refund webhook · Kubilay"},
-		{r, 30, "core-api · Refund w… · Kubilay"},
-		{r, 23, "core-api · R… · Kubilay"},
-		{r, 22, "core-api · Kubilay"},
-		{r, 15, "core… · Kubilay"},
-		{r, 11, "Kubilay"},
-		{r, 5, "Kubi…"},
-		{row{project: "core-api", title: "Refund webhook", who: "Bartholomew Longname"}, 60, "core-api · Refund webhook · Bartholomew L…"},
-		{row{project: "core-api", title: "Refund webhook"}, 40, "core-api · Refund webhook"},
+		{row{status: "not sent yet", who: "Alex", at: now.Add(-5 * time.Minute)}, 27, "Approve draft · Alex · 5m"},
+		{row{status: "replied", who: "Emma", at: now.Add(-2 * time.Minute)}, 27, "Emma replied · 2m"},
+		{row{status: "replied", who: "Bartholomew Longname-Smith", at: now.Add(-2 * time.Minute)}, 27, "Bartholomew L… replied · 2m"},
+		{row{status: "note", who: "Bora", lead: "Bartholomew Longname-Smith", at: now.Add(-3 * time.Hour)}, 27, "Bartholo… wrote a note · 3h"},
+		{row{status: "waiting for Bartholomew Longname-Smith", who: "Bartholomew Longname-Smith", at: now.Add(-50 * time.Second)}, 27, "Waiting for Bartholo… · now"},
+		{row{status: "with your agent", who: "Bartholomew Longname", at: now.Add(-49 * time.Hour)}, 27, "With agent · Bartholo… · 2d"},
+		{row{status: "closed", who: "Ada", at: now.Add(-400 * 24 * time.Hour)}, 40, "Closed · Ada · 1y"},
+		{row{status: "deliver", at: now}, 40, "Deliver answer · now"},
 	} {
-		if got := item(c.r, c.w); got != c.want || ansi.StringWidth(got) > c.w {
-			t.Errorf("item at %d = %q, want %q", c.w, got, c.want)
+		if got := m.second(c.r, c.w); got != c.want || ansi.StringWidth(got) > c.w {
+			t.Errorf("%q at %d: %q, want %q", c.r.status, c.w, got, c.want)
 		}
 	}
-	m := sidebar()
-	rows := []row{r}
-	if s := m.cols(rows, 60); s != 3 {
-		t.Errorf("status column %d at 60, want 3", s)
-	}
-	if s := m.cols(rows, 40); s != 0 {
-		t.Errorf("status column %d at 40, want 0", s)
-	}
-	if l := ansi.Strip(m.line(r, 60, 3, false)); strings.TrimRight(l, " ") != " ! core-api · Refund webhook · Kubilay                 new" {
-		t.Errorf("line %q", l)
+	if age(time.Time{}, now) != "" || age(now.Add(time.Hour), now) != "now" {
+		t.Error("no time, or one ahead of the clock")
 	}
 }
 
@@ -449,5 +595,71 @@ func TestHeldReply(t *testing.T) {
 		if got := m.state(r).full; got != c.want {
 			t.Errorf("%q, %q: %q, want %q", c.why, c.mine, got, c.want)
 		}
+	}
+}
+
+// TestClosedHeadingKept: CLOSED's heading selected stays selected when a
+// sync changes its count, and Enter then opens or folds CLOSED, opening
+// no thread and marking none read; gone, the selection parks on the top
+// heading, where Enter does nothing, sync after sync until I move it. On
+// a list with no thread left, the first to arrive is selected.
+func TestClosedHeadingKept(t *testing.T) {
+	m := sidebar()
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.SetSize(40, 40)
+	m.snap.secs[1][0].ver = 1 // Refund page: new to me
+	closed := func(thread string) row {
+		return row{kind: 't', thread: thread, seq: 1, title: "Old " + thread, who: "Bora", glyph: done, status: "closed", full: "Closed", at: clock}
+	}
+	m.snap.secs[0] = append(m.snap.secs[0], closed("T-c1"))
+	m.cur = slices.IndexFunc(m.rows(), func(r row) bool { return r.kind == 'z' })
+	sync := func(extra ...row) {
+		s := m.snap
+		s.secs = [3][]row{append(slices.Clone(m.snap.secs[0][:4]), extra...), slices.Clone(m.snap.secs[1])}
+		m.Update(snapMsg{snapshot: s})
+	}
+	sync(closed("T-c1"), closed("T-c2")) // another thread closed: CLOSED (2)
+	if r := m.selected(); r.kind != 'z' || r.label != "▸ CLOSED (2)" {
+		t.Fatalf("after the count changed, selected %q (%c)", r.label, r.kind)
+	}
+	m.key("enter")
+	if !m.closed || m.thread || !m.unseen(m.snap.secs[1][0]) {
+		t.Fatalf("Enter: CLOSED open %v, a thread open %v, Refund page unseen %v", m.closed, m.thread, m.unseen(m.snap.secs[1][0]))
+	}
+	sync() // no closed thread left
+	if r := m.selected(); r.kind != 'h' || r.thread != "" {
+		t.Fatalf("CLOSED gone: selected %q (%c) %s", r.label, r.kind, r.thread)
+	}
+	// Another sync, of something else: it stays parked there.
+	s := m.snap
+	s.secs = [3][]row{slices.Clone(m.snap.secs[0]), append(slices.Clone(m.snap.secs[1]), row{kind: 'R', thread: "T-n", seq: 1, title: "New one", glyph: needs, status: "asked", at: clock.Add(time.Hour)})}
+	m.Update(snapMsg{snapshot: s})
+	if r := m.selected(); r.kind != 'h' || r.thread != "" {
+		t.Fatalf("a later sync moved the parked selection to %q (%c) %s", r.label, r.kind, r.thread)
+	}
+	m.key("enter")
+	if m.thread || !m.unseen(m.snap.secs[1][0]) || m.menu != nil {
+		t.Errorf("Enter on the top heading opened %v, Refund page unseen %v", m.thread, m.unseen(m.snap.secs[1][0]))
+	}
+	// Until I move it.
+	if m.key("down"); m.selected().thread == "" {
+		t.Error("down did not leave the heading")
+	}
+
+	// Parked on a list with no thread left, the first to arrive is
+	// selected, as at the start.
+	m = sidebar()
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.snap.secs = [3][]row{{closed("T-c1")}}
+	m.cur = slices.IndexFunc(m.rows(), func(r row) bool { return r.kind == 'z' })
+	m.Update(snapMsg{snapshot: snapshot{panes: map[string]*pane{}}})
+	if r := m.selected(); r.kind != 'h' {
+		t.Fatalf("CLOSED gone, nothing left: selected %q (%c)", r.label, r.kind)
+	}
+	var first snapshot
+	first.secs[1] = []row{{kind: 'R', thread: "T-f", seq: 1, title: "First", glyph: needs, status: "asked", at: clock}}
+	m.Update(snapMsg{snapshot: first})
+	if th, _ := m.Selected(); th != "T-f" {
+		t.Errorf("the first thread to arrive is not selected: %q", th)
 	}
 }
