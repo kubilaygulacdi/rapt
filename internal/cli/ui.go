@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -103,25 +104,37 @@ wake that session when something arrives for it.
 			if err != nil {
 				return fmt.Errorf("resolve paths: %w", err)
 			}
-			settings, warn := "", ""
+			warn := ""
 			c, err := claudeAt(ctx, env, "project", cwd)
 			if err != nil {
 				warn = fmt.Sprintf("rapt's rules for Claude could not be set (%v): reduced protection", err)
 			} else {
 				warn = uiWarning(c)
-				if runtime.GOOS != "windows" { // no sandbox there to hold it
-					c.Guard = claudeGuard(runtime.GOOS, c.Root, slices.Compact([]string{c.Root, c.Cwd}))
-				}
-				settings = c.Session()
 			}
-			real, why := paneClaude(runtime.GOOS, c, cwd, env.Getenv("PATH"), env.Getenv)
+			real, why, flags, later := uiRules(runtime.GOOS, c, err, cwd, exe, env.Getenv)
 			warn = strings.Join(slices.DeleteFunc([]string{warn, why, rerunSetup(ctx, env, cwd)}, func(s string) bool { return s == "" }), " · ")
-			flags := claudeFlags(exe, settings)
-			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags)
+			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags) // nil flags: its claude waits for finish
 			if err != nil {
 				return err
 			}
 			defer sh.remove() // after the panes stop
+			// flags, once known
+			var known atomic.Pointer[[]string]
+			if flags != nil {
+				known.Store(&flags)
+			} else {
+				go func() {
+					f := later()
+					known.Store(&f)
+					_ = sh.finish(exe, real, f) // else its claude gives up, saying so
+				}()
+			}
+			now := func() []string {
+				if f := known.Load(); f != nil {
+					return *f
+				}
+				return nil
+			}
 			argv, penv := sh.start(paneArgv(args, sh.claude()), paneShell(runtime.GOOS, env.Getenv), env.Environ())
 			pinned, _ := filepath.EvalSymlinks(real) // "" for none
 			// What arrives for the person's own claude sessions goes to them
@@ -157,8 +170,8 @@ wake that session when something arrives for it.
 				Name:     func(dir string) string { return projectName(ctx, env, dir) },
 				Sidebar:  box, Warn: warn, Copy: clipboard(env),
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
-				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.path()),
-				Ruled:   ruledClaude(runtime.GOOS, sh.token, flags, pinned, sh.path()),
+				NoRules: flagsNow(bareClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
+				Ruled:   flagsNow(ruledClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
 				Notice:  uiNotice(ctx, env),
 			})
 			if err != nil {
@@ -182,6 +195,40 @@ func rerunSetup(ctx context.Context, env Env, dir string) string {
 		return integration.RerunSetup
 	}
 	return ""
+}
+
+// uiRules is what rapt ui's shim runs (real, else why there is none, as
+// paneClaude says) and its flags, for c, rapt ui's Claude in cwd (cerr:
+// claudeAt's error). rapt's rules go in the flags only for a claude the
+// shim runs; on Linux and macOS they also take the guard on .claude
+// (claudeGuard), whose walk below the repo's top can take a second in a
+// large tree. There flags is nil and later makes them, for the shim to
+// finish in the background: rapt ui draws at once, and its claude waits
+// for them; with no system sleep for it to wait with (sleepBin), flags
+// come at once, walked before the first frame. Where no claude can run,
+// nothing walks.
+func uiRules(goos string, c integration.Claude, cerr error, cwd, exe string, getenv func(string) string) (real, why string, flags []string, later func() []string) {
+	real, why = paneClaude(goos, c, cwd, getenv("PATH"), getenv)
+	switch {
+	case real == "" || cerr != nil:
+		return real, why, claudeFlags(exe, ""), nil
+	case goos == "windows": // no sandbox there to hold the guard
+		return real, why, claudeFlags(exe, c.Session()), nil
+	}
+	later = func() []string {
+		c.Guard = claudeGuard(goos, c.Root, slices.Compact([]string{c.Root, c.Cwd}))
+		return claudeFlags(exe, c.Session())
+	}
+	if sleepBin() == "" { // nothing the waiting claude could wait with: before the first frame, as before
+		return real, why, later(), nil
+	}
+	return real, why, nil, later
+}
+
+// flagsNow is job, bareClaude or ruledClaude, with the flags flags gives
+// at each call: rapt ui's are known once its shim finished (uiRules).
+func flagsNow(job func(goos, token string, flags []string, exe, shim string) func([]term.Proc) bool, goos, token string, flags func() []string, exe, shim string) func([]term.Proc) bool {
+	return func(fg []term.Proc) bool { return job(goos, token, flags(), exe, shim)(fg) }
 }
 
 // uiWarning is the one line 'rapt ui' shows once, at start, when rapt's
@@ -302,8 +349,8 @@ func claudeJob(goos, token string, flags []string, exe, shim string) func([]term
 			named := argv0 != "" && filepath.Base(argv0) == "claude" || exe != "" && p.Exe == exe
 			script := len(a) > 1 && slices.Contains(interpreters, filepath.Base(a[0])) &&
 				(filepath.Base(a[1]) == "claude" || strings.HasSuffix(a[1], "/claude-code/cli.js"))
-			ruled := slices.Contains(p.Env, "RAPT_SHIM="+token) ||
-				p.Env == nil && !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(a, f) })
+			ruled := slices.Contains(p.Env, "RAPT_SHIM="+token) || // flags none: not known yet, so no argv has them
+				p.Env == nil && len(flags) > 0 && !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(a, f) })
 			switch {
 			case script && isShim(goos, shim, a[1]), (named || script) && ruled:
 				return false, true
@@ -599,6 +646,9 @@ func sessionAttend(env Env, shim string, claudes func() []string) func(context.C
 	}
 }
 
+// nestedClaude is ccgate.Nested, which tests count.
+var nestedClaude = ccgate.Nested
+
 // claudeGuard is what a pane's agent may not write, so it can't add
 // settings, a skill or an agent with a hook: one that runs outside the
 // sandbox at claude's next start, or answers rapt_add_repo's form, used
@@ -618,7 +668,7 @@ func claudeGuard(goos, root string, dirs []string) []string {
 		}
 		g = append(g, p)
 	}
-	nested, _ := ccgate.Nested(root)
+	nested, _ := nestedClaude(root)
 	more := append(nested, filepath.Join(root, "**", ".claude"))
 	slices.Sort(more)
 	for _, p := range more {

@@ -105,6 +105,11 @@ func TestBareClaude(t *testing.T) {
 			}
 		})
 	}
+	// rapt ui's flags not known yet (uiRules): no argv holds them, so an
+	// environment that can't be read leaves a claude bare.
+	if fg := []term.Proc{{Argv: append([]string{"claude"}, flags...)}}; ruledClaude("linux", token, nil, exe, shim)(fg) || !bareClaude("linux", token, nil, exe, shim)(fg) {
+		t.Error("a claude with unknown flags counts as ruled")
+	}
 }
 
 // TestBareClaudeWindows: on Windows, where the pane's whole process tree

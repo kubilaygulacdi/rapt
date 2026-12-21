@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -555,5 +556,149 @@ func TestLinkOrCopy(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(tmp, "copy"))
 	if st, err := os.Stat(filepath.Join(tmp, "copy")); err != nil || st.Mode().Perm() != 0o700 || string(got) != string(want) {
 		t.Errorf("the copy: %v, %d of %d bytes", err, len(got), len(want))
+	}
+}
+
+// TestShimWaits: a shim made before rapt's rules are known (nil flags)
+// has a claude that waits for them, runs nothing meanwhile, and once
+// finish wrote them runs the real claude with them; it gives up once the
+// shim is gone, and finish writes nothing then.
+func TestShimWaits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rapt ui finishes no shim there: no guard to wait for")
+	}
+	if sleepBin() == "" {
+		t.Skip("no system sleep here (NixOS): rapt ui makes its rules before it draws (TestUIRules), and a waiting claude gives up (TestShimNoSleep)")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	real := fakeClaude(t, bin, "real")
+	data := filepath.Join(tmp, "data")
+	s, err := newShim(runtime.GOOS, data, os.Getuid(), "", real, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.remove)
+	if got := realOn(t, s.dir+":"+bin); got != real || s.claude() != s.path() {
+		t.Errorf("realClaude took %q, the shim's claude %q", got, s.claude())
+	}
+	// A project's directory first on PATH, with commands of the agent's:
+	// what waits runs none of them.
+	planted := filepath.Join(tmp, "repo", "bin")
+	ran := filepath.Join(tmp, "PLANTED")
+	for _, name := range []string{"sleep", "[", "test", "echo"} {
+		writeTestFile(t, filepath.Join(planted, name), "#!/bin/sh\ntouch "+shQuote(ran)+"\n")
+		if err := os.Chmod(filepath.Join(planted, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := func() (*exec.Cmd, *strings.Builder, chan error) {
+		var out strings.Builder
+		cmd := exec.CommandContext(ctx, s.path(), "-p", "two words")
+		cmd.Stdout, cmd.Stderr = &out, &out
+		cmd.Env = []string{"PATH=" + planted + ":/usr/bin:/bin", "HOME=" + tmp}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		return cmd, &out, done
+	}
+	_, out, done := run()
+	select {
+	case err := <-done:
+		t.Fatalf("claude ran before rapt's rules: %q, %v", out, err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	flags := []string{`--mcp-config={"a":"it's"}`, "--settings={}"}
+	// Setup that fails leaves it waiting: closed, the real claude not run.
+	if os.Getuid() != 0 { // root writes anyway
+		if err := os.Chmod(s.dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		err := s.finish("", real, flags)
+		_ = os.Chmod(s.dir, 0o700)
+		if err == nil {
+			t.Error("finish wrote an unwritable shim")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("claude ran after a failed finish: %q, %v", out, err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if script, _ := os.ReadFile(s.path()); !strings.Contains(string(script), readyFile) {
+			t.Errorf("a failed finish left:\n%s", script)
+		}
+	}
+	if err := s.finish("", real, flags); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(append(append([]string{"real"}, flags...), "-p", "two words"), "\n") + "\n"
+	if err := <-done; err != nil || out.String() != want {
+		t.Errorf("the waiting claude ran %q (%v), want %q", out, err, want)
+	}
+	script, _ := os.ReadFile(s.path())
+	if !strings.Contains(string(script), "\nexport RAPT_SHIM="+shQuote(s.token)+"\nexec ") {
+		t.Errorf("the shim's claude after finish:\n%s", script)
+	}
+	if _, out, done := run(); <-done != nil || out.String() != want {
+		t.Errorf("then claude ran %q, want %q", out, want)
+	}
+
+	gone, err := newShim(runtime.GOOS, data, os.Getuid(), "", real, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = gone
+	_, out, done = run()
+	time.Sleep(200 * time.Millisecond)
+	gone.remove()
+	if err := <-done; err == nil || strings.Contains(out.String(), "real") || !strings.Contains(out.String(), "not ready") {
+		t.Errorf("claude of a removed shim: %q, %v", out, err)
+	}
+	if err := gone.finish("", real, flags); err == nil {
+		t.Error("finish wrote a removed shim")
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Errorf("the shim's claude ran a command of the project's: %v", err)
+	}
+	if _, err := os.Stat(gone.dir); !os.IsNotExist(err) {
+		t.Errorf("the removed shim: %v", err)
+	}
+}
+
+// TestShimNoSleep: with no system sleep to wait with, a claude that waits
+// (which rapt ui then doesn't make: TestUIRules) gives up at once and runs
+// nothing, not a sleep from PATH either.
+func TestShimNoSleep(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rapt ui finishes no shim there: no guard to wait for")
+	}
+	tmp := t.TempDir()
+	real := fakeClaude(t, filepath.Join(tmp, "bin"), "real")
+	planted, ran := filepath.Join(tmp, "repo", "bin"), filepath.Join(tmp, "PLANTED")
+	writeTestFile(t, filepath.Join(planted, "sleep"), "#!/bin/sh\ntouch "+shQuote(ran)+"\n")
+	if err := os.Chmod(filepath.Join(planted, "sleep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withSleep(t, filepath.Join(tmp, "none"))
+	s, err := newShim(runtime.GOOS, filepath.Join(tmp, "data"), os.Getuid(), "", real, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.remove)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.path(), "-p")
+	cmd.Env = []string{"PATH=" + planted + ":/usr/bin:/bin", "HOME=" + tmp}
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err == nil || strings.Contains(string(out), "real") || !strings.Contains(string(out), "try claude again in a moment") || time.Since(start) > 5*time.Second {
+		t.Errorf("claude without a sleep: %q, %v, after %v", out, err, time.Since(start))
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Errorf("it ran PATH's sleep: %v", err)
 	}
 }
