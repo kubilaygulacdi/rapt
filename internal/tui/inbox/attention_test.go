@@ -90,7 +90,7 @@ func TestUnseenFirst(t *testing.T) {
 
 // TestNeeds: Needs counts the rows that need me, NEEDS YOU's heading
 // too; a row whose answer goes to my session spins, is not counted, and
-// goes with my agent.
+// waits: only a read puts it with my agent.
 func TestNeeds(t *testing.T) {
 	m := sidebar()
 	if n := m.Needs(); n != 5 {
@@ -100,7 +100,7 @@ func TestNeeds(t *testing.T) {
 	if n := m.Needs(); n != 4 {
 		t.Errorf("with T-4's answer going to my session, Needs = %d, want 4", n)
 	}
-	if r := m.state(m.snap.secs[0][3]); r.glyph != busy || r.full != "Going to your Claude" || m.group(m.snap.secs[0][3]) != gAgent {
+	if r := m.state(m.snap.secs[0][3]); r.glyph != busy || r.full != "Going to your Claude" || m.group(m.snap.secs[0][3]) != gWaiting {
 		t.Errorf("T-4 handed: %d %q", r.glyph, r.status)
 	}
 	if h := m.rows()[0].label; h != "NEEDS YOU (4)" {

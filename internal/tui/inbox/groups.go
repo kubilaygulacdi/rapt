@@ -11,9 +11,10 @@ import (
 
 // The rows (docs/design.md §2.4) go by where each thread stands for me,
 // not by who opened it: NEEDS YOU (my draft to approve, an answer to
-// deliver, a document or reply not given to my agent yet), WAITING (sent,
-// the other side has it), WITH AGENT (given to my agent, or going to it
-// now), and CLOSED, folded until opened. Who opened a thread (row.out)
+// deliver, a document or reply not given to my agent yet, or one whose
+// delivery failed), WAITING (sent, the other side has it, or on its way
+// to my agent and not read yet), WITH AGENT (my agent read it: rapt_read's
+// receipt), and CLOSED, folded until opened. Who opened a thread (row.out)
 // still decides routing, notifications and what rapt tells my agent.
 // Each group has its heading and count, its rows newest first.
 //
@@ -34,15 +35,18 @@ const (
 var groupNames = [...]string{"NEEDS YOU", "WAITING", "WITH AGENT", "CLOSED"}
 
 // group is r's group by its state now (state): what needs me, then a
-// closed thread, then one with my agent or going to it, else one waiting
-// for the other side, a legacy thread I answered too.
+// closed thread, then one on its way to my agent or my Claude, which
+// waits, then one my agent read, else one waiting for the other side, a
+// legacy thread I answered too.
 func (m *Model) group(r row) int {
 	switch r = m.state(r); {
 	case r.glyph == needs:
 		return gNeeds
 	case r.status == "closed":
 		return gClosed
-	case r.status == "with your agent" || r.status == "in your Claude" || r.status == "to your agent" || r.status == "to your Claude" || r.status == "answered in part" && r.out:
+	case moving(r): // on its way, not read yet
+		return gWaiting
+	case r.status == "with your agent" || r.status == "in your Claude" || r.status == "answered in part" && r.out:
 		return gAgent
 	}
 	return gWaiting
@@ -193,8 +197,12 @@ func next(r row) (text, name, after string) {
 		return "", lead, " wrote a note"
 	case s == "with your agent" || s == "in your Claude":
 		return "With agent", "", ""
-	case s == "to your agent":
-		return "Going to your agent", "", ""
+	case s == "connecting":
+		return "Connecting to agent…", "", ""
+	case s == "agent to read":
+		return "Waiting for agent…", "", ""
+	case s == "delivery failed":
+		return "Delivery failed · Retry", "", ""
 	case s == "to your Claude":
 		return "Going to your Claude", "", ""
 	case s == "answered in part" && r.out:
@@ -216,6 +224,9 @@ func next(r row) (text, name, after string) {
 // never cut: "Approve draft · Alex · 5m". A name in the words is cut
 // first, to leave them whole: "Bartholomew L… replied · 2m".
 func (m *Model) second(r row, w int) string {
+	if s, ok := m.transition(r, w); ok {
+		return s
+	}
 	text, name, after := next(r)
 	tail := ""
 	if a := age(r.at, m.now()); a != "" {
@@ -267,8 +278,10 @@ func (m *Model) glyph(r row, g int) (string, ansi.Style) {
 }
 
 // moving reports whether r, as state has it, goes to my agent or my Claude
-// now: its glyph spins.
-func moving(r row) bool { return r.status == "to your agent" || r.status == "to your Claude" }
+// now, or waits for my agent to read it: its glyph spins.
+func moving(r row) bool {
+	return r.status == "connecting" || r.status == "agent to read" || r.status == "to your Claude"
+}
 
 // btnW is how wide the selected row's actions button is, " ⋯" at the end
 // of its first line: every item leaves it room, so no column moves with
@@ -334,4 +347,31 @@ func (m *Model) line(r row, w int, sel bool) []string {
 func (m *Model) button(r row, x int) bool {
 	side := m.side()
 	return m.focused && r.item() && r.thread != "" && side-1 >= 4+btnW && x >= side-1-btnW
+}
+
+// shortNext is what happens next for a document on its way to my agent,
+// waiting for its read, or whose delivery failed, in a narrow sidebar, by
+// status.
+var shortNext = map[string]string{"connecting": "Connecting…", "agent to read": "Waiting…", "delivery failed": "Failed · Retry"}
+
+// transition is r's second line, w columns wide, while its document is on
+// its way to my agent, waits for its read, or failed: its words come
+// whole, before its age and then the other person, never cut; a narrower
+// line takes their short form. ok is false for any other row.
+func (m *Model) transition(r row, w int) (s string, ok bool) {
+	short, ok := shortNext[r.status]
+	if !ok {
+		return "", false
+	}
+	text, _, _ := next(r)
+	join := func(parts ...string) string {
+		return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " · ")
+	}
+	a := age(r.at, m.now())
+	for _, c := range []string{join(text, r.who, a), join(text, a), text, join(short, a), short} {
+		if ansi.StringWidth(c) <= w {
+			return c, true
+		}
+	}
+	return fit(short, w), true
 }

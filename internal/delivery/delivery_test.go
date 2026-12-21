@@ -24,7 +24,8 @@ import (
 // the thread, when the scanner flags nothing in it (ArriveDocument). Mark
 // is used only in hand, Give and ArriveDocument, hand only in Deliver and
 // Arrive, Deliver only in those two, Arrive only in that router, Give only
-// in the inbox's give, and ArriveDocument only in sessionReply, tests
+// in the inbox's give, and ArriveDocument only in sessionReply; a receipt
+// (Ack), which delivers nothing, only in rapt_read's readDocuments, tests
 // aside, even as a value, and no file dot-imports this package. In internal/tui/inbox, confirm, which delivers the gate's
 // bytes, is used only in gateKey, the key handler, which only Update calls,
 // and only Update builds a key press, a click on a button as its key, and
@@ -71,7 +72,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 						got[u] = append(got[u], where)
 					}
 				}
-				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive", "Give", "ArriveDocument"} {
+				for _, name := range []string{"Mark", "hand", "Deliver", "Arrive", "Give", "ArriveDocument", "Ack"} {
 					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
 						got[name] = append(got[name], where)
 					} else if id, ok := n.(*ast.Ident); ok && id.Name == name && where != "internal/delivery."+name && filepath.ToSlash(dir) == "internal/delivery" {
@@ -88,7 +89,7 @@ func TestMarkOnlyInDeliver(t *testing.T) {
 	}
 	want := map[string][]string{"Mark": {"internal/delivery.hand", "internal/delivery.Give", "internal/delivery.ArriveDocument"}, "hand": {"internal/delivery.Deliver", "internal/delivery.Arrive"},
 		"Give": {"internal/tui/inbox.give"}, "ArriveDocument": {"internal/cli.sessionReply"},
-		"Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, "Arrive": {"internal/cli.sessionAnswer"}, ".": nil,
+		"Deliver": {"internal/cli.deliverCmd", "internal/tui/inbox.confirm"}, "Arrive": {"internal/cli.sessionAnswer"}, "Ack": {"internal/mcp.readDocuments"}, ".": nil,
 		"confirm": {"internal/tui/inbox.gateKey"}, "approveGate": {"internal/tui/inbox.dialogClick"}, "dialogClick": {"internal/tui/inbox.Update"},
 		"gateKey": {"internal/tui/inbox.Update"}, "gateMsg": {"internal/tui/inbox.Update"}}
 	for k, v := range gateWant {
