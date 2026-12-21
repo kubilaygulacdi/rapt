@@ -37,10 +37,12 @@ If the installer prints PATH instructions, follow them before running `rapt demo
 
 With Git and a mouse-enabled terminal, you can try both inboxes without a Claude Code login. The local demo uses prepared drafts. The [recorded walkthrough](../README.md) shows live Claude Code sessions.
 
-1. As Alex, press Enter to read the question. Press `m`, choose **Approve** and click **Yes**.
-2. As Emma, open the incoming question and choose **Give to agent** from the same menu.
+The inbox groups threads by what happens next for you: **NEEDS YOU**, **WAITING** and **WITH AGENT**. Each step starts with the thread **Refund events** under NEEDS YOU. The line at the bottom says what to press.
+
+1. As Alex, press Enter to open the draft. Press `m`, choose **Approve** and click **Yes**. The thread moves to WAITING for Emma.
+2. As Emma, open Alex's document and choose **Give to agent** from the same menu. The thread moves to WITH AGENT. No agent runs in the demo, so it continues with a sample reply.
 3. Review and approve the sample reply.
-4. Read the signed reply as Alex. Press `q` to exit.
+4. As Alex, read Emma's signed reply. It stays under NEEDS YOU because no Claude session is waiting for it. In a live workspace, a reply can go straight to the Claude session that drafted the document. Press `q` to exit.
 
 The two identities, project repos and Git hub live in a temporary directory. Exiting the demo removes them. Your existing rapt setup stays separate.
 
@@ -77,7 +79,7 @@ Use `rapt team approve` and `rapt project approve` to approve teammates and thei
 2. In a regular terminal, run `rapt version`. On **v0.1.2**, run `rapt update`. On **v0.1.0 or v0.1.1**, repeat the [one-line install](#one-line-install). For a source build, rebuild from the new tag.
 3. Choose **Update** when rapt offers to refresh its Claude Code integration. If you skipped that step, run `rapt setup`. If you installed the integration separately in a project, run `rapt integration install claude` there too. Restart rapt and Claude Code so they use the new tools.
 4. Check that `rapt version` reports v0.2.0 or later on both sides. Run `rapt hub status` to check your existing hub. Your keys, membership and project registrations stay in place.
-5. Ask Claude to draft a document for a teammate. Review it in the outbox and approve it. The recipient opens it and chooses **Give to agent**. [Follow the exchange](workspace.md#exchanging-documents).
+5. Ask Claude to draft a document for a teammate. Review and approve it under **NEEDS YOU** in rapt's inbox. The recipient opens it and chooses **Give to agent**. [Follow the exchange](workspace.md#exchanging-documents).
 
 ### What happens to earlier work
 

@@ -23,7 +23,9 @@ func demoCmd() *command {
 		long: `Try both sides of a refund integration in the real inbox. Requires Git
 and an interactive terminal with mouse support. The drafts are examples.
 No Claude session, account or external hub is used. Press q to leave.
-The two identities, repos and local hub are temporary.`,
+The two identities, repos and local hub are temporary. The thread Refund
+events moves between NEEDS YOU, WAITING and WITH AGENT as each side acts;
+the line at the bottom says where to find it and what to press.`,
 		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
@@ -223,12 +225,22 @@ func (s *demoScreen) View() tea.View {
 		return v
 	}
 	person := []string{"Alex  /  merchant-ui", "Emma  /  payments-api", "Emma  /  payments-api", "Alex  /  merchant-ui"}[s.step]
-	hint := []string{
-		"Enter to read the question, then m > Approve and click Yes.",
-		"Enter to read Alex's question, then m > Give to agent.",
-		"Enter to review the sample reply, then m > Approve and click Yes.",
-		"Enter to read Emma's signed reply. Press q to finish.",
-	}[s.step]
+	// The list says where Refund events is; the open thread names its next
+	// controls and where the thread moves. Each fits 80 columns.
+	hints := [4][2]string{
+		{"Your draft Refund events is under NEEDS YOU. Press Enter to open it.",
+			"Press m > Approve and click Yes. Once sent, it moves to WAITING."},
+		{"Alex's Refund events arrived under NEEDS YOU. Press Enter to open it.",
+			"Press m > Give to agent. It moves to WITH AGENT. No agent runs here."},
+		{"A sample reply in Refund events is under NEEDS YOU. Press Enter to open it.",
+			"Press m > Approve and click Yes. Once sent, it moves to WAITING."},
+		{"Emma replied. Refund events is under NEEDS YOU. Press Enter to open it.",
+			"No Claude session waits here: the reply stays under NEEDS YOU. q to finish."},
+	}
+	hint := hints[s.step][0]
+	if s.Wide() {
+		hint = hints[s.step][1]
+	}
 	if thread, _ := s.Selected(); thread == "" && (s.step == 1 || s.step == 3) {
 		if sent, _ := s.DocumentProgress(s.thread); sent > 0 {
 			hint = "Thread removed. Press q to exit and run rapt demo to start over."
