@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rapt-logo-dark.png">
-    <img src="docs/assets/rapt-logo-light.png" alt="rapt" width="230">
+    <img src="docs/assets/rapt-logo-light.png" alt="rapt" width="280">
   </picture>
 </p>
 
