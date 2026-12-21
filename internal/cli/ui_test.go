@@ -440,6 +440,9 @@ func TestUIRules(t *testing.T) {
 			Rapt: config.Paths{Config: filepath.Join(home, ".config", "rapt"), Data: filepath.Join(home, ".local", "share", "rapt")}}
 	}
 	plain := claudeFlags(exe, "")
+	// The cases for Linux and macOS find the fake claude by its exec bits,
+	// which a Windows host doesn't keep; Windows' claude.exe needs none.
+	unix := runtime.GOOS != "windows"
 	for _, tt := range []struct {
 		name, goos, cwd string
 		c               integration.Claude
@@ -450,9 +453,13 @@ func TestUIRules(t *testing.T) {
 		{"refused in the home folder", "linux", home, at("linux", home), nil, "", false},
 		{"refused on macOS", "darwin", home, at("darwin", home), nil, "", false},
 		{"without rapt's rules", "linux", repo, integration.Claude{}, errors.New("no home"), real, false},
+		{"Windows, without rapt's rules", "windows", repo, integration.Claude{}, errors.New("no home"), filepath.Join(bin, "claude.exe"), false},
 		{"Windows, no sandbox for a guard", "windows", repo, at("windows", repo), nil, filepath.Join(bin, "claude.exe"), true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.goos != "windows" && !unix {
+				t.Skip("no exec bits for the fake claude on a Windows host")
+			}
 			walks := countWalks(t)
 			got, why, flags, later := uiRules(tt.goos, tt.c, tt.cerr, tt.cwd, exe, getenv)
 			want := plain
@@ -467,6 +474,9 @@ func TestUIRules(t *testing.T) {
 			}
 		})
 	}
+	if !unix {
+		return // the accepted cases below need the fake claude's exec bits
+	}
 	for _, goos := range []string{"linux", "darwin"} {
 		walks := countWalks(t)
 		got, why, flags, later := uiRules(goos, at(goos, repo), nil, repo, exe, getenv)
@@ -479,10 +489,16 @@ func TestUIRules(t *testing.T) {
 		}
 		c := at(goos, repo)
 		c.Guard = claudeGuard(goos, repo, []string{repo})
-		if !slices.Equal(flags, claudeFlags(exe, c.Session())) || !strings.Contains(flags[1], filepath.Join(repo, "docs", ".claude")) ||
-			!strings.Contains(flags[1], filepath.Join(repo, "**", ".claude")) {
+		if !slices.Equal(flags, claudeFlags(exe, c.Session())) || !strings.Contains(flags[1], jsonText(filepath.Join(repo, "docs", ".claude"))) ||
+			!strings.Contains(flags[1], jsonText(filepath.Join(repo, "**", ".claude"))) {
 			t.Errorf("%s: flags without the guard: %q", goos, flags[1])
 		}
 		_ = os.Remove(filepath.Join(repo, ".claude")) // Linux's, for darwin's run
 	}
+}
+
+// jsonText is s as a JSON string holds it, without the quotes.
+func jsonText(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
 }
