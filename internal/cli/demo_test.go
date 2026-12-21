@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestDemoNoTerminal(t *testing.T) {
@@ -55,8 +57,27 @@ func TestDemoExchange(t *testing.T) {
 			t.Fatalf("step %d advanced=%v, want %v", step, s.next, want)
 		}
 	}
+	// hint is the bottom line of step's screen 80 columns wide: whole, never cut.
+	hint := func(u *tui, step int, want ...string) {
+		t.Helper()
+		s := demoScreen{fullScreen: fullScreen{u.m}, thread: thread, step: step, width: 80, height: 402}
+		lines := strings.Split(ansi.Strip(s.View().Content), "\n")
+		last := lines[len(lines)-1]
+		if strings.Contains(last, "…") || ansi.StringWidth(last) > 80 {
+			t.Fatalf("step %d hint cut at 80 columns: %q", step, last)
+		}
+		for _, w := range want {
+			if !strings.Contains(last, w) {
+				t.Fatalf("step %d hint %q, want %q", step, last, w)
+			}
+		}
+	}
 	a := newTUI(t, tm, "alex")
 	check(a, 0, false)
+	hint(a, 0, "Refund events", "NEEDS YOU", "Enter")
+	a.keys("enter")
+	hint(a, 0, "m > Approve", "click Yes", "WAITING")
+	a.keys("esc")
 	a.menu(1)
 	a.want("Send this to Emma (payments-api)?")
 	a.click("[ No ]", false)
@@ -69,7 +90,9 @@ func TestDemoExchange(t *testing.T) {
 
 	e := newTUI(t, tm, "emma")
 	check(e, 1, false)
+	hint(e, 1, "Refund events", "NEEDS YOU", "Enter")
 	e.keys("enter")
+	hint(e, 1, "m > Give to agent", "WITH AGENT", "No agent")
 	e.menu(1)
 	check(e, 1, true)
 	e.m.Close()
@@ -78,15 +101,18 @@ func TestDemoExchange(t *testing.T) {
 	}
 	e = newTUI(t, tm, "emma")
 	check(e, 2, false)
+	hint(e, 2, "sample reply", "NEEDS YOU", "Enter")
 	e.menu(1)
 	e.want("Send this to Alex (merchant-ui)?")
 	e.click("[ Yes ]", false)
 	check(e, 2, true)
 	e.m.Close()
 	a = newTUI(t, tm, "alex")
+	hint(a, 3, "Emma replied", "NEEDS YOU", "Enter")
 	a.keys("enter")
 	a.want("Emma replied", "refund.updated", "paid or failed")
 	check(a, 3, false)
+	hint(a, 3, "No Claude session", "stays under NEEDS YOU", "q to finish")
 	a.m.Close()
 	if _, err := os.Stat(original); !os.IsNotExist(err) {
 		t.Fatalf("touched original home: %v", err)
