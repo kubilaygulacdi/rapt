@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kubilaygulacdi/rapt/internal/chime"
 )
 
 // TestSeen: what I opened is kept across sessions, each thread's highest
@@ -35,22 +39,70 @@ func TestSeen(t *testing.T) {
 	}
 }
 
-// TestNotifySeq: the bell, then OSC 777 on foot, urxvt and VTE terminals,
-// else OSC 9; a control character in the text can't end the sequence.
+// No test plays a sound: rapt's chime never stands for the bell here
+// unless a test says so.
+func init() {
+	newRinger = func(func(string) string) func() bool { return func() bool { return false } }
+}
+
+// TestNotifySeq: the sound, then OSC 777 on foot, urxvt and VTE terminals,
+// else OSC 9; a control character in the text can't end the sequence. The
+// sound is the bell, unless rapt's chime stands for it: then no bell.
 func TestNotifySeq(t *testing.T) {
 	for _, c := range []struct {
-		env  map[string]string
-		text string
-		want string
+		env   map[string]string
+		chime bool
+		text  string
+		want  string
 	}{
-		{nil, "core-api: needs your OK", "\a\x1b]9;rapt: core-api: needs your OK\x1b\\"},
-		{map[string]string{"TERM": "foot"}, "core-api: new", "\a\x1b]777;notify;rapt;rapt: core-api: new\x1b\\"},
-		{map[string]string{"VTE_VERSION": "7600"}, "a;b", "\a\x1b]777;notify;rapt;rapt: a b\x1b\\"},
-		{nil, "x\a\x1b\\y", "\a\x1b]9;rapt: x  \\y\x1b\\"},
+		{nil, false, "core-api: needs your OK", "\a\x1b]9;rapt: core-api: needs your OK\x1b\\"},
+		{map[string]string{"TERM": "foot"}, false, "core-api: new", "\a\x1b]777;notify;rapt;rapt: core-api: new\x1b\\"},
+		{map[string]string{"VTE_VERSION": "7600"}, false, "a;b", "\a\x1b]777;notify;rapt;rapt: a b\x1b\\"},
+		{nil, false, "x\a\x1b\\y", "\a\x1b]9;rapt: x  \\y\x1b\\"},
+		{nil, true, "core-api: needs your OK", "\x1b]9;rapt: core-api: needs your OK\x1b\\"},
+		{map[string]string{"TERM": "foot"}, true, "x\ay", "\x1b]777;notify;rapt;rapt: x y\x1b\\"},
 	} {
-		if got := notifySeq(func(k string) string { return c.env[k] })(c.text); got != c.want {
-			t.Errorf("%v %q: %q, want %q", c.env, c.text, got, c.want)
+		rings := 0
+		was := newRinger
+		newRinger = func(func(string) string) func() bool { return func() bool { rings++; return c.chime } }
+		got := notifySeq(func(k string) string { return c.env[k] })(c.text)
+		newRinger = was
+		if got != c.want || rings != 1 {
+			t.Errorf("%v chime %v %q: %q after %d rings, want %q after 1", c.env, c.chime, c.text, got, rings, c.want)
 		}
+	}
+}
+
+// TestRinger: rapt's ringer finds the system's ways once, at the first
+// notification, not when rapt ui starts, given rapt's data directory; a
+// chime plays then, and not again within the cooldown; with no way, the
+// bell.
+func TestRinger(t *testing.T) {
+	home := t.TempDir()
+	getenv := func(k string) string { return map[string]string{"RAPT_HOME": home}[k] }
+	var dirs []string
+	plays := 0
+	r := ringer(getenv, func(dir string) []chime.Way {
+		dirs = append(dirs, dir)
+		return []chime.Way{func(context.Context, []byte) (func() error, error) {
+			plays++
+			return func() error { return nil }, nil
+		}}
+	})
+	if len(dirs) != 0 {
+		t.Fatal("looked for ways before a notification")
+	}
+	for range 3 {
+		if !r() {
+			t.Error("no chime")
+		}
+	}
+	if want := []string{filepath.Join(home, "data")}; !slices.Equal(dirs, want) || plays != 1 {
+		t.Errorf("ways found for %q, %d plays; want %q, 1", dirs, plays, want)
+	}
+	none := ringer(func(string) string { return "" }, func(string) []chime.Way { return nil })
+	if none() {
+		t.Error("no way: no bell")
 	}
 }
 

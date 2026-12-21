@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 
+	"github.com/kubilaygulacdi/rapt/internal/chime"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
@@ -67,12 +69,14 @@ func saveSeen(path string, got map[string]int) {
 }
 
 // notifySeq is what rapt ui writes for something new that needs me (text,
-// rapt's words): the bell, then a desktop notification, OSC 777 where the
+// rapt's words): its sound, then a desktop notification, OSC 777 where the
 // terminal takes that one (foot, urxvt, VTE's), else OSC 9 (iTerm2,
 // kitty, WezTerm, Ghostty, Windows Terminal). A terminal that knows
-// neither ignores it.
+// neither ignores it. The sound is rapt's chime (internal/chime) where
+// the system can play it, else the bell.
 func notifySeq(getenv func(string) string) func(string) string {
 	osc777 := getenv("VTE_VERSION") != "" || strings.HasPrefix(getenv("TERM"), "foot") || strings.HasPrefix(getenv("TERM"), "rxvt")
+	ring := newRinger(getenv)
 	return func(text string) string {
 		text = "rapt: " + strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) || r == ';' && osc777 {
@@ -80,9 +84,36 @@ func notifySeq(getenv func(string) string) func(string) string {
 			}
 			return r
 		}, text)
-		if osc777 {
-			return "\a\x1b]777;notify;rapt;" + text + "\x1b\\"
+		bell := "\a"
+		if ring() {
+			bell = ""
 		}
-		return "\a\x1b]9;" + text + "\x1b\\"
+		if osc777 {
+			return bell + "\x1b]777;notify;rapt;" + text + "\x1b\\"
+		}
+		return bell + "\x1b]9;" + text + "\x1b\\"
+	}
+}
+
+// newRinger is how notifySeq rings: rapt's chime through the system's
+// ways (chime.System). Tests swap it for one that plays nothing.
+var newRinger = func(getenv func(string) string) func() bool { return ringer(getenv, chime.System) }
+
+// ringer starts the chime and reports whether it stands for the bell
+// (chime.Player.Ring), through the ways system finds at the first
+// notification, given rapt's data directory for the chime's file ("" if
+// it has none).
+func ringer(getenv func(string) string, system func(dir string) []chime.Way) func() bool {
+	var once sync.Once
+	var p *chime.Player
+	return func() bool {
+		once.Do(func() {
+			dir := ""
+			if c, err := config.Resolve(getenv); err == nil {
+				dir = c.Data
+			}
+			p = chime.New(system(dir)...)
+		})
+		return p.Ring()
 	}
 }
