@@ -42,7 +42,7 @@ checkout-web stops polling refunds and takes a webhook instead.
 
 // TestDocuments: Ada's agent drafts a document to core-api; it stays on
 // her machine, a second call with its thread replaces it, and only her
-// approve in rapt's menu sends it. It lands in Bora's INBOX, bold, with a
+// approve in rapt's menu sends it. It lands under Bora's NEEDS YOU, bold, with a
 // bell; Bora's agent replies in the thread, and Ada's row says so. Who may
 // write, and where, is checked on both sides, and a kind a newer rapt
 // wrote is listed invalid with what to do.
@@ -110,14 +110,14 @@ func TestDocuments(t *testing.T) {
 
 	// Bora's inbox is open before anything arrives.
 	b := newTUI(t, tm, "bora")
-	b.want("INBOX (0)")
+	b.want("NEEDS YOU (0)")
 
-	// Ada's inbox: the draft in OUTBOX; Enter reads it, the menu approves
+	// Ada's inbox: the draft under NEEDS YOU; Enter reads it, the menu approves
 	// it, its exact bytes shown whole, as the short view shows the title
 	// only.
 	u := newTUI(t, tm, "ada")
-	u.want("OUTBOX (1)", " ! core-api · Refund webhook: what chec… · Bora  not sent yet")
-	u.pick(thread, "not sent yet")
+	u.want("NEEDS YOU (1)", " ● Refund webhook: what checkout-web needs", "   Approve draft · Bora · ")
+	u.pick(thread, "Approve draft")
 	u.keys("enter")
 	u.want("Your document, not sent yet", "Which states do you send, and how often?")
 	u.keys("esc")
@@ -130,8 +130,8 @@ func TestDocuments(t *testing.T) {
 	if !regexp.MustCompile(`Sent threads/\d{4}/` + thread + `/001-document\.v1\.md\.`).MatchString(u.view()) {
 		t.Fatalf("not sent:\n%s", u.view())
 	}
-	u.want("· Bora  waiting for Bora")
-	u.pick(thread, "waiting for Bora")
+	u.want("WAITING (1)", "   Waiting for Bora · ")
+	u.pick(thread, "Waiting for Bora")
 	u.keys("enter")
 	u.want("Sent · waiting for Bora's reply", "Ada · document · ")
 	es, _ := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
@@ -142,7 +142,7 @@ func TestDocuments(t *testing.T) {
 	// Bora's inbox: a bold row that needs him, with a bell and a notice.
 	b.now = b.now.Add(time.Minute)
 	b.poll()
-	b.want("INBOX (1)", " ! core-api · Refund webhook: what checkout-web n… · Ada  new")
+	b.want("NEEDS YOU (1)", " ● Refund webhook: what checkout-web needs", "   New document · Ada · ")
 	for l := range strings.Lines(b.m.View().Content) {
 		if strings.Contains(l, "Refund webhook") && !strings.Contains(l, "\x1b[1") {
 			t.Errorf("the row is not bold: %q", l)
@@ -176,7 +176,7 @@ func TestDocuments(t *testing.T) {
 	}
 	u.now = u.now.Add(time.Minute)
 	u.poll()
-	u.want("Bora replied · "+thread, " ! core-api · Refund webhook: what … · Bora  replied")
+	u.want("core-api · "+thread, "NEEDS YOU (1)", "   Bora replied · ")
 	if !strings.Contains(strings.Join(u.notices, "\n"), "Bora replied: Refund webhook: what checkout-web needs") || u.notices[0] != "Your document to Bora was sent" {
 		t.Errorf("ada's notices: %q", u.notices)
 	}
@@ -306,12 +306,12 @@ func TestGiveToAgent(t *testing.T) {
 	// Bora's inbox, as 'rapt inbox --tui': Give to agent is in the menu,
 	// and says what to type in his Claude.
 	b := newTUI(t, tm, "bora")
-	b.pick(thread, "· Ada  new")
+	b.pick(thread, "New document · Ada")
 	b.keys("m")
 	b.want("│ Open          │", "│ Give to agent │")
 	b.keys("esc")
 	b.menu(1)
-	b.want("Given to your agent: in your Claude in core-api, type /rapt read "+thread+".", "INBOX (0)", "· Ada  with your agent")
+	b.want("Given to your agent: in your Claude in core-api, type /rapt read "+thread+".", "NEEDS YOU (0)", "WITH AGENT (1)", "With agent · Ada")
 	es, _ := audit.New(filepath.Join(tm.homes["bora"], "data", "audit.jsonl")).Read()
 	if got := events(es); !strings.HasSuffix(got, "document.received document.given_to_agent") {
 		t.Errorf("bora's audit log: %s", got)
@@ -328,7 +328,7 @@ func TestGiveToAgent(t *testing.T) {
 
 	// Ada can't give her own document.
 	u := newTUI(t, tm, "ada")
-	u.pick(thread, "waiting for Bora")
+	u.pick(thread, "Waiting for Bora")
 	u.keys("m")
 	u.not("Give to agent")
 	u.keys("esc")
@@ -337,12 +337,12 @@ func TestGiveToAgent(t *testing.T) {
 	sendDocument(t, tm, bora, "bora", thread, "# Re: refund webhook\n\nWe send pending, paid and failed.\n")
 	b.now = b.now.Add(time.Minute)
 	b.poll()
-	b.want("· Ada  waiting for Ada")
+	b.want("Waiting for Ada")
 	u.now = u.now.Add(time.Minute)
 	u.poll()
-	u.pick(thread, "· Bora  replied")
+	u.pick(thread, "Bora replied · ")
 	u.menu(1)
-	u.want("· Bora  with your agent")
+	u.want("With agent · Bora")
 	callTool(t, ada, "rapt_read", map[string]any{"thread": thread}, false, "from: bora\n")
 	callTool(t, ada, "rapt_read", map[string]any{"thread": thread, "seq": 1}, true, "no seq 1 of thread "+thread+" has been given to you")
 }
@@ -367,7 +367,7 @@ func TestGiveToAgentPane(t *testing.T) {
 			return "", "/home/bora/core-api"
 		}
 	})
-	b.pick(thread, "· Ada  new")
+	b.pick(thread, "New document · Ada")
 	b.keys("enter") // the reading screen, then its menu's Give to agent
 	b.menu(1)
 	if b.m.Wide() {
@@ -380,7 +380,7 @@ func TestGiveToAgentPane(t *testing.T) {
 	if len(got) != 1 || got[0] != want || !strings.HasSuffix(want.Path, "/001-document.v1.md") || len(want.Sum) != 64 || want.ID == "" {
 		t.Fatalf("Hand got %+v, want %+v", got, want)
 	}
-	b.want("Opening Claude in core-api…", "· Ada  to your agent")
+	b.want("Opening Claude in core-api…", "Going to your agent · Ada")
 	if !slices.Equal(b.claudes, []string{"/home/bora/core-api"}) {
 		t.Errorf("Claude opened in %q", b.claudes)
 	}
@@ -391,7 +391,7 @@ func TestGiveToAgentPane(t *testing.T) {
 		b.ticks = b.ticks[1:]
 		b.send(tick(b.now))
 	}
-	b.want("Your Claude in core-api was woken to read it; if it doesn't, type /rapt read "+thread+" there.", "· Ada  with your agent")
+	b.want("Your Claude in core-api was woken to read it; if it doesn't, type /rapt read "+thread+" there.", "With agent · Ada")
 	if len(b.focused) != 0 {
 		t.Errorf("a hand-over after a retry, 3 s after the Give, took the focus to %q", b.focused)
 	}
@@ -405,7 +405,7 @@ func TestGiveToAgentPane(t *testing.T) {
 		thread := sendDocument(t, tm, mcpSession(t, tm, "ada"), "ada", "", docBody)
 		b.now = b.now.Add(time.Minute)
 		b.poll()
-		b.pick(thread, "· Ada  new")
+		b.pick(thread, "New document · Ada")
 		b.keys("enter")
 		b.focused = nil
 		b.m.Focus(focused)
@@ -452,9 +452,9 @@ func TestDocumentReadPaths(t *testing.T) {
 		t.Errorf("a give of other bytes: %v", err)
 	}
 	b := newTUI(t, tm, "bora")
-	b.pick(thread, "· Ada  new")
+	b.pick(thread, "New document · Ada")
 	b.menu(1)
-	b.want("· Ada  with your agent")
+	b.want("With agent · Ada")
 	tm.run("bora", "", exitOK, "│ - "+text+"\n", "", "show", thread)
 	for _, args := range [][]string{{"known", "core-api"}, {"inbox"}, {"status"}} {
 		if out := tm.run("bora", "", exitOK, "", "", args...); strings.Contains(out, text) {
@@ -470,7 +470,8 @@ func TestDocumentReadPaths(t *testing.T) {
 	tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
 	b.now = b.now.Add(time.Minute)
 	b.poll()
-	b.pick(thread, "· Ada  closed")
+	b.want("▾ CLOSED (1)") // the selected thread closed: CLOSED opens on it
+	b.pick(thread, "Closed · Ada")
 	b.keys("m")
 	b.not("Give to agent")
 	b.keys("esc")
@@ -615,7 +616,7 @@ func TestReplyRow(t *testing.T) {
 	if len(got) != 1 || got[0].Thread != thread || got[0].Seq != 2 || got[0].From != "bora" || got[0].Project != "core-api" || got[0].Mine != "checkout-web" || len(got[0].Sum) != 64 {
 		t.Fatalf("Reply got %+v", got)
 	}
-	u.pick(thread, "· Bora  replied")
+	u.pick(thread, "Bora replied · ")
 	u.keys("enter")
 	u.want("Bora replied · no Claude of yours in checkout-web is waiting for rapt: give it to your agent")
 	u.keys("esc")
@@ -632,7 +633,7 @@ func TestReplyRow(t *testing.T) {
 	sendDocument(t, tm, bora, "bora", thread, "# Re 2\n\nDone.\n")
 	u.now = u.now.Add(time.Minute)
 	u.poll()
-	u.pick(thread, "· Bora  replied")
+	u.pick(thread, "Bora replied · ")
 	u.keys("enter")
 	u.want("Bora replied · the scanner flagged it: read it, then give it to your agent")
 }
@@ -661,7 +662,7 @@ func TestReplyRules(t *testing.T) {
 	thread := sendDocument(t, tm, ada, "ada", "", docBody)
 	b.now = b.now.Add(time.Minute)
 	b.poll()
-	b.want("· Ada  new")
+	b.want("New document · Ada")
 	sendDocument(t, tm, bora, "bora", thread, "# Re\n\nYes.\n")
 	sendDocument(t, tm, cem, "cem", thread, "# Also\n\nAnd retries.\n") // Cem owns core-api too: Bora's side
 	b.now = b.now.Add(time.Minute)
@@ -753,7 +754,7 @@ func TestReplyConfirmLine(t *testing.T) {
 		thread := sendDocument(t, tm, mcpSessionAt(t, tm, "ada", c.wd), "ada", "", docBody)
 		callTool(t, bora, "rapt_draft_document", map[string]any{"thread": thread, "body": "# Re\n\nYes.\n"}, false, "saved")
 		b := newTUI(t, tm, "bora")
-		b.pick(thread, "not sent yet")
+		b.pick(thread, "Approve draft")
 		b.menu(1)
 		b.want(c.want, yesNo)
 		b.not("Send this to Bora", "(core-api)?")

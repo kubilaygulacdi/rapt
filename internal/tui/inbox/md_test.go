@@ -79,14 +79,15 @@ func TestReadingScreen(t *testing.T) {
 	m.snap.views = map[string][]flow.Msg{"T-1": {{Msg: req}, {Msg: ans}}}
 	m.snap.drafts = map[string]message.Message{"T-1": draft}
 	m.snap.names = map[string]string{"ada": "Ada", "bora": "Bora"}
+	m.seen["T-1"] = 2 // the answer read already: it opens at its top
 	m.SetSize(70, 30)
-	m.cur = 2
+	m.cur = 1
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !m.thread || !m.Wide() {
 		t.Fatal("Enter did not open the reading screen")
 	}
 	v := ansi.Strip(m.View().Content)
-	for _, w := range []string{"│Ready: check and send · T-1", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
+	for _, w := range []string{"│Ready: check and send", "│core-api · T-1", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
 		"│Q1. Where does a refund change state?", "│<U+001B>[31mred<U+001B>[m", "esc back"} {
 		if !strings.Contains(v, w) {
 			t.Errorf("the reading screen lacks %q:\n%s", w, v)
@@ -116,10 +117,11 @@ func TestReadingScreen(t *testing.T) {
 		t.Error("Esc left the reading screen open")
 	}
 
-	// A box too narrow for the rows beside it: the reading screen alone.
+	// A box too narrow for the rows beside it: the reading screen alone,
+	// where it was.
 	m.SetSize(30, 20)
 	m.Update(tea.MouseClickMsg{X: 4, Y: 2, Button: tea.MouseLeft})
-	if v = ansi.Strip(m.View().Content); !m.thread || !strings.Contains(v, "── Ada · request") || strings.Contains(v, "OUTBOX") {
+	if v = ansi.Strip(m.View().Content); !m.thread || m.scroll != 4 || !strings.Contains(v, "Context line.") || strings.Contains(v, "NEEDS YOU") {
 		t.Errorf("a click in a narrow box:\n%s", v)
 	}
 }

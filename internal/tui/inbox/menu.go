@@ -255,20 +255,24 @@ func (m *Model) rightClick(c tea.Mouse) tea.Cmd {
 		return nil
 	}
 	rows, body := m.rows(), m.h-len(m.foot())
-	if n := m.top(body) + c.Y; c.Y < body && n < len(rows) && rows[n].item() && rows[n].thread != "" {
-		m.cur, m.scroll = n, 0
+	if n, _ := rowAt(rows, m.top(body), c.Y); c.Y < body && n >= 0 && rows[n].item() && rows[n].thread != "" {
+		if n != m.cur {
+			m.cur, m.scroll = n, 0
+		}
 		m.openMenu(rows[n], c.X, c.Y)
 	}
 	return nil
 }
 
-// menuHere opens the selected row's menu from the keyboard: beside the
+// menuHere opens the selected row's menu from the keyboard: below the
 // row, or, on the reading screen alone in the box, at its top.
 func (m *Model) menuHere() {
 	if m.thread && m.side() == m.w {
 		m.openMenu(m.selected(), 2, 1)
 		return
 	}
-	body := m.h - len(m.foot())
-	m.openMenu(m.selected(), 3, m.cur-m.top(body)+1)
+	body, rows := m.h-len(m.foot()), m.rows()
+	cur := min(m.cur, len(rows)-1)
+	off := offsets(rows)
+	m.openMenu(m.selected(), 3, off[cur]+height(rows[cur])-m.top(body))
 }

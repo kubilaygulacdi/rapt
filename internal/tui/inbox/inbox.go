@@ -1,6 +1,6 @@
 // Package inbox is rapt's inbox in the terminal (docs/design.md §2.4): a
-// sidebar of what needs me, my Inbox and my Outbox, the selected thread's
-// messages, and the gate screens, approve and deliver (gate.go), which keep
+// sidebar of my threads grouped by where they stand (groups.go), the
+// selected thread's messages, and the gate screens, approve and deliver (gate.go), which keep
 // the rules of 'rapt approve' and 'rapt deliver' (§5) by calling the same
 // flow and delivery functions.
 //
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -119,17 +120,21 @@ type Alert string
 
 func (a Alert) Alert() string { return string(a) }
 
-// row is one item of the sidebar. Its kind: 'h' a section heading, 'D' my
-// draft (approve), 'A' an answer to my request not delivered (deliver), 'R'
-// a request or follow-up to answer, 't' a thread with nothing for me to
-// do, 'i' the Invalid heading, 'x' an invalid message, never actionable;
-// the TEAM section's (team.go), never selected: '-' the blank line above
-// it, 'T' its heading, with the hub's name as label and the approved
-// people as seq, 'p' a person, with their tree glyph as label.
+// row is one item of the sidebar. Its kind: 'h' a group's heading, with
+// the group as seq, 'D' my draft (approve), 'A' an answer to my request
+// not delivered (deliver), 'R' a request or follow-up to answer, 't' a
+// thread with nothing for me to do but read it, 'z' the CLOSED group's
+// heading, which opens and folds it, 'i' the Invalid heading, 'x' an
+// invalid message, never actionable; the TEAM section's (team.go), never
+// selected: '-' the blank line above it, 'T' its heading, with the hub's
+// name as label and the approved people as seq, 'p' a person, with their
+// tree glyph as label.
 // A thread has one item, the first of those it has. An item shows its
-// project, its thread's title and the other person, and its state: a
-// glyph's (needs, busy or done) and its status, what happens next for me,
-// short and in full; all printable already. todo is what is left to do in
+// thread's title, then what happens next for me, the other person and how
+// long ago its thread last moved (groups.go); its project is in the
+// details. Its state: a glyph's (needs, busy or done) and its status, what
+// happens next for me, short and in full; all printable already. todo is
+// what is left to do in
 // my draft answer not finished yet, which Approve refuses and Edit
 // finishes in my editor: "answer Q6"; "" for none. label is a heading's or an invalid
 // message's text. ver is the seq of its latest state new to me: its own
@@ -155,20 +160,24 @@ type row struct {
 	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
 	from, sum           string // that document's sender, and the SHA-256 of its file as read
 	reply               bool   // that document replies to one of mine: it came after one, from the other side of the thread
+	lead                string // the name of who wrote a thread of documents' latest message
+	origin              string // the project its thread was opened from (its request's Ref), "" if unknown
+	out                 bool   // its thread is mine, opened from my side (the Outbox): rows sets it
 	mate
 }
 
-// The glyphs, in the order the rows of a section go: ! what needs me, a
-// spinner while something happens (something goes to my agent, the
-// other side answers), ✓ what is done.
+// The states, which with the status say a row's group (groups.go): needs
+// me; busy, while the other side answers or something goes to my agent;
+// done.
 const (
 	needs = iota
 	busy
 	done
 )
 
-// snapshot is what one sync read, at Peek's ver: the sections Outbox (my
-// threads), Inbox (to my projects) and Invalid, each listed thread's checked
+// snapshot is what one sync read, at Peek's ver: by who opened them,
+// the threads I opened (Outbox), those to my projects (Inbox), not
+// shown so (rows groups them), and Invalid, each listed thread's checked
 // messages and state, the thread panes laid out so far, and a notice for
 // each message of my threads, by thread and seq.
 type snapshot struct {
@@ -219,6 +228,8 @@ type Model struct {
 	cur      int                // the selected row
 	scroll   int                // of the thread view
 	invalid  bool               // the Invalid group is expanded
+	closed   bool               // the CLOSED group is open
+	anchor   anchor             // where the thread just opened starts, until I scroll it
 	focused  bool               // the model has the input: its selection shows
 	thread   bool               // the selected thread is open, in a narrow box
 	cancel   bool               // the focus left while a gate screen was opening
@@ -468,7 +479,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
-		r := row{kind: kind, at: latest[thread], title: title(req), project: one(req.To.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
+		r := row{kind: kind, at: latest[thread], title: title(req), project: one(req.To.Project), origin: one(req.Ref.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
 		if who != "" {
 			r.who = name(who)
 		}
@@ -485,6 +496,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
 				r.given = last.Path != "" && delivery.Given(recs, last)
 				r.glyph, r.status, r.full = documents(t, me, name, r.given)
+				r.lead = name(t.Messages[len(t.Messages)-1].From)
 				if t.State != message.StateClosed {
 					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
 					r.reply = otherSide(t, me, last.Msg.From) && slices.ContainsFunc(t.Messages, func(x message.Message) bool {
@@ -746,29 +758,8 @@ func (m *Model) arrived(ns []news) tea.Cmd {
 // one is s as one printable line.
 func one(s string) string { return strings.ReplaceAll(flow.Printable(s), "\n", " ") }
 
-// rows is the sidebar's rows: the Inbox, then the Outbox, each its heading,
-// with how many of its rows need me ("INBOX (2)"), and its items, newest
-// first (row.at), whatever their state: the glyph, bold and the count say
-// what needs me; then the Invalid group, and last the TEAM section.
-func (m *Model) rows() []row {
-	var out []row
-	for _, i := range []int{1, 0} {
-		sec := slices.Clone(m.snap.secs[i])
-		slices.SortStableFunc(sec, func(a, b row) int { return b.at.Compare(a.at) })
-		h := row{kind: 'h', label: fmt.Sprintf("%s (%d)", [2]string{"OUTBOX", "INBOX"}[i], m.needs(sec))}
-		out = append(append(out, h), sec...)
-	}
-	if n := len(m.snap.secs[2]); n > 0 {
-		out = append(out, row{kind: 'i', label: fmt.Sprintf("INVALID (%d), never acted on %s", n, map[bool]string{false: "▸", true: "▾"}[m.invalid])})
-		if m.invalid {
-			out = append(out, m.snap.secs[2]...)
-		}
-	}
-	return append(out, m.snap.team.rows()...)
-}
-
 // item reports whether r is an item: a thread's row.
-func (r row) item() bool { return strings.IndexByte("hix-Tp", r.kind) < 0 }
+func (r row) item() bool { return strings.IndexByte("hzix-Tp", r.kind) < 0 }
 
 // pick reports whether r can be selected: not a heading nor the TEAM
 // section's.
@@ -805,112 +796,6 @@ var (
 	green  = ansi.Style{}.ForegroundColor(ansi.Green)
 	spin   = []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 )
-
-// cols is how wide the items' status column is in w columns: the widest
-// status; 0, none, when a title would get fewer than 12 columns beside
-// the widest project and person.
-func (m *Model) cols(rows []row, w int) (status int) {
-	fixed := 0
-	for _, r := range rows {
-		if r.item() {
-			fixed = max(fixed, ansi.StringWidth(r.project)+min(ansi.StringWidth(r.who), 14))
-			status = max(status, ansi.StringWidth(m.state(r).status))
-		}
-	}
-	if w-btnW-3-fixed-6-2-status < 12 {
-		status = 0
-	}
-	return status
-}
-
-// item is r's project, title and person, "core-api · Refund webhook · Ada",
-// at most w columns wide: the person at most 14, then the title cut first,
-// then the project, never the person.
-func item(r row, w int) string {
-	who := fit(r.who, 14)
-	join := func(p, t string) string {
-		return strings.Join(slices.DeleteFunc([]string{p, t, who}, func(s string) bool { return s == "" }), " · ")
-	}
-	over := func(s string) int { return ansi.StringWidth(s) - w }
-	switch s := join(r.project, r.title); {
-	case over(s) <= 0:
-		return s
-	case ansi.StringWidth(r.title)-over(s) >= 2: // at least "R…"
-		return join(r.project, fit(r.title, ansi.StringWidth(r.title)-over(s)))
-	case ansi.StringWidth(r.project)-over(join(r.project, "")) >= 2:
-		return join(fit(r.project, ansi.StringWidth(r.project)-over(join(r.project, ""))), "")
-	default:
-		return fit(who, w)
-	}
-}
-
-// btnW is how wide the selected row's actions button is, " ⋯" at its end:
-// every item leaves it room, so no column moves with the selection.
-const btnW = 2
-
-// line is what r shows, w columns wide: a heading or an invalid message;
-// an item as its glyph after a blank column, then its project, title and
-// person (item) and, if status > 0, its status, in a column status wide;
-// bold while its latest state is new to me (unseen), faint once done and
-// seen. The section says whether I asked or am asked. sel: r is the
-// selected row, shown reversed, with its actions button ⋯ last (button).
-func (m *Model) line(r row, w, status int, sel bool) string {
-	if strings.IndexByte("-Tp", r.kind) >= 0 {
-		return teamLine(r, w)
-	} else if !r.item() {
-		l := fit(r.label, w)
-		switch head, n, ok := strings.Cut(l, " "); {
-		case sel:
-			return rev.Styled(pad(l, w))
-		case r.kind == 'x':
-			return l
-		case r.kind == 'h' && ok && n != "(0)":
-			return bold.Styled(head+" ") + yellow.Bold().Styled(n)
-		default:
-			return bold.Styled(l)
-		}
-	}
-	mark, g, gs, rs := " ", string(spin[m.spin%len(spin)]), ansi.Style{}, ansi.Style{}
-	if r = m.state(r); m.unseen(r) {
-		rs = bold
-	} else if r.glyph == done {
-		rs = faint
-	}
-	switch r.glyph {
-	case needs:
-		g, gs = "!", yellow
-	case done:
-		g, gs = "✓", green
-	}
-	cw, tail := w, ""
-	if w >= 4+btnW {
-		cw, tail = w-btnW, strings.Repeat(" ", btnW)
-	}
-	iw := cw - 3 - min(status, 1)*(2+status)
-	rest := " " + pad(item(r, iw), iw)
-	if status > 0 {
-		rest += "  " + r.status
-	}
-	if rest = pad(rest, cw-2); sel {
-		if tail != "" && r.thread != "" {
-			tail = rev.Styled(" ") + slices.Clone(bold).Reverse(true).Styled("⋯")
-		}
-		return rev.Styled(mark) + gs.Reverse(true).Styled(g) + slices.Clone(rs).Reverse(true).Styled(rest) + tail
-	}
-	return mark + gs.Styled(g) + rs.Styled(rest) + tail
-}
-
-// button reports whether x, on the selected row r, is on its actions
-// button ⋯, drawn in a sidebar side columns wide (its last column, the gap
-// before the reading screen, and the one before the button count too).
-func (m *Model) button(r row, x int) bool {
-	side := m.side()
-	return m.focused && r.item() && r.thread != "" && side-1 >= 4+btnW && x >= side-1-btnW
-}
-
-// top is the first row shown in a body of n lines: the selected row and
-// one more on screen.
-func (m *Model) top(n int) int { return max(m.cur+2-n, 0) }
 
 // Selected is the thread and seq of the selected row, "" and 0 if it has
 // none: what the rows' text does not name, for tests.
@@ -963,7 +848,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		sel := m.selected()
 		if m.learn {
 			m.learn = false
-			m.saw(slices.Concat(msg.secs[0], msg.secs[1])...)
+			m.learnSeen(msg.snapshot)
 		}
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
 		old, first := m.snap, !m.synced
@@ -974,19 +859,32 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		cmd = tea.Batch(cmd, m.spinTick()) // its spinners turn
 		// The same row, else one of the same thread: its draft, once an
 		// agent's lands.
-		if m.cur = slices.Index(m.rows(), sel); m.cur < 0 {
-			m.cur = max(slices.IndexFunc(m.rows(), func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
+		if m.folded(sel.thread) { // the selected thread closed: CLOSED opens, the selection stays on it
+			m.closed = true
+		}
+		// CLOSED's or Invalid's heading, whose count may change: the same
+		// kind; gone, the top heading, so Enter opens no thread I did not
+		// choose.
+		heading := sel.thread == "" && (sel.kind == 'z' || sel.kind == 'i')
+		switch rows := m.rows(); {
+		case slices.Contains(rows, sel):
+			m.cur = slices.Index(rows, sel)
+		case heading:
+			m.cur = max(slices.IndexFunc(rows, func(r row) bool { return r.kind == sel.kind }), 0)
+		default:
+			m.cur = max(slices.IndexFunc(rows, func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
 		}
 		if sel.thread != "" && m.selected().thread != sel.thread {
 			m.thread, m.scroll = false, 0
 		}
-		if !m.rows()[m.cur].pick() {
+		if !m.rows()[m.cur].pick() && !heading {
 			m.move(1)
 		}
 		return m, cmd
 	case spinTicked:
 		return m, m.ticked()
 	case handed:
+		defer m.keep(m.selected()) // its row changes group: the selection stays on its thread
 		if msg.ok {
 			return m, m.sync() // its row shows it delivered
 		}
@@ -995,10 +893,13 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case editReady, edited, editSaved, deleted:
 		return m, m.editMsg(msg)
 	case gave:
+		defer m.keep(m.selected())
 		return m, m.gaveMsg(msg)
 	case handMsg:
+		defer m.keep(m.selected())
 		return m, m.handEnd(msg)
 	case replied:
+		defer m.keep(m.selected())
 		return m, m.repliedMsg(msg)
 	case tea.KeyPressMsg:
 		if m.notice = ""; m.menu != nil {
@@ -1120,9 +1021,14 @@ func (m *Model) act(k string) tea.Cmd {
 		switch {
 		case r.kind == 'i':
 			m.invalid = !m.invalid
+		case r.kind == 'z':
+			m.closed = !m.closed
 		case r.thread != "":
+			if seq := m.lastUnread(r); seq > 0 { // it opens at the newest message new to me
+				m.anchor = anchor{r.thread, seq, -1}
+			}
 			m.saw(r)
-			m.thread, m.scroll = true, 0
+			m.thread = true
 		}
 	case "approve", "deliver":
 		if !m.opening && (k == "approve" && r.kind == 'D' && r.todo == "" || k == "deliver" && r.kind == 'A') {
@@ -1141,6 +1047,7 @@ func (m *Model) act(k string) tea.Cmd {
 		}
 	case "give":
 		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil {
+			defer m.keep(r) // going to my agent, it moves to WITH AGENT
 			m.saw(r)
 			return m.give(r)
 		}
@@ -1155,17 +1062,22 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	if r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
 	}
-	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
-	if p == nil || p.w != w || p.full != full || p.head != head {
-		var d *message.Message
-		if dr, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
-			d = &dr
+	if r.thread == "" {
+		return nil
+	}
+	p := m.pane(r, w)
+	if a := m.anchor; a.thread != "" {
+		if a.thread != r.thread || a.at >= 0 && a.at != top { // another thread, or scrolled since
+			m.anchor = anchor{}
+		} else if l, ok := p.find(a.seq); ok {
+			top = l
 		}
-		p = newPane(r.thread, m.snap.states[r.thread], m.snap.views[r.thread], d, w, full, m.name, m.snap.earlier[r.thread], head)
-		m.snap.panes[r.thread] = p
 	}
 	p.fill(top + n)
 	m.scroll = min(top, max(len(p.lines)-n, 0))
+	if m.anchor.thread != "" {
+		m.anchor.at = m.scroll
+	}
 	if p.whole && p.done() && m.scroll+n >= len(p.lines) && m.menu == nil { // my draft's last line shows, and every character of it
 		if m.reads == nil {
 			m.reads = map[string][32]byte{}
@@ -1173,6 +1085,49 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 		m.reads[r.thread] = p.mine
 	}
 	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
+}
+
+// pane is r's thread's pane w columns wide, laid out as far as it was.
+func (m *Model) pane(r row, w int) *pane {
+	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
+	if p == nil || p.w != w || p.full != full || p.head != head {
+		var d *message.Message
+		if dr, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
+			d = &dr
+		}
+		p = newPane(r.thread, m.snap.states[r.thread], m.snap.views[r.thread], d, w, full, m.name, m.snap.earlier[r.thread], head, repos(r))
+		m.snap.panes[r.thread] = p
+	}
+	return p
+}
+
+// paneW is how wide the reading screen is: beside the rows, or alone.
+func (m *Model) paneW() int {
+	if side := m.side(); side < m.w {
+		return m.w - side - 1
+	}
+	return m.w
+}
+
+// lastUnread is the seq of the last message in r's thread new to me from
+// the other side, not its first: where opening it starts, never my draft
+// after it. 0 when there is none: it opens where it was.
+func (m *Model) lastUnread(r row) (seq int) {
+	for i, x := range m.snap.states[r.thread].Messages {
+		if i > 0 && x.From != m.snap.me && x.Seq > m.seen[r.thread] {
+			seq = x.Seq
+		}
+	}
+	return seq
+}
+
+// anchor is where the reading screen of a thread just opened starts: the
+// heading of its message at seq, found again at each width (a resize, the
+// workspace widening its slot) for as long as the person has not scrolled
+// it: at is the scroll it left, -1 before it is shown.
+type anchor struct {
+	thread  string
+	seq, at int
 }
 
 // View is the box's lines, the actions menu over them while it is open.
@@ -1221,15 +1176,22 @@ func (m *Model) view() string {
 	} else if side < m.w && m.cur < len(rows) {
 		right = m.threadView(rows[m.cur], m.scroll, body, m.w-side-1)
 	}
-	top := m.top(body)
-	status := m.cols(rows, side-1)
+	top := 0
+	if m.synced {
+		top = m.top(body)
+	}
 	rows = fitTeam(rows, top+body)
+	// Only the rows on screen are drawn: from the one holding line top.
+	lines := map[int]string{}
+	off := offsets(rows)
+	for n := max(sort.SearchInts(off, top+1)-1, 0); n < len(rows) && off[n] < top+body; n++ {
+		for i, l := range m.line(rows[n], side-1, n == m.cur && m.focused && m.synced) {
+			lines[off[n]+i] = l
+		}
+	}
 	var b strings.Builder
 	for i := range body {
-		l := ""
-		if n := top + i; n < len(rows) {
-			l = m.line(rows[n], side-1, status, n == m.cur && m.focused && m.synced)
-		}
+		l := lines[top+i]
 		b.WriteString(pad(l, side))
 		if i < len(right) {
 			b.WriteString("│" + fit(right[i], m.w-side-1))
@@ -1260,11 +1222,11 @@ func (m *Model) foot() []string {
 		status = red.Styled(status + " · the last sync failed: " + one(m.syncErr))
 	}
 	var foot []string
-	// Rows too narrow for their status: the selected row's, in full, what
-	// happens next.
-	if w := m.cols(m.rows(), m.side()-1); w == 0 && m.synced && m.selected().item() {
+	// A narrow box, with no reading screen beside the rows: the selected
+	// row's details, what happens next in full and its projects.
+	if m.side() == m.w && m.synced && m.selected().item() {
 		r := m.state(m.selected())
-		foot = strings.Split(ansi.Wrap(r.full, m.w, ""), "\n")
+		foot = strings.Split(ansi.Wrap(r.full+" · "+repos(r), m.w, ""), "\n")
 		foot = foot[:min(len(foot), 2)]
 	}
 	// What my last action did comes first, then what arrived, then the
@@ -1299,6 +1261,7 @@ var inboxKeys = []string{
 	bold.Styled("Keys in the inbox"),
 	"  ↑↓ k j       select a row; on the reading screen, scroll",
 	"  enter        open the row on the reading screen; there, its actions",
+	"               on ▸ CLOSED: open or fold the closed threads",
 	"  m            the row's actions: open, approve, edit, delete, deliver…",
 	"               a right click on a row, or a click on its ⋯, too",
 	"  ↑↓ m enter   in the actions: choose one; esc closes them",

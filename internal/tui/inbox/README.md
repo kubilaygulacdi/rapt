@@ -6,33 +6,75 @@ on each type say how it works; this page is the person's view of it.
 
 ## Rows
 
-INBOX (threads to my projects) and OUTBOX (threads I opened), one row per
-thread, **newest first**: by the thread's latest activity, its newest
-message on the hub or draft of mine (`row.at`), whatever its state. The
-glyph (`!` needs me, a spinner while something happens, `✓` done), bold
-until opened, and the heading counts show what needs me. The TEAM
-section below them is display only.
+Threads go by where they stand for me, whoever opened them (`groups.go`):
+**NEEDS YOU** (`●`, yellow), **WAITING** (`○`), **WITH AGENT** (`◉`,
+green), then **CLOSED**, folded under `▸ CLOSED (8)` until Enter or a
+click opens it (`▾`). Each heading counts its threads; NEEDS YOU's count
+is yellow while above 0, and NEEDS YOU shows even when empty. In each
+group, **newest first**: by the thread's latest activity, its newest
+message on the hub or draft of mine (`row.at`). The TEAM section below
+them is display only. Who opened a thread (`row.out`, the Outbox of
+before) still decides routing, notifications, `rapt_setup`'s list and
+what my agent is told.
 
-A thread of documents (docs/design.md §6) is in OUTBOX if I opened it,
-else in INBOX. Its row says what happens next for me: `Your document, not
-sent yet` (my draft: Approve, Edit, Delete), `Sent · waiting for Bora's
-reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`
-(these need me: bold, counted, a bell), `Going to your agent` and `With
-your agent` (given to my agent), `Closed`. In rapt ui a reply to my
-document goes by itself to my Claude that drafted in the thread (`Going
-to your Claude`, then `With your agent`); if it can't, the row says why:
-`Bora replied · no Claude of yours in checkout-web is waiting for rapt:
-give it to your agent`, `· give it to your agent` (no project on my
-side), or `· the scanner flagged it: read it, then give it to your
-agent`.
+A thread is two lines: its glyph and title (the opening message's `# `
+line), then what happens next for me, the other person (14 columns at
+most) and how long ago it last moved, which is never cut:
+
+```
+NEEDS YOU (2)
+ ● Refund events
+   Emma replied · 2m
+ ● Payment validation
+   Approve draft · Alex · 5m
+WAITING (1)
+ ○ Webhook integration
+   Waiting for Emma · 15m
+WITH AGENT (1)
+ ◉ Authentication flow
+   With agent · Alex · 3m
+▸ CLOSED (8)
+```
+
+NEEDS YOU: my draft (`Approve draft`), an answer to deliver, a document
+or a reply not given to my agent (`New document`, `Emma replied`, `Emma
+wrote a note`), a request an older rapt asked (`Old format`). WAITING: I
+sent last (`Waiting for Emma`), or answered an older request. WITH
+AGENT: given to my agent or delivered to my Claude by itself (`With
+agent`), and, with a spinner, on its way (`Going to your agent`, `Going
+to your Claude`); if it can't go, it goes back to NEEDS YOU. A name in
+the words is cut before the words. The title is bold until I open the
+thread, a reply delivered by itself too; its second line is faint once
+seen, and a closed thread's title too. The first sync with nothing kept
+in `seen.json` takes what it lists as seen, but a reply to my document I
+have not answered: it stays bold.
+
+The details, the reading screen's first lines, say what happens next in
+full, then the repos and the thread id (`checkout-web → core-api ·
+T-7f3k`). In a narrow box, with no reading screen beside the rows, they
+show below the rows too. A thread that closes while selected opens
+CLOSED, so the selection stays on it; a handoff that moves a row to
+another group keeps the selection on its thread, whether it worked or
+not. Only the rows on screen are drawn.
+
+The words of a thread of documents in full (the details, the
+notification): `Your document, not sent yet`, `Sent · waiting for Bora's
+reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`,
+`Going to your agent`, `With your agent`, `Closed`. In rapt ui a reply
+to my document goes by itself to my Claude that drafted in the thread
+(`Going to your Claude`, then `With your agent`); if it can't, the
+details say why: `Bora replied · no Claude of yours in checkout-web is
+waiting for rapt: give it to your agent`, `· give it to your agent` (no
+project on my side), or `· the scanner flagged it: read it, then give it
+to your agent`.
 
 ## Keys and mouse
 
 | On the rows | |
 |---|---|
 | ↑ ↓ (k j) | select a row |
-| Enter, or a left click on a row | open it on the reading screen |
-| m, a right click on a row, or a click on the selected row's ⋯ | its actions menu |
+| Enter, or a left click on either line of a row | open it on the reading screen; on CLOSED's heading, open or fold it |
+| m, a right click on a row, or a click on the selected row's ⋯ | its actions menu, below the row |
 | ? | the key list |
 
 | On the reading screen | |
@@ -67,10 +109,10 @@ Open, then only what applies to the row:
   once no handoff is running
 - a draft open in my editor: Open only
 
-The selected row ends in a `⋯` button: a left click on it opens the
-menu below it, for a terminal or multiplexer that keeps the right click
-for itself. Every row leaves the button's columns free, so nothing moves
-with the selection.
+The selected row's first line ends in a `⋯` button: a left click on it
+opens the menu below the row, for a terminal or multiplexer that keeps
+the right click for itself. Every first line leaves the button's columns
+free, so nothing moves with the selection.
 
 No row's menu opens, and no row's action runs, while a gate screen is open
 or opening; a menu open when one opens closes.
@@ -166,8 +208,8 @@ there: a program that can write to that input (a multiplexer's
 
 ## Delete
 
-**Delete for me** removes a sent or received thread from your local Inbox
-or Outbox. Press `y` or click **Yes** to confirm. Press Esc to cancel.
+**Delete for me** removes a sent or received thread from your local
+lists. Press `y` or click **Yes** to confirm. Press Esc to cancel.
 The shared messages stay on the Git hub, and teammates keep their own
 lists. A new message, revision or draft brings the thread back. A change
 while the menu or confirmation is open leaves the updated thread visible.
@@ -216,6 +258,14 @@ that starts removes `.edit-*.md` files over a day old left by one. What is
 sent is still only what is then approved.
 
 ## The reading screen
+
+Opening a thread starts at the newest message from the other side I have
+not read (not my draft after it), at the width it is read at: the
+workspace widening its slot as it opens lays it out again and it still
+starts there, until I scroll. Nothing else moves it: not a sync, not a
+resize once I scrolled. Opened again with something new, it starts at
+that; with nothing new, where it was. Home goes to the top. My draft
+below it counts as read only once its end shows, as always.
 
 Each message in order under a line `── Ada · request · 3 Dec 10:04 ──`,
 its full text as markdown, through `flow.Printable` first: headings bold,

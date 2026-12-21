@@ -18,15 +18,15 @@ func TestDeleteForMe(t *testing.T) {
 	other := newTUI(t, tm, "bora")
 	defer other.m.Close()
 
-	in.pick(thread, "· Ada  new")
+	in.pick(thread, "New document · Ada")
 	in.keys("enter", "m")
 	in.click("Delete for me", false)
 	in.want("Delete for me? y / n")
 	in.click("[ No ]", true)
-	in.want("INBOX (1)", "Refund webhook")
+	in.want("NEEDS YOU (1)", "Refund webhook")
 	in.menu(2)
 	in.click("[ Yes ]", true)
-	in.want("INBOX (0)", "Deleted here")
+	in.want("NEEDS YOU (0)", "Deleted here")
 	in.not("Refund webhook")
 	if in.m.Wide() || in.m.Needs() != 0 {
 		t.Fatal("deleted row still open or counted")
@@ -41,10 +41,10 @@ func TestDeleteForMe(t *testing.T) {
 	tm.runTerm("bora", "", exitOK, "Refund webhook", "", "show", thread)
 
 	out.poll()
-	out.pick(thread, "waiting for Bora")
+	out.pick(thread, "Waiting for Bora")
 	out.menu(1)
 	out.keys("esc")
-	out.pick(thread, "waiting for Bora")
+	out.pick(thread, "Waiting for Bora")
 	out.menu(1)
 	out.keys("y")
 	out.not("Refund webhook")
@@ -56,7 +56,7 @@ func TestDeleteForMe(t *testing.T) {
 	reply := "# Refund update\n\nThe event is refund.updated.\n"
 	callTool(t, b, "rapt_draft_document", map[string]any{"thread": thread, "body": reply}, false, "saved")
 	in.poll()
-	in.pick(thread, "not sent yet")
+	in.pick(thread, "Approve draft")
 	in.keys("m")
 	in.want("Approve", "Edit", "Delete")
 	in.not("Delete for me")
@@ -68,7 +68,7 @@ func TestDeleteForMe(t *testing.T) {
 	}
 	out.not("Deleted here.")
 	out.pick(thread, "replied")
-	out.want("OUTBOX (1)", "refund.updated")
+	out.want("NEEDS YOU (1)", "refund.updated")
 	if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "replied") {
 		t.Fatalf("unexpected alerts after a reply: %q", out.alerts)
 	}
@@ -95,7 +95,7 @@ func TestDeleteForMeWhileReplyArrives(t *testing.T) {
 	a.keys("down", "enter")
 	b.keys("y")
 	for _, u := range []*tui{a, b} {
-		u.want("That thread changed", "OUTBOX (1)", "refund.updated")
+		u.want("That thread changed", "NEEDS YOU (1)", "refund.updated")
 		u.not("Delete for me?")
 	}
 }
