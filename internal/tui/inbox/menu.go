@@ -257,7 +257,7 @@ func (m *Model) rightClick(c tea.Mouse) tea.Cmd {
 	rows, body := m.rows(), m.h-len(m.foot())
 	if n, _ := rowAt(rows, m.top(body), c.Y); c.Y < body && n >= 0 && rows[n].item() && rows[n].thread != "" {
 		if n != m.cur {
-			m.cur, m.scroll = n, 0
+			m.cur, m.scroll, m.parked = n, 0, false
 		}
 		m.openMenu(rows[n], c.X, c.Y)
 	}

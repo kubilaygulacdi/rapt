@@ -600,8 +600,9 @@ func TestHeldReply(t *testing.T) {
 
 // TestClosedHeadingKept: CLOSED's heading selected stays selected when a
 // sync changes its count, and Enter then opens or folds CLOSED, opening
-// no thread and marking none read; gone, the selection goes to the top
-// heading, where Enter does nothing.
+// no thread and marking none read; gone, the selection parks on the top
+// heading, where Enter does nothing, sync after sync until I move it. On
+// a list with no thread left, the first to arrive is selected.
 func TestClosedHeadingKept(t *testing.T) {
 	m := sidebar()
 	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
@@ -629,8 +630,36 @@ func TestClosedHeadingKept(t *testing.T) {
 	if r := m.selected(); r.kind != 'h' || r.thread != "" {
 		t.Fatalf("CLOSED gone: selected %q (%c) %s", r.label, r.kind, r.thread)
 	}
+	// Another sync, of something else: it stays parked there.
+	s := m.snap
+	s.secs = [3][]row{slices.Clone(m.snap.secs[0]), append(slices.Clone(m.snap.secs[1]), row{kind: 'R', thread: "T-n", seq: 1, title: "New one", glyph: needs, status: "asked", at: clock.Add(time.Hour)})}
+	m.Update(snapMsg{snapshot: s})
+	if r := m.selected(); r.kind != 'h' || r.thread != "" {
+		t.Fatalf("a later sync moved the parked selection to %q (%c) %s", r.label, r.kind, r.thread)
+	}
 	m.key("enter")
 	if m.thread || !m.unseen(m.snap.secs[1][0]) || m.menu != nil {
 		t.Errorf("Enter on the top heading opened %v, Refund page unseen %v", m.thread, m.unseen(m.snap.secs[1][0]))
+	}
+	// Until I move it.
+	if m.key("down"); m.selected().thread == "" {
+		t.Error("down did not leave the heading")
+	}
+
+	// Parked on a list with no thread left, the first to arrive is
+	// selected, as at the start.
+	m = sidebar()
+	m.deps.Tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }
+	m.snap.secs = [3][]row{{closed("T-c1")}}
+	m.cur = slices.IndexFunc(m.rows(), func(r row) bool { return r.kind == 'z' })
+	m.Update(snapMsg{snapshot: snapshot{panes: map[string]*pane{}}})
+	if r := m.selected(); r.kind != 'h' {
+		t.Fatalf("CLOSED gone, nothing left: selected %q (%c)", r.label, r.kind)
+	}
+	var first snapshot
+	first.secs[1] = []row{{kind: 'R', thread: "T-f", seq: 1, title: "First", glyph: needs, status: "asked", at: clock}}
+	m.Update(snapMsg{snapshot: first})
+	if th, _ := m.Selected(); th != "T-f" {
+		t.Errorf("the first thread to arrive is not selected: %q", th)
 	}
 }

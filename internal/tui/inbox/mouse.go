@@ -101,7 +101,7 @@ func (m *Model) click(c tea.Mouse) string {
 		m.openMenu(rows[n], c.X, c.Y+height(rows[n]))
 	default:
 		if n != m.cur { // the same row keeps where its reading screen is
-			m.cur, m.scroll = n, 0
+			m.cur, m.scroll, m.parked = n, 0, false
 		}
 		return "row"
 	}

@@ -229,6 +229,7 @@ type Model struct {
 	scroll   int                // of the thread view
 	invalid  bool               // the Invalid group is expanded
 	closed   bool               // the CLOSED group is open
+	parked   bool               // the selection is on the top heading, CLOSED's gone from under it, until I move it
 	anchor   anchor             // where the thread just opened starts, until I scroll it
 	focused  bool               // the model has the input: its selection shows
 	thread   bool               // the selected thread is open, in a narrow box
@@ -809,7 +810,7 @@ func (m *Model) move(d int) {
 	rows := m.rows()
 	for i := m.cur + d; i >= 0 && i < len(rows); i += d {
 		if rows[i].pick() {
-			m.cur, m.scroll = i, 0
+			m.cur, m.scroll, m.parked = i, 0, false
 			return
 		}
 	}
@@ -845,7 +846,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if msg.err != nil || msg.same {
 			return m, cmd
 		}
-		sel := m.selected()
+		sel, picked := m.selected(), slices.ContainsFunc(m.rows(), row.pick)
 		if m.learn {
 			m.learn = false
 			m.learnSeen(msg.snapshot)
@@ -863,15 +864,19 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.closed = true
 		}
 		// CLOSED's or Invalid's heading, whose count may change: the same
-		// kind; gone, the top heading, so Enter opens no thread I did not
-		// choose.
-		heading := sel.thread == "" && (sel.kind == 'z' || sel.kind == 'i')
-		switch rows := m.rows(); {
-		case slices.Contains(rows, sel):
-			m.cur = slices.Index(rows, sel)
-		case heading:
-			m.cur = max(slices.IndexFunc(rows, func(r row) bool { return r.kind == sel.kind }), 0)
-		default:
+		// kind; gone, the top heading, where the selection stays parked,
+		// sync after sync, until I move it: Enter opens no thread I did not
+		// choose. Parked on an empty list, the first row to arrive is
+		// selected, as at the start.
+		m.parked = m.parked && picked
+		heading := sel.thread == "" && (sel.kind == 'z' || sel.kind == 'i' || m.parked)
+		rows := m.rows()
+		if i := slices.Index(rows, sel); i >= 0 {
+			m.cur = i
+		} else if heading {
+			i = slices.IndexFunc(rows, func(r row) bool { return r.kind == sel.kind })
+			m.cur, m.parked = max(i, 0), m.parked || i < 0
+		} else {
 			m.cur = max(slices.IndexFunc(rows, func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
 		}
 		if sel.thread != "" && m.selected().thread != sel.thread {
