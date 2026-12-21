@@ -7,13 +7,15 @@ import (
 )
 
 // A Way plays wav to its end through something the system has, an audio
-// player or an OS call. It returns at once: err if it cannot begin, else
-// wait, which blocks until the sound ended (an error if it failed) and
-// must give up once ctx is done.
+// player or an OS call. It returns at once, as only wait blocks: err if
+// it cannot begin, else wait, which blocks until the sound ended (an
+// error if it failed) and must return once ctx is done, with an error,
+// whether or not what plays could be stopped.
 type Way func(ctx context.Context, wav []byte) (wait func() error, err error)
 
 // Cooldown is how long after a chime another one stays silent; Limit is
-// how long one may play before it is stopped.
+// how long each way may play, from its start, before it is stopped or
+// given up on and the next is tried: per way, not for the whole chime.
 const (
 	Cooldown = 10 * time.Second
 	Limit    = 5 * time.Second

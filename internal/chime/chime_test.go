@@ -247,3 +247,34 @@ func TestRing(t *testing.T) {
 		}
 	})
 }
+
+// TestBounded: a call's own error when it returns first; ctx's when ctx
+// ends first, as for a PlaySound stuck in a hung audio driver, which goes
+// on alone; a Player whose only way that is then rings the bell.
+func TestBounded(t *testing.T) {
+	if err := bounded(context.Background(), func() error { return errors.New("failed") }); err == nil || err.Error() != "failed" {
+		t.Errorf("returned first: %v", err)
+	}
+	hung := make(chan struct{})
+	defer close(hung)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := bounded(ctx, func() error { <-hung; return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("hung: %v", err)
+	}
+	calls := 0
+	p := New(func(ctx context.Context, wav []byte) (func() error, error) {
+		calls++
+		c, cancel := context.WithCancel(ctx)
+		cancel() // as if Limit passed
+		return func() error { return bounded(c, func() error { <-hung; return nil }) }, nil
+	})
+	if !p.Ring() {
+		t.Fatal("no chime begun")
+	}
+	p.Wait()
+	p.now = func() time.Time { return time.Now().Add(Cooldown) }
+	if p.Ring() || calls != 1 {
+		t.Errorf("after a hung way: a chime, %d calls; want the bell, 1", calls)
+	}
+}
