@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/envvar"
@@ -63,6 +64,8 @@ type shim struct {
 	// the pane's queue from it (wake.Dir).
 	token string
 	lock  *os.File // flocked while the workspace runs
+	mu    sync.Mutex
+	gone  bool // removed: finish writes nothing more
 }
 
 // shimMark starts every shim script; realClaude skips files that start so.
@@ -82,7 +85,9 @@ type shimRun struct {
 
 // newShim writes this workspace's shim for goos under data, which uid must
 // own, for the claude at real ("": none) with flags. exe is rapt's binary,
-// the shim's claude.exe on Windows.
+// the shim's claude.exe on Windows. On Linux and macOS flags nil means
+// they are not known yet: its claude then waits (waitClaude) until finish
+// writes the one with them.
 func newShim(goos, data string, uid int, exe, real string, flags []string) (*shim, error) {
 	base := filepath.Join(data, "shim")
 	if err := os.MkdirAll(base, 0o700); err != nil {
@@ -135,7 +140,11 @@ func newShim(goos, data string, uid int, exe, real string, flags []string) (*shi
 		}
 	}
 	if real != "" {
-		if err := writeClaude(goos, dir, exe, real, s.token, flags); err != nil {
+		write := func() error { return writeClaude(goos, dir, exe, real, s.token, flags) }
+		if flags == nil && goos != "windows" {
+			write = func() error { return writeScript(filepath.Join(dir, "claude"), waitClaude(dir)) }
+		}
+		if err := write(); err != nil {
 			s.remove()
 			return nil, err
 		}
@@ -174,10 +183,80 @@ func writeClaude(goos, dir, exe, real, token string, flags []string) error {
 	}
 	text := shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\n" +
 		"export RAPT_SHIM=" + shQuote(token) + "\n" + "exec " + strings.Join(args, " ") + ` "$@"` + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(text), 0o700); err != nil {
+	return writeScript(filepath.Join(dir, "claude"), text)
+}
+
+// writeScript writes a script of the shim's (0700) whole, as a new file
+// of its own in p's directory renamed over p: a shell running the one
+// there reads on unchanged.
+func writeScript(p, text string) error {
+	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+"-*")
+	if err != nil {
+		return fmt.Errorf("write the shim: %w", err)
+	}
+	_, err = f.WriteString(text)
+	err = errors.Join(err, f.Chmod(0o700), f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), p)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
 		return fmt.Errorf("write the shim: %w", err)
 	}
 	return nil
+}
+
+// readyFile, in a shim's directory, says its claude has rapt's rules:
+// finish wrote it, and what waits for it (waitClaude) goes on.
+const readyFile = ".ready"
+
+// waitClaude is the claude of a shim whose rules are not ready yet: it
+// waits for them (readyFile) in dir, then runs the shim's claude, which
+// finish has written by then. It gives up, running nothing, after about
+// 60 s, or once the shim is gone. It runs only the shell's builtins and
+// the system's sleep by its absolute path (sleepBin), never a command a
+// project's directory on PATH could hold; without one it gives up at once.
+func waitClaude(dir string) string {
+	q, sleep := shQuote(dir), shQuote(sleepBin())
+	return shimMark + "claude, once rapt's rules for it are ready.\n" +
+		"n=0\n" +
+		"while [ ! -e " + q + "/" + readyFile + " ]; do\n" +
+		"\tif [ \"$n\" -ge 600 ] || [ ! -d " + q + " ]; then\n" +
+		"\t\techo \"rapt: rapt's rules for Claude are not ready, so claude did not start: restart rapt ui\" >&2\n" +
+		"\t\texit 1\n" +
+		"\tfi\n" +
+		"\tn=$((n + 1))\n" +
+		"\t" + sleep + " 0.1 2>/dev/null || { " + sleep + " 1 2>/dev/null || n=600; n=$((n + 9)); }\n" + // whole seconds only, or none
+		"done\n" +
+		"exec " + q + "/claude \"$@\"\n"
+}
+
+// sleepBin is the system's sleep: /bin/sleep, else /usr/bin/sleep.
+func sleepBin() string {
+	if _, err := os.Stat("/bin/sleep"); err == nil {
+		return "/bin/sleep"
+	}
+	return "/usr/bin/sleep"
+}
+
+// finish writes the shim's claude for real with flags in place of the one
+// that waits (newShim with nil flags), then lets that one go on: no claude
+// of the shim runs without flags. Once the shim is removed it writes
+// nothing.
+func (s *shim) finish(exe, real string, flags []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone {
+		return errors.New("the workspace has stopped")
+	}
+	if err := writeClaude(s.goos, s.dir, exe, real, s.token, flags); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(s.dir, readyFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("write the shim: %w", err)
+	}
+	return f.Close()
 }
 
 // unlockedFor is how old a shim without a .lock must be for sweep to remove
@@ -363,6 +442,9 @@ func (s *shim) path() string {
 // remove deletes the shim, then lets go of its lock; on Windows, which
 // can't remove an open file, first (W21).
 func (s *shim) remove() {
+	s.mu.Lock()
+	s.gone = true
+	s.mu.Unlock()
 	if runtime.GOOS == "windows" && s.lock != nil {
 		s.lock.Close()
 	}

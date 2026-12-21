@@ -435,10 +435,17 @@ func TestLaunchers(t *testing.T) {
 	l := newLaunchers(context.Background(), env, exe, sh)
 	l.goos = "linux"
 
+	walks := countWalks(t)
 	if _, err := l.claude(home); err == nil || !strings.Contains(err.Error(), "could replace it") {
 		t.Errorf("a pane in the home folder: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); len(*walks) != 0 || !os.IsNotExist(err) {
+		t.Errorf("the home folder, refused, was walked %q, its .claude made (%v)", *walks, err)
+	}
 	c1, err := l.claude(core)
+	if !slices.Equal(*walks, []string{core}) {
+		t.Errorf("walked %q, want the repo once", *walks)
+	}
 	if err != nil || filepath.Dir(filepath.Dir(c1)) != filepath.Join(sh.dir, "launch") || !isShim("linux", sh.path(), c1) {
 		t.Fatalf("a pane in the repo: %q, %v", c1, err)
 	}

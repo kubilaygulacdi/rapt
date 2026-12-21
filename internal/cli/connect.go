@@ -76,12 +76,12 @@ func (l *launchers) claude(dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("rapt's rules for Claude there can't be set: %w", err)
 	}
+	real, why := paneClaude(l.goos, c, dir, l.env.Getenv("PATH"), l.env.Getenv)
+	if real == "" { // before the guard's walk, which only a claude uses
+		return "", errors.New(why)
+	}
 	if l.goos != "windows" { // no sandbox there to hold it
 		c.Guard = claudeGuard(l.goos, c.Root, slices.Compact([]string{c.Root, c.Cwd}))
-	}
-	real, why := paneClaude(l.goos, c, dir, l.env.Getenv("PATH"), l.env.Getenv)
-	if real == "" {
-		return "", errors.New(why)
 	}
 	flags := claudeFlags(l.exe, c.Session())
 	if m, ok := l.made[dir]; ok && m.real == real && slices.Equal(m.flags, flags) {
