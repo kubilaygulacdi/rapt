@@ -567,6 +567,9 @@ func TestShimWaits(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("rapt ui finishes no shim there: no guard to wait for")
 	}
+	if sleepBin() == "" {
+		t.Skip("no system sleep here (NixOS): rapt ui makes its rules before it draws (TestUIRules), and a waiting claude gives up (TestShimNoSleep)")
+	}
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "bin")
 	real := fakeClaude(t, bin, "real")
@@ -663,5 +666,39 @@ func TestShimWaits(t *testing.T) {
 	}
 	if _, err := os.Stat(gone.dir); !os.IsNotExist(err) {
 		t.Errorf("the removed shim: %v", err)
+	}
+}
+
+// TestShimNoSleep: with no system sleep to wait with, a claude that waits
+// (which rapt ui then doesn't make: TestUIRules) gives up at once and runs
+// nothing, not a sleep from PATH either.
+func TestShimNoSleep(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rapt ui finishes no shim there: no guard to wait for")
+	}
+	tmp := t.TempDir()
+	real := fakeClaude(t, filepath.Join(tmp, "bin"), "real")
+	planted, ran := filepath.Join(tmp, "repo", "bin"), filepath.Join(tmp, "PLANTED")
+	writeTestFile(t, filepath.Join(planted, "sleep"), "#!/bin/sh\ntouch "+shQuote(ran)+"\n")
+	if err := os.Chmod(filepath.Join(planted, "sleep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withSleep(t, filepath.Join(tmp, "none"))
+	s, err := newShim(runtime.GOOS, filepath.Join(tmp, "data"), os.Getuid(), "", real, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.remove)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.path(), "-p")
+	cmd.Env = []string{"PATH=" + planted + ":/usr/bin:/bin", "HOME=" + tmp}
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err == nil || strings.Contains(string(out), "real") || !strings.Contains(string(out), "try claude again in a moment") || time.Since(start) > 5*time.Second {
+		t.Errorf("claude without a sleep: %q, %v, after %v", out, err, time.Since(start))
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Errorf("it ran PATH's sleep: %v", err)
 	}
 }

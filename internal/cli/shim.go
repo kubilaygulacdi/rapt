@@ -215,14 +215,15 @@ const readyFile = ".ready"
 // finish has written by then. It gives up, running nothing, after about
 // 60 s, or once the shim is gone. It runs only the shell's builtins and
 // the system's sleep by its absolute path (sleepBin), never a command a
-// project's directory on PATH could hold; without one it gives up at once.
+// project's directory on PATH could hold; without one (sleepBin "") it
+// gives up at once.
 func waitClaude(dir string) string {
 	q, sleep := shQuote(dir), shQuote(sleepBin())
 	return shimMark + "claude, once rapt's rules for it are ready.\n" +
 		"n=0\n" +
 		"while [ ! -e " + q + "/" + readyFile + " ]; do\n" +
 		"\tif [ \"$n\" -ge 600 ] || [ ! -d " + q + " ]; then\n" +
-		"\t\techo \"rapt: rapt's rules for Claude are not ready, so claude did not start: restart rapt ui\" >&2\n" +
+		"\t\techo \"rapt: rapt's rules for Claude are not ready yet, so claude did not start: try claude again in a moment\" >&2\n" +
 		"\t\texit 1\n" +
 		"\tfi\n" +
 		"\tn=$((n + 1))\n" +
@@ -231,12 +232,21 @@ func waitClaude(dir string) string {
 		"exec " + q + "/claude \"$@\"\n"
 }
 
-// sleepBin is the system's sleep: /bin/sleep, else /usr/bin/sleep.
+// sleepPaths are where the system's sleep may be, in order: absolute, so
+// no PATH, a project's directory on it included, picks one.
+var sleepPaths = []string{"/bin/sleep", "/usr/bin/sleep"}
+
+// sleepBin is the system's sleep, the first of sleepPaths that is a
+// regular executable file no group or other can write; "" if there is
+// none (NixOS has neither): rapt ui then makes its rules before it draws
+// (uiRules), and a claude that waits gives up at once.
 func sleepBin() string {
-	if _, err := os.Stat("/bin/sleep"); err == nil {
-		return "/bin/sleep"
+	for _, p := range sleepPaths {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 && st.Mode()&0o022 == 0 {
+			return p
+		}
 	}
-	return "/usr/bin/sleep"
+	return ""
 }
 
 // finish writes the shim's claude for real with flags in place of the one

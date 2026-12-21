@@ -477,6 +477,12 @@ func TestUIRules(t *testing.T) {
 	if !unix {
 		return // the accepted cases below need the fake claude's exec bits
 	}
+	sleep := filepath.Join(tmp, "system", "sleep") // the host's may be missing (NixOS)
+	writeTestFile(t, sleep, "#!/bin/sh\n")
+	if err := os.Chmod(sleep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withSleep(t, sleep)
 	for _, goos := range []string{"linux", "darwin"} {
 		walks := countWalks(t)
 		got, why, flags, later := uiRules(goos, at(goos, repo), nil, repo, exe, getenv)
@@ -495,6 +501,31 @@ func TestUIRules(t *testing.T) {
 		}
 		_ = os.Remove(filepath.Join(repo, ".claude")) // Linux's, for darwin's run
 	}
+	// No system sleep, nor one only others could have planted (writable by
+	// group or other): nothing the waiting claude could wait with, so the
+	// flags come at once, with the guard, walked before the first frame.
+	if err := os.Chmod(sleep, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, paths := range [][]string{{filepath.Join(tmp, "none")}, {sleep}} {
+		withSleep(t, paths...)
+		walks := countWalks(t)
+		got, why, flags, later := uiRules("linux", at("linux", repo), nil, repo, exe, getenv)
+		c := at("linux", repo)
+		c.Guard = claudeGuard("linux", repo, []string{repo})
+		if got != real || why != "" || later != nil || !slices.Equal(*walks, []string{repo, repo}) || !slices.Equal(flags, claudeFlags(exe, c.Session())) {
+			t.Errorf("sleep %q: real %q (%s), later %v, walked %q, flags %q", paths, got, why, later != nil, *walks, flags)
+		}
+	}
+}
+
+// withSleep makes paths where the test's shims look for the system's
+// sleep (sleepPaths).
+func withSleep(t *testing.T, paths ...string) {
+	t.Helper()
+	old := sleepPaths
+	sleepPaths = paths
+	t.Cleanup(func() { sleepPaths = old })
 }
 
 // jsonText is s as a JSON string holds it, without the quotes.

@@ -204,7 +204,9 @@ func rerunSetup(ctx context.Context, env Env, dir string) string {
 // (claudeGuard), whose walk below the repo's top can take a second in a
 // large tree. There flags is nil and later makes them, for the shim to
 // finish in the background: rapt ui draws at once, and its claude waits
-// for them. Where no claude can run, nothing walks.
+// for them; with no system sleep for it to wait with (sleepBin), flags
+// come at once, walked before the first frame. Where no claude can run,
+// nothing walks.
 func uiRules(goos string, c integration.Claude, cerr error, cwd, exe string, getenv func(string) string) (real, why string, flags []string, later func() []string) {
 	real, why = paneClaude(goos, c, cwd, getenv("PATH"), getenv)
 	switch {
@@ -213,10 +215,14 @@ func uiRules(goos string, c integration.Claude, cerr error, cwd, exe string, get
 	case goos == "windows": // no sandbox there to hold the guard
 		return real, why, claudeFlags(exe, c.Session()), nil
 	}
-	return real, why, nil, func() []string {
+	later = func() []string {
 		c.Guard = claudeGuard(goos, c.Root, slices.Compact([]string{c.Root, c.Cwd}))
 		return claudeFlags(exe, c.Session())
 	}
+	if sleepBin() == "" { // nothing the waiting claude could wait with: before the first frame, as before
+		return real, why, later(), nil
+	}
+	return real, why, nil, later
 }
 
 // flagsNow is job, bareClaude or ruledClaude, with the flags flags gives
