@@ -31,9 +31,14 @@ the popup lists `Config.Projects`.
 ## Popups
 
 `dialog` is one popup at a time, centered over the window between the bars,
-at most 76 columns, text wrapped, paths cut in the middle (`short`). It takes
-every key (arrows, digits, Enter, Esc) and click while it shows, except while
-an inbox screen takes over: then it waits. `Config.Picks` brings `Pick`s from
+at most 76 columns, text wrapped, paths cut in the middle (`short`), control
+and bidi characters of its labels shown as `?` (`clean`; what it launches is
+untouched). Lines that don't fit scroll to keep the selected item in view,
+and a click maps to the item it shows. It takes every key (arrows, digits,
+Enter, Esc) and click while it shows, and drops a paste; the help over it
+closes first; while an inbox screen takes over it waits. `Connected` names
+each pane by its tab and its place among the tab's panes
+(`tab 1 · pane 2 of 3 · core-api`), for the hand-over's choice. `Config.Picks` brings `Pick`s from
 any goroutine (`waitPick`): a Key already shown or waiting is dropped, `Until`
 cancels it by itself, `Done` gets the choice (-1 cancelled) on the UI
 goroutine, and a choice naming a pane focuses it. An `Opener` for `""` or

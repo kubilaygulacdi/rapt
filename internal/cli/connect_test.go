@@ -88,9 +88,12 @@ func (f *handFixture) pane(id, root string, connected, armed bool) {
 	if err := wake.SetRoot(dir, root); err != nil {
 		f.t.Fatal(err)
 	}
+	if err := wake.SetSession(dir, "s-"+strings.Replace(id, ":", "-", 1)); err != nil {
+		f.t.Fatal(err)
+	}
 	f.conns = slices.DeleteFunc(f.conns, func(c app.Conn) bool { return c.Pane == id })
 	if connected {
-		f.conns = append(f.conns, app.Conn{Pane: id, Where: "tab 1 " + filepath.Base(root)})
+		f.conns = append(f.conns, app.Conn{Pane: id, Where: "tab 1 · pane " + id + " · " + filepath.Base(root)})
 	}
 }
 
@@ -222,7 +225,7 @@ func TestHandChooses(t *testing.T) {
 	f.try(h, "", "")
 	p := f.pick()
 	if len(p.Items) != 3 || p.Items[0].Pane != "1:2" || p.Items[1].Pane != "2:3" || p.Items[2].Label != "Cancel" ||
-		!strings.HasPrefix(p.Items[0].Label, "Claude in core-api · tab 1") || p.Until.IsZero() {
+		p.Items[0].Label != "tab 1 · pane 1:2 · core-api · Claude in core-api" || p.Until.IsZero() {
 		t.Fatalf("the popup: %+v", p)
 	}
 	f.try(h, "", "") // still choosing: no second popup
@@ -494,5 +497,39 @@ func TestLauncherRuled(t *testing.T) {
 	}
 	if !isShim("windows", `C:\d\shim\T\claude.exe`, `c:\D\shim\t\launch\2\CLAUDE.EXE`) && runtime.GOOS == "windows" {
 		t.Error("a launcher's claude.exe on Windows")
+	}
+}
+
+// TestHandSession: a choice of Claude holds for the session its pane
+// served when the person was asked: another session started in that pane
+// since gives up, and the document is queued for the session chosen only.
+func TestHandSession(t *testing.T) {
+	f := newHandFixture(t)
+	f.pane("1:2", f.core, true, true)
+	f.pane("1:3", f.core, true, true)
+	h := handover("T-d0c5aa", "core-api")
+	f.try(h, "", "")
+	f.pick().Done(1)
+	d3, _ := wake.Dir(f.shim, "1:3")
+	if err := wake.SetSession(d3, "s-later"); err != nil { // another claude's session in that pane
+		t.Fatal(err)
+	}
+	f.try(h, "", "-")
+	if p := f.pick(); !strings.Contains(p.Text, "another session took its pane") {
+		t.Errorf("a new session in the chosen pane: %+v", p)
+	}
+	if got := f.events(); got != nil {
+		t.Errorf("events in %q, want none", got)
+	}
+	// Chosen, same session: the event names it.
+	f.try(h, "", "")
+	f.pick().Done(0)
+	f.try(h, "1:2", "")
+	ps, _ := filepath.Glob(filepath.Join(f.shim, ".wake", "1-2", "*.event"))
+	if len(ps) != 1 {
+		t.Fatalf("events %q", ps)
+	}
+	if b, _ := os.ReadFile(ps[0]); !strings.Contains(string(b), `"session":"s-1-2"`) {
+		t.Errorf("the event: %s", b)
 	}
 }

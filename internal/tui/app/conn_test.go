@@ -55,7 +55,7 @@ func TestConnected(t *testing.T) {
 		t.Errorf("starting: %q", title())
 	}
 	step(job{ruled: true, ready: true, pid: 7})
-	if !strings.Contains(title(), "Claude · ● Connected") || !slices.Equal(a.Connected(), []Conn{{n.p.id, "tab 1 " + a.tabs[0].name}}) {
+	if !strings.Contains(title(), "Claude · ● Connected") || !slices.Equal(a.Connected(), []Conn{{n.p.id, "tab 1 · pane 1 of 1 · " + a.tabs[0].name}}) {
 		t.Errorf("connected: %q %v", title(), a.Connected())
 	}
 	step(job{ruled: true, pid: 7}) // between turns
@@ -269,3 +269,72 @@ func TestPick(t *testing.T) {
 type openIn string
 
 func (o openIn) ClaudeIn() string { return string(o) }
+
+// TestDialogScroll: a popup with more lines than fit scrolls to keep the
+// selected item in view, and a click maps to the item it shows. Help over
+// a popup closes first with a key; a paste reaches nothing behind a popup;
+// control characters in labels show as ?.
+func TestDialogScroll(t *testing.T) {
+	a, err := New(Config{Argv: []string{"sleep", "30"}, Env: os.Environ(), Dir: t.TempDir(), Cols: 80, Rows: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	var chose []int
+	var items []Choice
+	for i := range 9 {
+		items = append(items, Choice{Label: "choice " + string(rune('A'+i))})
+	}
+	items[0].Label = "evil \x1b[31mred\x07 \u202eetat"
+	a.Update(pickMsg{Title: "pick", Text: "a line of text", Items: items, Done: func(i int) { chose = append(chose, i) }})
+	for range 7 {
+		press(a, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	view := screen(a)
+	if !strings.Contains(view, "› 8 choice H") {
+		t.Fatalf("the selected item is out of view:\n%s", view)
+	}
+	r, lines, first := a.dialogBox(a.between())
+	if r.h > 10 || first >= 0 && first+7 >= len(lines) {
+		t.Fatalf("box %+v, %d lines, first %d", r, len(lines), first)
+	}
+	// help over it: a key closes the help, the popup stays
+	a.help = true
+	press(a, char('x'))
+	if a.help || a.dlg == nil || len(chose) != 0 {
+		t.Fatalf("help over the popup: help %v, popup %v, chose %v", a.help, a.dlg != nil, chose)
+	}
+	// a paste goes nowhere
+	if _, cmd := a.Update(tea.PasteMsg{Content: "rm -rf ~\r"}); cmd != nil {
+		t.Error("a paste behind the popup went somewhere")
+	}
+	// the click on the line that shows choice C
+	for row, l := range lines {
+		if strings.Contains(ansi.Strip(l), "choice C") {
+			a.Update(tea.MouseClickMsg{X: r.x + 4, Y: r.y + 2 + row, Button: tea.MouseLeft})
+		}
+	}
+	if !slices.Equal(chose, []int{2}) {
+		t.Fatalf("the click chose %v, want [2]", chose)
+	}
+	// control characters
+	a.Update(pickMsg{Title: "t\x1b]0;x\x07", Text: "e\x1b[2J", Items: items[:1], Done: func(int) {}})
+	view = screen(a)
+	if raw := a.View().Content; strings.Contains(raw, "\x1b[31mred") || strings.Contains(raw, "\x07") || strings.Contains(raw, "\x1b[2J") ||
+		!strings.Contains(view, "evil ?[31mred? ?etat") || !strings.Contains(view, "e?[2J") {
+		t.Errorf("control characters shown:\n%q", view)
+	}
+}
+
+// TestConnWhere: two connected Claudes in one tab are told apart by their
+// place among its panes.
+func TestConnWhere(t *testing.T) {
+	a := newApp(t, "")
+	press(a, ctrlP, char('|'))
+	s1, s2 := a.panes()[0].p.s, a.panes()[1].p.s
+	a.Update(rulesMsg{s1: {ruled: true, ready: true, pid: 1}, s2: {ruled: true, ready: true, pid: 2}})
+	c := a.Connected()
+	if len(c) != 2 || !strings.HasPrefix(c[0].Where, "tab 1 · pane 1 of 2 · ") || !strings.HasPrefix(c[1].Where, "tab 1 · pane 2 of 2 · ") {
+		t.Errorf("Connected %+v", c)
+	}
+}

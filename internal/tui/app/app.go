@@ -555,6 +555,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return a, a.key(msg)
 	case tea.PasteMsg:
+		if a.dlg != nil && !a.taken { // a popup takes the input: nothing behind it gets it
+			return a, nil
+		}
 		if a.inbox || a.taken {
 			return a, a.toSidebar(msg)
 		}
@@ -612,7 +615,8 @@ func (a *App) rules(msg rulesMsg) {
 	var ids []string
 	var conns []Conn
 	for i, t := range a.tabs {
-		for _, n := range t.root.leaves() {
+		leaves := t.root.leaves()
+		for k, n := range leaves {
 			j, p := msg[n.p.s], n.p
 			switch {
 			case !j.ruled:
@@ -631,7 +635,7 @@ func (a *App) rules(msg rulesMsg) {
 				ids = append(ids, p.id)
 			}
 			if p.connected() {
-				conns = append(conns, Conn{p.id, fmt.Sprintf("tab %d %s", i+1, t.name)})
+				conns = append(conns, Conn{p.id, fmt.Sprintf("tab %d · pane %d of %d · %s", i+1, k+1, len(leaves), t.name)})
 			}
 		}
 	}
@@ -680,6 +684,9 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
 	a.warn = ""
 	switch {
+	case a.help: // over a popup too, which shows once it closes
+		a.help = false
+		return nil
 	case a.dlg != nil && !a.taken:
 		return a.dialogKey(k)
 	case a.ask != "":
@@ -688,9 +695,6 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		if k == "y" {
 			return yes()
 		}
-		return nil
-	case a.help:
-		a.help = false
 		return nil
 	case a.prefix && a.taken: // only q, which asks first
 		a.prefix = false

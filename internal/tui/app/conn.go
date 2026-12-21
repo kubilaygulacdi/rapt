@@ -64,7 +64,8 @@ type Choice struct {
 type Place struct{ Name, Dir string }
 
 // Conn is a pane whose Claude is connected: its RAPT_PANE and where it is
-// ("tab 2 core-api").
+// ("tab 2 · pane 1 of 2 · core-api": its tab, its place among the tab's
+// panes in the layout's order, and the tab's title).
 type Conn struct{ Pane, Where string }
 
 // pickMsg is a Pick that came on Config.Picks.
@@ -205,17 +206,19 @@ func (a *App) dialogKey(k string) tea.Cmd {
 // popup shows centered, over the panes and the sidebar.
 func (a *App) between() rect { return rect{0, 1, a.w, a.h - 2} }
 
-// dialogBox is the popup's frame, centered over main, its lines, and the
-// line of its first item.
+// dialogBox is the popup's frame, centered over main, the lines it shows
+// (scrolled so the selected item stays in view when they don't all fit),
+// and the index, among those, of the first item's line (negative when it
+// scrolled out of view).
 func (a *App) dialogBox(main rect) (r rect, lines []string, first int) {
 	d := a.dlg
 	w := min(main.w-2, 76)
 	inner := w - 4
-	if inner < 10 {
+	if inner < 10 || main.h < 5 {
 		return rect{}, nil, 0
 	}
 	for _, t := range d.text {
-		lines = append(lines, wrap(t, inner)...)
+		lines = append(lines, wrap(clean(t), inner)...)
 	}
 	lines = append(lines, "")
 	first = len(lines)
@@ -224,13 +227,17 @@ func (a *App) dialogBox(main rect) (r rect, lines []string, first int) {
 		if i == d.sel {
 			mark = "› "
 		}
-		l := ansi.Truncate(fmt.Sprintf("%s%d %s", mark, i+1, it), inner, "…")
+		l := ansi.Truncate(fmt.Sprintf("%s%d %s", mark, i+1, clean(it)), inner, "…")
 		if i == d.sel {
 			l = selStyle.Render(l + strings.Repeat(" ", inner-ansi.StringWidth(l)))
 		}
 		lines = append(lines, l)
 	}
 	h := min(len(lines)+4, main.h)
+	if room := h - 4; len(lines) > room { // keep the selected item in view
+		off := max(first+d.sel-room+1, 0)
+		lines, first = lines[off:off+room], first-off
+	}
 	r = rect{main.x + (main.w-w)/2, main.y + max((main.h-h)/2, 0), w, h}
 	return r, lines, first
 }
@@ -246,7 +253,7 @@ func (a *App) drawDialog(rows []string, main rect) {
 	for _, l := range lines {
 		body = append(body, " "+l)
 	}
-	for i, l := range titled(r, a.dlg.title, focusStyle, focusStyle, strings.Join(body, "\n")) {
+	for i, l := range titled(r, clean(a.dlg.title), focusStyle, focusStyle, strings.Join(body, "\n")) {
 		if y := r.y + i; y < len(rows) {
 			rows[y] = ansi.Cut(rows[y], 0, r.x) + l + ansi.Cut(rows[y], r.x+r.w, a.w)
 		}
@@ -254,7 +261,7 @@ func (a *App) drawDialog(rows []string, main rect) {
 }
 
 // dialogMouse handles a mouse event while a popup shows: a click on an
-// item chooses it; nothing else reaches a pane or the sidebar.
+// item in view chooses it; nothing else reaches a pane or the sidebar.
 func (a *App) dialogMouse(msg tea.MouseMsg) tea.Cmd {
 	c, ok := msg.(tea.MouseClickMsg)
 	if !ok || c.Button != tea.MouseLeft {
@@ -262,10 +269,24 @@ func (a *App) dialogMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 	r, lines, first := a.dialogBox(a.between())
 	// the box's first row is its border, then a blank line, then lines
-	if i := c.Y - r.y - 2 - first; r.has(c.X, c.Y) && i >= 0 && i < len(a.dlg.items) && first+i < len(lines) {
-		return a.close(i)
+	if row := c.Y - r.y - 2; r.has(c.X, c.Y) && row >= 0 && row < len(lines) {
+		if i := row - first; i >= 0 && i < len(a.dlg.items) {
+			return a.close(i)
+		}
 	}
 	return nil
+}
+
+// clean is s with each control character, and each that reorders text,
+// shown as ?: a popup shows labels made of folder and project names and
+// error text, which must not drive the terminal.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r >= 0x7f && r < 0xa0 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 || r == 0x200e || r == 0x200f || r == 0x061c {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // wrap breaks s into lines of at most w columns, at spaces where it can.

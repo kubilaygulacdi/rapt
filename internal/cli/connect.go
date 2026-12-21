@@ -233,7 +233,8 @@ type openedFor struct {
 type handAsk struct {
 	at     time.Time
 	sent   bool
-	panes  []string    // a pane's RAPT_PANE per choice, or
+	panes  []string    // a pane's RAPT_PANE per choice, with
+	sess   []string    // the session its Claude served when asked (wake.Session), or
 	places []app.Place // a project per choice
 	chosen int         // -3 a project chosen before, -2 while open, -1 cancelled, else the choice
 	// project is the project a Claude must be in ("" any), and dir its
@@ -253,8 +254,10 @@ func newHandRouter(env Env, shim string, conns func() []app.Conn, picks chan<- a
 
 // route is inbox.Deps.Hand. It goes, in turn, to:
 //
-//   - the Claude the person chose for this document, checked again: if it
-//     is gone, it gives up with a popup that says so, and goes to no other;
+//   - the Claude the person chose for this document, checked again, in the
+//     session it served when the choice was asked: if it is gone, or
+//     another session took its pane, it gives up with a popup that says
+//     so, and goes to no other;
 //   - the one connected Claude in the project on the person's side (any,
 //     if none) whose session waits for rapt (wake.Armed);
 //   - with several, the one the person chooses in a popup (app.Pick), even
@@ -301,14 +304,17 @@ func (r *handRouter) route(ctx context.Context, h inbox.Handover) (pane, open st
 			return "", ""
 		case chosen == -2:
 			return "", ""
-		case a.panes != nil:
-			p := a.panes[chosen]
-			if r.ready(ctx, p, a.project) != "" {
-				return r.to(h, p)
-			} else if r.connected(ctx, p, a.project) {
+		case a.panes != nil: // that Claude, in the session it had when asked
+			p, sess := a.panes[chosen], a.sess[chosen]
+			q, _ := wake.Dir(r.shim, p)
+			switch {
+			case wake.Session(q) != sess:
+			case r.ready(ctx, p, a.project) != "":
+				return r.to(h, p, sess)
+			case r.connected(ctx, p, a.project):
 				return "", "" // busy: its session waits for rapt again soon
 			}
-			return r.refuse(key, "The Claude you chose for it is gone. Give it to your agent again to choose another.")
+			return r.refuse(key, "The Claude you chose for it is gone, or another session took its pane. Give it to your agent again to choose.")
 		case a.places != nil: // a project chosen: from now on, in it only
 			pl := a.places[chosen]
 			r.mu.Lock()
@@ -363,15 +369,16 @@ func (r *handRouter) pick(ctx context.Context, h inbox.Handover, project, dir, k
 	}
 	switch {
 	case len(ready) == 1:
-		pane, open = r.to(h, ready[0].Pane)
+		q, _ := wake.Dir(r.shim, ready[0].Pane)
+		pane, open = r.to(h, ready[0].Pane, wake.Session(q))
 		return pane, open, true
 	case len(ready) > 1:
 		a := &handAsk{project: project, dir: dir}
 		var items []string
 		for _, c := range ready {
 			q, _ := wake.Dir(r.shim, c.Pane)
-			a.panes = append(a.panes, c.Pane)
-			items = append(items, "Claude in "+cmp.Or(r.project(ctx, wake.Root(q)), "a folder")+" · "+c.Where)
+			a.panes, a.sess = append(a.panes, c.Pane), append(a.sess, wake.Session(q))
+			items = append(items, c.Where+" · Claude in "+cmp.Or(r.project(ctx, wake.Root(q)), "a folder"))
 		}
 		r.ask(key, a, "Give to agent · choose a Claude", "More than one connected Claude can take it. Which one?", items)
 		return "", "", true
@@ -401,11 +408,12 @@ func (r *handRouter) ready(ctx context.Context, pane, project string) string {
 	return dir
 }
 
-// to queues h for the pane's session, audited; if that fails, still
+// to queues h for the pane's Claude session sess (wake.Session; a later
+// session of the pane never sees it), audited; if that fails, still
 // waiting.
-func (r *handRouter) to(h inbox.Handover, pane string) (string, string) {
+func (r *handRouter) to(h inbox.Handover, pane, sess string) (string, string) {
 	dir, _ := wake.Dir(r.shim, pane)
-	e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By}
+	e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By, Session: sess}
 	if wake.Queue(dir, e) != nil {
 		return "", ""
 	}
