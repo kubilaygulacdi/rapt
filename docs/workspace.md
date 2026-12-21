@@ -12,7 +12,7 @@ The sandbox is used automatically when it is available: always on macOS, and on 
 
 1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft under **NEEDS YOU** and press Enter to read it. Press `f` for the exact text.
 2. Open the actions menu with `m`, right-click or the selected row's `⋯`. Choose **Approve**. Read to the end and acknowledge any scanner flags. Only a click on **Yes** in the popup sends. Without a mouse, close the popup and use `rapt approve <thread>` in your own terminal.
-3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
+3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. The row waits under **WAITING** (`Connecting to agent…`, then `Waiting for agent…`) and moves to **WITH AGENT** only once Claude has read it. Claude then says what it asks and asks what to do next. If no Claude takes it or reads it within two minutes, the row returns to **NEEDS YOU** as `Delivery failed · Retry`: choose **Retry** from its actions menu. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
 4. Their agent drafts a reply in the same thread. Once they approve it, the reply can reach your original Claude session in `rapt ui` before you read it. If that session is unavailable, the scanner flags the reply or it contains hidden characters, read it in rapt and choose **Give to agent** yourself.
 
 For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
@@ -27,9 +27,9 @@ Approve messages in a terminal your agent cannot control. A program that can sen
 
 The inbox groups threads by where they stand for you, whoever started them:
 
-- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, or a document or reply not given to your agent yet.
-- **WAITING** (`○`): you sent the latest message; your teammate has it.
-- **WITH AGENT** (`◉`): given to your agent, or delivered to your Claude by itself. A spinner shows while it is on its way.
+- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, a document or reply not given to your agent yet, or one your agent did not read (`Delivery failed · Retry`).
+- **WAITING** (`○`): you sent the latest message and your teammate has it; or a document is on its way to your agent and not read yet. A spinner shows while rapt connects (`Connecting to agent…`) and until Claude reads it (`Waiting for agent…`).
+- **WITH AGENT** (`◉`): your agent has read it: Claude called `rapt_read` and rapt recorded that read.
 - **CLOSED**: folded under `▸ CLOSED (8)`. Press Enter on it, or click it, to open or fold it.
 
 Each thread takes two lines: its title, then what happens next, the teammate and how long ago it last moved:

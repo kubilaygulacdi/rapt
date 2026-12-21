@@ -31,7 +31,7 @@ type menu struct {
 // Edit finishes it in my editor), Edit and Delete, and on a request or
 // follow-up an older rapt drafted, Delete alone; on an answer
 // arrived, Deliver; on a thread of documents with one someone else wrote,
-// Give to agent. Sent and received threads also have Delete for me.
+// Give to agent, or Retry once its delivery failed. Sent and received threads also have Delete for me.
 // A draft open in my editor has Open alone.
 func (m *Model) items(r row) []part {
 	it := []part{{"Open", "open"}}
@@ -50,7 +50,10 @@ func (m *Model) items(r row) []part {
 	case 'A':
 		it = append(it, part{"Deliver", "deliver"})
 	case 't':
-		if r.give > 0 {
+		switch {
+		case r.give > 0 && m.state(r).status == "delivery failed":
+			it = append(it, part{"Retry", "retry"})
+		case r.give > 0:
 			it = append(it, part{"Give to agent", "give"})
 		}
 	}

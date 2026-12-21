@@ -231,7 +231,7 @@ func (s *demoScreen) View() tea.View {
 		{"Your draft Refund events is under NEEDS YOU. Press Enter to open it.",
 			"Press m > Approve and click Yes. Once sent, it moves to WAITING."},
 		{"Alex's Refund events arrived under NEEDS YOU. Press Enter to open it.",
-			"Press m > Give to agent. It moves to WITH AGENT. No agent runs here."},
+			"Press m > Give to agent. It waits for an agent under WAITING. None runs here."},
 		{"A sample reply in Refund events is under NEEDS YOU. Press Enter to open it.",
 			"Press m > Approve and click Yes. Once sent, it moves to WAITING."},
 		{"Emma replied. Refund events is under NEEDS YOU. Press Enter to open it.",

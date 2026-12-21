@@ -40,7 +40,7 @@ With Git and a mouse-enabled terminal, you can try both inboxes without a Claude
 The inbox groups threads by what happens next for you: **NEEDS YOU**, **WAITING** and **WITH AGENT**. Each step starts with the thread **Refund events** under NEEDS YOU. The line at the bottom says what to press.
 
 1. As Alex, press Enter to open the draft. Press `m`, choose **Approve** and click **Yes**. The thread moves to WAITING for Emma.
-2. As Emma, open Alex's document and choose **Give to agent** from the same menu. The thread moves to WITH AGENT. No agent runs in the demo, so it continues with a sample reply.
+2. As Emma, open Alex's document and choose **Give to agent** from the same menu. The thread moves to WAITING, waiting for an agent to read it: in a live workspace it moves to WITH AGENT once Claude has read it. No agent runs in the demo, so it continues with a sample reply.
 3. Review and approve the sample reply.
 4. As Alex, read Emma's signed reply. It stays under NEEDS YOU because no Claude session is waiting for it. In a live workspace, a reply can go straight to the Claude session that drafted the document. Press `q` to exit.
 

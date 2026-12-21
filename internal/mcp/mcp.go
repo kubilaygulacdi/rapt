@@ -122,8 +122,8 @@ func frame(b *strings.Builder, preface, nonce, data string) {
 func New(d Deps) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "rapt", Version: version.Version}, &sdk.ServerOptions{
 		Instructions: "rapt exchanges documents with a teammate's project for what your side of an integration needs. When your human asks you to ask a teammate or to send something to their project, write one self-contained document and draft it with rapt_draft_document; your human approves and sends it " +
-			d.hint("in rapt's inbox. A reply to it comes back to you by itself, or your human gives it to you there: read it with rapt_read and carry on with the work.",
-				"in rapt, or with 'rapt approve'. When your human gives you a reply or a teammate's document in rapt, read it with rapt_read and carry on with the work.") + " Run 'rapt --skill' for the guide.",
+			d.hint("in rapt's inbox. A reply to it comes back to you by itself, or your human gives it to you there: read it with rapt_read, tell them what it says and ask them what to do next.",
+				"in rapt, or with 'rapt approve'. When your human gives you a reply or a teammate's document in rapt, read it with rapt_read, tell them what it says and ask them what to do next.") + " Run 'rapt --skill' for the guide.",
 	})
 	sdk.AddTool(s, &sdk.Tool{Name: "rapt_directory", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		Description: "List the hub's members (handle, name) and projects (slug, description, owners, whether you may ask it or send it a document)."}, d.directory)

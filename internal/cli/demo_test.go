@@ -92,7 +92,7 @@ func TestDemoExchange(t *testing.T) {
 	check(e, 1, false)
 	hint(e, 1, "Refund events", "NEEDS YOU", "Enter")
 	e.keys("enter")
-	hint(e, 1, "m > Give to agent", "WITH AGENT", "No agent")
+	hint(e, 1, "m > Give to agent", "under WAITING", "None runs")
 	e.menu(1)
 	check(e, 1, true)
 	e.m.Close()
