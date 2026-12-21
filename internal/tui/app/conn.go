@@ -171,6 +171,15 @@ func (a *App) show(d *dialog) tea.Cmd {
 	return tea.Tick(time.Until(d.until), func(time.Time) tea.Msg { return expireMsg{d} })
 }
 
+// refence drops input to a Pick's popup for pickFence again, as it shows
+// once more after an inbox screen or the help hid it: a key or click meant
+// for what hid it is not for the popup.
+func (a *App) refence() {
+	if a.dlg != nil && a.dlg.async {
+		a.dlg.fence = time.Now().Add(pickFence)
+	}
+}
+
 // close closes the popup with the item i (-1: cancelled) and shows the
 // next one waiting.
 func (a *App) close(i int) tea.Cmd {

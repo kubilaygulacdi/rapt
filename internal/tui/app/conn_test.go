@@ -377,3 +377,44 @@ func TestPickFence(t *testing.T) {
 		t.Error("the connection popup is fenced")
 	}
 }
+
+// takeover is a sidebar whose Takeover the test sets, as an inbox screen.
+type takeover struct {
+	placeholder
+	on bool
+}
+
+func (s *takeover) Update(tea.Msg) (tea.Model, tea.Cmd) { return s, nil }
+func (s *takeover) Takeover() bool                      { return s.on }
+
+// TestPickRefence: a Pick's popup hidden past its fence by an inbox screen
+// or the help drops input again once it shows: the Enter or click meant
+// for the screen that closed chooses nothing.
+func TestPickRefence(t *testing.T) {
+	sb := &takeover{on: true}
+	a := newAppWith(t, "", sb, 100)
+	a.relayout()
+	var chose []int
+	a.Update(pickMsg{Title: "late", Items: []Choice{{Label: "one"}}, Done: func(i int) { chose = append(chose, i) }})
+	a.dlg.fence = time.Now().Add(-time.Second) // past while hidden
+	sb.on = false
+	a.relayout()
+	press(a, tea.KeyPressMsg{Code: tea.KeyEnter})
+	r, _, first := a.dialogBox(a.between())
+	a.Update(tea.MouseClickMsg{X: r.x + 4, Y: r.y + 2 + first, Button: tea.MouseLeft})
+	if len(chose) != 0 || a.dlg == nil {
+		t.Fatalf("after the inbox screen closed: chose %v", chose)
+	}
+	// the help over it
+	a.dlg.fence = time.Now().Add(-time.Second)
+	a.help = true
+	press(a, char('x'), tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(chose) != 0 || a.dlg == nil || a.help {
+		t.Fatalf("after the help closed: chose %v", chose)
+	}
+	a.dlg.fence = time.Now()
+	press(a, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !slices.Equal(chose, []int{0}) {
+		t.Errorf("once the fence passed: %v", chose)
+	}
+}

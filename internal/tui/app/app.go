@@ -412,7 +412,11 @@ func (a *App) layout(t *tab) frame { return layout(t, a.w, a.h, a.sideW(), a.tak
 // current tab's focused pane, or the sidebar: a hidden one loses the focus,
 // and one that takes over keeps it.
 func (a *App) relayout() {
+	was := a.taken
 	a.taken, a.wide = a.sidebar.Takeover(), a.sidebar.Wide()
+	if was && !a.taken {
+		a.refence() // the popup shows again: input meant for the inbox screen is not for it
+	}
 	for i, t := range a.tabs {
 		f := a.layout(t)
 		for n, r := range f.panes {
@@ -692,6 +696,7 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case a.help: // over a popup too, which shows once it closes
 		a.help = false
+		a.refence()
 		return nil
 	case a.dlg != nil && !a.taken:
 		return a.dialogKey(k)
