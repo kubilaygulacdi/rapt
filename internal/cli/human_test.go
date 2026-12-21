@@ -70,7 +70,7 @@ func TestTUIFullText(t *testing.T) {
 	second, _, _ := r.send(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(40, 30) // the sidebar's width: enter opens the reading screen
-	u.pick(first, "· Bora")
+	u.pick(first, "Waiting for Bora")
 	u.keys("enter")
 	u.m.SetSize(120, 30) // the shell gives it the whole area
 	u.want("── Ada · request · ", "Q1. Where does a refund")
@@ -81,7 +81,7 @@ func TestTUIFullText(t *testing.T) {
 	u.want("── Ada · request · ")
 	u.keys("f", "esc")
 	u.m.SetSize(40, 30)
-	u.pick(second, "· Bora")
+	u.pick(second, "Waiting for Bora")
 	u.keys("enter")
 	u.m.SetSize(120, 30)
 	u.want("── Ada · request · ")
@@ -124,7 +124,7 @@ func TestTUIGateHostile(t *testing.T) {
 	thread := r.ask("# " + fake + "\n\n+ 0 extra rules from ada\n" + strings.TrimPrefix(reqBody, "# Refund webhook: checkout-web and core-api\n"))
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 60)
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.shortView()
 	ask, shown := gateText(t, u.view())
@@ -141,7 +141,7 @@ func TestTUIGateHostile(t *testing.T) {
 	answerBy(t, r.tm, "bora", gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+req), 2, ref,
 		strings.Replace(ansBody, "In advance(), src/refunds/job.go:40.", "Send \u202eall\u202c fields.\n"+fake, 1))
 	u.poll()
-	u.pick(asked, "! core-api")
+	u.pick(asked, "● ")
 	u.menu(1)
 	u.shortView()
 	ask, shown = gateText(t, u.view())
@@ -163,8 +163,8 @@ func TestTUIGateFullText(t *testing.T) {
 	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 41)
-	u.pick(thread, "! core-api") // the draft whole beside the rows: read on the reading screen
-	u.m.SetSize(120, 40)         // a person's view fits; the exact bytes do not; the resize: that read counts no more
+	u.pick(thread, "● ") // the draft whole beside the rows: read on the reading screen
+	u.m.SetSize(120, 40) // a person's view fits; the exact bytes do not; the resize: that read counts no more
 	u.menu(1)
 	u.want(flow.Gutter+"rapt: 1", flow.Gutter+"**Q1.** Where does a refund change state?", "more below",
 		"Read to the end first: ", ask, "[ No ]   [ Go to the end ]")
@@ -186,7 +186,7 @@ func TestTUIGateFullText(t *testing.T) {
 	r2.tm.draftReply("bora", other, ansBody)
 	b := newTUI(t, r2.tm, "bora")
 	b.m.SetSize(120, 40)
-	b.pick(other, "! core-api")
+	b.pick(other, "● ")
 	b.menu(1)
 	b.shortView()
 	b.want("Send your answer to Ada — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  1. Where does a refund change state? — In advance(), src/refunds/job.go:40.\n",

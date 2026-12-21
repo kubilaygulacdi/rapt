@@ -137,13 +137,15 @@ func (t team) rows() []row {
 	return out
 }
 
-// fitTeam is rows shown down to row end: when the TEAM section's people
+// fitTeam is rows shown down to line end: when the TEAM section's people
 // go past it, those that fit but one, then "+N more" for the rest.
 func fitTeam(rows []row, end int) []row {
 	first := slices.IndexFunc(rows, func(r row) bool { return r.kind == 'p' })
-	if first < 0 || len(rows) <= end {
+	off := offsets(rows)
+	if first < 0 || off[len(rows)] <= end {
 		return rows
 	}
+	end -= off[first] - first // in rows: those above the people take more lines
 	shown, hidden := max(end-first-1, 0), 0
 	for _, r := range rows[first+shown:] {
 		hidden += max(r.more, 1)

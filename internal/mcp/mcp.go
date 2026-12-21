@@ -205,9 +205,9 @@ func notListed(n int) string {
 }
 
 // deliver is where the human delivers an answer in thread to the agent:
-// rapt's Outbox, or 'rapt deliver' with flags.
+// rapt's inbox, under NEEDS YOU, or 'rapt deliver' with flags.
 func (d Deps) deliver(flags, thread string) string {
-	return d.hint("to you in rapt's Outbox", fmt.Sprintf("with 'rapt deliver %s%s'", flags, thread))
+	return d.hint("to you under NEEDS YOU in rapt's inbox", fmt.Sprintf("with 'rapt deliver %s%s'", flags, thread))
 }
 
 type statusArgs struct {

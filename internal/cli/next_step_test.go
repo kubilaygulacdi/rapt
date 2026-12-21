@@ -31,32 +31,32 @@ func TestTUINextStep(t *testing.T) {
 		b = regexp.MustCompile(`(?m)^TODO\(rapt\).*\n`).ReplaceAll(b, nil)
 		return os.WriteFile(file, regexp.MustCompile(`(?m)^\*\*A2\.\*\* .*$`).ReplaceAll(b, []byte("**A2.** [by_human] id and state; never the amount.")), 0o600)
 	}
-	bora.want("· Ada  answer Q2", "↑↓ select · enter open · m actions · ? keys")
+	bora.want("Answer Q2 · Ada", "↑↓ select · enter open · m actions · ? keys")
 	bora.not("waiting for", "needs your OK")
-	bora.pick(thread, "answer Q2")
+	bora.pick(thread, "Answer Q2")
 	bora.keys("enter")
-	bora.want("│Q2 needs your answer · " + thread)
+	bora.want("│Q2 needs your answer\n", "core-api · "+thread)
 	bora.keys("m")
 	bora.want("│ Open   │", "│ Edit   │", "│ Delete │")
-	bora.not("Approve", "Answer Q2")
+	bora.not("│ Approve ", "│ Answer Q2")
 	bora.keys("down", "enter") // Edit: her editor, the draft as it is
 	bora.want("No change: the draft is as it was.")
 	if bora.m.Gated() || edits != 1 || draftOf(t, tm, "bora", thread) != before {
 		t.Fatalf("Edit: gated %v, %d edits", bora.m.Gated(), edits)
 	}
 	write = true
-	bora.pick(thread, "answer Q2")
+	bora.pick(thread, "Answer Q2")
 	bora.keys("m", "down", "enter")
-	bora.want("Saved your edit of ", "· Ada  check and send")
+	bora.want("Saved your edit of ", "Approve draft · Ada")
 	if d := draftOf(t, tm, "bora", thread); !strings.Contains(d, "\n**A2.** [by_human] id and state; never the amount.\n") || strings.Contains(d, "TODO(rapt)") {
 		t.Fatalf("the draft:\n%s", d)
 	}
 
 	ada := newTUI(t, tm, "ada")
-	ada.want("· Bora  waiting for Bora")
-	ada.pick(thread, "waiting for Bora")
+	ada.want("Waiting for Bora")
+	ada.pick(thread, "Waiting for Bora")
 	ada.keys("enter")
-	ada.want("│At Bora's side: waiting for the answer · " + thread)
+	ada.want("│At Bora's side: waiting for the answer\n", "core-api · "+thread)
 }
 
 // TestTUITwoUnfinished: two runs of an older rapt's agent on one request
@@ -69,10 +69,10 @@ func TestTUITwoUnfinished(t *testing.T) {
 		agentDraft(tm, thread, tip, "Which fields may leave core-api is the owners' call.", false)
 	}
 	u := newTUI(t, tm, "bora")
-	u.want("· Ada  answer Q2")
+	u.want("Answer Q2 · Ada")
 	if n := strings.Count(u.view(), "· Ada"); n != 1 {
 		t.Fatalf("%d rows for the thread, want 1:\n%s", n, u.view())
 	}
 	u.poll()
-	u.want("· Ada  answer Q2")
+	u.want("Answer Q2 · Ada")
 }

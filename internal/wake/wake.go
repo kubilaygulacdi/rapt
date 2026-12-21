@@ -422,9 +422,9 @@ func Message(es []Event) string {
 				e.From, e.Thread, e.Project, e.Thread, message.Relay)
 		case Attention:
 			what := map[Need]string{
-				Send:    "your OK is needed in rapt's Outbox for thread %s (%s, to %s).",
-				Reply:   "your OK is needed in rapt's Inbox for thread %s (%s, from %s).",
-				Deliver: "an answer waits in rapt's Outbox for the person to deliver it, thread %s (%s, from %s).",
+				Send:    "your OK is needed under NEEDS YOU in rapt's inbox for thread %s (%s, to %s).",
+				Reply:   "your OK is needed under NEEDS YOU in rapt's inbox for thread %s (%s, from %s).",
+				Deliver: "an answer waits under NEEDS YOU in rapt's inbox for the person to deliver it, thread %s (%s, from %s).",
 			}[e.Need]
 			fmt.Fprintf(&b, "rapt: "+what+" Tell the person "+message.Relay+"; do nothing else.\n", e.Thread, e.Project, e.From)
 		case Document:

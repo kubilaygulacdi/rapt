@@ -8,7 +8,7 @@ import (
 )
 
 // SpinEvery is how often the sidebar turns its spinners while a row
-// spins, so a thread that waits for days costs little.
+// spins: only while something goes to my agent or my Claude.
 const SpinEvery = 800 * time.Millisecond
 
 // handed is whether Deps.Answer handed thread's answer to my own session.
@@ -54,7 +54,7 @@ type spinTicked struct{}
 // spinTick also drives handoff retries, even if another workspace
 // removed the last visible row while the agent was starting.
 func (m *Model) spinTick() tea.Cmd {
-	if m.ticking || len(m.giving) == 0 && !slices.ContainsFunc(m.rows(), func(r row) bool { return r.item() && m.state(r).glyph == busy }) {
+	if m.ticking || len(m.giving) == 0 && !slices.ContainsFunc(m.rows(), func(r row) bool { return r.item() && moving(m.state(r)) }) {
 		return nil
 	}
 	m.ticking = true

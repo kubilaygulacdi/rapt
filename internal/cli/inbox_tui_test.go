@@ -260,24 +260,23 @@ func TestTUISidebar(t *testing.T) {
 	tm.run("ada", "", exitOK, "at seq 3", "", "note", "--file", note, thread)
 	ada := newTUI(t, tm, "ada")
 	ada.m.SetSize(30, 40) // the rows alone
-	ada.want("OUTBOX", " ! core-api · Refun… · Bora", "INBOX", "\nReady: check and send\n", "synced 12:00:00")
+	ada.want("NEEDS YOU (1)", " ● Refund webhook", "Approve draft · Bora", "\nReady: check and send · ", "synced 12:00:00")
 	ada.not(thread, "partly", "note", "deliver")
 	if n := strings.Count(ada.view(), "· Bora"); n != 1 {
 		t.Errorf("%d rows for the thread, want 1:\n%s", n, ada.view())
 	}
 	ada.m.SetSize(160, 400)
-	ada.pick(thread, "! core-api")
-	ada.want("│Ready: check and send · "+thread, "│── Ada · request · ", "│Q1. Where does a refund change state?", "│── Bora · answer · ",
+	ada.pick(thread, "● ")
+	ada.want("│Ready: check and send\n", "core-api · "+thread, "│── Ada · request · ", "│Q1. Where does a refund change state?", "│── Bora · answer · ",
 		"│A1. [answered] In advance(), src/refunds/job.go:40.", "│A2. [not_found] There is no field list yet.", "│── Your note, not sent yet · ", "│Thanks.")
 	ada.not("valid, signed by", "**A1.**")
 	ada.keys("f") // [ Full text ]: each message checked, its exact text
 	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
 		"valid, signed by bora: answer 2", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	ada.keys("f")
-	ada.want("│Ready: check and send · " + thread)
+	ada.want("│Ready: check and send\n", "core-api · "+thread)
 	bora := newTUI(t, tm, "bora")
-	bora.want("OUTBOX", "INBOX", " ✓ core-api · Refund webhook: checko… · Ada  answered in part")
-	bora.not("→ ", "← ")
+	bora.want("WAITING (1)", " ○ Refund webhook: checkout", "You answered part · Ada")
 	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
 	ada.now = clock.Add(time.Hour)
@@ -293,7 +292,7 @@ func TestTUISidebar(t *testing.T) {
 var flagged = strings.Replace(reqBody, "Cite file:line.", "Cite file:line. Ask "+"bora"+"@"+"refunds"+".internal"+" if stuck.", 1)
 
 // TestTUIApprove: Ada drafts a document with a scanner flag. Her inbox lists
-// it in the Outbox; Enter opens it on the reading screen, never the approve
+// it under NEEDS YOU; Enter opens it on the reading screen, never the approve
 // screen. Approve, in its actions menu, opens the approve screen on its
 // short view and the flag inline, and shows no confirm line until the flag
 // is acknowledged and the full text, which the short view leaves lines of
@@ -306,10 +305,10 @@ func TestTUIApprove(t *testing.T) {
 	thread := r.ask(flagged)
 	ask := "Send this to Bora (core-api)?"
 	u := newTUI(t, r.tm, "ada")
-	u.want("OUTBOX", " ! core-api · Refund webhook: checkout-… · Bora  not sent yet", "INBOX", "synced 12:00:00")
+	u.want("NEEDS YOU (1)", " ● Refund webhook: checkout", "Approve draft · Bora", "synced 12:00:00")
 
 	// Enter reads it; Approve is in the menu. Unacknowledged flags block it.
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.keys("enter")
 	u.want("Your document, not sent yet", "Q1. Where does a refund change state?")
 	if u.m.Gated() {
@@ -353,7 +352,7 @@ func TestTUIApprove(t *testing.T) {
 	u.click("[ Yes ]", false)
 	u.want("reads your confirmation only on the terminal it runs in the foreground of")
 	u.noTTY = false
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.keys("space") // a new screen: the flag again, then the full text and the dialog
 
@@ -398,7 +397,7 @@ func TestTUIApprove(t *testing.T) {
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
-	u.want("· Bora  waiting for Bora")
+	u.want("Waiting for Bora")
 }
 
 // TestTUIRefreshUnderGate: neither a tick nor a sync that started before
@@ -408,7 +407,7 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	shown, opens := u.view(), u.opens
 	second := r.ask(reqBody)
@@ -417,7 +416,7 @@ func TestTUIRefreshUnderGate(t *testing.T) {
 		t.Fatalf("a refresh under the approve screen (%d syncs, want %d) changed it from:\n%s\nto:\n%s", u.opens, opens+1, shown, v)
 	}
 	u.keys("esc", "q")
-	u.pick(second, "! core-api")
+	u.pick(second, "● ")
 }
 
 // TestTUIRenumber: Bora's note takes seq 2 while Ada's approve screen
@@ -428,7 +427,7 @@ func TestTUIRenumber(t *testing.T) {
 	thread, _, _ := r.send(reqBody)
 	r.tm.run("ada", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Ada.\n"), thread)
 	u := newTUI(t, r.tm, "ada")
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n", "Send this to Bora (core-api)?", yesNo)
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
@@ -446,15 +445,15 @@ func TestTUIRenumber(t *testing.T) {
 	u.want("/003-note.v1.md.")
 }
 
-// TestTUIDeliver: Bora's answer waits in Ada's Outbox. Enter reads it;
+// TestTUIDeliver: Bora's answer waits under Ada's NEEDS YOU. Enter reads it;
 // Deliver, in its actions, opens the deliver screen on its exact bytes,
 // which the short view leaves lines of out, and, read, the confirm line.
 // n delivers nothing; d then y lets her agent read it with rapt_read.
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
-	u.want("· Bora  deliver")
-	u.pick(thread, "  deliver")
+	u.want("Deliver answer · Bora")
+	u.pick(thread, "Deliver answer")
 	u.keys("enter")
 	u.want("── Bora · answer · ", "A1. [answered] In advance(), src/refunds/job.go:40.")
 	if u.m.Gated() {
@@ -473,8 +472,8 @@ func TestTUIDeliver(t *testing.T) {
 	cs := mcpSession(t, tm, "ada")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.keys("d", "y")
-	u.want("Delivered seq 2 of "+thread, "answered in part")
-	u.not("· Bora  deliver")
+	u.want("Delivered seq 2 of "+thread, "Partly answered · Bora")
+	u.not("Deliver answer · Bora")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
 }
 
@@ -534,7 +533,7 @@ func TestTUISmoke(t *testing.T) {
 		t.Fatalf("tmux never showed %q:\n%s", want, screen)
 		return ""
 	}
-	t.Logf("sidebar:\n%s", wait("! core-api"))
+	t.Logf("sidebar:\n%s", wait("● "))
 	run("send-keys", "-t", "rapt", "Enter") // the reading screen
 	t.Logf("reading screen:\n%s", wait("Your document, not sent yet"))
 	run("send-keys", "-t", "rapt", "m")
@@ -556,7 +555,7 @@ func TestTUISmoke(t *testing.T) {
 	}
 }
 
-// TestTUITeam: below the Outbox, the TEAM section as the hub holds it
+// TestTUITeam: below the threads, the TEAM section as the hub holds it
 // after the sync: its name, the approved people, me first, each with the
 // projects they own, then Carol, who waits for an admin: Ada, the admin,
 // reads that as waiting for her. Its rows are never selected.
@@ -603,7 +602,7 @@ func TestTUIEditThenApprove(t *testing.T) {
 		return os.WriteFile(file, []byte(strings.Replace(string(b), "## What we plan\n", "One more line of context.\n\n## What we plan\n", 1)), 0o600)
 	}
 	ask := "Send this to Bora (core-api)?"
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.want("Each line follows", ask, yesNo)
 	u.not("One more line of context.")
@@ -612,7 +611,7 @@ func TestTUIEditThenApprove(t *testing.T) {
 	if u.m.Gated() || u.drains != 1 {
 		t.Fatalf("after the edit: gated %v, %d drains", u.m.Gated(), u.drains)
 	}
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.want("Each line follows", flow.Gutter+"One more line of context.", ask, yesNo)
 	if u.drains != 2 {

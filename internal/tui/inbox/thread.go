@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -34,24 +35,42 @@ type pane struct {
 	// counts (Model.reads).
 	mine  [32]byte
 	whole bool
+	// starts is, by seq, the first line of each message laid out: its
+	// heading, where opening the thread at its first unread message
+	// starts (find).
+	starts map[int]int
+}
+
+// find is the first line of the message at seq, laying the pane out as
+// far as it must; ok false if the thread has none.
+func (p *pane) find(seq int) (line int, ok bool) {
+	for {
+		if l, ok := p.starts[seq]; ok {
+			return l, true
+		} else if p.done() {
+			return 0, false
+		}
+		p.fill(len(p.lines) + 64)
+	}
 }
 
 // done reports whether p is laid out to its end.
 func (p *pane) done() bool { return p.rest == "" && len(p.msgs) == 0 && p.draft == nil }
 
 // newPane is t's pane, thread's: its top line head, what happens next for
-// me (its row's status in full), then, faint, its id; earlier, if not "",
-// is the line under it on what my other threads to the project already
-// got (snapshot.earlier). draft, if not nil, is my draft its row is about.
-func newPane(thread string, t message.Thread, msgs []flow.Msg, draft *message.Message, w int, full bool, name func(string) string, earlier, head string) *pane {
-	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs, draft: draft}
+// me (its row's status in full), then, faint, its projects (repos) and
+// id; earlier, if not "", is the line under them on what my other threads
+// to the project already got (snapshot.earlier). draft, if not nil, is my
+// draft its row is about.
+func newPane(thread string, t message.Thread, msgs []flow.Msg, draft *message.Message, w int, full bool, name func(string) string, earlier, head, repos string) *pane {
+	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs, draft: draft, starts: map[int]int{}}
 	if draft != nil {
 		b, err := message.Render(*draft)
 		p.mine, p.whole = sha256.Sum256(b), err == nil && shows(draft.Body, w, full)
 	}
 	switch {
 	case !full:
-		p.lines = append(p.lines, fit(bold.Styled(head)+faint.Styled(" · "+thread), w))
+		p.lines = append(p.lines, fit(bold.Styled(head), w), faint.Styled(fit(strings.Join(slices.DeleteFunc([]string{repos, thread}, func(s string) bool { return s == "" }), " · "), w)))
 		if earlier != "" {
 			p.lines = append(p.lines, faint.Styled(fit(one(earlier), w)))
 		}
@@ -86,6 +105,9 @@ func (p *pane) fill(n int) {
 			continue
 		}
 		x := p.msgs[0]
+		if x.Err == nil {
+			p.starts[x.Msg.Seq] = len(p.lines) + map[bool]int{false: 1}[p.full] // the heading, after a blank line
+		}
 		switch p.msgs = p.msgs[1:]; {
 		case p.full && x.Err != nil:
 			p.lines = append(p.lines, "== "+one(x.Path), "INVALID, never acted on: "+one(x.Err.Error()))

@@ -224,5 +224,5 @@ func TestTUIAnswer(t *testing.T) {
 	if len(handed) != 1 {
 		t.Errorf("a read with nothing new handed again: %q", handed)
 	}
-	plain.pick(thread, "  deliver")
+	plain.pick(thread, "Deliver answer")
 }

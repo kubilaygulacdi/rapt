@@ -51,21 +51,23 @@ claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
 screens or 'rapt approve'.
 
-The inbox has a line per thread, its repo, title and the
-other person, those to your projects under INBOX, yours
-under OUTBOX: ! needs you, a spinner while something
-happens, ✓ done. A row is bold until you open it, and a
-done one you opened is dim. It checks the hub every few
+The inbox groups threads by where they stand for you:
+NEEDS YOU (●), WAITING (○), WITH AGENT (◉), and CLOSED,
+folded until you open it. Each thread is two lines: its
+title, then what happens next, the other person and how
+long ago; its repo is in the details. A title is bold
+until you open the thread. It checks the hub every few
 seconds; the status bar says what arrived.
-Each heading counts the rows that need you, INBOX (2),
-yellow while there are some. While any do, the status bar
+Each heading counts its threads, NEEDS YOU (2) in yellow
+while there are some. While any do, the status bar
 ends in a yellow "● 2 need you" and the window's title is
 "rapt (2)"; each new one rings the bell and raises a
 desktop notification where the terminal supports one
 (rapt ui --notify=off: neither); claude in a pane is told
 in one line when it is yours to act on in rapt. Rows go
 newest first. Arrows select, enter or a click opens a row
-on the reading screen; m or a right click opens its
+on the reading screen, at the newest message you have
+not read; m or a right click opens its
 actions: Approve or Deliver (the confirm line comes once
 all of it was read), Edit (your editor, in a pane beside
 these), Delete (y / n), Give to agent (a document,

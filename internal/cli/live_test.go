@@ -53,7 +53,7 @@ func TestTUILive(t *testing.T) {
 			}
 		}
 	}
-	ada.pick(thread, "! core-api") // the note, listed with no notice
+	ada.pick(thread, "● ") // the note, listed with no notice
 }
 
 // TestTUISendSyncs: a sync asked for while a check runs follows it, here
@@ -65,7 +65,7 @@ func TestTUISendSyncs(t *testing.T) {
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	_, pending := u.m.Update(inbox.TickMsg(clock)) // a check, still running
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.keys("esc", "q")
 	second := r.ask(reqBody)
@@ -74,14 +74,14 @@ func TestTUISendSyncs(t *testing.T) {
 	if u.opens != opens+2 {
 		t.Errorf("the check and the sync after Back read %d times, want 2", u.opens-opens)
 	}
-	u.pick(second, "! core-api")
+	u.pick(second, "● ")
 
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	opens, waits := u.opens, len(u.waits)
 	u.menu(1) // all of it fits: the dialog at once
 	u.click("[ Yes ]", false)
 	u.want("Sent threads/", "Your document to Bora was sent", "waiting for Bora")
-	if v := u.view(); strings.Index(v, "· Bora  not sent yet") > strings.Index(v, "· Bora  waiting for Bora") {
+	if v := u.view(); strings.Index(v, "Approve draft · Bora") > strings.Index(v, "Waiting for Bora") {
 		t.Errorf("the newer draft is not first:\n%s", v)
 	}
 	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your document to Bora was sent"}) {
@@ -118,7 +118,7 @@ func TestTUIBackoff(t *testing.T) {
 		t.Errorf("after a good check the next waits %v, want %v", got, inbox.Every)
 	}
 
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	peeks, opens, waits := u.peeks, u.opens, len(u.waits)
 	r.ask(reqBody)

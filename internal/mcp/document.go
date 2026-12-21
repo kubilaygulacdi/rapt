@@ -66,12 +66,8 @@ func (d Deps) draftDocument(ctx context.Context, _ *sdk.CallToolRequest, a docum
 	if !m.Opens() {
 		to = "in reply, in thread " + m.Thread
 	}
-	box := "Outbox"
-	if req, _ := f.About(m); req.From != "" && req.From != f.Me.Handle {
-		box = "Inbox"
-	}
 	return text(flow.Printable(fmt.Sprintf("draft %s saved: your document %q, %s, at seq %d; nothing was sent. %s To revise it before it is sent, call rapt_draft_document again with thread %s.",
-		m.Thread, title, to, m.Seq, d.hint("It waits for your human in rapt's "+box+"."+relay, fmt.Sprintf("Ask your human to approve it in rapt, or to run 'rapt approve %s' in their own terminal.", m.Thread)), m.Thread))), nil, nil
+		m.Thread, title, to, m.Seq, d.hint("It waits for your human under NEEDS YOU in rapt's inbox."+relay, fmt.Sprintf("Ask your human to approve it in rapt, or to run 'rapt approve %s' in their own terminal.", m.Thread)), m.Thread))), nil, nil
 }
 
 // documentBody checks a's fields and returns its body as a message holds

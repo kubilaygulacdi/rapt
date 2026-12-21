@@ -128,7 +128,7 @@ func TestReview17PromptWithoutSize(t *testing.T) {
 	thread := r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("\n", 400)+tail+"\n", 1))
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	readToEnd(t, u, "a", yesNo, tail)
 	if files := hubFiles(t, r.tm); strings.Contains(files, "threads/") {
@@ -146,7 +146,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	answerBy(t, r.tm, "bora", gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+req), 2, ref, ansBody+strings.Repeat("\n", 400)+tail+"\n")
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick("", "  deliver")
+	u.pick("", "Deliver answer")
 	u.menu(1)
 	readToEnd(t, u, "d", "to your Claude? y / n  [ Yes ] [ No ]", tail)
 	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {
@@ -210,7 +210,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	}
 	thread := r.ask(body)
 	u := newTUI(t, r.tm, "ada")
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.want("0 of 60 scanner flags acknowledged")
 	u.keys("A", "y") // every flag: then the full text, here all on screen, and the confirm line
@@ -239,7 +239,7 @@ func TestReview17DeleteAsks(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newTUI(t, r.tm, "ada")
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.keys("enter")
 	u.typed(thread)
 	u.keys("esc", "esc")
@@ -253,10 +253,10 @@ func TestReview17DeleteAsks(t *testing.T) {
 	if draftOf(t, r.tm, "ada", thread) == "" {
 		t.Fatal("n deleted the draft")
 	}
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(3)
 	u.keys("y")
-	u.want("Deleted your draft at seq 1 of "+thread+"; nothing was sent.", "OUTBOX")
+	u.want("Deleted your draft at seq 1 of "+thread+"; nothing was sent.", "NEEDS YOU")
 	u.not("· Bora")
 }
 
@@ -286,7 +286,7 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 		}
 		return evs
 	}
-	u.pick(thread, "! core-api")
+	u.pick(thread, "● ")
 	u.menu(1)
 	u.want("0 of 3 scanner flags acknowledged")
 	u.keys("A", "y") // the dialog follows

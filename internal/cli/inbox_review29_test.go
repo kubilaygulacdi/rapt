@@ -40,12 +40,12 @@ func TestReview29OutsideClicks(t *testing.T) {
 	ada := u
 	u = newTUI(t, tm, "bora") // Ada's one row opens a gate: Bora's opens the thread screen
 	u.m.SetSize(120, 20)
-	u.pick(thread, "✓ core-api")
+	u.pick(thread, "○ ")
 	u.keys("enter")
 	u.want("── Ada · request · ")
 	still("the reading screen")
 	u = ada
-	u.pick(thread, "  deliver")
+	u.pick(thread, "Deliver answer")
 	u.menu(1)
 	u.want("[ Short view ] [ Back ]", "Read the full text to its end")
 	still("the deliver screen")

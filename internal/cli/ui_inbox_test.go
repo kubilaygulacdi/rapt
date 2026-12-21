@@ -227,7 +227,7 @@ func TestUIInboxFocus(t *testing.T) {
 	r := newReview(t)
 	r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("a", "d", "m", "enter")
 	u.typed("first")
 	u.keys("enter")
@@ -255,7 +255,7 @@ func TestUIGatePaneOutput(t *testing.T) {
 	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"The end.\n", 1))
 	go_ := filepath.Join(t.TempDir(), "go")
 	u := newUI(t, r.tm, "ada", "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.05; done; seq 1 50; touch "$0.done"; exit 3`, go_)
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("ctrl+p", "i", "m", "down", "enter") // Approve: the exact bytes, as the short view leaves lines out
 	u.until("more below: pgdn, end")
 	shown := u.box.View().Content
@@ -294,7 +294,7 @@ func TestUIQuitReleasesLock(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("ctrl+p", "i", "m", "down", "enter")
 	u.until("No scanner flags")
 	r.tm.run("ada", thread+"\n", exitError, "", "another approve of "+thread+" is running", "approve", thread)
@@ -338,7 +338,7 @@ func TestUIGateInput(t *testing.T) {
 	r := newReview(t)
 	r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("ctrl+p", "i", "m", "down", "enter")
 	u.until("No scanner flags")
 	if v := u.view(); !strings.Contains(v, "╮╭─ cat") {
@@ -373,7 +373,7 @@ func TestUIApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("ctrl+p", "i", "m", "down", "enter") // Approve: the short view leaves lines out, so the full text
 	u.until("Read to the end first: ")
 	u.keys("end")
@@ -431,7 +431,7 @@ func TestUIInboxSmoke(t *testing.T) {
 		return ""
 	}
 	wait("$ ")
-	t.Logf("rapt ui:\n%s", wait("! core-api · Refun"))
+	t.Logf("rapt ui:\n%s", wait("● Refund"))
 	run("send-keys", "-t", "rapt", "C-p", "i")
 	run("send-keys", "-t", "rapt", "Enter")
 	t.Logf("reading screen:\n%s", wait("── Your document, not sent yet"))
@@ -462,7 +462,7 @@ func TestReview20SmallWindowSeen(t *testing.T) {
 	r := newReview(t)
 	r.ask(strings.Replace(reqBody, "One section per question.\n", "One section per question.\n"+strings.Repeat("More.\n", 60)+"LAST-LINE.\n", 1))
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("ctrl+p", "i", "m", "down", "enter")
 	u.until("more below: pgdn, end")
 	u.deliver(tea.WindowSizeMsg{Width: 20, Height: 5})
@@ -485,7 +485,7 @@ func TestReview20OpenAfterEsc(t *testing.T) {
 	r := newReview(t)
 	thread := r.ask(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("! core-api · Refun")
+	u.until("● Refund")
 	u.keys("ctrl+p", "i", "m", "down", "enter", "esc") // back to the pane before the screen opens
 	u.settle(3 * time.Second)
 	u.typed("ok")
@@ -505,7 +505,7 @@ func TestUIThreadPanel(t *testing.T) {
 	r := newReview(t)
 	r.send(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("· Bora")
+	u.until("Waiting for Bora")
 	u.keys("ctrl+p", "i", "enter")
 	if v := u.until("── Ada · request · "); !u.box.Wide() || !strings.Contains(v, "╮╭─ cat") {
 		t.Fatalf("the thread is not beside the pane (wide %v):\n%s", u.box.Wide(), v)

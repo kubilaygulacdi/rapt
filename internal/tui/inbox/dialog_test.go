@@ -550,7 +550,7 @@ func TestReadingScreenRead(t *testing.T) {
 		m.snap.secs[0] = []row{{kind: 'D', thread: "T-7f3k9q", seq: 1, title: "Refund states", project: "core-api", who: "Bora", glyph: needs, full: "Your document, not sent yet"}}
 		m.snap.drafts = map[string]message.Message{"T-7f3k9q": c.draft}
 		m.SetSize(100, 30)
-		m.cur = 2
+		m.cur = 1
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		if c.end {
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
