@@ -17,10 +17,14 @@ it recorded the session since that process started). `rules` keeps, per pane:
   is **● Connected**, also between turns, and listed by `Connected`, which
   `rapt ui`'s hand-over reads from any goroutine;
 - reset when the claude stops or another PID takes the pane;
-- dropped after `lostAfter` (2 min) without Ready: a watcher that is gone;
-  it links again when the session waits again;
+- **◐ Busy** after `lostAfter` (2 min) without Ready: a long turn rapt
+  woke it for, or a watcher gone; still listed, so the hand-over waits for
+  it rather than open another Claude;
+- **◌ Starting**: rapt's rules, not linked yet, within `connectGrace`
+  (15 s) or, opened by rapt (`launched`), while its folder trust prompt may
+  hold it; listed with `Starting`, and the hand-over waits for it too;
 - **○ Disconnected**: without rapt's rules, or with them and not linked
-  after `connectGrace` (15 s) or once lost.
+  after `connectGrace` unless rapt opened it.
 
 A click on that title (`badgeAt`) or `ctrl+p a` opens the connection popup
 (`connect`, `conn.go`). Reconnect and Open new session ask `Config.Launch`
@@ -41,5 +45,7 @@ each pane by its tab and its place among the tab's panes
 (`tab 1 · pane 2 of 3 · core-api`), for the hand-over's choice. `Config.Picks` brings `Pick`s from
 any goroutine (`waitPick`): a Key already shown or waiting is dropped, `Until`
 cancels it by itself, `Done` gets the choice (-1 cancelled) on the UI
-goroutine, and a choice naming a pane focuses it. An `Opener` for `""` or
+goroutine, and a choice naming a pane focuses it. A Pick's popup drops keys
+and clicks for `pickFence` (0.5 s) once it shows: it may come while the
+person types in a pane. An `Opener` for `""` or
 `"-"` opens nothing.

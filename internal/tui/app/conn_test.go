@@ -34,11 +34,11 @@ func screen(a *App) string { return ansi.Strip(a.View().Content) }
 
 // TestConnected: a pane's title says whether its claude is connected: one
 // with rapt's rules whose session waited for rapt since that process
-// started stays connected, also between turns, until it stops, another
-// claude process takes the pane (it starts unconnected, whatever an earlier
-// watcher says), or its session has not waited for lostAfter. One without
-// the rules is disconnected at once; one with them that never waited, after
-// connectGrace.
+// started stays connected, also between turns and, busy, past lostAfter,
+// until it stops or another claude process takes the pane (it starts
+// unconnected, whatever an earlier watcher says). One without the rules is
+// disconnected at once; one with them that never waited is starting, then
+// after connectGrace disconnected, unless rapt opened it.
 func TestConnected(t *testing.T) {
 	a := newApp(t, "")
 	n := a.tabs[0].focus
@@ -51,21 +51,21 @@ func TestConnected(t *testing.T) {
 		t.Fatalf("no claude: %q", title())
 	}
 	step(job{ruled: true, pid: 7, dir: "/w/core-api"})
-	if !strings.Contains(title(), "Claude") || strings.Contains(title(), "Connected") || a.Connected() != nil {
-		t.Errorf("starting: %q", title())
+	if !strings.Contains(title(), "Claude · ◌ Starting") || !slices.Equal(a.Connected(), []Conn{{Pane: n.p.id, Where: "tab 1 · pane 1 of 1 · " + a.tabs[0].name, Dir: "/w/core-api", Starting: true}}) {
+		t.Errorf("starting: %q %+v", title(), a.Connected())
 	}
-	step(job{ruled: true, ready: true, pid: 7})
-	if !strings.Contains(title(), "Claude · ● Connected") || !slices.Equal(a.Connected(), []Conn{{n.p.id, "tab 1 · pane 1 of 1 · " + a.tabs[0].name}}) {
+	step(job{ruled: true, ready: true, pid: 7, dir: "/w/core-api"})
+	if !strings.Contains(title(), "Claude · ● Connected") || !slices.Equal(a.Connected(), []Conn{{Pane: n.p.id, Where: "tab 1 · pane 1 of 1 · " + a.tabs[0].name, Dir: "/w/core-api"}}) {
 		t.Errorf("connected: %q %v", title(), a.Connected())
 	}
 	step(job{ruled: true, pid: 7}) // between turns
 	if !strings.Contains(title(), "● Connected") || len(a.Connected()) != 1 {
 		t.Errorf("between turns: %q", title())
 	}
-	n.p.lost = time.Now().Add(-lostAfter) // its watcher gone that long
+	n.p.lost = time.Now().Add(-lostAfter) // a long turn rapt woke it for
 	step(job{ruled: true, pid: 7})
-	if !strings.Contains(title(), "Claude · ○ Disconnected") || a.Connected() != nil {
-		t.Errorf("its watcher gone: %q", title())
+	if c := a.Connected(); !strings.Contains(title(), "Claude · ◐ Busy") || len(c) != 1 || c[0].Starting {
+		t.Errorf("busy: %q %+v", title(), c)
 	}
 	step(job{ruled: true, ready: true, pid: 7}) // back
 	if !strings.Contains(title(), "● Connected") {
@@ -74,13 +74,18 @@ func TestConnected(t *testing.T) {
 	// Another claude: its own session must wait for rapt (Config.Ready
 	// checks a watcher recorded since that process started).
 	step(job{ruled: true, pid: 8})
-	if strings.Contains(title(), "Connected") || a.Connected() != nil {
+	if c := a.Connected(); strings.Contains(title(), "Connected") || len(c) != 1 || !c[0].Starting {
 		t.Errorf("another claude inherited the connection: %q", title())
 	}
 	n.p.since = time.Now().Add(-connectGrace)
 	step(job{ruled: true, pid: 8})
-	if !strings.Contains(title(), "○ Disconnected") {
+	if !strings.Contains(title(), "○ Disconnected") || a.Connected() != nil {
 		t.Errorf("never waited: %q", title())
+	}
+	n.p.launched = true // opened by rapt: its folder trust prompt may hold it
+	step(job{ruled: true, pid: 8})
+	if c := a.Connected(); !strings.Contains(title(), "◌ Starting") || len(c) != 1 || !c[0].Starting {
+		t.Errorf("opened by rapt, not yet connected: %q", title())
 	}
 	step(job{bare: true, pid: 9})
 	if !strings.Contains(title(), "○ Disconnected") || n.p.dir != "" {
@@ -204,6 +209,7 @@ func TestConnectPopup(t *testing.T) {
 // focuses that pane; an inbox screen keeps it waiting. An Opener for "-"
 // opens nothing.
 func TestPick(t *testing.T) {
+	noFence(t)
 	picks := make(chan Pick, 4)
 	var opened []string
 	a, err := New(Config{
@@ -275,6 +281,7 @@ func (o openIn) ClaudeIn() string { return string(o) }
 // a popup closes first with a key; a paste reaches nothing behind a popup;
 // control characters in labels show as ?.
 func TestDialogScroll(t *testing.T) {
+	noFence(t)
 	a, err := New(Config{Argv: []string{"sleep", "30"}, Env: os.Environ(), Dir: t.TempDir(), Cols: 80, Rows: 12})
 	if err != nil {
 		t.Fatal(err)
@@ -336,5 +343,37 @@ func TestConnWhere(t *testing.T) {
 	c := a.Connected()
 	if len(c) != 2 || !strings.HasPrefix(c[0].Where, "tab 1 · pane 1 of 2 · ") || !strings.HasPrefix(c[1].Where, "tab 1 · pane 2 of 2 · ") {
 		t.Errorf("Connected %+v", c)
+	}
+}
+
+// noFence lets a Pick's popup take input at once.
+func noFence(t *testing.T) {
+	old := pickFence
+	pickFence = 0
+	t.Cleanup(func() { pickFence = old })
+}
+
+// TestPickFence: a Pick's popup drops keys and clicks for pickFence once
+// it shows, as one may come while the person types in a pane; the
+// connection popup the person opened takes them at once.
+func TestPickFence(t *testing.T) {
+	a := newApp(t, "")
+	var chose []int
+	a.Update(pickMsg{Title: "late", Items: []Choice{{Label: "one"}}, Done: func(i int) { chose = append(chose, i) }})
+	press(a, tea.KeyPressMsg{Code: tea.KeyEnter}, char('1'), tea.KeyPressMsg{Code: tea.KeyEscape})
+	r, _, first := a.dialogBox(a.between())
+	a.Update(tea.MouseClickMsg{X: r.x + 4, Y: r.y + 2 + first, Button: tea.MouseLeft})
+	if a.dlg == nil || len(chose) != 0 {
+		t.Fatalf("input within the fence chose %v", chose)
+	}
+	a.dlg.fence = time.Now()
+	press(a, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !slices.Equal(chose, []int{0}) {
+		t.Errorf("after the fence: %v", chose)
+	}
+	a.Update(rulesMsg{a.tabs[0].focus.p.s: {bare: true}})
+	press(a, ctrlP, char('a'))
+	if a.dlg == nil || !a.dlg.fence.IsZero() {
+		t.Error("the connection popup is fenced")
 	}
 }

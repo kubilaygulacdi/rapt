@@ -181,8 +181,8 @@ func TestHandRoutes(t *testing.T) {
 
 	f.pane("1:2", f.core, false, false) // gone: open the project's folder
 	f.try(handover("T-b0b0aa", "core-api"), "", f.core)
-	f.try(handover("T-b0b0aa", "core-api"), "", f.core) // the same give: the inbox opens once
-	f.try(handover("T-c0c0aa", "core-api"), "", "")     // another one waits for that Claude
+	f.try(handover("T-b0b0aa", "core-api"), "", "") // the same give, or a Retry: it waits for that Claude
+	f.try(handover("T-c0c0aa", "core-api"), "", "") // so does another
 	if got := f.events(); got != nil {
 		t.Errorf("events in %q, want none", got)
 	}
@@ -284,10 +284,10 @@ func TestHandUnknownProject(t *testing.T) {
 	}
 	p.Done(0)
 	f.try(h, "", f.core)
-	f.try(h, "", f.core) // kept over the tries
+	f.try(h, "", "") // kept over the tries, waiting for that Claude
 	f.noPick()
 	f.pane("1:4", f.billing, true, true) // another project's Claude: not it
-	f.try(h, "", f.core)
+	f.try(h, "", "")
 	f.pane("2:1", f.core, true, true) // the one opened, connected
 	f.try(h, "2:1", "")
 	if got := f.events(); !slices.Equal(got, []string{"2:1"}) {
@@ -532,4 +532,46 @@ func TestHandSession(t *testing.T) {
 	if b, _ := os.ReadFile(ps[0]); !strings.Contains(string(b), `"session":"s-1-2"`) {
 		t.Errorf("the event: %s", b)
 	}
+}
+
+// TestHandWaits (review 1, 3, 4): a hand-over waits, and opens no second
+// Claude, for a connected Claude that is busy and for one that is still
+// starting in the project (its folder trust prompt, its first seconds);
+// once the Claude it opened is gone, a new try opens another. A cancel the
+// inbox never took is forgotten after cancelFor: the next give asks again.
+func TestHandWaits(t *testing.T) {
+	f := newHandFixture(t)
+	clock := time.Now()
+	f.r.now = func() time.Time { return clock }
+	h := handover("T-d0c5aa", "core-api")
+
+	f.try(h, "", f.core) // none: open its folder
+	f.conns = append(f.conns, app.Conn{Pane: "2:1", Where: "tab 2 · pane 1 of 1 · core-api", Dir: f.core, Starting: true})
+	clock = clock.Add(openWait)
+	f.try(h, "", "") // starting there: wait
+	f.try(handover("T-b0b0aa", "core-api"), "", "")
+	f.conns[0].Dir = f.billing // one starting in another project: not it
+	f.try(h, "", f.core)
+	f.conns = nil
+	clock = clock.Add(openWait)
+	f.try(h, "", f.core) // the one opened is gone: a Retry opens another
+	if len(f.r.opened) != 1 {
+		t.Errorf("opened %v", f.r.opened)
+	}
+	clock = clock.Add(openWait)
+	f.pane("1:2", f.core, true, false) // connected, busy past lostAfter: still listed, so wait
+	f.try(h, "", "")
+	f.noPick()
+	if len(f.r.opened) != 0 {
+		t.Errorf("opened not pruned: %v", f.r.opened)
+	}
+
+	// A cancel the inbox never took: forgotten after cancelFor.
+	f.pane("1:2", f.core, true, true)
+	f.pane("1:3", f.core, true, true)
+	f.try(h, "", "")
+	f.pick().Done(-1)
+	clock = clock.Add(cancelFor + time.Second)
+	f.try(h, "", "")
+	f.pick()
 }

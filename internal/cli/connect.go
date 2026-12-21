@@ -201,9 +201,18 @@ func places(env Env) []app.Place {
 // the inbox keeps trying it.
 const pickFor = 2 * time.Minute
 
-// openWait is how long a hand-over waits for the Claude another one opened
-// in a folder before it opens one more there.
-const openWait = time.Minute
+// openWait is how long a hand-over waits for the Claude one opened in a
+// folder to show in the workspace, before it may open one more there: by
+// then the workspace lists it as starting (app.Conn.Starting) until it
+// connects, and the hand-over waits for it so; once it is gone (closed,
+// failed, its folder trust declined), a new try opens another.
+const openWait = 10 * time.Second
+
+// cancelFor is how long a cancel ends the hand-overs of its document: the
+// inbox tries every 2 s, so the give it ended takes it within that; one
+// left longer (the inbox gave up first, the popup expired) is forgotten,
+// and a new give or Retry asks afresh.
+const cancelFor = 5 * time.Second
 
 // handRouter is rapt ui's inbox.Deps.Hand (route): it hands a document the
 // person gave to their agent to one of their connected Claudes, by rapt
@@ -237,6 +246,7 @@ type handAsk struct {
 	sess   []string    // the session its Claude served when asked (wake.Session), or
 	places []app.Place // a project per choice
 	chosen int         // -3 a project chosen before, -2 while open, -1 cancelled, else the choice
+	doneAt time.Time   // when the person chose or cancelled
 	// project is the project a Claude must be in ("" any), and dir its
 	// folder when the person chose it
 	project, dir string
@@ -281,8 +291,13 @@ func (r *handRouter) route(ctx context.Context, h inbox.Handover) (pane, open st
 	scope, dir := h.Mine, ""
 	r.mu.Lock()
 	for k, a := range r.asks {
-		if r.now().Sub(a.at) > 2*pickFor {
+		if r.now().Sub(a.at) > 2*pickFor || a.chosen == -1 && r.now().Sub(a.doneAt) > cancelFor {
 			delete(r.asks, k)
+		}
+	}
+	for d, o := range r.opened {
+		if r.now().Sub(o.at) >= openWait {
+			delete(r.opened, d)
 		}
 	}
 	a := r.asks[key]
@@ -356,11 +371,15 @@ func (r *handRouter) route(ctx context.Context, h inbox.Handover) (pane, open st
 // pick hands h to a connected Claude in project (any, if ""), as route
 // says; dir is the folder of the project the person chose, kept with a
 // choice of Claude it asks. ok is false when none can take it and none is
-// busy, so a Claude may open.
+// busy or starting there, so a Claude may open.
 func (r *handRouter) pick(ctx context.Context, h inbox.Handover, project, dir, key string) (pane, open string, ok bool) {
 	var ready, busy []app.Conn
 	for _, c := range r.conns() {
 		switch {
+		case c.Starting: // its folder trust prompt, or its first seconds
+			if project == "" || r.project(ctx, c.Dir) == project {
+				busy = append(busy, c)
+			}
 		case r.ready(ctx, c.Pane, project) != "":
 			ready = append(ready, c)
 		case r.connected(ctx, c.Pane, project):
@@ -383,15 +402,16 @@ func (r *handRouter) pick(ctx context.Context, h inbox.Handover, project, dir, k
 		r.ask(key, a, "Give to agent · choose a Claude", "More than one connected Claude can take it. Which one?", items)
 		return "", "", true
 	case len(busy) > 0:
-		return "", "", true // busy: its session waits for rapt again soon
+		return "", "", true // busy or starting: its session waits for rapt soon
 	}
 	return "", "", false
 }
 
-// connected reports whether the pane's Claude is connected and in project
-// (any, if ""), its session waiting for rapt now or not.
+// connected reports whether the pane's Claude is connected (not merely
+// starting) and in project (any, if ""), its session waiting for rapt now
+// or not: busy in a turn.
 func (r *handRouter) connected(ctx context.Context, pane, project string) bool {
-	if !slices.ContainsFunc(r.conns(), func(c app.Conn) bool { return c.Pane == pane }) {
+	if !slices.ContainsFunc(r.conns(), func(c app.Conn) bool { return c.Pane == pane && !c.Starting }) {
 		return false
 	}
 	dir, ok := wake.Dir(r.shim, pane)
@@ -428,19 +448,18 @@ func (r *handRouter) to(h inbox.Handover, pane, sess string) (string, string) {
 }
 
 // openIn says to open Claude in dir for the hand-over key, once a launcher
-// can be made there; while Claude opens there for another hand-over
-// (openWait), it waits for that one instead.
+// can be made there; within openWait of saying so, for this hand-over or
+// another, it waits for that Claude instead.
 func (r *handRouter) openIn(key, dir string) (string, string) {
 	if err := r.launch(dir); err != nil {
 		return r.refuse(key, fmt.Sprintf("No connected Claude can take it, and Claude can't open connected in %s: %v", dir, err))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if o, ok := r.opened[dir]; ok && o.key != key && r.now().Sub(o.at) < openWait {
+	if o, ok := r.opened[dir]; ok && r.now().Sub(o.at) < openWait {
 		return "", ""
-	} else if !ok || o.key != key {
-		r.opened[dir] = openedFor{key, r.now()}
 	}
+	r.opened[dir] = openedFor{key, r.now()}
 	return "", dir
 }
 
@@ -485,7 +504,7 @@ func (r *handRouter) send(key string, a *handAsk) {
 		if i < 0 || i >= n {
 			i = -1
 		}
-		a.chosen = i
+		a.chosen, a.doneAt = i, r.now()
 	}
 	select {
 	case r.picks <- p:

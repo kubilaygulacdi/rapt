@@ -12,10 +12,12 @@ import (
 // A pane whose foreground job runs claude says in its title whether that
 // Claude is connected to rapt: "Claude · ● Connected" once its session
 // waited for rapt (Config.Ready: its rapt wake hook runs) since that
-// claude process started with rapt's rules, until it stops or has not
-// waited for lostAfter; "Claude · ○ Disconnected" for one without rapt's
-// rules (Config.NoRules), or with them whose session has not waited within
-// connectGrace, or no longer does. Another claude process in the pane
+// claude process started with rapt's rules, until it stops; "◐ Busy" once
+// it has not waited for lostAfter (a long turn, or its watcher gone);
+// "◌ Starting" before it first waits, within connectGrace or, opened by
+// rapt, while its folder trust prompt may hold it; "Claude · ○
+// Disconnected" for one without rapt's rules (Config.NoRules), or with them
+// whose session has not waited since. Another claude process in the pane
 // starts unconnected. A click on that title, or ctrl+p a on the focused
 // pane, opens the connection popup: what it means, Reconnect and Open new
 // session, each in a new tab; the pane itself stays as it is. Hooks can't
@@ -30,11 +32,11 @@ import (
 const connectGrace = 15 * time.Second
 
 // lostAfter is how long a connected session may not wait for rapt before
-// its title says Disconnected: its watcher stops for each turn rapt woke it
-// for, and starts again at the turn's end, but one that is gone (killed,
-// or hooks turned off since) stays gone. It connects again once its
-// session waits for rapt again. The hand-over meanwhile only waits for it
-// (rapt queues only for a session that waits), as long as the inbox tries.
+// its title says Busy: its watcher stops for each turn rapt woke it for,
+// and starts again at the turn's end (a watcher killed, or hooks turned
+// off since, looks the same: the popup says so). It stays connected while
+// the same claude runs, so the hand-over waits for it rather than open
+// another; rapt queues only for a session that waits.
 var lostAfter = 2 * time.Minute
 
 // Pick is a choice the workspace asks the person to make in a popup, as rapt ui asks which Claude takes a document given to the
@@ -63,10 +65,14 @@ type Choice struct {
 // connection popup (Config.Projects).
 type Place struct{ Name, Dir string }
 
-// Conn is a pane whose Claude is connected: its RAPT_PANE and where it is
-// ("tab 2 · pane 1 of 2 · core-api": its tab, its place among the tab's
-// panes in the layout's order, and the tab's title).
-type Conn struct{ Pane, Where string }
+// Conn is a pane whose Claude is connected, or starting: its RAPT_PANE,
+// where it is ("tab 2 · pane 1 of 2 · core-api": its tab, its place among
+// the tab's panes in the layout's order, and the tab's title) and the
+// folder its claude runs in (else its tab's).
+type Conn struct {
+	Pane, Where, Dir string
+	Starting         bool // its claude has rapt's rules but its session has not waited for rapt yet
+}
 
 // pickMsg is a Pick that came on Config.Picks.
 type pickMsg Pick
@@ -94,7 +100,13 @@ type dialog struct {
 	sel   int
 	until time.Time
 	done  func(i int) tea.Cmd // -1: cancelled
+	async bool                // a Pick: it may show while the person types or clicks elsewhere
+	fence time.Time           // keys and clicks before it are dropped
 }
+
+// pickFence is how long a Pick's popup drops keys and clicks once it
+// shows: it may come while the person types in a pane or clicks elsewhere.
+var pickFence = 500 * time.Millisecond
 
 // waitPick waits for the next Pick on Config.Picks.
 func (a *App) waitPick() tea.Cmd {
@@ -121,7 +133,7 @@ func (a *App) pick(p Pick) tea.Cmd {
 			}
 		}
 	}
-	d := &dialog{key: p.Key, title: p.Title, text: strings.Split(p.Text, "\n"), until: p.Until}
+	d := &dialog{key: p.Key, title: p.Title, text: strings.Split(p.Text, "\n"), until: p.Until, async: true}
 	var panes []string
 	for _, c := range p.Items {
 		d.items, panes = append(d.items, c.Label), append(panes, c.Pane)
@@ -150,6 +162,9 @@ func (a *App) show(d *dialog) tea.Cmd {
 		return nil
 	}
 	a.dlg = d
+	if d.async {
+		d.fence = time.Now().Add(pickFence)
+	}
 	if d.until.IsZero() {
 		return nil
 	}
@@ -188,6 +203,7 @@ func (a *App) expire(d *dialog) tea.Cmd {
 func (a *App) dialogKey(k string) tea.Cmd {
 	d := a.dlg
 	switch {
+	case time.Now().Before(d.fence):
 	case k == "esc" || k == "q":
 		return a.close(-1)
 	case k == "up" || k == "k" || k == "shift+tab":
@@ -264,7 +280,7 @@ func (a *App) drawDialog(rows []string, main rect) {
 // item in view chooses it; nothing else reaches a pane or the sidebar.
 func (a *App) dialogMouse(msg tea.MouseMsg) tea.Cmd {
 	c, ok := msg.(tea.MouseClickMsg)
-	if !ok || c.Button != tea.MouseLeft {
+	if !ok || c.Button != tea.MouseLeft || time.Now().Before(a.dlg.fence) {
 		return nil
 	}
 	r, lines, first := a.dialogBox(a.between())
@@ -320,20 +336,35 @@ func (p *tile) connected() bool { return p.ruled && p.linked }
 
 // disconnected reports whether p runs a claude rapt can't hand anything
 // to: one without rapt's rules, or with them whose session has not waited
-// for rapt within connectGrace, or no longer does (lostAfter).
+// for rapt within connectGrace, unless rapt opened it.
 func (p *tile) disconnected(now time.Time) bool {
-	return p.bare || p.ruled && !p.linked && (now.Sub(p.since) >= connectGrace || !p.lost.IsZero())
+	return p.bare || p.ruled && !p.linked && !p.starting(now)
+}
+
+// starting reports whether p's claude has rapt's rules and its session has
+// not waited for rapt yet, within connectGrace or, opened by rapt, while
+// it may wait for the person (its folder trust prompt).
+func (p *tile) starting(now time.Time) bool {
+	return p.ruled && !p.linked && (p.launched || now.Sub(p.since) < connectGrace)
+}
+
+// busy reports whether p's connected session has not waited for rapt for
+// lostAfter: a long turn, or its watcher gone.
+func (p *tile) busy(now time.Time) bool {
+	return p.connected() && !p.lost.IsZero() && now.Sub(p.lost) >= lostAfter
 }
 
 // badge is what p's title says of its claude, "" if it runs none.
 func (p *tile) badge(now time.Time) string {
 	switch {
+	case p.busy(now):
+		return "Claude · ◐ Busy"
 	case p.connected():
 		return "Claude · ● Connected"
 	case p.disconnected(now):
 		return "Claude · ○ Disconnected"
 	case p.ruled:
-		return "Claude"
+		return "Claude · ◌ Starting"
 	}
 	return ""
 }
@@ -364,9 +395,13 @@ func (a *App) connect(n *node) tea.Cmd {
 	}
 	dir := a.where(n)
 	if p.connected() {
+		title, text := "Claude · ● Connected", "rapt can hand this Claude what you give to your agent."
+		if p.busy(time.Now()) {
+			title, text = "Claude · ◐ Busy", "rapt hands it documents once its current turn ends. If it stays busy while idle, its rapt wake hook stopped: open a new session."
+		}
 		return a.show(&dialog{
-			title: "Claude · ● Connected",
-			text:  []string{"rapt can hand this Claude what you give to your agent."},
+			title: title,
+			text:  []string{text},
 			items: []string{"Open new session · " + short(dir, 40), "Close"},
 			done: func(i int) tea.Cmd {
 				if i == 0 {
@@ -423,6 +458,7 @@ func (a *App) launched(msg launchMsg) tea.Cmd {
 	if msg.err == nil {
 		cmd, err := a.newTabArgv(msg.dir, msg.argv)
 		if err == nil {
+			a.tabs[a.cur].root.p.launched = true
 			a.inbox = false
 			a.relayout()
 			return cmd

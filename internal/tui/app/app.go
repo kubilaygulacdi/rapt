@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -221,19 +222,20 @@ type Config struct {
 
 // tile is one pane and how its command ended.
 type tile struct {
-	m      *pane.Model
-	s      *term.Session
-	name   string
-	id     string              // RAPT_PANE: "<tab>:<pane>"
-	exit   string              // "" while the command runs
-	bare   bool                // runs claude without rapt's rules (Config.NoRules)
-	ruled  bool                // runs claude with rapt's rules (Config.Ruled)
-	since  time.Time           // when it was first seen ruled, this time
-	linked bool                // its ruled claude's session waited for rapt since then (Config.Ready)
-	dir    string              // the folder its claude runs in (Config.Job)
-	pid    int                 // its claude's PID (Config.Job): another claude starts unconnected
-	lost   time.Time           // when its connected session last stopped waiting for rapt, zero while it waits
-	done   func(error) tea.Msg // a Runner's: its pane closes when the command exits
+	m        *pane.Model
+	s        *term.Session
+	name     string
+	id       string              // RAPT_PANE: "<tab>:<pane>"
+	exit     string              // "" while the command runs
+	bare     bool                // runs claude without rapt's rules (Config.NoRules)
+	ruled    bool                // runs claude with rapt's rules (Config.Ruled)
+	since    time.Time           // when it was first seen ruled, this time
+	linked   bool                // its ruled claude's session waited for rapt since then (Config.Ready)
+	dir      string              // the folder its claude runs in (Config.Job)
+	pid      int                 // its claude's PID (Config.Job): another claude starts unconnected
+	launched bool                // rapt opened it with Config.Launch: its claude may wait for the person (folder trust) before it connects
+	lost     time.Time           // when its connected session last stopped waiting for rapt, zero while it waits
+	done     func(error) tea.Msg // a Runner's: its pane closes when the command exits
 }
 
 // App is the workspace, a Bubble Tea model.
@@ -494,8 +496,10 @@ func (a *App) Claudes() []string {
 
 // Connected are the panes whose Claude is connected at the last check, in
 // the layout's order: their claude runs with rapt's rules, and its session
-// waited for rapt (Config.Ready) since it started. It is safe to call from
-// any goroutine.
+// waited for rapt (Config.Ready) since it started, also while busy; and,
+// marked Starting, those whose claude with rapt's rules has not yet
+// (within connectGrace, or opened by rapt). It is safe to call from any
+// goroutine.
 func (a *App) Connected() []Conn {
 	a.ruled.mu.Lock()
 	defer a.ruled.mu.Unlock()
@@ -625,17 +629,19 @@ func (a *App) rules(msg rulesMsg) {
 				p.ruled, p.since, p.linked, p.lost = true, now, j.ready, time.Time{}
 			case j.ready:
 				p.linked, p.lost = true, time.Time{}
-			case p.linked && p.lost.IsZero():
+			case p.linked && p.lost.IsZero(): // a turn rapt woke it for, or its watcher gone
 				p.lost = now
-			case p.linked && now.Sub(p.lost) >= lostAfter: // its watcher is gone
-				p.linked = false
 			}
 			p.dir, p.pid = j.dir, j.pid
 			if j.ruled {
 				ids = append(ids, p.id)
 			}
-			if p.connected() {
-				conns = append(conns, Conn{p.id, fmt.Sprintf("tab %d · pane %d of %d · %s", i+1, k+1, len(leaves), t.name)})
+			where := fmt.Sprintf("tab %d · pane %d of %d · %s", i+1, k+1, len(leaves), t.name)
+			switch {
+			case p.connected():
+				conns = append(conns, Conn{Pane: p.id, Where: where, Dir: cmp.Or(p.dir, t.dir)})
+			case p.starting(now):
+				conns = append(conns, Conn{Pane: p.id, Where: where, Dir: cmp.Or(p.dir, t.dir), Starting: true})
 			}
 		}
 	}
