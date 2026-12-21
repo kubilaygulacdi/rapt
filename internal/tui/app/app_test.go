@@ -254,7 +254,7 @@ func TestNoRules(t *testing.T) {
 		return rows[len(rows)-1]
 	}
 	marked := func() bool { // the title, in the alert style
-		return strings.Contains(strings.Split(a.View().Content, "\n")[1], alertStyle.Render(" sleep · claude without rapt's rules "))
+		return strings.Contains(strings.Split(a.View().Content, "\n")[1], alertStyle.Render(" sleep · Claude · ○ Disconnected "))
 	}
 	check()
 	if a.tabs[0].focus.p.bare || marked() || !strings.Contains(status(), startup) ||
@@ -291,7 +291,7 @@ func TestNoRules(t *testing.T) {
 	s1, s2 := a.panes()[0].p.s, a.panes()[1].p.s
 	a.Update(rulesMsg{s1: {}, s2: {}})
 	a.warn = startup
-	for _, m := range []rulesMsg{{s1: {true, false}, s2: {}}, {s1: {true, false}, s2: {true, false}}, {s1: {}, s2: {}}} {
+	for _, m := range []rulesMsg{{s1: {bare: true}, s2: {}}, {s1: {bare: true}, s2: {bare: true}}, {s1: {}, s2: {}}} {
 		a.Update(m)
 	}
 	if !strings.HasPrefix(status(), " "+startup) {
@@ -305,9 +305,9 @@ func TestNoRules(t *testing.T) {
 		m    rulesMsg
 		want []string
 	}{
-		{rulesMsg{s1: {false, true}, s2: {}}, []string{id1}},
-		{rulesMsg{s1: {false, true}, s2: {false, true}}, []string{id1, id2}},
-		{rulesMsg{s1: {true, false}, s2: {false, true}}, []string{id2}},
+		{rulesMsg{s1: {ruled: true}, s2: {}}, []string{id1}},
+		{rulesMsg{s1: {ruled: true}, s2: {ruled: true}}, []string{id1, id2}},
+		{rulesMsg{s1: {bare: true}, s2: {ruled: true}}, []string{id2}},
 		{rulesMsg{s1: {}, s2: {}}, nil},
 	} {
 		a.Update(c.m)

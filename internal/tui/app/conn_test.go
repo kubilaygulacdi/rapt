@@ -1,0 +1,271 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// launchAll runs cmd and passes each launchMsg it makes, its batches'
+// too, to a; it runs nothing a new pane returns.
+func launchAll(a *App, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	switch m := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range m {
+			launchAll(a, c)
+		}
+	case launchMsg:
+		a.Update(m)
+	}
+}
+
+// screen is the workspace drawn, without styles.
+func screen(a *App) string { return ansi.Strip(a.View().Content) }
+
+// TestConnected: a pane's title says whether its claude is connected: one
+// with rapt's rules whose session waited for rapt since that process
+// started stays connected, also between turns, until it stops, another
+// claude process takes the pane (it starts unconnected, whatever an earlier
+// watcher says), or its session has not waited for lostAfter. One without
+// the rules is disconnected at once; one with them that never waited, after
+// connectGrace.
+func TestConnected(t *testing.T) {
+	a := newApp(t, "")
+	n := a.tabs[0].focus
+	s := n.p.s
+	title := func() string { return strings.Split(screen(a), "\n")[1] }
+	step := func(j job) { a.Update(rulesMsg{s: j}) }
+
+	step(job{})
+	if strings.Contains(title(), "Claude") || a.Connected() != nil {
+		t.Fatalf("no claude: %q", title())
+	}
+	step(job{ruled: true, pid: 7, dir: "/w/core-api"})
+	if !strings.Contains(title(), "Claude") || strings.Contains(title(), "Connected") || a.Connected() != nil {
+		t.Errorf("starting: %q", title())
+	}
+	step(job{ruled: true, ready: true, pid: 7})
+	if !strings.Contains(title(), "Claude · ● Connected") || !slices.Equal(a.Connected(), []Conn{{n.p.id, "tab 1 " + a.tabs[0].name}}) {
+		t.Errorf("connected: %q %v", title(), a.Connected())
+	}
+	step(job{ruled: true, pid: 7}) // between turns
+	if !strings.Contains(title(), "● Connected") || len(a.Connected()) != 1 {
+		t.Errorf("between turns: %q", title())
+	}
+	n.p.lost = time.Now().Add(-lostAfter) // its watcher gone that long
+	step(job{ruled: true, pid: 7})
+	if !strings.Contains(title(), "Claude · ○ Disconnected") || a.Connected() != nil {
+		t.Errorf("its watcher gone: %q", title())
+	}
+	step(job{ruled: true, ready: true, pid: 7}) // back
+	if !strings.Contains(title(), "● Connected") {
+		t.Errorf("waiting again: %q", title())
+	}
+	// Another claude: its own session must wait for rapt (Config.Ready
+	// checks a watcher recorded since that process started).
+	step(job{ruled: true, pid: 8})
+	if strings.Contains(title(), "Connected") || a.Connected() != nil {
+		t.Errorf("another claude inherited the connection: %q", title())
+	}
+	n.p.since = time.Now().Add(-connectGrace)
+	step(job{ruled: true, pid: 8})
+	if !strings.Contains(title(), "○ Disconnected") {
+		t.Errorf("never waited: %q", title())
+	}
+	step(job{bare: true, pid: 9})
+	if !strings.Contains(title(), "○ Disconnected") || n.p.dir != "" {
+		t.Errorf("without rapt's rules: %q", title())
+	}
+	step(job{})
+	if strings.Contains(title(), "Claude") {
+		t.Errorf("stopped: %q", title())
+	}
+}
+
+// TestConnectPopup: a click on a disconnected pane's title, or ctrl+p a,
+// opens the connection popup, short enough for 80×24 with a long path:
+// Reconnect opens claude with its conversation picker, Open new session a
+// fresh one, each in a new tab in the folder the claude runs in, the pane
+// staying. Where Claude can't run connected there, it offers the
+// registered projects.
+func TestConnectPopup(t *testing.T) {
+	long := filepath.Join(t.TempDir(), "an-unusually-long-folder-name", "and", "deeper", "still", "core-api")
+	if err := os.MkdirAll(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	type launched struct {
+		dir    string
+		resume bool
+	}
+	var got []launched
+	refuse := map[string]bool{}
+	a, err := New(Config{
+		Argv: []string{"sleep", "30"}, Env: os.Environ(), Dir: t.TempDir(), Cols: 80, Rows: 24,
+		Launch: func(dir string, resume bool) ([]string, error) {
+			got = append(got, launched{dir, resume})
+			if refuse[dir] {
+				return nil, errors.New("claude there could be replaced")
+			}
+			return []string{"sleep", "30"}, nil
+		},
+		Projects: func() []Place { return []Place{{"core-api", t.TempDir()}} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	s := a.tabs[0].focus.p.s
+	a.Update(rulesMsg{s: {bare: true, dir: long}})
+
+	// the click, on the title in the top border
+	f := a.layout(a.tabs[0])
+	r := f.panes[a.tabs[0].focus]
+	a.Update(tea.MouseClickMsg{X: r.x + 4, Y: r.y, Button: tea.MouseLeft})
+	if a.dlg == nil {
+		t.Fatal("no popup after a click on the title")
+	}
+	view := screen(a)
+	for _, want := range []string{"Claude · ○ Disconnected", "Reconnect · choose a conversation", "Open new session · " + long[:10], "…", long[len(long)-10:], "this one stays"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the popup lacks %q:\n%s", want, view)
+		}
+	}
+	for _, l := range strings.Split(view, "\n") {
+		if ansi.StringWidth(l) > 80 {
+			t.Errorf("a line wider than 80: %q", l)
+		}
+	}
+	// keys: down, enter = Open new session
+	press(a, tea.KeyPressMsg{Code: tea.KeyDown})
+	_, cmd := a.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if a.dlg != nil {
+		t.Fatal("still open after enter")
+	}
+	launchAll(a, cmd)
+	if len(got) != 1 || got[0] != (launched{long, false}) || len(a.tabs) != 2 || a.cur != 1 {
+		t.Fatalf("Open new session: %v, %d tabs, tab %d", got, len(a.tabs), a.cur)
+	}
+
+	// ctrl+p a on that first pane, then 1: Reconnect
+	a.cur = 0
+	a.relayout()
+	press(a, ctrlP)
+	a.Update(char('a'))
+	if a.dlg == nil {
+		t.Fatal("no popup after ctrl+p a")
+	}
+	_, cmd = a.Update(char('1'))
+	launchAll(a, cmd)
+	if len(got) != 2 || got[1] != (launched{long, true}) || len(a.tabs) != 3 {
+		t.Fatalf("Reconnect: %v, %d tabs", got, len(a.tabs))
+	}
+
+	// refused there: the projects instead
+	refuse[long] = true
+	a.cur = 0
+	a.relayout()
+	press(a, ctrlP)
+	a.Update(char('a'))
+	_, cmd = a.Update(char('2'))
+	launchAll(a, cmd)
+	if a.dlg == nil || !strings.Contains(screen(a), "Open Claude in a project") || len(a.tabs) != 3 {
+		t.Fatalf("no projects offered:\n%s", screen(a))
+	}
+	_, cmd = a.Update(char('1'))
+	launchAll(a, cmd)
+	if len(a.tabs) != 4 || got[len(got)-1].resume {
+		t.Errorf("a project's new session: %v, %d tabs", got, len(a.tabs))
+	}
+
+	// a pane without claude: a note, no popup
+	a.Update(rulesMsg{})
+	a.cur = 0
+	a.relayout()
+	press(a, ctrlP)
+	a.Update(char('a'))
+	if a.dlg != nil || !strings.Contains(screen(a), "no Claude runs in this pane") {
+		t.Errorf("no claude: popup %v", a.dlg != nil)
+	}
+}
+
+// TestPick: a Pick from Config.Picks shows as a popup that takes the keys
+// and clicks, one at a time; the same Key twice shows once; Esc cancels;
+// one past its Until cancels by itself; choosing an item naming a pane
+// focuses that pane; an inbox screen keeps it waiting. An Opener for "-"
+// opens nothing.
+func TestPick(t *testing.T) {
+	picks := make(chan Pick, 4)
+	var opened []string
+	a, err := New(Config{
+		Argv: []string{"sleep", "30"}, Env: os.Environ(), Dir: t.TempDir(), Cols: 100, Rows: 30, Picks: picks,
+		Launch: func(dir string, bool2 bool) ([]string, error) {
+			opened = append(opened, dir)
+			return []string{"sleep", "30"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	first := a.tabs[0].focus
+	if _, err := a.newTab(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	var chose []int
+	done := func(i int) { chose = append(chose, i) }
+	a.Update(pickMsg{Key: "k1", Title: "Give to agent · choose a Claude", Text: "Which one?", Done: done,
+		Items: []Choice{{Label: "Claude in core-api · tab 1", Pane: first.p.id}, {Label: "Cancel"}}})
+	a.Update(pickMsg{Key: "k1", Title: "again", Done: done})
+	a.Update(pickMsg{Key: "k2", Title: "second", Done: done, Items: []Choice{{Label: "x"}}})
+	if !strings.Contains(screen(a), "Which one?") || len(a.dlgs) != 1 {
+		t.Fatalf("the popup: %d waiting\n%s", len(a.dlgs), screen(a))
+	}
+	// a click on the first item
+	r, lines, first0 := a.dialogBox(a.between())
+	_ = lines
+	a.Update(tea.MouseClickMsg{X: r.x + 4, Y: r.y + 2 + first0, Button: tea.MouseLeft})
+	if !slices.Equal(chose, []int{0}) || a.cur != 0 || a.tabs[0].focus != first || a.inbox {
+		t.Fatalf("after the click: chose %v, tab %d", chose, a.cur)
+	}
+	if a.dlg == nil || a.dlg.title != "second" {
+		t.Fatal("the next popup did not show")
+	}
+	press(a, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !slices.Equal(chose, []int{0, -1}) || a.dlg != nil {
+		t.Fatalf("after esc: %v", chose)
+	}
+	// expired
+	a.Update(pickMsg{Key: "k3", Title: "late", Until: time.Now().Add(-time.Second), Done: done}) // its Done runs at once; the Cmd waits for the next Pick
+	if !slices.Equal(chose, []int{0, -1, -1}) || a.dlg != nil {
+		t.Errorf("expired: %v", chose)
+	}
+	d := &dialog{title: "t", until: time.Now().Add(time.Hour), done: func(i int) tea.Cmd { chose = append(chose, i+10); return nil }}
+	a.show(d)
+	a.Update(expireMsg{d})
+	if a.dlg != nil || chose[len(chose)-1] != 9 {
+		t.Errorf("its Until: %v", chose)
+	}
+	// "-": nothing opens
+	if _, cmd := a.Update(openIn("-")); cmd != nil || len(opened) != 0 {
+		t.Errorf("an Opener for -: opened %v", opened)
+	}
+	if _, cmd := a.Update(openIn("/w")); cmd == nil {
+		t.Error("an Opener for a folder: nothing")
+	} else if cmd(); !slices.Equal(opened, []string{"/w"}) {
+		t.Errorf("opened %v", opened)
+	}
+}
+
+type openIn string
+
+func (o openIn) ClaudeIn() string { return string(o) }

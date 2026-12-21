@@ -134,6 +134,17 @@ func Session(dir string) string {
 	return ""
 }
 
+// Served is when a watcher of the queue dir last started serving a session
+// (Serve records it at each of the session's hooks), zero if none did: one
+// recorded before a claude process started is an earlier session's.
+func Served(dir string) time.Time {
+	st, err := os.Lstat(filepath.Join(dir, "session"))
+	if err != nil || !st.Mode().IsRegular() {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
 // Dir is the queue of the pane whose RAPT_PANE is pane ("<tab>:<pane>") in
 // the workspace whose shim directory is shim: inside it, so it goes with
 // it. ok is false for a pane that is not of that form.

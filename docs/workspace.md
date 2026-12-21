@@ -8,6 +8,12 @@
 
 The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, and `rapt integration status` explains what that means and shows an optional fix for your system.
 
+### Connected or not
+
+A pane running Claude says in its title whether rapt can hand it documents: **Claude · ● Connected**, or **Claude · ○ Disconnected** when that Claude started without rapt's connection (an alias, another `claude` first on PATH, or `rapt ui` started in a folder where your `claude` could be replaced, such as your home folder). Click that title, or press Ctrl+P then a, to see why. A running Claude can't be connected afterwards, so **Reconnect** opens Claude's conversation picker in a new tab, to continue the conversation you choose as a new, connected session, and **Open new session** starts a fresh one. The old pane stays as it is. Where Claude can't run connected in that folder, rapt offers your registered projects instead.
+
+When you choose **Give to agent**, rapt hands the document to the connected Claude of that project. If there are several, it asks which one. If there is none, it opens a connected Claude in the project's folder; for a thread with no project of yours on this machine, it asks in which of your projects to open one. Esc cancels.
+
 ## Exchanging documents
 
 1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft under **NEEDS YOU** and press Enter to read it. Press `f` for the exact text.
