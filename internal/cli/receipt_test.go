@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,11 @@ func TestDeliveryReceipt(t *testing.T) {
 	b.pick(thread, "With agent · Ada")
 	b.menu(1)
 	b.want("Waiting for agent… · Ada", "Waiting for your Claude in core-api to read it…")
+	// While it is handed over: neither Give to agent, a no-op, nor Retry.
+	b.keys("m")
+	b.want("│ Open ")
+	b.not("Give to agent", "│ Retry ")
+	b.keys("esc")
 	b.now = b.now.Add(time.Second)
 	b.poll()
 	b.want("Waiting for agent… · Ada")
@@ -234,4 +240,36 @@ func TestReplyReceipt(t *testing.T) {
 	u.now = u.now.Add(time.Second)
 	u.poll()
 	u.want("WITH AGENT (1)", "With agent · Bora")
+}
+
+// TestPeekReceipts: the inbox's cheap look moves when a read receipt
+// lands, though the audit entry before it was seen already: a sync
+// between them would otherwise miss it for good.
+func TestPeekReceipts(t *testing.T) {
+	r := newReview(t)
+	home := r.tm.homes["bora"]
+	env := Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": home}[k] },
+		Environ: func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		}}
+	peek := tuiDeps(env, fakeTTY{strings.NewReader(""), io.Discard}).Peek
+	before, err := peek(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := delivery.ReceiptDir(filepath.Join(home, "data"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dir, clock, clock); err != nil {
+		t.Fatal(err)
+	}
+	made, _ := peek(context.Background())
+	if err := os.Chtimes(dir, clock.Add(time.Second), clock.Add(time.Second)); err != nil { // a receipt renamed into it
+		t.Fatal(err)
+	}
+	landed, _ := peek(context.Background())
+	if made == before || landed == made {
+		t.Errorf("peek did not move with the receipts: %q, %q, %q", before, made, landed)
+	}
 }

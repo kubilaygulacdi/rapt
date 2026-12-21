@@ -1075,7 +1075,7 @@ func (m *Model) act(k string) tea.Cmd {
 			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
 		}
 	case "give":
-		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil {
+		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil && m.replying[r.thread] != r.give {
 			defer m.keep(r) // going to my agent, it moves to WAITING
 			m.saw(r)
 			return m.give(r)

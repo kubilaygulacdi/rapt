@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
@@ -61,14 +62,15 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 			return f, joined(err)
 		},
 		// The hub's main on its remote, and the audit log's size: every
-		// draft saved or deleted, approval and delivery appends to it.
+		// draft saved or deleted, approval and delivery appends to it; and
+		// the local dismissals' and read receipts' directories.
 		Peek: func(ctx context.Context) (string, error) {
 			g, err := openHub(env)
 			if err != nil {
 				return "", joined(err)
 			}
 			tip, err := g.Remote(ctx)
-			var size, dismissed int64
+			var size, dismissed, read int64
 			if p, perr := config.Resolve(env.Getenv); perr == nil {
 				if st, serr := os.Stat(audit.Path(p)); serr == nil {
 					size = st.Size()
@@ -77,8 +79,13 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 				if st, err := os.Lstat(flow.DismissalsDir(p.Data)); err == nil && st.IsDir() {
 					dismissed = st.ModTime().UnixNano()
 				}
+				// rapt_read's receipt lands after its audit entry: a sync between
+				// them would miss it, until the receipts' directory moves too.
+				if st, err := os.Lstat(delivery.ReceiptDir(p.Data)); err == nil && st.IsDir() {
+					read = st.ModTime().UnixNano()
+				}
 			}
-			return fmt.Sprintf("%s %d %d", tip, size, dismissed), err
+			return fmt.Sprintf("%s %d %d %d", tip, size, dismissed, read), err
 		},
 		Check: func() error {
 			t, err := terminal(env, "inbox", "your drafts and answers", "--tui", "Nothing was sent")
