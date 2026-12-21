@@ -18,7 +18,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/ccgate"
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
@@ -71,7 +70,7 @@ wake that session when something arrives for it.
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&cwd, "cwd", "", "open the first tab in `dir` (default: the current directory)")
-			fs.StringVar(&notify, "notify", "on", "`on`: ring the bell and raise a desktop notification when something new needs you; off: don't")
+			fs.StringVar(&notify, "notify", "on", "`on`: play rapt's chime (the terminal's bell where no player works) and raise a desktop notification when something new needs you; off: don't")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
 			if notify != "on" && notify != "off" {
@@ -137,17 +136,29 @@ wake that session when something arrives for it.
 			}
 			d.Answer = sessionAnswer(env, sh.dir, claudes)
 			d.Attend = sessionAttend(env, sh.dir, claudes)
-			d.Hand = sessionHand(env, sh.dir, claudes)
+			conns := func() []app.Conn {
+				if a == nil {
+					return nil
+				}
+				return a.Connected()
+			}
+			picks := make(chan app.Pick, 16)
+			l := newLaunchers(ctx, env, exe, sh)
+			d.Hand = newHandRouter(env, sh.dir, conns, picks, func(dir string) error { _, err := l.claude(dir); return err }).route
 			d.Reply = sessionReply(env, sh.dir, claudes)
 			box := inbox.New(ctx, d)
 			a, err = app.New(app.Config{
 				Argv: argv, Dir: cwd, Env: penv, Cols: cols, Rows: rows,
-				Claude:  map[bool][]string{true: {sh.claude()}}[sh.claude() != ""],
-				Name:    func(dir string) string { return projectName(ctx, env, dir) },
-				Sidebar: box, Warn: warn, Copy: clipboard(env),
+				Launch:   l.argv,
+				Ready:    paneReady(sh.dir, procCreated),
+				Job:      claudeProc(runtime.GOOS, pinned, sh.path()),
+				Projects: func() []app.Place { return places(env) },
+				Picks:    picks,
+				Name:     func(dir string) string { return projectName(ctx, env, dir) },
+				Sidebar:  box, Warn: warn, Copy: clipboard(env),
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
-				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
-				Ruled:   ruledClaude(runtime.GOOS, sh.token, flags, pinned, sh.claude()),
+				NoRules: bareClaude(runtime.GOOS, sh.token, flags, pinned, sh.path()),
+				Ruled:   ruledClaude(runtime.GOOS, sh.token, flags, pinned, sh.path()),
 				Notice:  uiNotice(ctx, env),
 			})
 			if err != nil {
@@ -294,7 +305,7 @@ func claudeJob(goos, token string, flags []string, exe, shim string) func([]term
 			ruled := slices.Contains(p.Env, "RAPT_SHIM="+token) ||
 				p.Env == nil && !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(a, f) })
 			switch {
-			case script && a[1] == shim, (named || script) && ruled:
+			case script && isShim(goos, shim, a[1]), (named || script) && ruled:
 				return false, true
 			case named || script:
 				bare = true
@@ -317,7 +328,7 @@ func bareWindows(exe, shim string) func([]term.Proc) (bare, ruled bool) {
 		for _, p := range fg {
 			byPID[p.PID] = p
 		}
-		isShim := func(p term.Proc) bool { return shim != "" && strings.EqualFold(p.Exe, shim) }
+		isShim := func(p term.Proc) bool { return isShim("windows", shim, p.Exe) }
 		ruledBy := func(p term.Proc) bool {
 			for range fg { // no chain is longer; PIDs reused in a cycle end here
 				q, ok := byPID[p.Parent]
@@ -341,6 +352,22 @@ func bareWindows(exe, shim string) func([]term.Proc) (bare, ruled bool) {
 		}
 		return false, ruled
 	}
+}
+
+// isShim reports whether p is the workspace's claude whose path is shim, or
+// one of its launchers' (launchers.claude): the same name in a directory of
+// shim's directory's launch. On Windows names compare without regard to
+// case.
+func isShim(goos, shim, p string) bool {
+	if shim == "" || p == "" {
+		return false
+	}
+	eq := func(a, b string) bool { return a == b }
+	if goos == "windows" {
+		eq = strings.EqualFold
+	}
+	launch := filepath.Join(filepath.Dir(shim), "launch")
+	return eq(p, shim) || eq(filepath.Base(p), filepath.Base(shim)) && eq(filepath.Dir(filepath.Dir(p)), launch)
 }
 
 // winClaude reports whether p is claude on Windows: its executable or
@@ -492,44 +519,6 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 		// for a session rapt could not wake.
 		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
 		return delivery.Arrive(open, a, raw, now(), func() error { return wake.Queue(dir, e) }) == nil
-	}
-}
-
-// sessionHand is rapt ui's inbox.Deps.Hand: it queues h, a document the
-// person gave to their agent in rapt, to their own claude session waiting
-// for rapt (wake.Armed, its pane's foreground job by claudes) in the
-// project on their side (any, if none): of a pane that drafted in the
-// thread first (wake.AskedFrom), else the first in the layout. The event
-// holds only ids; it is audited document.handed_to_session, naming the
-// pane. The session may still end before it reads it: the document stays
-// given, for 'rapt read' in another. pane is the RAPT_PANE of the one that
-// took it; if none, open is that project's folder on this machine, to open
-// a claude in ("" for none).
-func sessionHand(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (string, string) {
-	return func(ctx context.Context, h inbox.Handover) (pane, open string) {
-		e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By}
-		dirs := wake.AskedFrom(shim, h.Thread)
-		for _, id := range claudes() {
-			if d, ok := wake.Dir(shim, id); ok {
-				dirs = append(dirs, d)
-			}
-		}
-		p, perr := config.Resolve(env.Getenv)
-		for _, d := range dirs {
-			if slices.Contains(claudes(), wake.Pane(d)) && wake.Armed(d) && (h.Mine == "" || mappedProject(ctx, env, wake.Root(d)) == h.Mine) && wake.Queue(d, e) == nil {
-				if perr == nil {
-					_, _ = audit.New(audit.Path(p)).Append(audit.Entry{Event: audit.DocumentToSession, Thread: h.Thread, MsgID: h.ID, Path: h.Path, ContentSHA256: h.Sum,
-						Detail: fmt.Sprintf("seq %d, to the claude of pane %s", h.Seq, wake.Pane(d))})
-				}
-				return wake.Pane(d), ""
-			}
-		}
-		if perr == nil && h.Mine != "" {
-			if mapped, err := projects.LoadProjects(p); err == nil {
-				return "", mapped[h.Mine].Path
-			}
-		}
-		return "", ""
 	}
 }
 

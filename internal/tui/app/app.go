@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -32,6 +33,7 @@ ctrl+p 1..9     go to tab
 ctrl+p s        show or hide the sidebar
 ctrl+p i        focus the inbox; esc returns to the pane
 ctrl+p r        restart a crashed view
+ctrl+p a        the focused pane's Claude: connected or not, reconnect
 ctrl+p ?        this help
 ctrl+p q        quit
 ctrl+p ctrl+p   send ctrl+p
@@ -49,7 +51,11 @@ closes it. An approve or deliver screen opens there too and
 takes all input until it closes; ctrl+p then offers only q.
 claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
-screens or 'rapt approve'.
+screens or 'rapt approve'. Its pane's title says
+"Claude · ● Connected" once rapt can hand it what you give
+to your agent, "Claude · ○ Disconnected" when it can't: a
+click there (or ctrl+p a) explains, and opens a connected
+session in a new tab; the pane stays as it is.
 
 The inbox groups threads by where they stand for you:
 NEEDS YOU (●), WAITING (○), WITH AGENT (◉), and CLOSED,
@@ -61,9 +67,10 @@ seconds; the status bar says what arrived.
 Each heading counts its threads, NEEDS YOU (2) in yellow
 while there are some. While any do, the status bar
 ends in a yellow "● 2 need you" and the window's title is
-"rapt (2)"; each new one rings the bell and raises a
-desktop notification where the terminal supports one
-(rapt ui --notify=off: neither); claude in a pane is told
+"rapt (2)"; each new batch plays rapt's chime (the
+terminal's bell where no player works) and each new one
+raises a desktop notification where the terminal supports
+one (rapt ui --notify=off: neither); claude in a pane is told
 in one line when it is yours to act on in rapt. Rows go
 newest first. Arrows select, enter or a click opens a row
 on the reading screen, at the newest message you have
@@ -118,8 +125,9 @@ type Sidebar interface {
 type Noticer interface{ Notice() string }
 
 // Alerter is a message a sidebar's Cmd may return when something new needs
-// me, such as the inbox's "core-api: Ready: check and send": the workspace rings
-// the bell and raises a desktop notification (Config.Notify).
+// me, such as the inbox's "core-api: Ready: check and send": the workspace
+// plays rapt's chime (the terminal's bell where no player works) and raises
+// a desktop notification (Config.Notify).
 type Alerter interface{ Alert() string }
 
 // Runner is a message a sidebar's Cmd may return to run a program in a
@@ -134,10 +142,10 @@ type Runner interface {
 }
 
 // Opener is a message a sidebar's Cmd may return to open Claude with
-// rapt's rules (Config.Claude) in a new tab in the folder ClaudeIn names,
+// rapt's rules (Config.Launch) in a new tab in the folder ClaudeIn names,
 // as the inbox does when no Claude of a project waits for a document the
 // person gave to their agent. The tab gets the focus. Without
-// Config.Claude, nothing opens.
+// Config.Launch, or for "" or "-" (the hand-over gave up), nothing opens.
 type Opener interface{ ClaudeIn() string }
 
 // Focuser is a message a sidebar's Cmd may return to give the focus to the
@@ -158,8 +166,32 @@ type needer interface{ Needs() int }
 
 // Config is what the workspace runs.
 type Config struct {
-	Argv    []string                // what a new pane runs
-	Claude  []string                // Claude with rapt's rules, for an Opener; nil: none
+	Argv []string // what a new pane runs
+	// Launch is the command of a connected Claude, with rapt's rules and
+	// hooks, to run in a new pane in dir (resume: one that first lets the
+	// person choose a conversation to continue, as a new session), or why
+	// there is none there: for an Opener and the connection popup. Called
+	// off the UI goroutine; nil: none.
+	Launch func(dir string, resume bool) ([]string, error)
+	// Ready reports whether the session of the claude with rapt's rules,
+	// process pid, in the pane whose RAPT_PANE it gets waits for rapt now
+	// (its rapt wake hook runs, recorded since that process started): the
+	// pane is then connected until that process stops. Checked with Ruled,
+	// off the UI goroutine; nil: never.
+	Ready func(pane string, pid int) bool
+	// Job is the claude among a pane's foreground processes: the folder it
+	// runs in ("" if it can't tell; the connection popup then opens a new
+	// one in the tab's) and its PID (0 if unknown). Checked with NoRules;
+	// nil: neither.
+	Job func(fg []term.Proc) (dir string, pid int)
+	// Projects are the folders of the person's registered projects where
+	// a connected Claude can open, for the connection popup when the
+	// pane's own folder can't have one. Called on the UI goroutine; nil:
+	// none.
+	Projects func() []Place
+	// Picks are choices to ask the person in a popup (Pick), from any
+	// goroutine; nil: none.
+	Picks   <-chan Pick
 	Dir     string                  // the first tab's directory
 	Env     []string                // the panes' environment; each also gets RAPT_PANE
 	Name    func(dir string) string // a tab's title: the project slug or the dir's name
@@ -179,7 +211,8 @@ type Config struct {
 	// Cols and Rows are the window size the first pane starts at.
 	Cols, Rows int
 	// Notify is what the workspace writes to its terminal for an Alerter's
-	// text: the bell and a desktop notification. Nil: nothing.
+	// text: a desktop notification, with the bell where rapt's chime can't
+	// play. Nil: nothing.
 	Notify func(text string) string
 	// Notice is the line that says a newer rapt is out, "" if none is,
 	// at the status bar's end; it may ask the network, so it runs off the
@@ -189,13 +222,20 @@ type Config struct {
 
 // tile is one pane and how its command ended.
 type tile struct {
-	m    *pane.Model
-	s    *term.Session
-	name string
-	id   string              // RAPT_PANE: "<tab>:<pane>"
-	exit string              // "" while the command runs
-	bare bool                // runs claude without rapt's rules (Config.NoRules)
-	done func(error) tea.Msg // a Runner's: its pane closes when the command exits
+	m        *pane.Model
+	s        *term.Session
+	name     string
+	id       string              // RAPT_PANE: "<tab>:<pane>"
+	exit     string              // "" while the command runs
+	bare     bool                // runs claude without rapt's rules (Config.NoRules)
+	ruled    bool                // runs claude with rapt's rules (Config.Ruled)
+	since    time.Time           // when it was first seen ruled, this time
+	linked   bool                // its ruled claude's session waited for rapt since then (Config.Ready)
+	dir      string              // the folder its claude runs in (Config.Job)
+	pid      int                 // its claude's PID (Config.Job): another claude starts unconnected
+	launched bool                // rapt opened it with Config.Launch: its claude may wait for the person (folder trust) before it connects
+	lost     time.Time           // when its connected session last stopped waiting for rapt, zero while it waits
+	done     func(error) tea.Msg // a Runner's: its pane closes when the command exits
 }
 
 // App is the workspace, a Bubble Tea model.
@@ -220,7 +260,9 @@ type App struct {
 	click   clickAt    // the last left press that could select
 	note    string     // "copied N chars" or a sidebar's notice, in the status bar for noteFor or noticeFor
 	notes   int        // counts notes, so a note's timer clears only it
-	ruled   claudes    // the panes that run claude with rapt's rules
+	ruled   claudes    // the panes that run claude with rapt's rules, and the connected ones
+	dlg     *dialog    // the popup that shows
+	dlgs    []*dialog  // popups waiting for it to close
 	notice  string     // a newer rapt is out (Config.Notice)
 }
 
@@ -370,7 +412,11 @@ func (a *App) layout(t *tab) frame { return layout(t, a.w, a.h, a.sideW(), a.tak
 // current tab's focused pane, or the sidebar: a hidden one loses the focus,
 // and one that takes over keeps it.
 func (a *App) relayout() {
+	was := a.taken
 	a.taken, a.wide = a.sidebar.Takeover(), a.sidebar.Wide()
+	if was && !a.taken {
+		a.refence() // the popup shows again: input meant for the inbox screen is not for it
+	}
 	for i, t := range a.tabs {
 		f := a.layout(t)
 		for n, r := range f.panes {
@@ -410,7 +456,7 @@ func (a *App) Init() tea.Cmd {
 	if f := a.cfg.Notice; f != nil {
 		cmds = append(cmds, func() tea.Msg { return noticeMsg(f()) })
 	}
-	return tea.Batch(append(cmds, a.poll())...)
+	return tea.Batch(append(cmds, a.poll(), a.waitPick())...)
 }
 
 // pollFor is how often the panes' foreground jobs are checked.
@@ -422,16 +468,25 @@ const noRules = "a pane's claude runs without rapt's rules: an alias, function, 
 
 type pollMsg struct{}
 
-// rulesMsg is, by session, whether its pane runs claude without rapt's
-// rules (bare) and whether with them (ruled).
-type rulesMsg map[*term.Session][2]bool
+// rulesMsg is, by session, what its pane's foreground job runs.
+type rulesMsg map[*term.Session]job
+
+// job is what a pane's foreground job runs: claude without rapt's rules
+// (bare), with them (ruled), whose session waits for rapt now (ready), in
+// the folder dir, as process pid.
+type job struct {
+	bare, ruled, ready bool
+	dir                string
+	pid                int
+}
 
 // claudes are the panes whose foreground job runs claude with rapt's
-// rules, by RAPT_PANE, as of the last check: Claudes reads them from any
-// goroutine.
+// rules, by RAPT_PANE, and the connected ones, as of the last check:
+// Claudes and Connected read them from any goroutine.
 type claudes struct {
-	mu  sync.Mutex
-	ids []string
+	mu    sync.Mutex
+	ids   []string
+	conns []Conn
 }
 
 // Claudes are the RAPT_PANE ids of the panes whose foreground job ran
@@ -441,6 +496,18 @@ func (a *App) Claudes() []string {
 	a.ruled.mu.Lock()
 	defer a.ruled.mu.Unlock()
 	return slices.Clone(a.ruled.ids)
+}
+
+// Connected are the panes whose Claude is connected at the last check, in
+// the layout's order: their claude runs with rapt's rules, and its session
+// waited for rapt (Config.Ready) since it started, also while busy; and,
+// marked Starting, those whose claude with rapt's rules has not yet
+// (within connectGrace, or opened by rapt). It is safe to call from any
+// goroutine.
+func (a *App) Connected() []Conn {
+	a.ruled.mu.Lock()
+	defer a.ruled.mu.Unlock()
+	return slices.Clone(a.ruled.conns)
 }
 
 func (a *App) poll() tea.Cmd {
@@ -476,15 +543,16 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.focusPane(msg.FocusPane())
 		return a, nil
 	case Opener:
-		if dir := msg.ClaudeIn(); len(a.cfg.Claude) > 0 && dir != "" {
-			cmd, err := a.newTabArgv(dir, a.cfg.Claude)
-			if err != nil {
-				return a, a.say(fmt.Sprintf("Could not open Claude in %s: %v", dir, err), noticeFor)
-			}
-			a.inbox = false
-			return a, cmd
+		if dir := msg.ClaudeIn(); a.cfg.Launch != nil && dir != "" && dir != "-" {
+			return a, a.launch(dir, false, false)
 		}
 		return a, nil
+	case pickMsg:
+		return a, tea.Batch(a.pick(Pick(msg)), a.waitPick())
+	case expireMsg:
+		return a, a.expire(msg.d)
+	case launchMsg:
+		return a, a.launched(msg)
 	case Noticer:
 		return a, a.say(msg.Notice(), noticeFor)
 	case Alerter:
@@ -495,6 +563,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return a, a.key(msg)
 	case tea.PasteMsg:
+		if a.dlg != nil && !a.taken { // a popup takes the input: nothing behind it gets it
+			return a, nil
+		}
 		if a.inbox || a.taken {
 			return a, a.toSidebar(msg)
 		}
@@ -514,43 +585,26 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.warn = term.ErrInputFull.Error()
 		return a, nil
 	case pollMsg: // check the panes there are now, off the UI goroutine
-		var ss []*term.Session
+		ss, ids := map[*term.Session]string{}, []*term.Session{}
 		for _, n := range a.panes() {
-			ss = append(ss, n.p.s)
+			ss[n.p.s], ids = n.p.id, append(ids, n.p.s)
 		}
-		bare, ruled := a.cfg.NoRules, a.cfg.Ruled
+		bare, ruled, ready, which := a.cfg.NoRules, a.cfg.Ruled, a.cfg.Ready, a.cfg.Job
 		return a, func() tea.Msg {
 			out := rulesMsg{}
-			for _, s := range ss {
+			for _, s := range ids {
 				fg := s.Foreground()
-				out[s] = [2]bool{bare(fg), ruled != nil && ruled(fg)}
+				j := job{bare: bare(fg), ruled: ruled != nil && ruled(fg)}
+				if (j.bare || j.ruled) && which != nil {
+					j.dir, j.pid = which(fg)
+				}
+				j.ready = j.ruled && ready != nil && ready(ss[s], j.pid)
+				out[s] = j
 			}
 			return out
 		}
 	case rulesMsg:
-		anyBare := false
-		var ids []string
-		for _, n := range a.panes() {
-			if msg[n.p.s][1] {
-				ids = append(ids, n.p.id)
-			}
-		}
-		a.ruled.mu.Lock()
-		a.ruled.ids = ids
-		a.ruled.mu.Unlock()
-		for _, n := range a.panes() {
-			bare := msg[n.p.s][0]
-			if bare && !n.p.bare { // once, until it changes
-				if a.warn != "" && a.warn != noRules {
-					a.held = a.warn // a line from the start, shown again after
-				}
-				a.warn = noRules
-			}
-			n.p.bare, anyBare = bare, anyBare || bare
-		}
-		if !anyBare && a.held != "" {
-			a.warn, a.held = a.held, ""
-		}
+		a.rules(msg)
 		return a, a.poll()
 	}
 	var cmds []tea.Cmd
@@ -558,6 +612,59 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, n.p.m.Update(msg))
 	}
 	return a, tea.Batch(append(cmds, a.toSidebar(msg))...)
+}
+
+// rules takes a check of the panes' foreground jobs: which run claude with
+// rapt's rules or without, which are connected, and the status line when a
+// pane starts running claude without them.
+func (a *App) rules(msg rulesMsg) {
+	now := time.Now()
+	anyBare := false
+	var ids []string
+	var conns []Conn
+	for i, t := range a.tabs {
+		leaves := t.root.leaves()
+		for k, n := range leaves {
+			j, p := msg[n.p.s], n.p
+			switch {
+			case !j.ruled:
+				p.ruled, p.linked, p.since = false, false, time.Time{}
+			case !p.ruled || j.pid != p.pid: // another claude: it connects anew
+				p.ruled, p.since, p.linked, p.lost = true, now, j.ready, time.Time{}
+			case j.ready:
+				p.linked, p.lost = true, time.Time{}
+			case p.linked && p.lost.IsZero(): // a turn rapt woke it for, or its watcher gone
+				p.lost = now
+			}
+			p.dir, p.pid = j.dir, j.pid
+			if j.ruled {
+				ids = append(ids, p.id)
+			}
+			where := fmt.Sprintf("tab %d · pane %d of %d · %s", i+1, k+1, len(leaves), t.name)
+			switch {
+			case p.connected():
+				conns = append(conns, Conn{Pane: p.id, Where: where, Dir: cmp.Or(p.dir, t.dir)})
+			case p.starting(now):
+				conns = append(conns, Conn{Pane: p.id, Where: where, Dir: cmp.Or(p.dir, t.dir), Starting: true})
+			}
+		}
+	}
+	a.ruled.mu.Lock()
+	a.ruled.ids, a.ruled.conns = ids, conns
+	a.ruled.mu.Unlock()
+	for _, n := range a.panes() {
+		bare := msg[n.p.s].bare
+		if bare && !n.p.bare { // once, until it changes
+			if a.warn != "" && a.warn != noRules {
+				a.held = a.warn // a line from the start, shown again after
+			}
+			a.warn = noRules
+		}
+		n.p.bare, anyBare = bare, anyBare || bare
+	}
+	if !anyBare && a.held != "" {
+		a.warn, a.held = a.held, ""
+	}
 }
 
 // toSidebar passes msg to the sidebar, and lays out again if it starts or
@@ -587,15 +694,18 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
 	a.warn = ""
 	switch {
+	case a.help: // over a popup too, which shows once it closes
+		a.help = false
+		a.refence()
+		return nil
+	case a.dlg != nil && !a.taken:
+		return a.dialogKey(k)
 	case a.ask != "":
 		yes := a.yes
 		a.ask, a.yes = "", nil
 		if k == "y" {
 			return yes()
 		}
-		return nil
-	case a.help:
-		a.help = false
 		return nil
 	case a.prefix && a.taken: // only q, which asks first
 		a.prefix = false
@@ -659,6 +769,8 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	case k == "r":
 		t.focus.p.s.Restart()
+	case k == "a":
+		cmd = a.connect(t.focus)
 	case k == "ctrl+p":
 		return a.toFocus(msg)
 	case len(k) == 1 && k >= "1" && k <= "9" && int(k[0]-'0') <= len(a.tabs):
@@ -789,6 +901,7 @@ func (a *App) draw(v *tea.View) []string {
 		put(f.sidebar, box(f.sidebar, "inbox", sideSt, sv.Content)...)
 	}
 	help := a.help && !a.taken
+	now := time.Now()
 	if help {
 		put(f.main, box(f.main, "help", focusStyle, Help)...)
 	}
@@ -804,10 +917,10 @@ func (a *App) draw(v *tea.View) []string {
 			}
 		}
 		ts := st
-		if n.p.bare {
+		if n.p.disconnected(now) {
 			ts = alertStyle
 		}
-		put(r, titled(r, n.p.title(t.zoom && n == t.focus), st, ts, pv.Content)...)
+		put(r, titled(r, n.p.title(t.zoom && n == t.focus, now), st, ts, pv.Content)...)
 	}
 	out := make([]string, len(rows))
 	for y, row := range rows {
@@ -815,6 +928,9 @@ func (a *App) draw(v *tea.View) []string {
 		for _, p := range row {
 			out[y] += p.s
 		}
+	}
+	if a.dlg != nil && !a.taken && !help {
+		a.drawDialog(out, a.between())
 	}
 	return out
 }
@@ -824,7 +940,7 @@ type piece struct {
 	s string
 }
 
-func (p *tile) title(zoomed bool) string {
+func (p *tile) title(zoomed bool, now time.Time) string {
 	s := p.name
 	switch {
 	case p.exit != "":
@@ -832,8 +948,11 @@ func (p *tile) title(zoomed bool) string {
 	case p.s.Emulator().Err() != nil:
 		s += " [view crashed: ctrl+p r]"
 	}
-	if p.bare {
-		s += " · claude without rapt's rules"
+	switch b := p.badge(now); {
+	case b != "" && p.name == "claude" && p.exit == "":
+		s = b
+	case b != "":
+		s += " · " + b
 	}
 	if zoomed {
 		s += " [zoom]"
@@ -861,6 +980,8 @@ func (a *App) statusBar(narrow bool) string {
 
 func (a *App) status(narrow bool, w int) string {
 	switch {
+	case a.dlg != nil && !a.taken:
+		return bar(barStyle, " ↑↓ choose · enter ok · esc cancel", "", w)
 	case a.note != "" && a.ask == "" && !a.prefix:
 		return bar(barStyle, " "+a.note, "", w)
 	case a.taken && a.prefix:

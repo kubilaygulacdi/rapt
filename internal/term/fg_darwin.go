@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -52,4 +53,14 @@ func proc(pid int) Proc {
 		p.Env = append(p.Env, kv)
 	}
 	return p
+}
+
+// Created is when process pid was created (kern.proc.pid's p_starttime);
+// ok is false if it has exited or can't be read.
+func Created(pid int) (t time.Time, ok bool) {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k.Proc.P_pid != int32(pid) {
+		return time.Time{}, false
+	}
+	return time.Unix(k.Proc.P_starttime.Unix()), true
 }

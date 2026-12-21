@@ -120,18 +120,8 @@ func newShim(goos, data string, uid int, exe, real string, flags []string) (*shi
 			"_rapt_shim() { path=(" + q + " $path); precmd_functions=(${precmd_functions:#_rapt_shim}); }\n" +
 			"precmd_functions+=(_rapt_shim)\n",
 	}
-	switch {
-	case real != "" && goos == "windows":
-		b, _ := json.Marshal(shimRun{real, flags, s.token})
-		files[shimConf] = string(b)
-	case real != "":
-		args := []string{shQuote(real)}
-		for _, f := range flags {
-			args = append(args, shQuote(f))
-		}
+	if real != "" {
 		files[shimClaude] = real + "\n"
-		files["claude"] = shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\n" +
-			"export RAPT_SHIM=" + shQuote(s.token) + "\n" + "exec " + strings.Join(args, " ") + ` "$@"` + "\n"
 	}
 	for name, text := range files {
 		p := filepath.Join(dir, name)
@@ -144,10 +134,10 @@ func newShim(goos, data string, uid int, exe, real string, flags []string) (*shi
 			return nil, fmt.Errorf("write the shim: %w", err)
 		}
 	}
-	if files[shimConf] != "" {
-		if err := linkOrCopy(exe, filepath.Join(dir, "claude.exe")); err != nil {
+	if real != "" {
+		if err := writeClaude(goos, dir, exe, real, s.token, flags); err != nil {
 			s.remove()
-			return nil, fmt.Errorf("write the shim's claude.exe: %w", err)
+			return nil, err
 		}
 	}
 	var err error
@@ -161,6 +151,33 @@ func newShim(goos, data string, uid int, exe, real string, flags []string) (*shi
 		return nil, fmt.Errorf("lock the shim: %w", err)
 	}
 	return s, nil
+}
+
+// writeClaude writes, in dir, a claude that runs real with flags before
+// the person's arguments and RAPT_SHIM set to token: a /bin/sh script
+// (shimMark), on Windows exe, rapt's binary, as claude.exe beside the
+// shimConf that names real.
+func writeClaude(goos, dir, exe, real, token string, flags []string) error {
+	if goos == "windows" {
+		b, _ := json.Marshal(shimRun{real, flags, token})
+		if err := os.WriteFile(filepath.Join(dir, shimConf), b, 0o700); err != nil {
+			return fmt.Errorf("write the shim: %w", err)
+		}
+		if err := linkOrCopy(exe, filepath.Join(dir, "claude.exe")); err != nil {
+			return fmt.Errorf("write the shim's claude.exe: %w", err)
+		}
+		return nil
+	}
+	args := []string{shQuote(real)}
+	for _, f := range flags {
+		args = append(args, shQuote(f))
+	}
+	text := shimMark + "claude with rapt's MCP server and rules, in rapt ui's panes only.\n" +
+		"export RAPT_SHIM=" + shQuote(token) + "\n" + "exec " + strings.Join(args, " ") + ` "$@"` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(text), 0o700); err != nil {
+		return fmt.Errorf("write the shim: %w", err)
+	}
+	return nil
 }
 
 // unlockedFor is how old a shim without a .lock must be for sweep to remove
@@ -328,14 +345,19 @@ func (s *shim) shell(sh string) string {
 // claude is the shim's claude: its script, on Windows its claude.exe; ""
 // if it has none.
 func (s *shim) claude() string {
-	p := filepath.Join(s.dir, "claude")
-	if s.goos == "windows" {
-		p += ".exe"
-	}
-	if _, err := os.Stat(p); err != nil {
+	if _, err := os.Stat(s.path()); err != nil {
 		return ""
 	}
-	return p
+	return s.path()
+}
+
+// path is where the shim's claude is, or would be if it has none: its
+// launchers' (launchers) are named the same (isShim).
+func (s *shim) path() string {
+	if s.goos == "windows" {
+		return filepath.Join(s.dir, "claude.exe")
+	}
+	return filepath.Join(s.dir, "claude")
 }
 
 // remove deletes the shim, then lets go of its lock; on Windows, which
