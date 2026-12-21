@@ -214,9 +214,10 @@ type Proc struct {
 	Argv []string // as the process shows it now: a program may rewrite it; nil if unreadable
 	Exe  string   // its executable, symlinks resolved; "" if unknown
 	Env  []string // the environment it started with; nil if unreadable
-	// PID, Parent (its parent's PID) and Started (when it was created) are
-	// set on Windows only, which can't read another process's environment:
-	// there a process is told by who started it. Zero elsewhere.
+	// PID is set everywhere. Parent (its parent's PID) and Started (when it
+	// was created) are set on Windows only, which can't read another
+	// process's environment: there a process is told by who started it.
+	// Zero elsewhere (Created tells when a process was created).
 	PID, Parent int
 	Started     time.Time
 }

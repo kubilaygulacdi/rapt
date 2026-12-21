@@ -182,10 +182,17 @@ func TestRows(t *testing.T) {
 
 	// Only a handoff spins, and a tick turns it; a thread waiting for the
 	// other side does not.
-	m.giving["T-1"] = &giving{}
+	for _, sec := range m.snap.secs[:2] {
+		for i := range sec {
+			if sec[i].thread == "T-1" {
+				sec[i].give = 2
+			}
+		}
+	}
+	m.giving["T-1"] = &giving{h: Handover{Thread: "T-1", Seq: 2}}
 	m.ticked()
 	turned := ansi.Strip(m.View().Content)
-	if !strings.Contains(turned, " ⠙ Order export") || !strings.Contains(turned, "Going to your agent · Bora") || !strings.Contains(turned, " ○ Refund webhook") {
+	if !strings.Contains(turned, " ⠙ Order export") || !strings.Contains(turned, "Connecting to agent… · Bora") || !strings.Contains(turned, " ○ Refund webhook") {
 		t.Errorf("after a turn:\n%s", turned)
 	}
 }
@@ -244,13 +251,13 @@ func TestRowsKeep(t *testing.T) {
 		t.Fatalf("after a sync, selected %s at %d, want T-7 at 2, below T-6:\n%s", th, m.cur, ansi.Strip(m.View().Content))
 	}
 
-	// An answer my session takes, or does not: its row goes with my
-	// agent, then back, the selection on it.
+	// An answer my session takes, or does not: its row waits while it
+	// goes, then back, the selection on it.
 	sel := func() string { th, _ := m.Selected(); return th }
 	m.cur = slices.IndexFunc(m.rows(), func(r row) bool { return r.thread == "T-4" })
 	m.handing["T-4"] = 1
 	m.keep(m.snap.secs[0][3])
-	if sel() != "T-4" || m.group(m.selected()) != gAgent {
+	if sel() != "T-4" || m.group(m.selected()) != gWaiting {
 		t.Fatalf("handing: selected %s", sel())
 	}
 	m.Update(handed{"T-4", false})
@@ -266,7 +273,8 @@ func TestRowsKeep(t *testing.T) {
 }
 
 // TestGroups: a row's group is where its thread stands for me now, by its
-// state: a handoff under way is with my agent, a closed thread CLOSED, a
+// state: a handoff under way, or one waiting for my agent's read, waits,
+// only a read document is with my agent, a closed thread CLOSED, a
 // legacy thread I answered waits for the other side, one whose answers
 // are in my Claude is with my agent.
 func TestGroups(t *testing.T) {
@@ -294,8 +302,29 @@ func TestGroups(t *testing.T) {
 		}
 	}
 	m.replying["T-9"] = 2
-	if g := m.group(row{kind: 't', thread: "T-9", give: 2, glyph: needs, status: "replied"}); g != gAgent {
-		t.Errorf("a reply going to my Claude: group %d, want with my agent", g)
+	if g := m.group(row{kind: 't', thread: "T-9", give: 2, glyph: needs, status: "replied"}); g != gWaiting {
+		t.Errorf("a reply going to my Claude: group %d, want WAITING", g)
+	}
+	delete(m.replying, "T-9")
+	// A document given, or delivered by itself, waits until its read; a
+	// failed one needs me; only a receipt puts it with my agent.
+	now := m.now()
+	for _, c := range []struct {
+		r    row
+		want int
+		next string
+	}{
+		{row{kind: 't', thread: "T-9", give: 2, given: true, pending: true, grant: now}, gWaiting, "Waiting for agent…"},
+		{row{kind: 't', thread: "T-9", give: 2, given: true, pending: true, grant: now.Add(-readFor)}, gNeeds, "Delivery failed · Retry"},
+		{row{kind: 't', thread: "T-9", give: 2, given: true, read: true, glyph: done, status: "with your agent"}, gAgent, "With agent"},
+	} {
+		if g, n := m.group(c.r), m.state(c.r); g != c.want || !strings.HasPrefix(m.second(n, 40), c.next) {
+			t.Errorf("%+v: group %d, %q; want %d, %q", c.r, g, m.second(n, 40), c.want, c.next)
+		}
+	}
+	m.giving["T-9"] = &giving{h: Handover{Thread: "T-9", Seq: 2}}
+	if r := (row{kind: 't', thread: "T-9", give: 2, glyph: needs, status: "new"}); m.group(r) != gWaiting || m.state(r).status != "connecting" {
+		t.Errorf("connecting: group %d, status %q", m.group(r), m.state(r).status)
 	}
 }
 
@@ -510,6 +539,18 @@ func TestSecond(t *testing.T) {
 		{row{status: "with your agent", who: "Bartholomew Longname", at: now.Add(-49 * time.Hour)}, 27, "With agent · Bartholo… · 2d"},
 		{row{status: "closed", who: "Ada", at: now.Add(-400 * 24 * time.Hour)}, 40, "Closed · Ada · 1y"},
 		{row{status: "deliver", at: now}, 40, "Deliver answer · now"},
+		// A document on its way to my agent: its words whole first, then
+		// its age, then the other person; short words when narrower.
+		{row{status: "delivery failed", who: "Emma", at: now.Add(-7 * time.Minute)}, 27, "Delivery failed · Retry"},
+		{row{status: "delivery failed", who: "Emma", at: now.Add(-7 * time.Minute)}, 28, "Delivery failed · Retry · 7m"},
+		{row{status: "delivery failed", who: "Emma", at: now.Add(-7 * time.Minute)}, 40, "Delivery failed · Retry · Emma · 7m"},
+		{row{status: "delivery failed", who: "Emma", at: now.Add(-7 * time.Minute)}, 22, "Failed · Retry · 7m"},
+		{row{status: "delivery failed", who: "Emma", at: now.Add(-7 * time.Minute)}, 15, "Failed · Retry"},
+		{row{status: "agent to read", who: "Bartholomew Longname-Smith", at: now.Add(-7 * time.Minute)}, 27, "Waiting for agent… · 7m"},
+		{row{status: "agent to read", who: "Emma", at: now.Add(-7 * time.Minute)}, 30, "Waiting for agent… · Emma · 7m"},
+		{row{status: "agent to read", who: "Emma", at: now.Add(-7 * time.Minute)}, 16, "Waiting… · 7m"},
+		{row{status: "connecting", who: "Emma", at: now.Add(-7 * time.Minute)}, 27, "Connecting to agent… · 7m"},
+		{row{status: "connecting", who: "Emma", at: now.Add(-7 * time.Minute)}, 19, "Connecting… · 7m"},
 	} {
 		if got := m.second(c.r, c.w); got != c.want || ansi.StringWidth(got) > c.w {
 			t.Errorf("%q at %d: %q, want %q", c.r.status, c.w, got, c.want)
@@ -661,5 +702,40 @@ func TestClosedHeadingKept(t *testing.T) {
 	m.Update(snapMsg{snapshot: first})
 	if th, _ := m.Selected(); th != "T-f" {
 		t.Errorf("the first thread to arrive is not selected: %q", th)
+	}
+}
+
+// TestHandNote: a hand-over's note goes once its document is read under
+// its record or a later one, or a newer document supersedes it; a read
+// under an earlier record leaves it; any other note stays.
+func TestHandNote(t *testing.T) {
+	m := sidebar()
+	grant := m.now()
+	set := func(r row) {
+		m.snap.secs[1] = append(m.snap.secs[1][:0:0], r)
+		m.settle()
+	}
+	for _, c := range []struct {
+		name  string
+		r     row
+		other bool // another note was set since
+		gone  bool
+	}{
+		{"not read", row{kind: 't', thread: "T-9", give: 2, given: true, grant: grant}, false, false},
+		{"read under an earlier record", row{kind: 't', thread: "T-9", give: 2, read: true, grant: grant.Add(-time.Hour)}, false, false},
+		{"read", row{kind: 't', thread: "T-9", give: 2, read: true, grant: grant}, false, true},
+		{"read under a later record", row{kind: 't', thread: "T-9", give: 2, read: true, grant: grant.Add(time.Hour)}, false, true},
+		{"superseded", row{kind: 't', thread: "T-9", give: 3}, false, true},
+		{"closed", row{kind: 't', thread: "T-9"}, false, true},
+		{"read, another note", row{kind: 't', thread: "T-9", give: 2, read: true, grant: grant}, true, false},
+	} {
+		m.noteHand("T-9", 2, grant, "Waiting for your Claude to read it…", false)
+		if c.other {
+			m.note = "Sent."
+		}
+		set(c.r)
+		if gone := m.note == ""; gone != c.gone {
+			t.Errorf("%s: note %q", c.name, m.note)
+		}
 	}
 }

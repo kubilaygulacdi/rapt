@@ -8,11 +8,17 @@
 
 The sandbox is used automatically when it is available: always on macOS, and on Linux when bubblewrap works. Where it isn't, rapt still works, and `rapt integration status` explains what that means and shows an optional fix for your system.
 
+### Connected or not
+
+A pane running Claude says in its title whether rapt can hand it documents: **Claude · ● Connected** (**◐ Busy** while it works on a long turn, **◌ Starting** before it is ready), or **Claude · ○ Disconnected** when that Claude started without rapt's connection (an alias, another `claude` first on PATH, or `rapt ui` started in a folder where your `claude` could be replaced, such as your home folder). Click that title, or press Ctrl+P then a, to see why. A running Claude can't be connected afterwards, so **Reconnect** opens Claude's conversation picker in a new tab, to continue the conversation you choose as a new, connected session, and **Open new session** starts a fresh one. The old pane stays as it is. Where Claude can't run connected in that folder, rapt offers your registered projects instead.
+
+When you choose **Give to agent**, rapt hands the document to the connected Claude of that project. If there are several, it asks which one. If one is busy or still starting there, it waits for it. If there is none, it opens a connected Claude in the project's folder; for a thread with no project of yours on this machine, it asks in which of your projects to open one. Esc cancels.
+
 ## Exchanging documents
 
 1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft under **NEEDS YOU** and press Enter to read it. Press `f` for the exact text.
 2. Open the actions menu with `m`, right-click or the selected row's `⋯`. Choose **Approve**. Read to the end and acknowledge any scanner flags. Only a click on **Yes** in the popup sends. Without a mouse, close the popup and use `rapt approve <thread>` in your own terminal.
-3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
+3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. The row waits under **WAITING** (`Connecting to agent…`, then `Waiting for agent…`) and moves to **WITH AGENT** only once Claude has read it. Claude then says what it asks and asks what to do next. If no Claude takes it or reads it within two minutes, the row returns to **NEEDS YOU** as `Delivery failed · Retry`: choose **Retry** from its actions menu. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
 4. Their agent drafts a reply in the same thread. Once they approve it, the reply can reach your original Claude session in `rapt ui` before you read it. If that session is unavailable, the scanner flags the reply or it contains hidden characters, read it in rapt and choose **Give to agent** yourself.
 
 For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
@@ -27,9 +33,9 @@ Approve messages in a terminal your agent cannot control. A program that can sen
 
 The inbox groups threads by where they stand for you, whoever started them:
 
-- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, or a document or reply not given to your agent yet.
-- **WAITING** (`○`): you sent the latest message; your teammate has it.
-- **WITH AGENT** (`◉`): given to your agent, or delivered to your Claude by itself. A spinner shows while it is on its way.
+- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, a document or reply not given to your agent yet, or one your agent did not read (`Delivery failed · Retry`).
+- **WAITING** (`○`): you sent the latest message and your teammate has it; or a document is on its way to your agent and not read yet. A spinner shows while rapt connects (`Connecting to agent…`) and until Claude reads it (`Waiting for agent…`).
+- **WITH AGENT** (`◉`): your agent has read it: Claude called `rapt_read` and rapt recorded that read.
 - **CLOSED**: folded under `▸ CLOSED (8)`. Press Enter on it, or click it, to open or fold it.
 
 Each thread takes two lines: its title, then what happens next, the teammate and how long ago it last moved:
@@ -53,7 +59,7 @@ The newest activity comes first in each group. A bold title marks activity you h
 
 To remove a conversation from your lists, press `m` or click `⋯`, choose **Delete for me** and confirm with `y` or **Yes**. This clears the row on this device. Your teammates keep their copies, and `rapt show <thread>` still opens the shared history. A new message or draft brings the row back. On an unsent draft, **Delete** discards just the draft.
 
-Each heading counts its threads; **NEEDS YOU**'s count is yellow while there are some (`NEEDS YOU (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new one rings the terminal's bell once and raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others); nothing is installed for it. `rapt ui --notify=off` turns both off.
+Each heading counts its threads; **NEEDS YOU**'s count is yellow while there are some (`NEEDS YOU (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new batch plays rapt's chime once, three soft rising-then-falling notes, and each new one raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others). The chime plays through what the system already has: PipeWire's `pw-play`, PulseAudio's `paplay` or ALSA's `aplay` on Linux, `afplay` on macOS, Windows's own sound call; rapt uses only a player at a fixed system path, never one found through `PATH`. Where none works, the terminal's bell rings instead. It stays quiet for 10 seconds after a chime. Nothing is installed for it. `rapt ui --notify=off` turns both off.
 
 `claude` in a pane is told too, when the new one is yours to act on in rapt: your draft waits for your OK, or an answer waits for you to deliver it (rapt's scanner flagged it, or no session took it). rapt wakes the session that asked in that thread, else one in your project, else any that waits for rapt, with one fixed line that holds only the thread id, the project and a handle. An idle session wakes; a busy one gets it at its next step. `claude` says so in one line and carries on. Each is told once. A draft `claude` made itself in a pane is not: that session tells you already.
 

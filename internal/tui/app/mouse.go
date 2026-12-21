@@ -95,6 +95,9 @@ func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 	if a.help {
 		return nil
 	}
+	if a.dlg != nil && !a.taken {
+		return a.dialogMouse(msg)
+	}
 	m := msg.Mouse()
 	_, click := msg.(tea.MouseClickMsg)
 	_, wheel := msg.(tea.MouseWheelMsg)
@@ -137,6 +140,11 @@ func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 			}
 		}
 		return cmd
+	}
+	if n := a.badgeAt(f, m.X, m.Y); click && m.Button == tea.MouseLeft && n != nil {
+		t.focus, a.inbox = n, false
+		a.relayout()
+		return tea.Batch(cmd, a.connect(n))
 	}
 	if click || wheel {
 		for n, r := range f.panes {

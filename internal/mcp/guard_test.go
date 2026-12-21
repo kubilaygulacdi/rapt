@@ -23,7 +23,9 @@ import (
 // #11): the server drafts through flow.Document and reads (a thread
 // asked of my project too, flow.Flow.Incoming); it never signs,
 // sends, approves, delivers, replies, edits a draft, writes a file, runs a
-// program or opens a connection. The package is type-checked:
+// program or opens a connection. Its one write besides the draft is
+// rapt_read's receipt (delivery.Ack): that it showed a document given or
+// delivered to the agent, which gives or delivers nothing. The package is type-checked:
 //   - it may import only allowedImports, with no dot import;
 //   - a function of rapt's packages, or a method whose receiver (or, when
 //     promoted, declaring) type is rapt's, must be on allowedCalls, so a
@@ -43,7 +45,7 @@ var (
 		"github.com/kubilaygulacdi/rapt/internal/message", "github.com/kubilaygulacdi/rapt/internal/version"}
 	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Known", "delivery.Of", "delivery.Learned.Age", "flow.Item.Word", "message.ValidSlug", "message.ValidThreadID",
 		"flow.CorrectsIn", "flow.Says",
-		"delivery.Documents", "message.ParsePath", "flow.Flow.Document", "flow.Flow.About", "message.Title", "message.Message.Opens", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
+		"delivery.Documents", "delivery.Ack", "message.ParsePath", "flow.Flow.Document", "flow.Flow.About", "message.Title", "message.Message.Opens", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",
 		"Name", "Version", "Instructions", "Annotations", "Description", "ReadOnlyHint", "Text"}

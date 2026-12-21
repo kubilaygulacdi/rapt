@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -398,4 +399,137 @@ func TestClaudeGuard(t *testing.T) {
 			t.Errorf("%s: web/.claude made %v", goos, made)
 		}
 	}
+}
+
+// countWalks counts the guard's walks (claudeGuard's nestedClaude) for the
+// test: each root walked, in turn.
+func countWalks(t *testing.T) *[]string {
+	t.Helper()
+	var walks []string
+	var mu sync.Mutex
+	old := nestedClaude
+	nestedClaude = func(root string) ([]string, bool) {
+		mu.Lock()
+		walks = append(walks, root)
+		mu.Unlock()
+		return old(root)
+	}
+	t.Cleanup(func() { nestedClaude = old })
+	return &walks
+}
+
+// TestUIRules: rapt ui walks for the guard on .claude only where its
+// shim runs a claude, and, on Linux and macOS, not before its first frame:
+// the flags come later, with the guard. Refused (a claude the agent in the
+// home folder could replace), without rapt's rules, or on Windows, nothing
+// walks and nothing is made.
+func TestUIRules(t *testing.T) {
+	tmp := realTempDir(t)
+	home, repo, temp := filepath.Join(tmp, "home"), filepath.Join(tmp, "src", "core-api"), filepath.Join(tmp, "tmp")
+	oldTemp := tempDirs
+	tempDirs = func() []string { return []string{temp} } // t.TempDir is in the real one
+	t.Cleanup(func() { tempDirs = oldTemp })
+	bin := filepath.Join(home, ".local", "bin")
+	real := fakeClaude(t, bin, "real")
+	writeTestFile(t, filepath.Join(bin, "claude.exe"), "")
+	writeTestFile(t, filepath.Join(repo, "docs", ".claude", "settings.json"), "{}")
+	getenv := func(k string) string { return map[string]string{"PATH": bin, "PATHEXT": ".EXE"}[k] }
+	const exe = "/opt/rapt/rapt"
+	at := func(goos, dir string) integration.Claude {
+		return integration.Claude{Scope: "project", GOOS: goos, Root: dir, Cwd: dir, Temp: []string{temp}, Exe: exe,
+			Rapt: config.Paths{Config: filepath.Join(home, ".config", "rapt"), Data: filepath.Join(home, ".local", "share", "rapt")}}
+	}
+	plain := claudeFlags(exe, "")
+	// The cases for Linux and macOS find the fake claude by its exec bits,
+	// which a Windows host doesn't keep; Windows' claude.exe needs none.
+	unix := runtime.GOOS != "windows"
+	for _, tt := range []struct {
+		name, goos, cwd string
+		c               integration.Claude
+		cerr            error
+		real            string
+		ruled           bool // flags with rapt's rules (Session), at once
+	}{
+		{"refused in the home folder", "linux", home, at("linux", home), nil, "", false},
+		{"refused on macOS", "darwin", home, at("darwin", home), nil, "", false},
+		{"without rapt's rules", "linux", repo, integration.Claude{}, errors.New("no home"), real, false},
+		{"Windows, without rapt's rules", "windows", repo, integration.Claude{}, errors.New("no home"), filepath.Join(bin, "claude.exe"), false},
+		{"Windows, no sandbox for a guard", "windows", repo, at("windows", repo), nil, filepath.Join(bin, "claude.exe"), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.goos != "windows" && !unix {
+				t.Skip("no exec bits for the fake claude on a Windows host")
+			}
+			walks := countWalks(t)
+			got, why, flags, later := uiRules(tt.goos, tt.c, tt.cerr, tt.cwd, exe, getenv)
+			want := plain
+			if tt.ruled {
+				want = claudeFlags(exe, tt.c.Session())
+			}
+			if got != tt.real || (got == "") != (why != "") || later != nil || !slices.Equal(flags, want) {
+				t.Errorf("real %q (%s), later %v, flags %q", got, why, later != nil, flags)
+			}
+			if _, err := os.Stat(filepath.Join(tt.cwd, ".claude")); len(*walks) != 0 || !os.IsNotExist(err) {
+				t.Errorf("walked %q, .claude made (%v)", *walks, err)
+			}
+		})
+	}
+	if !unix {
+		return // the accepted cases below need the fake claude's exec bits
+	}
+	sleep := filepath.Join(tmp, "system", "sleep") // the host's may be missing (NixOS)
+	writeTestFile(t, sleep, "#!/bin/sh\n")
+	if err := os.Chmod(sleep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withSleep(t, sleep)
+	for _, goos := range []string{"linux", "darwin"} {
+		walks := countWalks(t)
+		got, why, flags, later := uiRules(goos, at(goos, repo), nil, repo, exe, getenv)
+		if got != real || why != "" || flags != nil || later == nil || len(*walks) != 0 {
+			t.Fatalf("%s: real %q (%s), flags %q, later %v, walked %q before the first frame", goos, got, why, flags, later != nil, *walks)
+		}
+		flags = later()
+		if !slices.Equal(*walks, []string{repo}) || len(flags) != 2 {
+			t.Fatalf("%s: walked %q, flags %q", goos, *walks, flags)
+		}
+		c := at(goos, repo)
+		c.Guard = claudeGuard(goos, repo, []string{repo})
+		if !slices.Equal(flags, claudeFlags(exe, c.Session())) || !strings.Contains(flags[1], jsonText(filepath.Join(repo, "docs", ".claude"))) ||
+			!strings.Contains(flags[1], jsonText(filepath.Join(repo, "**", ".claude"))) {
+			t.Errorf("%s: flags without the guard: %q", goos, flags[1])
+		}
+		_ = os.Remove(filepath.Join(repo, ".claude")) // Linux's, for darwin's run
+	}
+	// No system sleep, nor one only others could have planted (writable by
+	// group or other): nothing the waiting claude could wait with, so the
+	// flags come at once, with the guard, walked before the first frame.
+	if err := os.Chmod(sleep, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, paths := range [][]string{{filepath.Join(tmp, "none")}, {sleep}} {
+		withSleep(t, paths...)
+		walks := countWalks(t)
+		got, why, flags, later := uiRules("linux", at("linux", repo), nil, repo, exe, getenv)
+		c := at("linux", repo)
+		c.Guard = claudeGuard("linux", repo, []string{repo})
+		if got != real || why != "" || later != nil || !slices.Equal(*walks, []string{repo, repo}) || !slices.Equal(flags, claudeFlags(exe, c.Session())) {
+			t.Errorf("sleep %q: real %q (%s), later %v, walked %q, flags %q", paths, got, why, later != nil, *walks, flags)
+		}
+	}
+}
+
+// withSleep makes paths where the test's shims look for the system's
+// sleep (sleepPaths).
+func withSleep(t *testing.T, paths ...string) {
+	t.Helper()
+	old := sleepPaths
+	sleepPaths = paths
+	t.Cleanup(func() { sleepPaths = old })
+}
+
+// jsonText is s as a JSON string holds it, without the quotes.
+func jsonText(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
 }

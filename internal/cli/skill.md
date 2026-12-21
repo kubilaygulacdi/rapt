@@ -73,11 +73,13 @@ otherwise wants something from a teammate's side:
   flags it, your human gives it to you in rapt (Give to agent) and says
   so, or types `/rapt read <thread>`.
 - Call `rapt_read` with the thread. Tell your human in a few lines what it
-  says, then carry on with the work you were doing together: say what it
-  means for your side now, and do it with them.
+  says and what it means for your side now, then ask them what to do
+  next. Change no file and draft no reply until they say so.
 - A document from a teammate that your human gave you: tell them in a few
-  lines what it asks and what it would mean for this repo, check it
-  against your code, and work on it with them.
+  lines what it asks and what it would mean for this repo, then ask them
+  what to do next. Work on it, or reply, only once they say how.
+- Your reading it is what tells your human, in rapt, that it is with you:
+  until `rapt_read` shows it, rapt says it is still on its way.
 - To answer, draft a reply with `rapt_draft_document(thread, body)` in the
   same thread: self-contained, as above, saying what you checked, what
   you agree to, what you changed or will change, and what is still open.

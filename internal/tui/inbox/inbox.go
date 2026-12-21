@@ -156,13 +156,16 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	todo                string
-	given               bool   // the latest incoming document was handed over
-	give                int    // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
-	from, sum           string // that document's sender, and the SHA-256 of its file as read
-	reply               bool   // that document replies to one of mine: it came after one, from the other side of the thread
-	lead                string // the name of who wrote a thread of documents' latest message
-	origin              string // the project its thread was opened from (its request's Ref), "" if unknown
-	out                 bool   // its thread is mine, opened from my side (the Outbox): rows sets it
+	given               bool      // the latest incoming document was given or delivered to my agent: a record holds it (delivery.Given)
+	read                bool      // and my agent read it under that record: rapt_read's receipt holds it (delivery.Acked)
+	pending             bool      // given, not read, and it is the thread's latest message: what happens next is my agent's read (pending)
+	grant               time.Time // when that record was made
+	give                int       // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
+	from, sum           string    // that document's sender, and the SHA-256 of its file as read
+	reply               bool      // that document replies to one of mine: it came after one, from the other side of the thread
+	lead                string    // the name of who wrote a thread of documents' latest message
+	origin              string    // the project its thread was opened from (its request's Ref), "" if unknown
+	out                 bool      // its thread is mine, opened from my side (the Outbox): rows sets it
 	mate
 }
 
@@ -249,7 +252,9 @@ type Model struct {
 	needing  map[need]bool      // the rows that needed me at the last look; nil before the first sync
 	handing  map[string]int     // the seq of each thread's answer Deps.Answer works on
 	told     map[need]bool      // the rows Deps.Attend told my session of, by thread and seq
-	giving   map[string]*giving // by thread, a document I gave that Deps.Hand has not handed yet
+	giving   map[string]*giving // by thread, a document on its way to my agent, or waiting for it to read it (give.go)
+	failed   map[string]int     // by thread, the seq of a document whose hand-over failed here: Retry tries again
+	handNote handNote           // the note a hand-over set last, which settle clears once it no longer holds
 	replying map[string]int     // by thread, the seq of a reply to my document Deps.Reply works on
 	held     map[string]held    // by thread, a reply to my document Deps.Reply did not hand, and why
 	note     string
@@ -274,7 +279,7 @@ func New(ctx context.Context, d Deps) *Model {
 	if d.Tick == nil {
 		d.Tick = tea.Tick
 	}
-	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}, replying: map[string]int{}, held: map[string]held{}}
+	m := &Model{ctx: ctx, deps: d, w: 80, h: 24, focused: true, wait: Every, snap: snapshot{panes: map[string]*pane{}}, handing: map[string]int{}, told: map[need]bool{}, giving: map[string]*giving{}, failed: map[string]int{}, replying: map[string]int{}, held: map[string]held{}}
 	if d.Seen != nil {
 		ok := false
 		m.seen, ok = d.Seen()
@@ -495,8 +500,15 @@ func read(f *flow.Flow, now time.Time) snapshot {
 					}
 				}
 				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
-				r.given = last.Path != "" && delivery.Given(recs, last)
-				r.glyph, r.status, r.full = documents(t, me, name, r.given)
+				if i := slices.IndexFunc(recs, func(x delivery.Record) bool { return last.Path != "" && x.Path == last.Path && x.SHA256 == last.Sum }); i >= 0 {
+					rs, _ := delivery.Receipts(f.Data, thread)
+					r.given, r.read, r.grant = true, delivery.Acked(rs, recs[i], me), recs[i].Delivered
+				}
+				r.glyph, r.status, r.full = documents(t, me, name, r.read)
+				if r.given && !r.read && t.State != message.StateClosed && (r.status == "new" || r.status == "replied") {
+					r.pending = true
+					r.glyph, r.status, r.full = pending(r, now, false, false)
+				}
 				r.lead = name(t.Messages[len(t.Messages)-1].From)
 				if t.State != message.StateClosed {
 					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
@@ -618,7 +630,8 @@ func settled(st message.State, asked bool, who string) (glyph int, status, full 
 // documents is the glyph and status, short and in full, of t, a thread of
 // documents, with no draft of mine, in plain words for me, by its latest
 // message of any kind: closed; mine, waiting for the other side's reply;
-// theirs, a document given to my agent (given); or theirs, which needs me:
+// theirs, a document my agent read (given: rapt_read's receipt holds it);
+// or theirs, which needs me:
 // a note, their first document, or a reply to a document of mine. name
 // gives a handle's name.
 func documents(t message.Thread, me string, name func(string) string, given bool) (glyph int, status, full string) {
@@ -767,14 +780,23 @@ func (r row) item() bool { return strings.IndexByte("hzix-Tp", r.kind) < 0 }
 func (r row) pick() bool { return strings.IndexByte("h-Tp", r.kind) < 0 }
 
 // state is r with the glyph and status of what works on it now: a document
-// I gave going to my agent, a reply to mine going to my Claude, or why it
-// did not, and an answer while Answer hands it to my session.
+// I gave, or that came back to my Claude, on its way to my agent, waiting
+// for it to read it, or not read (pending); a reply to mine going to my
+// Claude, or why it did not; and an answer while Answer hands it to my
+// session.
 func (m *Model) state(r row) row {
-	if g := m.giving[r.thread]; g != nil && r.kind == 't' {
-		r.glyph, r.status, r.full = busy, "to your agent", "Going to your agent"
+	if r.kind == 't' && r.give > 0 {
+		switch g := m.live(r); {
+		case g != nil && g.queued:
+			r.glyph, r.status, r.full = waitingFor(r, m.deps.Hand == nil)
+		case g != nil:
+			r.glyph, r.status, r.full = busy, "connecting", "Connecting to your agent…"
+		case r.pending:
+			r.glyph, r.status, r.full = pending(r, m.now(), m.failed[r.thread] == r.give, m.deps.Hand == nil)
+		}
 	}
 	if s, ok := m.replying[r.thread]; ok && s == r.give && r.kind == 't' {
-		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
+		r.glyph, r.status, r.full = busy, "connecting", "Connecting to your agent…"
 	}
 	if h, ok := m.held[r.thread]; ok && h.seq == r.give && r.kind == 't' && r.glyph == needs && r.status == "replied" {
 		if r.mine == "" {
@@ -854,6 +876,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
 		old, first := m.snap, !m.synced
 		m.snap, m.synced = msg.snapshot, true
+		m.settle()
 		if !first {
 			cmd = tea.Batch(cmd, m.route(old))
 		}
@@ -1015,7 +1038,8 @@ func (m *Model) key(k string) tea.Cmd {
 // act does what an item of the actions menu (items) does on the selected
 // row: open it on the reading screen; open the approve or deliver screen,
 // which shows the confirm line once all of it was read; edit or delete my
-// draft; give a document to my agent.
+// draft; give a document to my agent, or hand it over again when it was
+// not read (Retry).
 func (m *Model) act(k string) tea.Cmd {
 	if m.gate != nil || m.opening { // never under a gate screen, open or opening
 		return nil
@@ -1051,10 +1075,16 @@ func (m *Model) act(k string) tea.Cmd {
 			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
 		}
 	case "give":
-		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil {
-			defer m.keep(r) // going to my agent, it moves to WITH AGENT
+		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil && m.replying[r.thread] != r.give {
+			defer m.keep(r) // going to my agent, it moves to WAITING
 			m.saw(r)
 			return m.give(r)
+		}
+	case "retry": // the same record, handed over again: nothing more to read or give
+		if r.kind == 't' && r.give > 0 && m.state(r).status == "delivery failed" {
+			defer m.keep(r) // going to my agent again, it moves to WAITING
+			m.saw(r)
+			return m.retryGive(r)
 		}
 	}
 	return nil

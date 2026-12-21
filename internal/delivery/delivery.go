@@ -50,30 +50,9 @@ func name(dir, thread string, seq int) string {
 
 // Mark records r, replacing an earlier record of its seq.
 func Mark(dir string, r Record) error {
-	if !message.ValidThreadID(r.Thread) || r.Seq < 1 {
-		return fmt.Errorf("record a delivery: bad thread %.20q or seq %d", r.Thread, r.Seq)
-	}
-	err := os.MkdirAll(dir, 0o700)
-	if err == nil {
-		err = safefs.CheckDir(dir, os.Getuid(), 0o077, false)
-	}
-	var f *os.File
-	if err == nil {
-		f, err = os.CreateTemp(dir, ".mark-*") // O_EXCL, 0600
-	}
-	if err != nil {
+	if err := write(dir, r.Thread, r.Seq, r); err != nil {
 		return fmt.Errorf("record a delivery: %w", err)
 	}
-	b, _ := json.Marshal(r) // plain fields: it can't fail
-	_, err = f.Write(b)
-	if err = cmp.Or(err, f.Sync(), f.Close()); err == nil {
-		err = os.Rename(f.Name(), name(dir, r.Thread, r.Seq))
-	}
-	if err != nil {
-		os.Remove(f.Name())
-		return fmt.Errorf("record a delivery: %w", err)
-	}
-	safefs.SyncDir(dir)
 	return nil
 }
 

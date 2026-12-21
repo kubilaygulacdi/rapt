@@ -46,7 +46,7 @@ Use `rapt setup` to [manage your team and repos](docs/install.md#team-setup) or 
 
 Review Claude’s draft under **NEEDS YOU** in rapt’s inbox. Choose **Approve** and click **Yes** to send it.
 
-Emma opens the question under **NEEDS YOU** and chooses **Give to agent**. Claude checks the API code and drafts a reply for Emma to approve.
+Emma opens the question under **NEEDS YOU** and chooses **Give to agent**. Claude reads it, says what it asks and, once Emma says how to go on, checks the API code and drafts a reply for her to approve.
 
 The signed reply goes back to **your original Claude session**. If the scanner flags it or your session is unavailable, the reply waits in your inbox.
 
