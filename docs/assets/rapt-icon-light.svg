@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><g fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"><path d="M14 21H57L76 40 57 59" stroke="#E34236"/><path d="M82 75H39L20 56 39 37" stroke="#14171C"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="336" height="336" viewBox="0 0 336 336" role="img" aria-label="rapt">
+  <title>rapt</title>
+  <g transform="translate(16 59)">
+    <path fill="#EB0020" fill-rule="evenodd" d="M0 26H26V0H136V26H160V92H144V118H128V150H96V122H58V150H26V122H0Z M64 53h30v30H64Z M114 53h30v30h-30Z"/>
+    <path fill="#14171C" fill-rule="evenodd" d="M144 134H160V108H176V74H276V100H304V190H278V218H246V190H206V218H174V190H144Z M168 122h30v30h-30Z M216 122h30v30h-30Z"/>
+  </g>
+</svg>
