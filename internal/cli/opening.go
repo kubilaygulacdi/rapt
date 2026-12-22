@@ -1,0 +1,242 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
+	"github.com/kubilaygulacdi/rapt/internal/update"
+	"github.com/kubilaygulacdi/rapt/internal/version"
+)
+
+// askWait is how long opening the workspace waits for the latest release,
+// counted from its start, so its own start-up runs meanwhile. GitHub
+// answers in about 0.2 s on a good line, 0.4 s on a cold one; with no
+// answer by then the workspace opens, and the answer reaches its status
+// line and the next opening's question.
+var askWait = 400 * time.Millisecond
+
+// updateCheck is the check for a newer rapt, nil if there is none to make
+// (update.NewCheck).
+func updateCheck(env Env) *update.Check {
+	p, err := config.Resolve(env.Getenv)
+	if err != nil {
+		return nil
+	}
+	c := update.NewCheck(env.Getenv, p.Data, version.Version)
+	if c != nil {
+		c.Client = updateClient
+	}
+	return c
+}
+
+// look is one opening's check for a newer rapt, running in the background.
+type look struct {
+	check  *update.Check
+	began  time.Time
+	done   chan struct{} // closed once latest and err are set
+	latest string        // newer than this rapt, or ""
+	err    error
+}
+
+// lookNow asks for the latest release, nil if there is no check to make.
+func lookNow(ctx context.Context, env Env) *look {
+	c := updateCheck(env)
+	if c == nil {
+		return nil
+	}
+	l := &look{check: c, began: time.Now(), done: make(chan struct{})}
+	go func() {
+		defer close(l.done)
+		l.latest, l.err = c.Ask(ctx)
+	}()
+	return l
+}
+
+// newer is the newer release to ask about before the workspace opens, ""
+// for none: the answer, if it came within askWait of the start, else what
+// an earlier check found. After a failed one there is nothing to ask: the
+// update would fail too.
+func (l *look) newer() string {
+	if l == nil {
+		return ""
+	}
+	t := time.NewTimer(askWait - time.Since(l.began))
+	defer t.Stop()
+	select {
+	case <-l.done:
+		if l.err != nil {
+			return ""
+		}
+		return l.latest
+	case <-t.C:
+		return l.check.Known()
+	}
+}
+
+// notice is the status line's words, once the answer is there, "" for
+// none; nil without a check.
+func (l *look) notice() func() string {
+	if l == nil {
+		return nil
+	}
+	return func() string {
+		<-l.done
+		return update.NoticeFor(l.check.Current, l.latest)
+	}
+}
+
+// choose asks c on term, dropping what was typed ahead.
+var choose = func(ctx context.Context, term io.ReadWriter, c *wizard.Choice) (int, error) {
+	if err := drain(term, nil); err != nil {
+		return -1, err
+	}
+	_, err := tea.NewProgram(c, append(teaIO(term), tea.WithContext(ctx))...).Run()
+	return c.Picked(), err
+}
+
+// offerUpdate asks the person on term whether to update to latest before
+// the workspace opens, and on Update now does what 'rapt update' does,
+// every guard of it included. exe is the new rapt, now in this one's
+// place, to open instead; "" to open this one: the person chose Later, or
+// the update failed or can't work here, which a screen says. An error
+// opens none: they quit.
+func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string) (exe string, err error) {
+	cur := version.Version
+	open := "Open rapt " + cur
+	c := &wizard.Choice{Title: "Update rapt", Head: fmt.Sprintf("rapt %s is out (you have %s)", latest, cur)}
+	at, err := updateExe()
+	if err != nil {
+		return "", nil // 'rapt update' says why
+	}
+	c.Text, c.Items = []string{"Update now installs it, then opens rapt. Later opens rapt as it is and asks again next time."}, []string{"Update now", "Later"}
+	if b := env.Getenv("RAPT_DOWNLOAD_BASE"); b != "" {
+		c.Text = append(c.Text, "It comes from "+b+" (RAPT_DOWNLOAD_BASE), not from rapt's releases on GitHub.")
+	}
+	if no := updateRefused(at, false); no != nil {
+		c.Text, c.Items = []string{no.Error()}, []string{open}
+		if r, ok := errors.AsType[*refused](no); ok {
+			c.Text[0] = r.short
+		}
+	}
+	switch i, err := choose(ctx, term, c); {
+	case err != nil:
+		return "", err
+	case i < 0:
+		return "", exitWith(exitError)
+	case i > 0 || len(c.Items) == 1:
+		return "", nil
+	}
+	exe, err = runUpdate(ctx, env, false, false)
+	if err == nil || ctx.Err() != nil { // no error and no exe: that release is gone again
+		return exe, err
+	}
+	switch i, cerr := choose(ctx, term, &wizard.Choice{Title: "Update rapt", Head: "rapt was not updated",
+		Text: []string{err.Error()}, Items: []string{open}}); {
+	case cerr != nil:
+		return "", cerr
+	case i < 0:
+		return "", exitWith(exitError)
+	}
+	return "", nil
+}
+
+// startUpdated runs exe with args in this process's place (runInstead);
+// tests replace it.
+var startUpdated = runInstead
+
+// openUpdated opens the workspace with exe, the new rapt, in this one's
+// place.
+func openUpdated(env Env, exe, cwd, notify string, args []string) error {
+	argv := append([]string{"ui", "--cwd=" + cwd, "--notify=" + notify, "--"}, args...)
+	err := startUpdated(env, exe, argv)
+	if _, ran := err.(exitWith); err == nil || ran {
+		return err
+	}
+	return fmt.Errorf("rapt is updated, but the new one at %s did not start: %w. Run 'rapt' again; if it still doesn't start, install it again: %s", exe, err, update.Install(updateOS))
+}
+
+// agentLine tells an agent that latest is out. The person updates: rapt
+// holds their signing key.
+func agentLine(latest string) string {
+	return fmt.Sprintf("rapt %s is out (this is %s). Tell your human in one line: they update it with 'rapt update' in their own terminal. Don't run it for them.", latest, version.Version)
+}
+
+// tellAgent prints agentLine on stderr if a newer rapt is known, where a
+// command an agent starts with (Run) has no terminal. It asks no server.
+func tellAgent(env Env) {
+	if c := updateCheck(env); c != nil && toAgent(env) {
+		if latest := c.Known(); latest != "" {
+			fmt.Fprintln(env.Stderr, agentLine(latest))
+		}
+	}
+}
+
+// tellOnce adds agentLine to the first result of a rapt tool in a session,
+// as text of its own after it: only an agent that uses rapt reads it, and
+// once. The check runs in the background, at most once a day
+// (update.Check.Newer), so no tool waits for it.
+func tellOnce(ctx context.Context, env Env) sdk.Middleware {
+	line := make(chan string, 1) // the line, until it is told
+	if c := updateCheck(env); c != nil {
+		go func() {
+			if latest := c.Newer(ctx); latest != "" {
+				line <- agentLine(latest)
+			}
+		}()
+	}
+	return func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			// Not on a failure, nor on a form, which no agent reads.
+			if r, ok := res.(*sdk.CallToolResult); ok && err == nil && r != nil && !r.IsError && len(r.InputRequests) == 0 {
+				select {
+				case l := <-line:
+					r.Content = append(r.Content, &sdk.TextContent{Text: l})
+				default:
+				}
+			}
+			return res, err
+		}
+	}
+}
+
+// refused is why this rapt can't be updated in place: long, for 'rapt
+// update', with the command to use instead, and short, for the question's
+// frame, which would wrap a long command.
+type refused struct{ long, short string }
+
+func (r *refused) Error() string { return r.long + ". Nothing was changed" }
+
+// updateRefused is why 'rapt update' would not replace exe, nil if it can
+// try: a package manager's place (but with force), or a folder the person
+// can't write (both *refused), or a check of that folder that failed.
+func updateRefused(exe string, force bool) error {
+	if who, cmd := update.Managed(exe); who != "" && !force {
+		how, short := "update rapt with it", "update it with that."
+		if cmd != "" {
+			how, short = how+": "+cmd, "update it with: "+cmd
+		}
+		return &refused{fmt.Sprintf("%s is where %s keeps its files: %s, or install rapt for you alone, in ~/.local/bin: %s", exe, who, how, update.Install(updateOS)),
+			"This rapt came with " + who + ": " + short}
+	}
+	return notWritable(exe, update.Writable(exe))
+}
+
+// notWritable is err, or, if it is update.ErrNotWritable, a *refused.
+func notWritable(exe string, err error) error {
+	if !errors.Is(err, update.ErrNotWritable) {
+		return err
+	}
+	dir := filepath.Dir(exe)
+	return &refused{fmt.Sprintf("rapt can't write to %s, and never uses sudo: install rapt for you alone, in ~/.local/bin, with %s", dir, update.Install(updateOS)),
+		"rapt can't write to " + dir + ", and never uses sudo. 'rapt update' in a terminal shows the command to use instead."}
+}

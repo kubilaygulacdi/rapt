@@ -2,8 +2,8 @@
 // install.sh and install.ps1 do (the same base URL, RAPT_DOWNLOAD_BASE, the
 // same archive names and checksums.txt), checks the archive's SHA-256,
 // takes the rapt binary out of it and puts it in place of the running one,
-// next to it and then renamed over it. Check is the daily look for a newer
-// release behind the notice in 'rapt ui' and 'rapt setup'.
+// next to it and then renamed over it. Check is the look for a newer
+// release behind 'rapt ui”s question and the notices.
 package update
 
 import (

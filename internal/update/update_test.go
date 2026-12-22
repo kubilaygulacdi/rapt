@@ -242,6 +242,11 @@ func TestCheck(t *testing.T) {
 	if d, _ := os.Stat(data); runtime.GOOS != "windows" && (st.Mode().Perm() != 0o600 || d.Mode().Perm() != 0o700) {
 		t.Errorf("cache mode %v, folder %v; want 0600, 0700", st.Mode().Perm(), d.Mode().Perm())
 	}
+	// Ask asks each time; Known only reads what it kept.
+	if got, err := c.Ask(ctx); got != "v0.1.2" || err != nil || s.Hits.Load() != 2 || c.Known() != got {
+		t.Errorf("Ask = %q, %v, %d requests, Known %q", got, err, s.Hits.Load(), c.Known())
+	}
+	s.Hits.Store(1)
 	// Within a day the cache answers, with no request.
 	now = now.Add(23 * time.Hour)
 	if got := c.Notice(ctx); got != want || s.Hits.Load() != 1 {
@@ -252,6 +257,9 @@ func TestCheck(t *testing.T) {
 	s.Close()
 	if got := c.Notice(ctx); got != want || s.Hits.Load() != 1 {
 		t.Errorf("server gone: Notice = %q, %d requests; want the cached %q", got, s.Hits.Load(), want)
+	}
+	if got, err := c.Ask(ctx); got != "v0.1.2" || err == nil || c.Known() != got {
+		t.Errorf("server gone: Ask = %q, %v, Known %q; want the last answer and an error", got, err, c.Known())
 	}
 	// Up to date: nothing to say.
 	c.Current = "v0.1.2"

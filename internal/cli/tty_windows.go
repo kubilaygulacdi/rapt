@@ -33,6 +33,19 @@ func flushInput(fd uintptr) error {
 	return windows.FlushConsoleInputBuffer(windows.Handle(fd))
 }
 
+// runInstead runs exe with args on this console and waits for it: Windows
+// can't put a program in a running one's place. Its exit code is this
+// process's (exitWith); any other error says it did not start.
+func runInstead(env Env, exe string, args []string) error {
+	cmd := exec.Command(exe, args...) // no context: Ctrl+C reaches it on the console
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = env.Stdin, env.Stdout, env.Stderr, env.Environ()
+	err := cmd.Run()
+	if x, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exitWith(x.ExitCode())
+	}
+	return err
+}
+
 // width is the console window's width in columns, 80 if unknown.
 func width(term io.Writer) int {
 	var info windows.ConsoleScreenBufferInfo

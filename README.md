@@ -40,7 +40,7 @@ After installation, you can skip setup with Ctrl+C and run [`rapt demo`](docs/in
 
 > Ask Emma via rapt which refund events we can use to stop polling.
 
-Use `rapt setup` to [manage your team and repos](docs/install.md#team-setup) or `rapt update` to get the [latest release](https://github.com/kubilaygulacdi/rapt/releases/latest).
+Use `rapt setup` to [manage your team and repos](docs/install.md#team-setup) or `rapt update` to get the [latest release](https://github.com/kubilaygulacdi/rapt/releases/latest). When a newer one is out, rapt [asks as you open it](docs/install.md#when-a-newer-release-is-out).
 
 ## How it works
 

@@ -22,6 +22,12 @@ func program(ctx context.Context, prog string, file ...string) (*exec.Cmd, error
 	return exec.CommandContext(ctx, "sh", append([]string{"-c", prog, "sh"}, file...)...), nil
 }
 
+// runInstead runs exe with args in this process's place: the same process,
+// still its terminal's foreground job. It returns only an error.
+func runInstead(env Env, exe string, args []string) error {
+	return syscall.Exec(exe, append([]string{exe}, args...), env.Environ())
+}
+
 // width is the terminal's width in columns (TIOCGWINSZ), 80 if unknown.
 func width(term io.Writer) int {
 	var ws struct{ Row, Col, X, Y uint16 }

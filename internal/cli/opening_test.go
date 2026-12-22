@@ -1,0 +1,421 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
+	"github.com/kubilaygulacdi/rapt/internal/update/releasetest"
+	"github.com/kubilaygulacdi/rapt/internal/version"
+)
+
+// opening is a rapt v0.1.1 on a temp binary with a data directory of its
+// own, and a fake server whose latest is tag.
+type opening struct {
+	*releasetest.Server
+	env    Env
+	vars   map[string]string
+	exe    string
+	stderr bytes.Buffer
+}
+
+func newOpening(t *testing.T, tag string) *opening {
+	o := &opening{Server: releasetest.New(t, tag, []byte("new rapt"), "linux/amd64")}
+	oldClient, oldExe, oldOS, oldArch, oldClaude, oldVersion, oldWait := updateClient, updateExe, updateOS, updateArch, updateClaude, version.Version, askWait
+	oldChoose, oldStart := choose, startUpdated
+	t.Cleanup(func() {
+		updateClient, updateExe, updateOS, updateArch, updateClaude, version.Version, askWait = oldClient, oldExe, oldOS, oldArch, oldClaude, oldVersion, oldWait
+		choose, startUpdated = oldChoose, oldStart
+	})
+	dir := t.TempDir()
+	o.exe = filepath.Join(dir, "bin", "rapt")
+	if err := errors.Join(os.Mkdir(filepath.Dir(o.exe), 0o755), os.WriteFile(o.exe, []byte("old rapt"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	updateClient, updateOS, updateArch, version.Version, askWait = o.Client(), "linux", "amd64", "v0.1.1", 10*time.Second
+	updateExe = func() (string, error) { return o.exe, nil }
+	updateClaude = func(context.Context, Env, string) error { return nil }
+	o.vars = map[string]string{"RAPT_HOME": filepath.Join(dir, "home"), "RAPT_DOWNLOAD_BASE": o.URL}
+	o.env = Env{
+		Stdout: io.Discard, Stderr: &o.stderr, Stdin: strings.NewReader(""),
+		Getenv:  func(k string) string { return o.vars[k] },
+		Environ: func() []string { return nil },
+		TTY:     func() (io.ReadWriteCloser, error) { return typedTTY{strings.NewReader("yes\n"), io.Discard}, nil },
+	}
+	return o
+}
+
+// open is one opening's check: what it asks about, and what the status
+// line says once the answer is there.
+func (o *opening) open() (ask, notice string) {
+	l := lookNow(context.Background(), o.env)
+	if ask = l.newer(); l != nil {
+		notice = l.notice()()
+	}
+	return ask, notice
+}
+
+func TestOpeningCheck(t *testing.T) {
+	const out = "rapt v0.1.2 is out: run 'rapt update'"
+	for name, tt := range map[string]struct {
+		tag, version string
+		off          bool
+		ask, notice  string
+		hits         int32
+	}{
+		"newer":     {"v0.1.2", "v0.1.1", false, "v0.1.2", out, 2},
+		"same":      {"v0.1.1", "v0.1.1", false, "", "", 2},
+		"older":     {"v0.1.0", "v0.1.1", false, "", "", 2},
+		"dev build": {"v0.1.2", "dev", false, "", "", 0},
+		"opt-out":   {"v0.1.2", "v0.1.1", true, "", "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOpening(t, tt.tag)
+			version.Version = tt.version
+			if tt.off {
+				o.vars["RAPT_NO_UPDATE_CHECK"] = "1"
+			}
+			for range 2 { // Later, then asked again: each opening checks
+				if ask, notice := o.open(); ask != tt.ask || notice != tt.notice {
+					t.Errorf("asks about %q, notice %q; want %q, %q", ask, notice, tt.ask, tt.notice)
+				}
+			}
+			if o.Hits.Load() != tt.hits {
+				t.Errorf("%d requests, want %d", o.Hits.Load(), tt.hits)
+			}
+		})
+	}
+}
+
+// TestOpeningOffline: with no network nothing is asked, not even about a
+// release known from before, which the status line keeps.
+func TestOpeningOffline(t *testing.T) {
+	o := newOpening(t, "v0.1.2")
+	o.Close()
+	if ask, notice := o.open(); ask != "" || notice != "" {
+		t.Errorf("offline: asks about %q, notice %q", ask, notice)
+	}
+	o = newOpening(t, "v0.1.2")
+	o.open()
+	o.Close()
+	if ask, notice := o.open(); ask != "" || notice != "rapt v0.1.2 is out: run 'rapt update'" {
+		t.Errorf("offline, known: asks about %q, notice %q", ask, notice)
+	}
+}
+
+// TestOpeningSlow: a slow server doesn't hold the opening; its answer
+// reaches the status line, and the next opening's question.
+func TestOpeningSlow(t *testing.T) {
+	o := newOpening(t, "v0.1.2")
+	answer := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-answer
+		o.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer slow.Close()
+	o.vars["RAPT_DOWNLOAD_BASE"] = slow.URL
+	askWait = 20 * time.Millisecond
+
+	l := lookNow(context.Background(), o.env)
+	if ask := l.newer(); ask != "" {
+		t.Errorf("asks about %q before any answer", ask)
+	}
+	close(answer)
+	if n := l.notice()(); n != "rapt v0.1.2 is out: run 'rapt update'" {
+		t.Errorf("the late answer's notice = %q", n)
+	}
+	answer = make(chan struct{})
+	l = lookNow(context.Background(), o.env)
+	if ask := l.newer(); ask != "v0.1.2" {
+		t.Errorf("the next opening asks about %q", ask)
+	}
+	close(answer)
+	<-l.done
+}
+
+func TestOfferUpdate(t *testing.T) {
+	const base = "It comes from "
+	tests := []struct {
+		name     string
+		at       string // the binary's path, "" for a folder of the person's
+		readOnly bool
+		badSum   bool
+		picks    []int // on each screen in turn
+		screens  []string
+		replaced bool
+		code     int // exitOK: rapt opens
+	}{
+		{name: "update now", picks: []int{0}, replaced: true,
+			screens: []string{"rapt v0.1.2 is out (you have v0.1.1)|Update now installs it, then opens rapt. Later opens rapt as it is and asks again next time.|" + base + "BASE (RAPT_DOWNLOAD_BASE), not from rapt's releases on GitHub.|[Update now Later]"}},
+		{name: "later", picks: []int{1}, screens: []string{"rapt v0.1.2 is out"}},
+		{name: "quit", picks: []int{-1}, screens: []string{"rapt v0.1.2 is out"}, code: exitError},
+		{name: "failed, then opened", badSum: true, picks: []int{0, 0},
+			screens: []string{"rapt v0.1.2 is out", "rapt was not updated|rapt_linux_amd64.tar.gz does not match checksums.txt; nothing was changed|[Open rapt v0.1.1]"}},
+		{name: "failed, then quit", badSum: true, picks: []int{0, -1}, screens: []string{"rapt v0.1.2 is out", "rapt was not updated"}, code: exitError},
+		{name: "package manager", at: "Cellar/rapt/bin/rapt", picks: []int{0},
+			screens: []string{"rapt v0.1.2 is out (you have v0.1.1)|This rapt came with Homebrew: update it with: brew upgrade rapt|[Open rapt v0.1.1]"}},
+		{name: "not writable", readOnly: true, picks: []int{0},
+			screens: []string{"and never uses sudo. 'rapt update' in a terminal shows the command to use instead.|[Open rapt v0.1.1]"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.readOnly && (runtime.GOOS == "windows" || os.Getuid() == 0) {
+				t.Skip("needs a folder this user can't write to")
+			}
+			o := newOpening(t, "v0.1.2")
+			if tt.at != "" {
+				o.exe = filepath.Join(t.TempDir(), filepath.FromSlash(tt.at))
+				if err := errors.Join(os.MkdirAll(filepath.Dir(o.exe), 0o755), os.WriteFile(o.exe, []byte("old rapt"), 0o755)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.readOnly {
+				os.Chmod(filepath.Dir(o.exe), 0o555)
+				t.Cleanup(func() { os.Chmod(filepath.Dir(o.exe), 0o755) })
+			}
+			if tt.badSum {
+				o.Files["rapt_linux_amd64.tar.gz"] = []byte("evil")
+			}
+			var got []string
+			choose = func(_ context.Context, _ io.ReadWriter, c *wizard.Choice) (int, error) {
+				got = append(got, strings.Join(append(append([]string{c.Head}, c.Text...), "["+strings.Join(c.Items, " ")+"]"), "|"))
+				return tt.picks[len(got)-1], nil
+			}
+			exe, err := offerUpdate(context.Background(), o.env, nopTTY{}, "v0.1.2")
+			code := exitOK
+			if x, ok := err.(exitWith); ok {
+				code = int(x)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != tt.code || (exe == o.exe) != tt.replaced {
+				t.Errorf("exit %d, opens %q; want exit %d, the new rapt: %v", code, exe, tt.code, tt.replaced)
+			}
+			if b, _ := os.ReadFile(o.exe); string(b) != map[bool]string{true: "new rapt", false: "old rapt"}[tt.replaced] {
+				t.Errorf("the binary holds %q", b)
+			}
+			if len(got) != len(tt.screens) {
+				t.Fatalf("screens %q", got)
+			}
+			for i, want := range tt.screens {
+				if want = strings.ReplaceAll(want, "BASE (", o.URL+" ("); !strings.Contains(got[i], want) {
+					t.Errorf("screen %d: %q, want %q", i+1, got[i], want)
+				}
+			}
+		})
+	}
+}
+
+// TestOpenUpdated: the new rapt opens the workspace asked for; one that
+// doesn't start says what to do, and its own exit code stays its own.
+func TestOpenUpdated(t *testing.T) {
+	o := newOpening(t, "v0.1.2")
+	var got []string
+	var fail error
+	startUpdated = func(_ Env, exe string, args []string) error { got = append([]string{exe}, args...); return fail }
+	if err := openUpdated(o.env, o.exe, "/w", "off", []string{"bash", "-l"}); err != nil || !slices.Equal(got, []string{o.exe, "ui", "--cwd=/w", "--notify=off", "--", "bash", "-l"}) {
+		t.Errorf("runs %q, %v", got, err)
+	}
+	fail = exitWith(3)
+	if err := openUpdated(o.env, o.exe, "/w", "on", nil); err != fail {
+		t.Errorf("exit 3: %v", err)
+	}
+	fail = errors.New("blocked")
+	if err := openUpdated(o.env, o.exe, "/w", "on", nil); err == nil || !strings.Contains(err.Error(), "did not start: blocked. Run 'rapt' again") {
+		t.Errorf("not started: %v", err)
+	}
+}
+
+const wantAgent = "rapt v0.1.2 is out (this is v0.1.1). Tell your human in one line: they update it with 'rapt update' in their own terminal. Don't run it for them."
+
+// TestTellAgent: with no terminal nothing is asked, and only the commands
+// an agent starts with say a newer rapt is out, from the cache alone.
+func TestTellAgent(t *testing.T) {
+	o := newOpening(t, "v0.1.2")
+	choose = func(context.Context, io.ReadWriter, *wizard.Choice) (int, error) {
+		t.Error("a question without a terminal")
+		return -1, nil
+	}
+	told := func(args ...string) bool {
+		o.stderr.Reset()
+		Run(context.Background(), args, o.env)
+		return strings.HasSuffix(o.stderr.String(), wantAgent+"\n")
+	}
+	if told("--skill") || o.Hits.Load() != 0 {
+		t.Errorf("told before any check, or %d requests", o.Hits.Load())
+	}
+	o.open()
+	for _, tt := range []struct {
+		args []string
+		want bool
+	}{{nil, true}, {[]string{"ui"}, true}, {[]string{"--skill"}, true}, {[]string{"version"}, false}} {
+		if got := told(tt.args...); got != tt.want {
+			t.Errorf("rapt %q told %v, want %v: %q", tt.args, got, tt.want, o.stderr.String())
+		}
+	}
+	o.vars["RAPT_NO_UPDATE_CHECK"] = "1"
+	if told("--skill") || o.Hits.Load() != 1 {
+		t.Errorf("opted out: told, or %d requests, want the opening's 1", o.Hits.Load())
+	}
+}
+
+// TestTellOnce: rapt mcp's agent reads the line after its first tool
+// result, once a session, and never on a failure.
+func TestTellOnce(t *testing.T) {
+	o := newOpening(t, "v0.1.2")
+	o.open() // known: the background check answers from the cache
+	ctx := context.Background()
+	s := sdk.NewServer(&sdk.Implementation{Name: "t"}, nil)
+	sdk.AddTool(s, &sdk.Tool{Name: "ok"}, func(context.Context, *sdk.CallToolRequest, struct{}) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "result"}}}, nil, nil
+	})
+	sdk.AddTool(s, &sdk.Tool{Name: "fails"}, func(context.Context, *sdk.CallToolRequest, struct{}) (*sdk.CallToolResult, any, error) {
+		return nil, nil, errors.New("no")
+	})
+	s.AddReceivingMiddleware(tellOnce(ctx, o.env))
+	ct, st := sdk.NewInMemoryTransports()
+	if _, err := s.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	c, err := sdk.NewClient(&sdk.Implementation{Name: "c"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	told := 0
+	call := func(name string) string {
+		r, err := c.CallTool(ctx, &sdk.CallToolParams{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var texts []string
+		for _, x := range r.Content {
+			texts = append(texts, x.(*sdk.TextContent).Text)
+		}
+		return strings.Join(texts, "|")
+	}
+	for end := time.Now().Add(10 * time.Second); told == 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if got := call("fails"); strings.Contains(got, "is out") {
+			t.Fatalf("a failure tells: %q", got)
+		}
+		if got := call("ok"); got == "result|"+wantAgent {
+			told++
+		} else if got != "result" {
+			t.Fatalf("ok = %q", got)
+		}
+	}
+	if again := call("ok"); told != 1 || again != "result" {
+		t.Errorf("told %d times, then %q", told, again)
+	}
+}
+
+// TestUIUpdate drives real binaries in tmux: Enters typed ahead start no
+// update, Later opens the old rapt with its notice, and Update now puts
+// the new one in place and opens it in the same process.
+func TestUIUpdate(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not on PATH")
+	}
+	dir := t.TempDir()
+	bin, next := filepath.Join(dir, "rapt"), filepath.Join(dir, "next")
+	built := make(chan error, 2)
+	for v, to := range map[string]string{"v0.1.1": bin, "v0.1.2": next} {
+		go func() {
+			out, err := exec.Command("go", "build", "-ldflags", "-X github.com/kubilaygulacdi/rapt/internal/version.Version="+v, "-o", to, "github.com/kubilaygulacdi/rapt/cmd/rapt").CombinedOutput()
+			if err != nil {
+				err = fmt.Errorf("build rapt %s: %w\n%s", v, err, out)
+			}
+			built <- err
+		}()
+	}
+	if err := errors.Join(<-built, <-built); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := releasetest.New(t, "v0.1.2", b, runtime.GOOS+"/"+runtime.GOARCH)
+	srv := httptest.NewServer(rs.Config.Handler) // plain http, which the binary takes on this machine
+	defer srv.Close()
+
+	sock := filepath.Join(dir, "tmux")
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-S", sock, "-f", "/dev/null"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	pid := ""
+	// stop closes the terminal and waits for rapt to clean up.
+	stop := func() {
+		_ = exec.Command("tmux", "-S", sock, "kill-server").Run()
+		for end := time.Now().Add(10 * time.Second); pid != "" && time.Now().Before(end) && exec.Command("ps", "-p", pid).Run() == nil; {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	t.Cleanup(stop)
+	start := func(argv ...string) {
+		t.Helper()
+		tmux(append([]string{"new-session", "-d", "-s", "ui", "-x", "140", "-y", "24", "env", "PS1=$ ", "HOME=" + dir, "RAPT_HOME=" + dir, "RAPT_DOWNLOAD_BASE=" + srv.URL}, argv...)...)
+		pid = strings.TrimSpace(tmux("display-message", "-p", "-t", "ui", "#{pane_pid}"))
+	}
+	start("bash", "--norc", "--noprofile")
+	keys := func(k ...string) { tmux(append([]string{"send-keys", "-t", "ui"}, k...)...) }
+	wait := func(what string) {
+		t.Helper()
+		var s string
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if s = tmux("capture-pane", "-p", "-t", "ui"); strings.Contains(s, what) {
+				return
+			}
+		}
+		t.Fatalf("no %q on screen:\n%s", what, s)
+	}
+	versionNow := func() string {
+		out, _ := exec.Command(bin, "version").Output()
+		return strings.Fields(string(out))[1]
+	}
+
+	keys("exec "+bin+" ui -- bash --norc --noprofile", "Enter", "Enter", "Enter")
+	wait("rapt v0.1.2 is out (you have v0.1.1)")
+	keys("Enter") // aimed at something else: the question just showed
+	time.Sleep(600 * time.Millisecond)
+	wait("❯ Update now")
+	if v := versionNow(); v != "v0.1.1" {
+		t.Fatalf("Enters typed ahead updated rapt to %s", v)
+	}
+	keys("Escape")
+	wait("─ inbox ─")
+	keys("Enter") // a warning from the start covers the notice until a key
+	wait("rapt v0.1.2 is out: run 'rapt update'")
+	stop()
+
+	start(bin, "ui", "--", "bash", "--norc", "--noprofile")
+	wait("❯ Update now")
+	time.Sleep(600 * time.Millisecond)
+	keys("Enter")
+	wait("─ inbox ─")
+	if v := versionNow(); v != "v0.1.2" {
+		t.Errorf("after Update now rapt is %s", v)
+	}
+	keys(bin+` version; echo "in $PPID"`, "Enter")
+	wait("in " + pid) // the pane's shell is the same process's child
+}

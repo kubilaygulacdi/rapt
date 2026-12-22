@@ -68,6 +68,10 @@ Each pane's RAPT_PANE is <tab>:<pane>, two numbers unique in this
 workspace. Its claude also gets a hook, 'rapt wake', through which rapt can
 wake that session when something arrives for it.
 
+When a newer rapt is out, it asks first whether to update: Update now does
+what 'rapt update' does, then opens the new one; Later asks again next time.
+RAPT_NO_UPDATE_CHECK=1 turns the check off.
+
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&cwd, "cwd", "", "open the first tab in `dir` (default: the current directory)")
@@ -81,6 +85,7 @@ wake that session when something arrives for it.
 			if !ok || !interactive(env) {
 				return errors.New("needs an interactive terminal")
 			}
+			newest := lookNow(ctx, env)
 			if cwd == "" {
 				var err error
 				if cwd, err = env.Getwd(); err != nil {
@@ -113,6 +118,18 @@ wake that session when something arrives for it.
 			}
 			real, why, flags, later := uiRules(runtime.GOOS, c, err, cwd, exe, env.Getenv)
 			warn = strings.Join(slices.DeleteFunc([]string{warn, why, rerunSetup(ctx, env, cwd)}, func(s string) bool { return s == "" }), " · ")
+			// Not in a pane of rapt's own: the workspace around it asked.
+			if env.Getenv("RAPT_PANE") == "" {
+				if latest := newest.newer(); latest != "" {
+					switch exe, err := offerUpdate(ctx, env, term, latest); {
+					case err != nil:
+						return err
+					case exe != "":
+						term.Close()
+						return openUpdated(env, exe, cwd, notify, args)
+					}
+				}
+			}
 			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags) // nil flags: its claude waits for finish
 			if err != nil {
 				return err
@@ -172,7 +189,7 @@ wake that session when something arrives for it.
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
 				NoRules: flagsNow(bareClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
 				Ruled:   flagsNow(ruledClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
-				Notice:  uiNotice(ctx, env),
+				Notice:  newest.notice(),
 			})
 			if err != nil {
 				box.Close()
