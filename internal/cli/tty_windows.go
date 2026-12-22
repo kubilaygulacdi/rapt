@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -37,7 +39,10 @@ func flushInput(fd uintptr) error {
 // can't put a program in a running one's place. Its exit code is this
 // process's (exitWith); any other error says it did not start.
 func runInstead(env Env, exe string, args []string) error {
-	cmd := exec.Command(exe, args...) // no context: Ctrl+C reaches it on the console
+	ints := make(chan os.Signal, 1) // Ctrl+C reaches it on the console, and must not end this process first
+	signal.Notify(ints, os.Interrupt)
+	defer signal.Stop(ints)
+	cmd := exec.Command(exe, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = env.Stdin, env.Stdout, env.Stderr, env.Environ()
 	err := cmd.Run()
 	if x, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -23,7 +22,7 @@ import (
 
 // What 'rapt update' uses of the outside world; tests replace them.
 var (
-	updateClient = &http.Client{Timeout: 5 * time.Minute}
+	updateClient = &http.Client{} // its limits are update.AnswerFor and StallFor
 	updateExe    = update.Executable
 	updateOS     = runtime.GOOS
 	updateArch   = update.Arch(runtime.GOARCH)

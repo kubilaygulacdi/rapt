@@ -47,8 +47,8 @@ integration install claude' registers this server for Claude Code.
 approves in rapt's inbox beside the session, and records which session
 drafted in a thread, so a reply comes back to it.
 
-When a newer rapt is out, the first tool result of a session says so in one
-line: you update it, with 'rapt update' in your own terminal, not the agent.`,
+When a newer rapt is out, one tool result of a session, the first after
+rapt's check has its answer, says so in one line: you update it, with 'rapt update' in your own terminal, not the agent.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&pane, "pane", false, "serve a rapt ui pane's claude")
 		},

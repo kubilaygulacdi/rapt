@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -96,6 +97,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 			if err != nil {
 				return fmt.Errorf("find the rapt binary: %w", err)
 			}
+			was, _ := os.Stat(exe)
 			cols, rows := term.Size(in)
 			// The inbox in the sidebar is the one 'rapt inbox --tui' runs,
 			// with its gate on the terminal this process is the foreground
@@ -130,6 +132,8 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 					}
 				}
 			}
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt) // again: stoppable took it from main
+			defer stop()
 			sh, err := newShim(runtime.GOOS, p.Data, os.Getuid(), exe, real, flags) // nil flags: its claude waits for finish
 			if err != nil {
 				return err
@@ -198,6 +202,11 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 			defer a.Close() // the panes, and the inbox with its agents, at once
 			if _, err := tea.NewProgram(a, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(env.Stdout)).Run(); err != nil {
 				return fmt.Errorf("run the workspace: %w", err)
+			}
+			if env.Getenv("RAPT_PANE") == "" {
+				if l := newest.parting(exe, was); l != "" {
+					fmt.Fprintln(env.Stdout, l)
+				}
 			}
 			return nil
 		},

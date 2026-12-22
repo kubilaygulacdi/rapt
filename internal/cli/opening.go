@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
 	"github.com/kubilaygulacdi/rapt/internal/update"
 	"github.com/kubilaygulacdi/rapt/internal/version"
@@ -73,11 +77,15 @@ func (l *look) newer() string {
 	defer t.Stop()
 	select {
 	case <-l.done:
+	case <-t.C:
+	}
+	select { // an answer in hand counts, however long the start-up took
+	case <-l.done:
 		if l.err != nil {
 			return ""
 		}
 		return l.latest
-	case <-t.C:
+	default:
 		return l.check.Known()
 	}
 }
@@ -94,6 +102,33 @@ func (l *look) notice() func() string {
 	}
 }
 
+// parting is the line the terminal keeps once the workspace closed: a
+// newer rapt is known, and this one, at exe, was not updated (was: exe's
+// file as the workspace opened, for an update made meanwhile); "" for none.
+// It waits for no answer.
+func (l *look) parting(exe string, was os.FileInfo) string {
+	if l == nil {
+		return ""
+	}
+	latest := ""
+	select {
+	case <-l.done:
+		latest = l.latest
+	default:
+		latest = l.check.Known()
+	}
+	if now, err := os.Stat(exe); latest == "" || err != nil || was == nil ||
+		!os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()) || was.Size() != now.Size() {
+		return ""
+	}
+	if at, err := updateExe(); err == nil {
+		if no := refusedShort(at); no != "" {
+			return flow.Printable("rapt " + latest + " is out. " + no)
+		}
+	}
+	return update.NoticeFor(l.check.Current, latest)
+}
+
 // choose asks c on term, dropping what was typed ahead.
 var choose = func(ctx context.Context, term io.ReadWriter, c *wizard.Choice) (int, error) {
 	if err := drain(term, nil); err != nil {
@@ -107,8 +142,9 @@ var choose = func(ctx context.Context, term io.ReadWriter, c *wizard.Choice) (in
 // the workspace opens, and on Update now does what 'rapt update' does,
 // every guard of it included. exe is the new rapt, now in this one's
 // place, to open instead; "" to open this one: the person chose Later, or
-// the update failed or can't work here, which a screen says. An error
-// opens none: they quit.
+// the update failed, they stopped it with Ctrl+C or it can't work here,
+// which a screen says, the last once per release. An error opens none: they
+// quit, or rapt was told to stop.
 func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string) (exe string, err error) {
 	cur := version.Version
 	open := "Open rapt " + cur
@@ -117,15 +153,19 @@ func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string
 	if err != nil {
 		return "", nil // 'rapt update' says why
 	}
-	c.Text, c.Items = []string{"Update now installs it, then opens rapt. Later opens rapt as it is and asks again next time."}, []string{"Update now", "Later"}
+	c.Text = []string{"Update now installs it, then opens rapt. Later opens rapt as it is and asks again next time.", "You can also run 'rapt update' yourself."}
+	c.Items = []string{"Update now", "Later"}
 	if b := env.Getenv("RAPT_DOWNLOAD_BASE"); b != "" {
-		c.Text = append(c.Text, "It comes from "+b+" (RAPT_DOWNLOAD_BASE), not from rapt's releases on GitHub.")
+		c.Text = append(c.Text, "It comes from "+server(b)+" (RAPT_DOWNLOAD_BASE), not from rapt's releases on GitHub.")
 	}
-	if no := updateRefused(at, false); no != nil {
-		c.Text, c.Items = []string{no.Error()}, []string{open}
-		if r, ok := errors.AsType[*refused](no); ok {
-			c.Text[0] = r.short
+	if no := refusedShort(at); no != "" {
+		if k := updateCheck(env); k != nil {
+			if k.Told(latest) {
+				return "", nil
+			}
+			defer k.Tell(latest)
 		}
+		c.Text, c.Items = []string{no}, []string{open}
 	}
 	switch i, err := choose(ctx, term, c); {
 	case err != nil:
@@ -135,18 +175,48 @@ func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string
 	case i > 0 || len(c.Items) == 1:
 		return "", nil
 	}
-	exe, err = runUpdate(ctx, env, false, false)
-	if err == nil || ctx.Err() != nil { // no error and no exe: that release is gone again
-		return exe, err
+	fmt.Fprintln(env.Stdout, "Asking for the latest release… (Ctrl+C stops the update)")
+	stopped := stoppable(ctx, func(ctx context.Context) { exe, err = runUpdate(ctx, env, false, false) })
+	switch {
+	case ctx.Err() != nil:
+		return "", context.Cause(ctx)
+	case err == nil: // no exe: that release is gone again
+		return exe, nil
+	}
+	why := err.Error()
+	if stopped {
+		why = "You stopped the update. Nothing was changed."
 	}
 	switch i, cerr := choose(ctx, term, &wizard.Choice{Title: "Update rapt", Head: "rapt was not updated",
-		Text: []string{err.Error()}, Items: []string{open}}); {
+		Text: []string{why}, Items: []string{open}}); {
 	case cerr != nil:
 		return "", cerr
 	case i < 0:
 		return "", exitWith(exitError)
 	}
 	return "", nil
+}
+
+// stoppable runs f, and reports whether Ctrl+C stopped it: until f returns,
+// an interrupt ends the context f gets and not ctx, which main ends with it
+// otherwise. No one else hears an interrupt from then on: the caller
+// listens again.
+func stoppable(ctx context.Context, f func(context.Context)) bool {
+	signal.Reset(os.Interrupt)
+	own, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	f(own)
+	return own.Err() != nil && ctx.Err() == nil
+}
+
+// server is base's scheme and host alone: the rest of it, and a user name
+// before the host, could hold words to reassure the person.
+func server(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "another server"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // startUpdated runs exe with args in this process's place (runInstead);
@@ -171,8 +241,13 @@ func agentLine(latest string) string {
 }
 
 // tellAgent prints agentLine on stderr if a newer rapt is known, where a
-// command an agent starts with (Run) has no terminal. It asks no server.
+// command an agent starts with (Run) has no terminal: neither its output,
+// nor stderr, which a person who redirects the output reads. It asks no
+// server.
 func tellAgent(env Env) {
+	if env.ErrIsTerminal != nil && env.ErrIsTerminal() {
+		return
+	}
 	if c := updateCheck(env); c != nil && toAgent(env) {
 		if latest := c.Known(); latest != "" {
 			fmt.Fprintln(env.Stderr, agentLine(latest))
@@ -229,6 +304,18 @@ func updateRefused(exe string, force bool) error {
 			"This rapt came with " + who + ": " + short}
 	}
 	return notWritable(exe, update.Writable(exe))
+}
+
+// refusedShort is why 'rapt update' would not replace exe (updateRefused),
+// and what to do instead, for the person who opens rapt; "" if it can try.
+func refusedShort(exe string) string {
+	err := updateRefused(exe, false)
+	if r, ok := errors.AsType[*refused](err); ok {
+		return r.short
+	} else if err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // notWritable is err, or, if it is update.ErrNotWritable, a *refused.

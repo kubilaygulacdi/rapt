@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
@@ -137,13 +138,13 @@ func Archive(goos, goarch string) (string, error) {
 
 // tagRE is a release's tag: v1.2.3, or a pre-release such as v1.2.3-rc.1.
 // A git describe of a commit after a tag (v1.2.3-4-gabcdef) or a dirty
-// tree is none.
-var tagRE = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?$`)
+// tree is none. Its numbers are short and its words three: a server names
+// the tag, and rapt repeats it to an agent, so it can carry no text.
+var tagRE = regexp.MustCompile(`^v(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-((?:alpha|beta|rc)\.\d{1,5}))?$`)
 
 // IsRelease reports whether v is a release's version, not a dev build.
 func IsRelease(v string) bool {
-	m := tagRE.FindStringSubmatch(v)
-	return m != nil && !strings.Contains(m[4], "dirty")
+	return tagRE.MatchString(v)
 }
 
 // Newer reports whether release a is newer than b. A pre-release comes
@@ -171,18 +172,35 @@ func Newer(a, b string) bool {
 	return ma[4] > mb[4]
 }
 
+// AnswerFor is how long base may take to name its latest release, and
+// StallFor how long a download may bring nothing: a server that hangs ends
+// an update soon, and a slow download that moves can take its time. Tests
+// make them short.
+var (
+	AnswerFor = 5 * time.Second
+	StallFor  = 10 * time.Second
+)
+
+// errQuiet is why a download that brought nothing for StallFor ended.
+var errQuiet = errors.New("the server stopped answering")
+
 // Latest is the latest release's tag: base/latest answers with a redirect
 // to base/tag/<tag>, which is not followed. GitHub's latest skips
 // pre-releases.
 func Latest(ctx context.Context, c *http.Client, base string) (string, error) {
 	nc := *c
 	nc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	ctx, cancel := context.WithTimeoutCause(ctx, AnswerFor, errQuiet)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/latest", nil)
 	if err != nil {
 		return "", fmt.Errorf("ask for the latest release: %w", err)
 	}
 	resp, err := nc.Do(req)
 	if err != nil {
+		if context.Cause(ctx) == errQuiet {
+			err = fmt.Errorf("no answer from %s in %v", req.URL.Host, AnswerFor)
+		}
 		return "", fmt.Errorf("ask for the latest release: %w", err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -233,8 +251,18 @@ func Fetch(ctx context.Context, c *http.Client, base, tag, goos, goarch string) 
 	return fromTarGz(archive, exe)
 }
 
-// get is the body of url, at most limit bytes.
-func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, error) {
+// get is the body of url, at most limit bytes. It gives up once the server
+// sent nothing for StallFor.
+func get(ctx context.Context, c *http.Client, url string, limit int64) (body []byte, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	quiet := time.AfterFunc(StallFor, func() { cancel(errQuiet) })
+	defer quiet.Stop()
+	defer func() {
+		if err != nil && context.Cause(ctx) == errQuiet {
+			err = fmt.Errorf("download %s: %w", url, errQuiet)
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", url, err)
@@ -247,7 +275,7 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	b, err := io.ReadAll(io.LimitReader(moving{resp.Body, quiet}, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", url, err)
 	}
@@ -255,6 +283,20 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 		return nil, fmt.Errorf("download %s: larger than %d MiB", url, limit>>20)
 	}
 	return b, nil
+}
+
+// moving is r, each read that brings something starting quiet again.
+type moving struct {
+	r     io.Reader
+	quiet *time.Timer
+}
+
+func (m moving) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	if n > 0 {
+		m.quiet.Reset(StallFor)
+	}
+	return n, err
 }
 
 // checksum is name's SHA-256 in sums, a sha256sum listing, "" if none.

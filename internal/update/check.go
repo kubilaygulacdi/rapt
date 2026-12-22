@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
@@ -15,12 +16,8 @@ import (
 // CheckFile is the check's cache in rapt's data directory.
 const CheckFile = "update.json"
 
-// checkEvery is how often Newer looks for a newer release, and checkFor how
-// long a look may take.
-const (
-	checkEvery = 24 * time.Hour
-	checkFor   = 5 * time.Second
-)
+// checkEvery is how often Newer looks for a newer release.
+const checkEvery = 24 * time.Hour
 
 // Check is the look for a newer release than Current. It asks Base for its
 // latest release, and nothing else, keeping the answer in File (0600, its
@@ -37,6 +34,7 @@ type cache struct {
 	Checked time.Time `json:"checked"`
 	Base    string    `json:"base"`
 	Latest  string    `json:"latest,omitempty"`
+	Told    string    `json:"told,omitempty"` // Tell
 }
 
 // NewCheck is the check for this rapt, current, with data, rapt's data
@@ -89,24 +87,38 @@ func (c *Check) newer(k cache) string {
 	return ""
 }
 
-// Ask asks Base for its latest release now, for at most checkFor, and
-// keeps the answer for Known; latest is as Known's. A failed check keeps
-// the last answer, and makes Newer wait a day too.
+// Told reports whether Tell was called for latest.
+func (c *Check) Told(latest string) bool {
+	k, _ := c.read()
+	return k.Told == latest
+}
+
+// Tell keeps that the person was told this rapt can't be updated in place
+// to latest: once is enough.
+func (c *Check) Tell(latest string) {
+	k, _ := c.read()
+	k.Told = latest
+	c.write(k)
+}
+
+// Ask asks Base for its latest release now (Latest), and keeps the answer
+// for Known; latest is as Known's. A failed check keeps the last answer,
+// and makes Newer wait a day too; one that ctx ended is none.
 func (c *Check) Ask(ctx context.Context) (latest string, err error) {
 	client := c.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
-	k := cache{Checked: c.now(), Base: c.Base}
-	ctx, cancel := context.WithTimeout(ctx, checkFor)
-	defer cancel()
+	t := c.now()
 	tag, err := Latest(ctx, client, c.Base)
-	if err == nil {
-		k.Latest = tag
-	} else if old, _ := c.read(); old.Base == c.Base {
+	old, _ := c.read()
+	k := cache{Checked: t, Base: c.Base, Latest: tag, Told: old.Told}
+	if err != nil && old.Base == c.Base {
 		k.Latest = old.Latest
 	}
-	c.write(k)
+	if ctx.Err() == nil {
+		c.write(k)
+	}
 	return c.newer(k), err
 }
 
@@ -127,11 +139,15 @@ func NoticeFor(current, latest string) string {
 
 func (c *Check) read() (cache, error) {
 	var k cache
-	f, err := os.OpenFile(c.File, os.O_RDONLY|safefs.NoFollow, 0)
+	// Opening the workspace waits for this read: a FIFO must not hold it.
+	f, err := os.OpenFile(c.File, os.O_RDONLY|safefs.NoFollow|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return k, err
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return k, errors.New("not a regular file")
+	}
 	err = json.NewDecoder(f).Decode(&k)
 	if !IsRelease(k.Latest) {
 		k.Latest = ""
