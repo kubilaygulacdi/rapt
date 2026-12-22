@@ -36,13 +36,12 @@ func TestPaneHints(t *testing.T) {
 		for _, tl := range tools.Tools {
 			all = append(all, tl.Description)
 		}
-		_, _, err = d.read(ctx, nil, readArgs{Thread: "T-7f3k9q"})
-		all = append(all, err.Error(), d.deliver("--seq 2 ", "T-7f3k9q"))
+		all = append(all, d.undelivered(readArgs{Thread: "T-7f3k9q"}).Error(), d.deliver("--seq 2 ", "T-7f3k9q"))
 		got := strings.Join(all, "\n")
 		cs.Close()
 		ss.Wait()
 		want, not := []string{"approves and sends it in rapt's inbox", "your human approves it in rapt.",
-			"delivers it to you under NEEDS YOU in rapt's inbox; nothing else is shown", "delivered to you in rapt,"}, []string{"rapt approve", "rapt deliver", "terminal"}
+			"delivers it to you under NEEDS YOU in rapt's inbox; nothing else is shown", "delivered to you in rapt, nothing else"}, []string{"rapt approve", "rapt deliver", "terminal"}
 		if !pane {
 			want, not = []string{"runs 'rapt approve <thread>' in their own terminal", "in rapt, or with 'rapt approve'.",
 				"delivers it with 'rapt deliver T-7f3k9q'; nothing else is shown", "with 'rapt deliver --seq 2 T-7f3k9q'"}, []string{"Outbox", "one line"}

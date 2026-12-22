@@ -57,7 +57,7 @@ rapt is in public preview. Everyone with hub access can read the threads. Approv
 <details>
 <summary>Reply delivery, sandboxing and hub access</summary>
 
-- **Replies** can reach your waiting session before you read them. The scanner checks for secrets and personal data. It does not detect prompt injection. Replies with hidden characters wait for review.
+- **Replies** can reach your waiting session before you read them, and any Claude you ask to read a thread reads documents you may not have opened; the inbox then says `Agent read it`. The scanner checks for secrets and personal data. It does not detect prompt injection. Flagged documents and those with hidden characters wait for you.
 - **Sandboxing** depends on your system. Without it, scripts can read rapt’s data and your unencrypted signing key. Check with `rapt integration status`.
 - **Hub access** lets anyone who can push disrupt sync or flood a registry entry. Compare the hub head with a teammate when joining. Admin key rotation, revocation and recovery are still pending.
 - **Windows** has limited file permission checks and Git hook protection. The workspace is experimental there.

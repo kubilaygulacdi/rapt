@@ -147,6 +147,17 @@ func markDrafted(env Env, m message.Message) {
 	}
 }
 
+// markRead records that the claude of a rapt ui pane, whose 'rapt mcp' runs
+// with env, read m at its person's call: rapt ui does not wake that session
+// to read it again (sessionReply). Elsewhere it does nothing.
+func markRead(env Env, m message.Message) {
+	if p, err := config.Resolve(env.Getenv); err == nil {
+		if dir, ok := paneQueue(env, p); ok {
+			_ = wake.Read(dir, m.Thread, m.Seq)
+		}
+	}
+}
+
 // tokenRe matches a workspace's RAPT_SHIM, which names its shim directory.
 var tokenRe = regexp.MustCompile(`^[A-Z2-7]{16,64}$`)
 

@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -13,14 +14,15 @@ import (
 // Give to agent (docs/design.md §6): on a thread of documents whose latest
 // document someone else wrote, the person gives it to their own agent.
 // rapt records it here (delivery.Give), never a tool the agent can call;
-// only then does rapt_read show it. In rapt ui Deps.Hand then wakes the
+// rapt_read then shows it as given. In rapt ui Deps.Hand then wakes the
 // person's own Claude in the project with rapt's fixed words; if none
 // waits there, the workspace opens one in the project's folder (OpenClaude)
 // and the inbox tries again, for giveFor. Elsewhere the person is told what
 // to type in their Claude.
 //
-// Only rapt_read's receipt (delivery.Acked) says the document is with my
-// agent: the row says Connecting to agent… while rapt tries to hand it
+// My agent can also read a document at its call, not given (readAhead).
+// Of one given, only rapt_read's receipt (delivery.Acked) says it is with
+// my agent: the row says Connecting to agent… while rapt tries to hand it
 // over, Waiting for agent… once a Claude has it, or in the standalone
 // inbox once it is given, and, when none took it or none read it within
 // readFor, Delivery failed · Retry. Retry hands the same record over
@@ -320,6 +322,9 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 		return waitingFor(r, standalone)
 	}
 	full = "Your agent did not read it: choose Retry"
+	if r.traced {
+		full = "Your agent read it before, but not since you gave it: choose Retry"
+	}
 	if standalone {
 		full += ", or " + typeRead(r.thread, r.mine)
 	}
@@ -334,6 +339,44 @@ func waitingFor(r row, standalone bool) (glyph int, status, full string) {
 		full += ": " + typeRead(r.thread, r.mine)
 	}
 	return busy, "agent to read", full
+}
+
+// ahead is the first document in r's thread, one not closed, that my agent
+// read at its call and I neither opened on the reading screen, as it is
+// (Model.opened), nor gave it; ok is false for none.
+func (m *Model) ahead(r row) (x flow.Msg, ok bool) {
+	if r.kind != 't' || r.give == 0 {
+		return x, false
+	}
+	for _, x := range m.snap.ahead[r.thread] {
+		if g := m.giving[r.thread]; m.opened[x.Path] != x.Sum && (g == nil || g.h.Seq != x.Msg.Seq) {
+			return x, true
+		}
+	}
+	return x, false
+}
+
+// drafterUnread ends the full status of a reply that went to my Claude that
+// drafted in the thread, which did not read it, while another one did.
+const drafterUnread = " · the Claude that drafted in this thread has not read the latest reply"
+
+// readAhead is r, as state has it, while its thread holds a document my
+// agent read before me (ahead): it needs me and says so until I open it,
+// whatever else goes on in the thread, my reply after it or a newer one on
+// its way to my agent. A row that needs me for something newer (a reply, a
+// note, a delivery that failed) keeps its words, and adds that in full.
+func (m *Model) readAhead(r row) row {
+	x, ok := m.ahead(r)
+	switch {
+	case !ok:
+	case r.glyph == needs:
+		r.full += " · your agent read an earlier document before you"
+	default:
+		tail := map[bool]string{true: drafterUnread}[strings.HasSuffix(r.full, drafterUnread)]
+		r.glyph, r.status = needs, "agent read it"
+		r.full = "Your agent read " + m.name(x.Msg.From) + "'s document before you: open it to read it too" + tail
+	}
+	return r
 }
 
 // A reply to my document that just arrived goes by itself to my own

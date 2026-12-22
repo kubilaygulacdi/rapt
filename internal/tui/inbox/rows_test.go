@@ -619,6 +619,71 @@ func TestDocuments(t *testing.T) {
 	}
 }
 
+// TestReadAhead: a document my agent read before me needs me until I open
+// it on the reading screen, my reply after it or a newer one on its way to
+// my agent or not, its words whole beside a name in a sidebar 30 columns
+// wide; then it is with my agent. What seen.json says of the thread does
+// not count, nor other bytes at its path. A row that needs me for a newer
+// reply, a note or a failed delivery keeps its words, and says so in full.
+func TestReadAhead(t *testing.T) {
+	const ahead, agent = "agent read it", "with your agent"
+	const full, too = "Your agent read ada's document before you: open it to read it too", " · your agent read an earlier document before you"
+	const unread = " · the Claude that drafted in this thread has not read the latest reply"
+	for _, c := range []struct {
+		name         string
+		r            row
+		ahead        []int // the seqs my agent read at its call, not given
+		opened       int   // I opened the documents up to it
+		seen         int   // what seen.json says
+		status       string
+		group        int
+		second, full string
+	}{
+		{"not opened", row{glyph: needs, status: "new", give: 1, traced: true}, []int{1}, 0, 0, ahead, gNeeds, "Agent read it · Ada · 5m", full},
+		{"not opened, seen", row{glyph: needs, status: "new", give: 1, traced: true}, []int{1}, 0, 9, ahead, gNeeds, "Agent read it · Ada · 5m", full},
+		{"opened", row{glyph: needs, status: "new", give: 1, traced: true}, []int{1}, 1, 1, agent, gAgent, "With agent · Ada · 5m", "With your agent"},
+		{"replied since", row{glyph: busy, status: "waiting for Ada", give: 1, traced: true}, []int{1}, 0, 2, ahead, gNeeds, "Agent read it · Ada · 5m", full},
+		{"replied since, opened", row{glyph: busy, status: "waiting for Ada", give: 1, traced: true}, []int{1}, 1, 2, "waiting for Ada", gWaiting, "", ""},
+		{"a newer one it did not read", row{glyph: needs, status: "replied", full: "Ada replied", give: 3}, []int{1}, 0, 0, "replied", gNeeds, "", "Ada replied" + too},
+		{"a newer one on its way", row{glyph: busy, status: "agent to read", give: 3, given: true, arrived: true, pending: true, grant: clockNow}, []int{2}, 1, 3, ahead, gNeeds, "Agent read it · Ada · 5m", full},
+		{"a newer one it read", row{glyph: done, status: agent, give: 3, given: true, arrived: true, read: true}, []int{2}, 1, 3, ahead, gNeeds, "Agent read it · Ada · 5m", full},
+		{"a newer one that failed", row{give: 3, given: true, arrived: true, pending: true}, []int{2}, 1, 3, "delivery failed", gNeeds, "", "Your agent did not read it: choose Retry" + too},
+		{"a note after it", row{glyph: needs, status: "note", full: "Ada wrote a note", give: 1, traced: true}, []int{1}, 0, 0, "note", gNeeds, "", "Ada wrote a note" + too},
+		{"given since", row{status: "agent to read", give: 1, traced: true, given: true, pending: true, grant: clockNow}, nil, 0, 0, "agent to read", gWaiting, "", ""},
+		{"given since, not read", row{give: 1, traced: true, given: true, pending: true}, nil, 0, 1, "delivery failed", gNeeds, "", "Your agent read it before, but not since you gave it: choose Retry"},
+		{"came back by itself, not read there", row{give: 1, traced: true, given: true, arrived: true, pending: true}, []int{1}, 1, 1, agent, gAgent, "With agent · Ada · 5m", "With your agent" + unread},
+		{"and not opened", row{give: 1, traced: true, given: true, arrived: true, pending: true}, []int{1}, 0, 1, ahead, gNeeds, "Agent read it · Ada · 5m", full + unread},
+		{"closed", row{glyph: done, status: "closed"}, []int{1}, 0, 0, "closed", gClosed, "", ""},
+	} {
+		m := sidebar()
+		m.deps.Now = func() time.Time { return clockNow }
+		m.deps.Hand = func(context.Context, Handover) (string, string) { return "", "" }
+		c.r.kind, c.r.thread, c.r.ver, c.r.who, c.r.from, c.r.at = 't', "T-9", c.r.give, "Ada", "ada", clockNow.Add(-5*time.Minute)
+		m.seen["T-9"] = c.seen
+		m.snap.ahead, m.snap.views = map[string][]flow.Msg{}, map[string][]flow.Msg{}
+		for seq := 1; seq <= max(c.r.give, 1); seq++ {
+			x := flow.Msg{Path: fmt.Sprint(seq), Sum: "now", Msg: message.Message{Thread: "T-9", Kind: message.KindDocument, Seq: seq, From: "ada"}}
+			m.snap.views["T-9"] = append(m.snap.views["T-9"], x)
+			if m.opened[x.Path] = "before"; slices.Contains(c.ahead, seq) {
+				m.snap.ahead["T-9"] = append(m.snap.ahead["T-9"], x)
+			}
+		}
+		m.adoptOpened(m.snap, "T-9", c.opened)
+		got := m.state(c.r)
+		if got.status != c.status || m.group(c.r) != c.group || c.full != "" && got.full != c.full {
+			t.Errorf("%s: %q %q in group %d, want %q %q in %d", c.name, got.status, got.full, m.group(c.r), c.status, c.full, c.group)
+		}
+		if s := m.second(got, 30-1-3); c.second != "" && s != c.second {
+			t.Errorf("%s: its second line %q, want %q", c.name, s, c.second)
+		}
+		if c.status == ahead && !m.unseen(c.r) {
+			t.Errorf("%s: not bold", c.name)
+		}
+	}
+}
+
+var clockNow = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
 // TestHeldReply: a reply to my document not handed to my Claude says what
 // is true: no project on my side, no Claude of mine waiting in it, or the
 // scanner flagged it.
