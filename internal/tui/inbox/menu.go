@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -69,7 +70,7 @@ func (m *Model) gives(r row) (it []part) {
 		it = append(it, part{"Retry", "retry"})
 	}
 	if m.givable(r) && (!again || len(m.snap.held[r.thread]) > 0) {
-		it = append(it, part{"Give to agent", "give"})
+		it = append(it, part{m.giveWords(r), "give"})
 	}
 	return it
 }
@@ -235,7 +236,9 @@ func (m *Model) choose(k string) (cmd tea.Cmd, press string) {
 			i = n
 		}
 	}
-	if i < 0 { // a sync changed the row meanwhile: nothing is done
+	// A sync changed the row meanwhile, or what Give to agent gives: nothing
+	// is done.
+	if i < 0 || k == "give" && !slices.EqualFunc(mn.messages, m.snap.states[mn.thread].Messages, same) {
 		m.note = "That row changed meanwhile: open its menu again."
 		return nil, ""
 	}

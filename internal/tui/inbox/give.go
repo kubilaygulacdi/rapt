@@ -94,10 +94,19 @@ func (m *Model) earlier(r row) []flow.Msg {
 	return xs
 }
 
+// giveWords are the words of Give to agent in r's menu: how many documents
+// it gives when more than one, "Give 2 to agent".
+func (m *Model) giveWords(r row) string {
+	if n := len(m.earlier(r)) + 1; n > 1 {
+		return fmt.Sprintf("Give %d to agent", n)
+	}
+	return "Give to agent"
+}
+
 // unopened are the documents held for me in r's thread that the reading
 // screen has not shown me as they are now.
 func (m *Model) unopened(r row) []flow.Msg {
-	return slices.DeleteFunc(slices.Clone(m.snap.held[r.thread]), func(x flow.Msg) bool { return m.opened[x.Path] == x.Sum })
+	return slices.DeleteFunc(slices.Clone(m.snap.held[r.thread]), func(x flow.Msg) bool { return m.opened[ShownHeld+x.Path] == x.Sum })
 }
 
 // givable reports whether Give to agent applies to r: a thread of

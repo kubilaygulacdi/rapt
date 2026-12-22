@@ -67,8 +67,10 @@ screen and a Give move it with no document shown.
 
 A document held for me (`delivery.Held`: flagged, or with hidden
 characters) and not given is in `snapshot.held`, the latest or not. Give
-to agent gives them all with the latest one; one `opened.json` does not
-hold as it is, is shown first instead. A row with nothing else for me says
+to agent gives them all with the latest one, and says how many (`Give 2 to
+agent`); while the thread was not opened since one is there as it is
+(`opened.json`, under `ShownHeld` and its path), it opens the thread at
+that one instead. A row with nothing else for me says
 `Give held document`; any other adds `give your agent the held document`
 in full, but not for a latest document new to me. What was given together
 shares its record time (`snapshot.with`): the row is read, waits or fails

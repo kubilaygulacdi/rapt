@@ -1171,7 +1171,7 @@ func (m *Model) act(k string) tea.Cmd {
 				if len(xs) > 1 {
 					what = fmt.Sprintf("%d documents here are", len(xs))
 				}
-				m.note, m.bad = what+" held for you: read first, then choose Give to agent again (m).", false
+				m.note, m.bad = what+" held for you: read first, then choose "+m.giveWords(r)+" again (m).", false
 				return nil
 			}
 			m.saw(r)

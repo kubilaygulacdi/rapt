@@ -18,6 +18,7 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
 	"github.com/kubilaygulacdi/rapt/internal/flow"
+	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
@@ -63,10 +64,10 @@ func (h *heldThread) read(t *testing.T, seq int, want string) string {
 // next is b's next check, a second on.
 func next(b *tui) { b.now = b.now.Add(time.Second); b.poll() }
 
-// giveIt chooses Give to agent in the selected row's menu.
+// giveIt chooses Give to agent (Give 2 to agent) in the selected row's menu.
 func giveIt(b *tui) {
 	b.t.Helper()
-	choose(b, "Give to agent")
+	choose(b, "Give")
 }
 
 // choose chooses item in the selected row's menu.
@@ -79,7 +80,7 @@ func choose(b *tui, item string) {
 		if !ok || strings.HasPrefix(l, "│") {
 			continue
 		}
-		for _, it := range []string{"Open ", "Approve ", "Edit ", "Delete ", "Retry ", "Give to agent ", "Delete for me "} {
+		for _, it := range []string{"Open ", "Approve ", "Edit ", "Delete ", "Retry ", "Give ", "Delete for me "} {
 			if strings.HasPrefix(l, it) {
 				n++
 				if strings.HasPrefix(l, item+" ") {
@@ -165,8 +166,11 @@ func TestGiveHeldSeveral(t *testing.T) {
 	b.m.SetSize(240, 400)
 	b.pick(h.thread, "Ada replied")
 	b.want("Ada replied · give your agent the 2 held documents")
+	b.keys("m")
+	b.want("│ Give 3 to agent │")
+	b.keys("esc")
 	giveIt(b)
-	b.want("2 documents here are held for you: read first, then choose Give to agent again (m).", "refunds.internal")
+	b.want("2 documents here are held for you: read first, then choose Give 3 to agent again (m).", "refunds.internal")
 	h.wantRecords(t, nil, "")
 	if !b.m.Wide() {
 		t.Error("the thread is not on the reading screen")
@@ -236,7 +240,7 @@ func TestGiveHeldChanged(t *testing.T) {
 	}
 	h.wantRecords(t, nil, "")
 
-	raw, _ := json.Marshal(map[string]string{docs[2].Path: other, docs[3].Path: docs[3].Sum})
+	raw, _ := json.Marshal(map[string]string{docs[2].Path: docs[2].Sum, "held:" + docs[2].Path: other, docs[3].Path: docs[3].Sum})
 	if err := os.WriteFile(filepath.Join(h.data, "opened.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -329,13 +333,13 @@ func TestGiveHeldDraft(t *testing.T) {
 	b.want("NEEDS YOU (1)", "Approve draft", "Your document, not sent yet · your agent did not read what you gave it: choose Retry", "Choose Retry in its actions (m)")
 	b.keys("m")
 	b.want("│ Approve ", "│ Retry ")
-	b.not("Give to agent")
+	b.not("│ Give ")
 	b.keys("esc")
 	pane = "2:3"
 	choose(b, "Retry")
 	b.want("Approve draft", "what you gave is on its way to your agent", "Waiting for your Claude in core-api to read 2 documents…")
 	b.keys("m")
-	b.not("Give to agent", "│ Retry ")
+	b.not("│ Give ", "│ Retry ")
 	b.keys("esc")
 	if len(got) != 2 || !slices.Equal(got[1].Before(), []int{3}) || got[1].Seq != 4 {
 		t.Errorf("handed %+v", got)
@@ -345,7 +349,7 @@ func TestGiveHeldDraft(t *testing.T) {
 	b.pick(h.thread, "Approve draft")
 	b.not("on its way", "to read 2 documents", "held")
 	b.keys("m")
-	b.not("Give to agent", "│ Retry ")
+	b.not("│ Give ", "│ Retry ")
 }
 
 // TestGiveHeldRetry: in rapt ui one hand-over names both documents; it
@@ -369,7 +373,7 @@ func TestGiveHeldRetry(t *testing.T) {
 	giveIt(b)
 	b.want("Delivery failed · Retry", "Delivery failed: your agent did not read all you gave it. Choose Retry in its actions (m)")
 	b.keys("m")
-	b.not("Give to agent")
+	b.not("│ Give ")
 	b.keys("esc")
 	pane = "2:3"
 	choose(b, "Retry")
@@ -397,8 +401,10 @@ func TestGiveHeldRetry(t *testing.T) {
 // TestGiveHeldUpgrade: v0.7.0's files say no more than they did: a held
 // document given on its own there and never read, before a later one that
 // the agent read, leaves the thread with the agent; one never given is
-// held, and what v0.7.0 kept as opened counts. The records Give writes
-// have only v0.7.0's fields.
+// held. v0.7.0 kept held documents as opened that it never showed, so its
+// opened.json does not count for them: they are shown first, once, a restart
+// after it or not. The records Give writes have only v0.7.0's fields, and
+// what v0.7.0 reads in opened.json stays.
 func TestGiveHeldUpgrade(t *testing.T) {
 	t.Parallel()
 	h := newHeldThread(t, flaggedDoc, cleanDoc)
@@ -433,8 +439,22 @@ func TestGiveHeldUpgrade(t *testing.T) {
 	}
 	b = newTUI(t, h.tm, "bora")
 	b.pick(h.thread, "Ada replied")
-	giveIt(b) // opened under v0.7.0: given at once, seq 3, never read, again too
+	giveIt(b)
+	b.want("This document is held for you: read first, then choose Give 3 to agent again (m).", "refunds.internal")
+	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
+	b = newTUI(t, h.tm, "bora") // shown: given at once now, seq 3, never read, again too
+	b.pick(h.thread, "Ada replied")
+	giveIt(b)
 	h.wantRecords(t, []int{3, 4, 5, 6}, "seq 3 · seq 4 · seq 3 · seq 5 · seq 6")
+	raw, err = os.ReadFile(filepath.Join(h.data, "opened.json"))
+	var kept map[string]string
+	if err != nil || json.Unmarshal(raw, &kept) != nil {
+		t.Fatal(err)
+	}
+	maps.DeleteFunc(kept, func(p, _ string) bool { _, err := message.ParsePath(p); return err != nil }) // as v0.7.0 reads it
+	if !maps.Equal(kept, opened) {
+		t.Errorf("v0.7.0 reads %q as opened, want %q", kept, opened)
+	}
 	raw, err = os.ReadFile(filepath.Join(delivery.Dir(h.data), fmt.Sprintf("%s-5.json", h.thread)))
 	var rec map[string]any
 	if err != nil || json.Unmarshal(raw, &rec) != nil {
@@ -460,5 +480,32 @@ func TestGiveHeldClosed(t *testing.T) {
 	b.pick(h.thread, "Closed · Ada")
 	b.keys("m")
 	b.want("│ Open ")
-	b.not("Give to agent", "held", "Retry")
+	b.not("│ Give ", "held", "Retry")
+}
+
+// TestGiveHeldCount: the menu says how many documents the choice gives when
+// more than one, though one was read and not given on purpose; one that
+// arrives while the menu is open is not given under the older words.
+func TestGiveHeldCount(t *testing.T) {
+	t.Parallel()
+	h := newHeldThread(t, flaggedDoc)
+	b := newTUI(t, h.tm, "bora")
+	b.pick(h.thread, "Ada replied")
+	b.keys("enter", "esc", "m") // read, and not given
+	b.want("│ Give to agent │")
+	h.tm.document("ada", h.thread, cleanDoc)
+	next(b)
+	b.keys("down", "enter")
+	b.want("That row changed meanwhile: open its menu again.")
+	h.wantRecords(t, nil, "")
+	b.keys("m")
+	b.want("│ Give 2 to agent │")
+	b.keys("down", "enter")
+	b.want("2 documents given to your agent: ")
+	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
+	h.read(t, 0, "# Keys")
+	next(b)
+	b.pick(h.thread, "With agent")
+	b.keys("m")
+	b.want("│ Give to agent │") // the latest alone, as before
 }
