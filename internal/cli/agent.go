@@ -45,7 +45,10 @@ integration install claude' registers this server for Claude Code.
 
 --pane, which only rapt ui's claude gets, words the tools for a person who
 approves in rapt's inbox beside the session, and records which session
-drafted in a thread, so a reply comes back to it.`,
+drafted in a thread, so a reply comes back to it.
+
+When a newer rapt is out, one tool result of a session, the first after
+rapt's check has its answer, says so in one line: you update it, with 'rapt update' in your own terminal, not the agent.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&pane, "pane", false, "serve a rapt ui pane's claude")
 		},
@@ -80,6 +83,7 @@ drafted in a thread, so a reply comes back to it.`,
 				return u.Call(ctx, req, setup.Args{Add: add, Path: path})
 			}
 			s := raptmcp.New(d)
+			s.AddReceivingMiddleware(tellOnce(ctx, env))
 			return s.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(env.Stdin), Writer: nopCloser{env.Stdout}})
 		},
 	}

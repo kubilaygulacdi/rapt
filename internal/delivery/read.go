@@ -1,8 +1,6 @@
 package delivery
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -60,11 +58,11 @@ func Read(f *flow.Flow, thread string) (rs []Reading, closed bool, err error) {
 		case i >= 0:
 			r.Record = &recs[i]
 		default:
-			raw, err := message.Render(m.Msg) // a valid file's exact bytes (message.Parse), with no second read of the hub
-			if s := sha256.Sum256(raw); err != nil || hex.EncodeToString(s[:]) != m.Sum {
-				return nil, false, fmt.Errorf("seq %d does not render as the file on the hub", m.Msg.Seq)
+			why, err := heldDoc(m)
+			if err != nil {
+				return nil, false, err
 			}
-			if why := held(raw); why != "" {
+			if why != "" {
 				r.Why = "held: " + why + "; " + map[bool]string{false: "your human gives it in rapt (Give to agent)", true: "the thread is closed, so your human can only read it in rapt"}[closed]
 			}
 		}

@@ -12,7 +12,8 @@ import (
 // The rows (docs/design.md §2.4) go by where each thread stands for me,
 // not by who opened it: NEEDS YOU (my draft to approve, an answer to
 // deliver, a document or reply not given to my agent yet, one it read
-// before I opened it, or one whose delivery failed), WAITING (sent, the
+// before I opened it, one still held for me while it has the rest, or one
+// whose delivery failed), WAITING (sent, the
 // other side has it, or on its way to my agent and not read yet), WITH
 // AGENT (my agent read it, rapt_read's receipt or trace, and I opened it or
 // it was handed over), and CLOSED, folded until opened. Who opened a thread (row.out)
@@ -206,6 +207,8 @@ func next(r row) (text, name, after string) {
 		return "Waiting for agent…", "", ""
 	case s == "delivery failed":
 		return "Delivery failed · Retry", "", ""
+	case s == "held document" || s == "held documents":
+		return "Give " + s, "", ""
 	case s == "to your Claude":
 		return "Going to your Claude", "", ""
 	case s == "answered in part" && r.out:
@@ -353,12 +356,13 @@ func (m *Model) button(r row, x int) bool {
 }
 
 // shortNext is what happens next for a document on its way to my agent,
-// waiting for its read, or whose delivery failed, in a narrow sidebar, by
-// status.
-var shortNext = map[string]string{"connecting": "Connecting…", "agent to read": "Waiting…", "delivery failed": "Failed · Retry"}
+// waiting for its read, or whose delivery failed, or for one held for me,
+// in a narrow sidebar, by status.
+var shortNext = map[string]string{"connecting": "Connecting…", "agent to read": "Waiting…", "delivery failed": "Failed · Retry", "held document": "Give held", "held documents": "Give held"}
 
 // transition is r's second line, w columns wide, while its document is on
-// its way to my agent, waits for its read, or failed: its words come
+// its way to my agent, waits for its read, or failed, or one is held for
+// me: its words come
 // whole, before its age and then the other person, never cut; a narrower
 // line takes their short form. ok is false for any other row.
 func (m *Model) transition(r row, w int) (s string, ok bool) {

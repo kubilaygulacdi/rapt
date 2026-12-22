@@ -433,13 +433,15 @@ func (r *handRouter) ready(ctx context.Context, pane, project string) string {
 // waiting.
 func (r *handRouter) to(h inbox.Handover, pane, sess string) (string, string) {
 	dir, _ := wake.Dir(r.shim, pane)
-	e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By, Session: sess}
+	e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By, Also: h.Before(), Session: sess}
 	if wake.Queue(dir, e) != nil {
 		return "", ""
 	}
 	if p, err := config.Resolve(r.env.Getenv); err == nil {
-		_, _ = audit.New(audit.Path(p)).Append(audit.Entry{Event: audit.DocumentToSession, Thread: h.Thread, MsgID: h.ID, Path: h.Path, ContentSHA256: h.Sum,
-			Detail: fmt.Sprintf("seq %d, to the claude of pane %s", h.Seq, pane)})
+		for _, d := range h.Docs() {
+			_, _ = audit.New(audit.Path(p)).Append(audit.Entry{Event: audit.DocumentToSession, Thread: h.Thread, MsgID: d.ID, Path: d.Path, ContentSHA256: d.Sum,
+				Detail: fmt.Sprintf("seq %d, to the claude of pane %s", d.Seq, pane)})
+		}
 	}
 	r.mu.Lock()
 	delete(r.asks, fmt.Sprintf("%s:%d", h.Thread, h.Seq))

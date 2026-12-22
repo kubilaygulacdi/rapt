@@ -181,7 +181,7 @@ func TestReadHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			open := func() (*flow.Flow, error) { return openFlow(context.Background(), tm.envOf("ada")) }
-			if _, err := delivery.Give(open, thread, 3, docs[2].Sum, time.Now()); err != nil {
+			if _, err := delivery.Give(open, thread, []delivery.Choice{{Seq: 3, Sum: docs[2].Sum}}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			out = callTool(t, ada, "rapt_read", map[string]any{"thread": thread, "seq": 3}, false, "document given to you by your human in rapt\nfrom: bora\n")
@@ -470,7 +470,7 @@ func TestReadAheadUpgradeGiven(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := func() (*flow.Flow, error) { return openFlow(context.Background(), a.tm.envOf("bora")) }
-	if _, err := delivery.Give(open, a.thread, 3, docs[2].Sum, time.Now()); err != nil {
+	if _, err := delivery.Give(open, a.thread, []delivery.Choice{{Seq: 3, Sum: docs[2].Sum}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	callTool(t, a.bora, "rapt_read", map[string]any{"thread": a.thread, "seq": 3}, false, "given to you by your human")

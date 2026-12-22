@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -32,7 +33,9 @@ type menu struct {
 // follow-up an older rapt drafted, Delete alone; on an answer
 // arrived, Deliver; on a thread of documents with one someone else wrote,
 // Give to agent, but while it is handed over, or Retry once its delivery
-// failed. Sent and received threads also have Delete for me.
+// failed, both when an earlier one is still held for me; on my draft in
+// such a thread too, while one is held. Sent and received threads also have
+// Delete for me.
 // A draft open in my editor has Open alone.
 func (m *Model) items(r row) []part {
 	it := []part{{"Open", "open"}}
@@ -48,18 +51,26 @@ func (m *Model) items(r row) []part {
 			it = append(it, part{"Approve", "approve"})
 		}
 		it = append(it, part{"Edit", "edit"}, part{"Delete", "delete"})
+		it = append(it, m.gives(r)...)
 	case 'A':
 		it = append(it, part{"Deliver", "deliver"})
 	case 't':
-		switch {
-		case r.give > 0 && m.state(r).status == "delivery failed":
-			it = append(it, part{"Retry", "retry"})
-		case r.give > 0 && m.live(r) == nil && m.replying[r.thread] != r.give:
-			it = append(it, part{"Give to agent", "give"}) // not while it is handed over
-		}
+		it = append(it, m.gives(r)...)
 	}
 	if m.canDismiss(r) {
 		it = append(it, part{"Delete for me", "dismiss"})
+	}
+	return it
+}
+
+// gives are r's Retry and Give to agent, those that apply.
+func (m *Model) gives(r row) (it []part) {
+	again := m.retriable(r)
+	if again {
+		it = append(it, part{"Retry", "retry"})
+	}
+	if m.givable(r) && (!again || len(m.snap.held[r.thread]) > 0) {
+		it = append(it, part{m.giveWords(r), "give"})
 	}
 	return it
 }
@@ -225,7 +236,9 @@ func (m *Model) choose(k string) (cmd tea.Cmd, press string) {
 			i = n
 		}
 	}
-	if i < 0 { // a sync changed the row meanwhile: nothing is done
+	// A sync changed the row meanwhile, or what Give to agent gives: nothing
+	// is done.
+	if i < 0 || k == "give" && !slices.EqualFunc(mn.messages, m.snap.states[mn.thread].Messages, same) {
 		m.note = "That row changed meanwhile: open its menu again."
 		return nil, ""
 	}

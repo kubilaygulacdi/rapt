@@ -27,7 +27,7 @@ func NeedsMe(f *flow.Flow, now time.Time) ([]Waiting, error) {
 	var w []Waiting
 	for i, sec := range s.secs[:2] {
 		for _, r := range sec {
-			if r.item() && r.glyph == needs {
+			if r = holding(r, s.held[r.thread]); r.item() && r.glyph == needs {
 				w = append(w, Waiting{Thread: r.thread, Project: r.project, What: r.full, Outbox: i == 0})
 			}
 		}

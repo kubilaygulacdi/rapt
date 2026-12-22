@@ -804,3 +804,65 @@ func TestHandNote(t *testing.T) {
 		}
 	}
 }
+
+// TestHolding: a thread with a document held for me does not look finished:
+// a row with nothing else for me needs me for it, its words whole in a
+// sidebar 30 columns wide; any other keeps its words and says so in full. A
+// latest document that is new to me says enough by itself, and one just
+// given is held no more.
+func TestHolding(t *testing.T) {
+	const one, two = "Give your agent the held document", "Give your agent the 2 held documents"
+	with := row{glyph: done, status: "with your agent", full: "With your agent", give: 4, given: true, read: true}
+	draft := row{kind: 'D', glyph: needs, status: "not sent yet", full: "Your document, not sent yet", give: 4}
+	for _, c := range []struct {
+		name         string
+		r            row
+		held         []int
+		giving       []int // the seqs before 4 on their way
+		status       string
+		group        int
+		second, full string
+	}{
+		{"none", with, nil, nil, "with your agent", gAgent, "With agent · Ada · 5m", "With your agent"},
+		{"with agent", with, []int{3}, nil, "held document", gNeeds, "Give held document · 5m", one},
+		{"two", with, []int{2, 3}, nil, "held documents", gNeeds, "Give held documents · 5m", two},
+		{"new, itself held", row{glyph: needs, status: "new", full: "New document from Ada", give: 4}, []int{4}, nil, "new", gNeeds, "", "New document from Ada"},
+		{"a newer one", row{glyph: needs, status: "replied", full: "Ada replied", give: 4}, []int{3}, nil, "replied", gNeeds, "", "Ada replied · give your agent the held document"},
+		{"both held", row{glyph: needs, status: "replied", full: "Ada replied", give: 4}, []int{3, 4}, nil, "replied", gNeeds, "", "Ada replied · give your agent the held document"},
+		{"I replied since", row{glyph: busy, status: "waiting for Ada", full: "Sent · waiting for Ada's reply", give: 4}, []int{4}, nil, "waiting for Ada", gWaiting, "", one + " · Sent · waiting for Ada's reply"},
+		{"my draft", draft, []int{3}, nil, "not sent yet", gNeeds, "", "Your document, not sent yet · give your agent the held document"},
+		{"just given", row{glyph: needs, status: "replied", full: "Ada replied", give: 4}, []int{3}, []int{3}, "connecting", gWaiting, "", "Connecting to your agent…"},
+		{"given from my draft", draft, []int{3}, []int{3}, "not sent yet", gNeeds, "", "Your document, not sent yet · what you gave is on its way to your agent"},
+		{"closed", row{glyph: done, status: "closed", full: "Closed"}, nil, nil, "closed", gClosed, "", "Closed"},
+	} {
+		m := sidebar()
+		m.deps.Now = func() time.Time { return clockNow }
+		m.deps.Hand = func(context.Context, Handover) (string, string) { return "", "" }
+		c.r.thread, c.r.who, c.r.at = "T-9", "Ada", clockNow.Add(-5*time.Minute)
+		if c.r.kind == 0 {
+			c.r.kind = 't'
+		}
+		m.snap.held = map[string][]flow.Msg{}
+		for _, seq := range c.held {
+			m.snap.held["T-9"] = append(m.snap.held["T-9"], flow.Msg{Msg: message.Message{Seq: seq}})
+		}
+		if c.giving != nil {
+			g := &giving{h: Handover{Thread: "T-9", Seq: 4}}
+			for _, seq := range c.giving {
+				g.h.Also = append(g.h.Also, Doc{Seq: seq})
+			}
+			m.giving["T-9"] = g
+		}
+		got := m.state(c.r)
+		if got.status != c.status || got.full != c.full || m.group(c.r) != c.group {
+			t.Errorf("%s: %q %q in group %d, want %q %q in %d", c.name, got.status, got.full, m.group(c.r), c.status, c.full, c.group)
+		}
+		if s := m.second(got, 30-1-3); c.second != "" && s != c.second {
+			t.Errorf("%s: its second line %q, want %q", c.name, s, c.second)
+		}
+	}
+	m := sidebar()
+	if s := m.second(row{status: "held document", who: "Emma", at: m.now()}, 16); s != "Give held · now" {
+		t.Errorf("narrower: %q", s)
+	}
+}
