@@ -48,6 +48,8 @@ Review Claude’s draft under **NEEDS YOU** in rapt’s inbox. Choose **Approve*
 
 Emma opens the question under **NEEDS YOU** and chooses **Give to agent**. Claude reads it, says what it asks and, once Emma says how to go on, checks the API code and drafts a reply for her to approve.
 
+Each document has a number between the two of you: `Emma #7`. Tell Claude “read Emma’s 7”.
+
 The signed reply goes back to **your original Claude session**. If the scanner flags it or your session is unavailable, the reply waits in your inbox.
 
 ## Known limits

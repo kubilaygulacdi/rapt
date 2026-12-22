@@ -434,7 +434,7 @@ func TestUIInboxSmoke(t *testing.T) {
 	t.Logf("rapt ui:\n%s", wait("● Refund"))
 	run("send-keys", "-t", "rapt", "C-p", "i")
 	run("send-keys", "-t", "rapt", "Enter")
-	t.Logf("reading screen:\n%s", wait("── Your document, not sent yet"))
+	t.Logf("reading screen:\n%s", wait("── draft · Your document, not sent yet"))
 	run("send-keys", "-t", "rapt", "m")
 	t.Logf("menu:\n%s", wait("│ Approve │"))
 	run("send-keys", "-t", "rapt", "Down", "Enter")
@@ -505,19 +505,19 @@ func TestUIThreadPanel(t *testing.T) {
 	r := newReview(t)
 	r.send(reqBody)
 	u := newUI(t, r.tm, "ada", "cat")
-	u.until("Waiting for Bora")
+	u.until("Bora #1 · waiting")
 	u.keys("ctrl+p", "i", "enter")
-	if v := u.until("── Ada · request · "); !u.box.Wide() || !strings.Contains(v, "╮╭─ cat") {
+	if v := u.until("── #1 · You · request · "); !u.box.Wide() || !strings.Contains(v, "╮╭─ cat") {
 		t.Fatalf("the thread is not beside the pane (wide %v):\n%s", u.box.Wide(), v)
 	}
 	u.deliver(tea.MouseClickMsg{X: 100, Y: 10, Button: tea.MouseLeft})
 	u.typed("hi")
 	u.keys("enter")
-	if v := u.until("│hi"); !strings.Contains(v, "── Ada · request · ") {
+	if v := u.until("│hi"); !strings.Contains(v, "── #1 · You · request · ") {
 		t.Fatalf("typing in the pane closed the panel:\n%s", v)
 	}
 	u.keys("ctrl+p", "i", "esc")
-	if v := u.view(); u.box.Wide() || strings.Contains(v, "── Ada · request · ") {
+	if v := u.view(); u.box.Wide() || strings.Contains(v, "── #1 · You · request · ") {
 		t.Fatalf("esc in the inbox left the panel open:\n%s", v)
 	}
 	u.keys("esc")

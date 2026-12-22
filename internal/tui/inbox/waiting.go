@@ -13,6 +13,7 @@ import (
 // name, so it can go to an agent unframed.
 type Waiting struct {
 	Thread, Project, What string
+	Ref                   string // its latest document's number, "emma 7"; "" for my draft, or none
 	Outbox                bool
 }
 
@@ -27,8 +28,12 @@ func NeedsMe(f *flow.Flow, now time.Time) ([]Waiting, error) {
 	var w []Waiting
 	for i, sec := range s.secs[:2] {
 		for _, r := range sec {
-			if r = holding(r, s.held[r.thread]); r.item() && r.glyph == needs {
-				w = append(w, Waiting{Thread: r.thread, Project: r.project, What: r.full, Outbox: i == 0})
+			if r = s.holding(r, s.held[r.thread]); r.item() && r.glyph == needs {
+				ref := ""
+				if x, ok := number(r); ok {
+					ref = s.numbers.Ref(x)
+				}
+				w = append(w, Waiting{Ref: ref, Thread: r.thread, Project: r.project, What: r.full, Outbox: i == 0})
 			}
 		}
 	}

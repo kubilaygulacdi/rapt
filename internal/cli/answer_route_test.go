@@ -82,7 +82,7 @@ func TestSessionAnswer(t *testing.T) {
 			}
 			return
 		}
-		r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+		r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 	}
 	answerTo(asked, strings.Replace(ansBody, "**A2.** [not_found] There is no field list yet.\n", "", 1))
 	byProject, _, _ := r.send(reqBody)
@@ -137,7 +137,7 @@ func TestSessionAnswer(t *testing.T) {
 		for _, id := range all() {
 			var want []string
 			if id == c.to {
-				want = []string{`{"kind":"answer","thread":"` + c.thread + `","from":"bora","project":"core-api"}`}
+				want = []string{`{"kind":"answer","thread":"` + c.thread + `","from":"bora","project":"core-api","ref":"` + r.tm.ref("ada", c.thread, 2) + `"}`}
 			}
 			if e := events(id); !slices.Equal(e, want) {
 				t.Errorf("%s: pane %s got %q, want %q", c.name, id, e, want)
@@ -190,7 +190,7 @@ func TestSessionAnswer(t *testing.T) {
 	if err := delivery.Arrive(open, lonelyAnswer, append(lonelyRaw, '\n'), now(), func() error { return nil }); err == nil || !strings.Contains(err.Error(), "not the answer's") {
 		t.Errorf("Arrive took other bytes than the answer's (%v)", err)
 	}
-	callTool(t, cs, "rapt_read", map[string]any{"thread": asked}, false, "answer delivered to you by rapt as it arrived, not read by your human first\nfrom: bora\n")
+	callTool(t, cs, "rapt_read", map[string]any{"thread": asked}, false, "answer delivered to you by rapt as it arrived, not read by your human first\nnumber: "+r.tm.ref("ada", asked, 2)+"\nfrom: bora\n")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": flagged}, true, "")
 }
 
@@ -201,7 +201,7 @@ func TestTUIAnswer(t *testing.T) {
 	r := newReview(t)
 	before, _, _ := r.send(reqBody)
 	r.tm.draftReply("bora", before, ansBody)
-	r.tm.run("bora", before+"\n", exitOK, "Sent threads/", "", "approve", before)
+	r.tm.run("bora", before+"\n", exitOK, "Sent ", "", "approve", before)
 	var handed []string
 	u := newTUIWith(t, r.tm, "ada", func(d *inbox.Deps) {
 		d.Answer = func(_ context.Context, thread string, seq int) bool {
@@ -213,7 +213,7 @@ func TestTUIAnswer(t *testing.T) {
 	thread, _, _ := r.send(reqBody)
 	u.poll()
 	r.tm.draftReply("bora", thread, ansBody)
-	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 	opens := u.opens
 	u.poll()
 	plain.poll()
@@ -224,5 +224,5 @@ func TestTUIAnswer(t *testing.T) {
 	if len(handed) != 1 {
 		t.Errorf("a read with nothing new handed again: %q", handed)
 	}
-	plain.pick(thread, "Deliver answer")
+	plain.pick(thread, "· deliver answer")
 }

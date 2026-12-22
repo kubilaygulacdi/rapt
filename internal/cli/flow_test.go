@@ -79,7 +79,7 @@ const wholeAns = "## Sources used\n\nNone.\n\n## Read first\n\nNone.\n\n## Answe
 
 var (
 	threadRe = regexp.MustCompile(`T-[0-9a-z]{6}`)
-	sentRe   = regexp.MustCompile(`Sent (\S+)\.`)
+	sentRe   = regexp.MustCompile(`Sent (\S+ \S+)\.`) // "Sent bora 7.", "Sent Bora #7.", "Sent your note."
 )
 
 // TestFlow is the first end-to-end flow on a local bare hub: Ada sends a
@@ -132,13 +132,13 @@ func TestFlow(t *testing.T) {
 	noThreads()
 
 	// Typing the thread id sends exactly the bytes shown.
-	out = tm.run("ada", doc+"\n", exitOK, "Sent threads/", "", "approve", doc)
+	out = tm.run("ada", doc+"\n", exitOK, "Sent ", "", "approve", doc)
 	t.Logf("ada: rapt approve %s (typed %s)\n%s", doc, doc, out)
 	if strings.Contains(out, "hub commit") {
 		t.Fatal("send confirmation shows a hub commit")
 	}
 	shown := sent(t, tm, out)
-	tm.run("ada", doc+"\n", exitError, "", "you have 0 drafts in thread "+doc, "approve", doc)
+	tm.run("ada", doc+"\n", exitError, "", "you have no draft in that thread", "approve", doc)
 	entries, err := audit.New(filepath.Join(tm.homes["ada"], "data", "audit.jsonl")).Read()
 	sum := sha256.Sum256([]byte(shown))
 	if events(entries) != "draft.created draft.edited message.approved message.pushed draft.deleted" || err != nil || entries[2].ContentSHA256 != hex.EncodeToString(sum[:]) {
@@ -148,19 +148,19 @@ func TestFlow(t *testing.T) {
 	// Ada's request, as an older rapt sent it: Bora sees it, answers it and
 	// sends the answer through the gate.
 	thread, _, _ := tm.askedBy("ada", "core-api", reqBody)
-	out = tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
+	out = tm.runTerm("bora", "", exitOK, "Requests to your projects (1):\n  ada 2  request from ada to core-api (owners bora), ", "", "inbox")
 	t.Logf("bora: rapt inbox\n%s", out)
 	check(t, "bora's inbox", out, `, Q1-Q2  "Refund webhook: checkout-web and core-api"`+"\nAnswers to your requests (0):\n")
 	// To her agent's shell, no title Ada wrote: neither her request's nor
 	// her document's, not given to it.
-	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  "+thread+"  request from ada to core-api (owners bora), ", "", "inbox")
-	check(t, "bora's inbox to her agent", out, ", Q1-Q2\nAnswers to your requests (0):\nDocuments to you (1):\n  "+doc+"  document from ada to core-api (owners bora), ")
+	out = tm.run("bora", "", exitOK, "Requests to your projects (1):\n  ada 2  request from ada to core-api (owners bora), ", "", "inbox")
+	check(t, "bora's inbox to her agent", out, ", Q1-Q2\nAnswers to your requests (0):\nDocuments to you (1):\n  ada 1  document from ada to core-api (owners bora), ")
 	if strings.Contains(out, "Refund") {
 		t.Errorf("bora's agent reads Ada's titles:\n%s", out)
 	}
 	tm.run("bora", "", exitOK, "", "", "inbox")
 	tm.draftReply("bora", thread, ansBody)
-	out = tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
+	out = tm.run("bora", thread+"\n", exitOK, "Sent ada 3.", "", "approve", thread)
 	t.Logf("bora: rapt approve %s (typed %s)\n%s", thread, thread, out)
 	sent(t, tm, out)
 	tm.run("bora", "", exitOK, "Requests to your projects (0):\n", "", "inbox")
@@ -174,11 +174,11 @@ func TestFlow(t *testing.T) {
 	}
 
 	head := strings.TrimSpace(gitIn(t, core, "rev-parse", "HEAD"))
-	out = tm.runTerm("ada", "", exitOK, "Answers to your requests (1):\n  "+thread+"  answer from bora to core-api (owners bora), ", "", "inbox")
+	out = tm.runTerm("ada", "", exitOK, "Answers to your requests (1):\n  bora 3  answer from bora to core-api (owners bora), ", "", "inbox")
 	t.Logf("ada: rapt inbox\n%s", out)
 	check(t, "ada's inbox", out, ", at core-api@"+head[:12]+", 1 answered, 1 not_found  \"Answer: refund webhook\"\n")
-	for name, text := range map[string]string{"ada": "\nseq 2: not delivered to your agent: your human delivers it in rapt\n", "bora": "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
-		out = tm.run(name, "", exitOK, "== threads/", "", "show", thread) // to an agent's shell: Ada's has not had it delivered
+	for name, text := range map[string]string{"ada": "\nnot delivered to your agent: your human delivers it in rapt\n", "bora": "\n" + flow.Gutter + "**A1.** [answered] In advance()"} {
+		out = tm.run(name, "", exitOK, "== ", "", "show", thread) // to an agent's shell: Ada's has not had it delivered
 		for _, want := range []string{"\nvalid, signed by ada: request from ada to core-api", "\nvalid, signed by bora: answer from bora to core-api", text} {
 			check(t, name+"'s show", out, want)
 		}
@@ -234,8 +234,8 @@ func TestFlow(t *testing.T) {
 		}
 	}
 	t.Logf("bora: rapt inbox, after the forgeries\n%s", out)
-	check(t, "bora's inbox", out, "Requests to your projects (1):\n  "+byAda.Thread+"  request from ada")
-	tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+thread, "", "inbox")
+	check(t, "bora's inbox", out, "Requests to your projects (1):\n  "+tm.ref("bora", byAda.Thread, 1)+"  request from ada")
+	tm.run("ada", "", exitOK, "Answers to your requests (1):\n  "+tm.ref("ada", thread, 2)+"  answer from bora", "", "inbox")
 	tm.runTerm("ada", "", exitOK, "INVALID, never acted on: carol is not an owner of core-api", "", "show", "--full", byAda.Thread)
 	if out = tm.run("ada", "", exitOK, "== an invalid file of the thread\nINVALID, never acted on: not shown to your agent: your human reads it in rapt, or in their own terminal\n", "", "show", byAda.Thread); strings.Contains(out, "carol") {
 		t.Errorf("ada's agent reads why a file is invalid:\n%s", out)
@@ -256,6 +256,7 @@ func sent(t *testing.T, tm *team, out string) string {
 	if m == nil {
 		t.Fatalf("approve stdout:\n%s", out)
 	}
+	m[1] = tm.lastSent()
 	blob := gitIn(t, tm.remote, "cat-file", "blob", "main:"+m[1])
 	if full := regexp.MustCompile(`(?m)^The short view leaves out [0-9]+ lines?, so here is the full text\.\nrapt will sign and send this text as ` +
 		regexp.QuoteMeta(m[1]) + `; each line follows .*\n`).FindStringIndex(out); full != nil {
@@ -346,4 +347,34 @@ func events(es []audit.Entry) string {
 		s = append(s, string(e.Event))
 	}
 	return strings.Join(slices.Clip(s), " ")
+}
+
+// lastSent is the hub path of the message pushed last.
+func (tm *team) lastSent() string {
+	tm.t.Helper()
+	for p := range strings.Lines(gitIn(tm.t, tm.remote, "log", "-1", "--format=", "--name-only", "main", "--", "threads/")) {
+		if p = strings.TrimSpace(p); strings.HasSuffix(p, ".md") {
+			return p
+		}
+	}
+	tm.t.Fatal("no message on the hub")
+	return ""
+}
+
+// ref is how name names the document at seq of thread: "emma 7".
+func (tm *team) ref(name, thread string, seq int) string {
+	tm.t.Helper()
+	f := tm.flowOf(name)
+	n, err := f.Numbers()
+	if err != nil {
+		tm.t.Fatal(err)
+	}
+	_, msgs, _ := f.Thread(thread)
+	for _, m := range msgs {
+		if m.Err == nil && m.Msg.Seq == seq {
+			return n.Ref(n.Of(m.Path))
+		}
+	}
+	tm.t.Fatalf("no valid message at seq %d of %s", seq, thread)
+	return ""
 }

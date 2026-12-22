@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -49,7 +50,7 @@ func messages(f *flow.Flow, thread string) (msgs []flow.Msg, closed bool, err er
 	}
 	valid := slices.DeleteFunc(slices.Clone(msgs), func(m flow.Msg) bool { return m.Err != nil })
 	if dir == "" || len(valid) == 0 || valid[0].Msg.Kind != message.KindDocument {
-		return nil, false, fmt.Errorf("thread %s %w", thread, ErrNoDocuments)
+		return nil, false, fmt.Errorf("that thread %w", ErrNoDocuments)
 	}
 	open := valid[0].Msg
 	var owners []string
@@ -57,7 +58,7 @@ func messages(f *flow.Flow, thread string) (msgs []flow.Msg, closed bool, err er
 		owners = p.Current.Card.Owners
 	}
 	if open.From != f.Me.Handle && !slices.Contains(owners, f.Me.Handle) {
-		return nil, false, fmt.Errorf("thread %s %w", thread, ErrNotMine)
+		return nil, false, fmt.Errorf("that thread %w", ErrNotMine)
 	}
 	return msgs, slices.ContainsFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind == message.KindClose }), nil
 }
@@ -101,7 +102,7 @@ func Give(open func() (*flow.Flow, error), thread string, picks []Choice, now ti
 		docs, closed, err = documents(f, thread)
 	}
 	if err == nil && closed {
-		err = fmt.Errorf("thread %s is closed", thread)
+		err = errors.New("the thread is closed")
 	}
 	if err != nil {
 		return nil, err
@@ -110,12 +111,13 @@ func Give(open func() (*flow.Flow, error), thread string, picks []Choice, now ti
 	for _, p := range picks {
 		i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == p.Seq && m.Msg.From != f.Me.Handle })
 		if i < 0 {
-			return nil, fmt.Errorf("thread %s has no valid document at seq %d that someone else wrote", thread, p.Seq)
+			return nil, errors.New("a document you chose is not on the hub as a valid one that someone else wrote: open the thread again")
 		}
 		if docs[i].Sum != p.Sum {
 			what := "it"
 			if len(picks) > 1 {
-				what = fmt.Sprintf("the document at seq %d", p.Seq)
+				n, _ := f.Numbers()
+				what = cmp.Or(n.Label(n.Of(docs[i].Path)), "one of the documents")
 			}
 			return nil, fmt.Errorf("%s changed on the hub since you saw it: open it again", what)
 		}
@@ -205,7 +207,7 @@ func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum
 		docs, closed, err = documents(f, thread)
 	}
 	if err == nil && closed {
-		err = fmt.Errorf("thread %s is closed", thread)
+		err = errors.New("the thread is closed")
 	}
 	if err != nil {
 		return fmt.Errorf("nothing was delivered: %w", err)
@@ -215,7 +217,7 @@ func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum
 		return m.Msg.Seq == seq && m.Msg.From != f.Me.Handle && m.Sum == sum && (m.Msg.From == opener) != (f.Me.Handle == opener)
 	})
 	if i < 0 || !slices.ContainsFunc(docs[:i], func(m flow.Msg) bool { return m.Msg.From == f.Me.Handle }) {
-		return fmt.Errorf("nothing was delivered: thread %s has no reply to a document of yours at seq %d, as read", thread, seq)
+		return errors.New("nothing was delivered: the thread has no reply to a document of yours, as read")
 	}
 	d := docs[i]
 	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)

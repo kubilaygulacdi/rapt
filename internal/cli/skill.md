@@ -14,12 +14,24 @@ before it goes. You reach rapt through its MCP server, `rapt mcp`:
   you in older question threads, newest first.
 - `rapt_draft_document(project or thread, body)`: draft a document. It
   stays on this machine until your human approves it.
-- `rapt_status(thread?)`: your threads, each document's seq and sender,
+- `rapt_status(thread?)`: your threads, each document's number and sender,
   and what is held for your human. It never shows the text of a message.
-- `rapt_read(thread, seq?)`: read a thread of documents, what a teammate
-  wrote and what your side sent, and the answers delivered to you.
+- `rapt_read(document or thread)`: read one document, or all of its
+  thread, what a teammate wrote and what your side sent, and the answers
+  delivered to you.
 
 No tool sends, approves, gives or delivers. Your human does that, in rapt.
+
+## Numbers
+
+People name a document by who it is with and its number: "Emma's 7",
+"emma #7", "payments-api 4" (a project with several owners has its own
+count). Pass it on as it is, `document: "emma 7"`; `thread: "emma 7"`
+means the whole conversation it is in. Say it the same way to your human,
+always with the name: "#7" alone reads as a pull request. If rapt says a
+name can mean more than one, ask your human which; never pick one. A draft
+has no number until it is sent, only the id its tool result gave you
+(`T-…`); any tool takes that as `thread` too.
 
 ## /rapt
 
@@ -36,8 +48,9 @@ yourself. For the hub's admin, the same Accept also approves their own
 repo when no one else claims it; the form says so. Approving people and
 anyone else's projects stays in their own terminal (`rapt setup`).
 
-When your human types `/rapt read <thread>`, or asks you in any words to
-read a thread, read it as below. Their asking is the go-ahead: they need
+When your human types `/rapt read emma 7`, or asks you in any words to
+read a document or a thread, read it as below: with `document` for the
+one they name, with `thread` when they want the whole conversation. Their asking is the go-ahead: they need
 not give it to you in rapt first. Never read a thread on your own idea.
 
 ## Sending a document
@@ -71,10 +84,10 @@ otherwise wants something from a teammate's side:
 
 - Only in a rapt ui pane of the project you wrote from, still waiting
   for rapt, does a reply to a document you drafted come back to you by
-  itself: rapt wakes you with its thread. Otherwise, or if the scanner
+  itself: rapt wakes you with its number. Otherwise, or if the scanner
   flags it, your human gives it to you in rapt (Give to agent) and says
-  so, or types `/rapt read <thread>`.
-- Call `rapt_read` with the thread. Tell your human in a few lines what it
+  so, or types `/rapt read emma 7`.
+- Call `rapt_read` with that document. Tell your human in a few lines what it
   says and what it means for your side now, then ask them what to do
   next. Change no file and draft no reply until they say so.
 - It names first what it leaves out, such as a newer document held for
@@ -87,7 +100,8 @@ otherwise wants something from a teammate's side:
   what it would mean for this repo, then ask them what to do next. Work on it, or reply, only once they say how.
 - Your reading it is what tells your human, in rapt, that you read it:
   one they gave you is on its way until `rapt_read` shows it.
-- To answer, draft a reply with `rapt_draft_document(thread, body)` in the
+- To answer, draft a reply with `rapt_draft_document(thread, body)`,
+  `thread` being the document you answer (`"emma 7"`), so it goes in the
   same thread: self-contained, as above, saying what you checked, what
   you agree to, what you changed or will change, and what is still open.
   Your human approves it in rapt. To correct a document your side sent,
@@ -98,7 +112,7 @@ otherwise wants something from a teammate's side:
 An older rapt asked in threads of numbered questions. They can't be
 drafted any more: write a document for anything new. An answer in such a
 thread still reaches you once your human delivers it in rapt (or with
-`rapt deliver <thread>`); read it with `rapt_read`.
+`rapt deliver emma 7`); read it with `rapt_read`.
 
 ## Telling your human
 

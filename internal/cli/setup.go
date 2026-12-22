@@ -203,8 +203,8 @@ func (s *setupSteps) Next(ctx context.Context, register bool) (*setup.Step, setu
 
 // waiting is done, then what waits for me in rapt: the inbox's rows that
 // need me (inbox.NeedsMe) and where I act on them, and, if I am an admin,
-// the people and projects waiting for my approval. It names threads,
-// projects and handles only, never text another person wrote. Approving
+// the people and projects waiting for my approval. It names documents by
+// their numbers, drafts by their threads' ids, projects and handles only, never text another person wrote. Approving
 // is a terminal's alone, so its commands are the ones the agent passes on.
 func (s *setupSteps) waiting(f *flow.Flow, done string) setup.Done {
 	b := []string{done}
@@ -221,7 +221,7 @@ func (s *setupSteps) waiting(f *flow.Flow, done string) setup.Done {
 			if w.Outbox {
 				to = "to " + w.Project
 			}
-			l = append(l, fmt.Sprintf("%s %s: %s", w.Thread, to, strings.TrimSuffix(setup.Scrub(w.What), "."))) // rapt's words, with an error's at times
+			l = append(l, fmt.Sprintf("%s %s: %s", cmp.Or(w.Ref, w.Thread), to, strings.TrimSuffix(setup.Scrub(w.What), "."))) // rapt's words, with an error's at times
 		}
 		where := "rapt's window, which running rapt in a terminal opens"
 		if s.pane {

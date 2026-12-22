@@ -262,21 +262,21 @@ func TestTUISidebar(t *testing.T) {
 	ada.m.SetSize(30, 40) // the rows alone
 	ada.want("NEEDS YOU (1)", " ● Refund webhook", "Approve draft · Bora", "\nReady: check and send · ", "synced 12:00:00")
 	ada.not(thread, "partly", "note", "deliver")
-	if n := strings.Count(ada.view(), "· Bora"); n != 1 {
+	if n := strings.Count(ada.view(), "Approve draft · Bora"); n != 1 {
 		t.Errorf("%d rows for the thread, want 1:\n%s", n, ada.view())
 	}
 	ada.m.SetSize(160, 400)
 	ada.pick(thread, "● ")
-	ada.want("│Ready: check and send\n", "core-api · "+thread, "│── Ada · request · ", "│Q1. Where does a refund change state?", "│── Bora · answer · ",
-		"│A1. [answered] In advance(), src/refunds/job.go:40.", "│A2. [not_found] There is no field list yet.", "│── Your note, not sent yet · ", "│Thanks.")
+	ada.want("│Ready: check and send\n", "│core-api\n", "│── #1 · You · request · ", "│Q1. Where does a refund change state?", "│── #2 · Bora · answer · ",
+		"│A1. [answered] In advance(), src/refunds/job.go:40.", "│A2. [not_found] There is no field list yet.", "│── draft · Your note, not sent yet · ", "│Thanks.")
 	ada.not("valid, signed by", "**A1.**")
 	ada.keys("f") // [ Full text ]: each message checked, its exact text
-	ada.want(thread+"  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request 1",
-		"valid, signed by bora: answer 2", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
+	ada.want("bora 2  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request",
+		"valid, signed by bora: answer", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.")
 	ada.keys("f")
-	ada.want("│Ready: check and send\n", "core-api · "+thread)
+	ada.want("│Ready: check and send\n", "│core-api\n")
 	bora := newTUI(t, tm, "bora")
-	bora.want("WAITING (1)", " ○ Refund webhook: checkout", "You answered part · Ada")
+	bora.want("WAITING (1)", " ○ Refund webhook: checkout", "Ada #2 · you answered part")
 	ada.poll() // the first read audited what it received: a check sees that as new
 	opens := ada.opens
 	ada.now = clock.Add(time.Hour)
@@ -381,7 +381,7 @@ func TestTUIApprove(t *testing.T) {
 	if m == nil {
 		t.Fatalf("not sent:\n%s", u.view())
 	}
-	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+m[1])
+	blob := gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+r.tm.lastSent())
 	body := regexp.MustCompile(`(?m)^  ⚑ .*\n`).ReplaceAllString(shown, "")
 	if !strings.Contains(body, flow.Screen(blob, 160)) {
 		t.Errorf("the screen showed:\n%s\nthe hub has:\n%s", shown, blob)
@@ -397,7 +397,7 @@ func TestTUIApprove(t *testing.T) {
 		!strings.Contains(fmt.Sprint(es), "scanner flags acknowledged: 1, list sha256 ") {
 		t.Errorf("the audit log lacks the acknowledged flag (%v):\n%v", err, es)
 	}
-	u.want("Waiting for Bora")
+	u.want("· waiting for reply")
 }
 
 // TestTUIRefreshUnderGate: neither a tick nor a sync that started before
@@ -431,7 +431,7 @@ func TestTUIRenumber(t *testing.T) {
 	u.menu(1)
 	u.want("Send a note to Bora — Refund webhook: checkout-web and core-api (core-api)?\n", "\n  From Ada.\n", "Send this to Bora (core-api)?", yesNo)
 	r.tm.run("bora", "", exitOK, "at seq 2", "", "note", "--file", r.file("From Bora.\n"), thread)
-	r.tm.run("bora", thread+"\n", exitOK, "/002-note.v1.md.", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent your note.", "", "approve", thread)
 	u.click("[ Yes ]", false)
 	u.want("Your draft moved from seq 2 to seq 3, the thread's next on the hub. Read it again. (hub path", "[ Full text ] [ Back ] [ ? keys ]")
 	u.keys("f")
@@ -442,7 +442,7 @@ func TestTUIRenumber(t *testing.T) {
 	u.not("Sent ")
 	u.keys("a")
 	u.click("[ Yes ]", false)
-	u.want("/003-note.v1.md.")
+	u.want("Sent your note.")
 }
 
 // TestTUIDeliver: Bora's answer waits under Ada's NEEDS YOU. Enter reads it;
@@ -452,17 +452,17 @@ func TestTUIRenumber(t *testing.T) {
 func TestTUIDeliver(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	u := newTUI(t, tm, "ada")
-	u.want("Deliver answer · Bora")
-	u.pick(thread, "Deliver answer")
+	u.want("· deliver answer")
+	u.pick(thread, "· deliver answer")
 	u.keys("enter")
-	u.want("── Bora · answer · ", "A1. [answered] In advance(), src/refunds/job.go:40.")
+	u.want("── #2 · Bora · answer · ", "A1. [answered] In advance(), src/refunds/job.go:40.")
 	if u.m.Gated() {
 		t.Fatal("Enter opened the deliver screen")
 	}
 	u.keys("esc")
 	u.menu(1)
 	u.not(" bytes ·", "sha256 ")
-	u.want("The answer threads/", "/002-answer.v1.md", "rapt will deliver this text", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.",
+	u.want("The answer bora 2\n", "threads/", "/002-answer.v1.md", "rapt will deliver this text", flow.Gutter+"**A1.** [answered] In advance(), src/refunds/job.go:40.",
 		"Deliver this answer from Bora to your Claude? y / n  [ Yes ] [ No ]")
 	u.keys("n")
 	u.not("[ Yes ] [ No ]")
@@ -472,8 +472,8 @@ func TestTUIDeliver(t *testing.T) {
 	cs := mcpSession(t, tm, "ada")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, true, "")
 	u.keys("d", "y")
-	u.want("Delivered seq 2 of "+thread, "Partly answered · Bora")
-	u.not("Deliver answer · Bora")
+	u.want("Delivered Bora #2.", "Bora #2 · partly answered")
+	u.not("· deliver answer")
 	callTool(t, cs, "rapt_read", map[string]any{"thread": thread}, false, "In advance(), src/refunds/job.go:40.")
 }
 
@@ -547,7 +547,7 @@ func TestTUISmoke(t *testing.T) {
 	shown := wait(yesNo)
 	time.Sleep(time.Second) // Yes counts once its own query is answered, a double click's interval after it showed
 	clickAt(t, run, shown, "[ Yes ]")
-	wait("Sent threads/")
+	wait("Sent ")
 	run("send-keys", "-t", "rapt", "q")
 	wait("EXIT=0")
 	if !strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
@@ -618,5 +618,5 @@ func TestTUIEditThenApprove(t *testing.T) {
 		t.Fatalf("%d drains, want 2", u.drains)
 	}
 	u.click("[ Yes ]", false)
-	u.want("Sent threads/")
+	u.want("Sent ")
 }

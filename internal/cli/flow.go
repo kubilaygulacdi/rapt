@@ -28,8 +28,9 @@ import (
 )
 
 func noteCmd() *command {
-	return draftCmd("note", "<thread>", "Draft a note in a thread you asked or own the project of", `Draft a note, free text from --file, as the thread's requester or an owner
-of its project.`,
+	return draftCmd("note", "<document>", "Draft a note in a thread you asked or own the project of", `Draft a note, free text from --file, in the thread of a document, named by
+its number ("emma 7"), as the thread's requester or an owner of its
+project.`,
 		func(_ context.Context, _ Env, f *flow.Flow, thread, body string) (message.Message, error) {
 			return f.Note(thread, body, now())
 		})
@@ -38,22 +39,28 @@ of its project.`,
 func closeCmd() *command {
 	var reason string
 	return &command{
-		name: "close", args: "<thread>",
+		name: "close", args: "<document>",
 		short: "Draft the close of a thread; nothing is sent until you approve it",
-		long: `Draft the close of a thread, as its requester or an owner of its project,
-with --reason as its text. Once a close is on the hub, every later message
+		long: `Draft the close of the thread of a document, named by its number ("emma
+7"), as its requester or an owner of its project, with --reason as its text. Once a close is on the hub, every later message
 of the thread is invalid.
 
-Nothing is sent: review the draft and send it with 'rapt approve <thread>'.`,
+Nothing is sent: review the draft and send it with 'rapt approve', as
+its output says.`,
 		flags: func(fs *flag.FlagSet) { fs.StringVar(&reason, "reason", "", "why the thread ends") },
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 {
-				return usageError{"want one argument, <thread>"}
+			name, ok := named(args)
+			if !ok {
+				return usageError{"want " + wantNamed}
 			}
 			f, err := openFlow(ctx, env)
+			var x flow.Found
 			var m message.Message
 			if err == nil {
-				m, err = f.Close(args[0], reason, now())
+				x, _, err = f.Find(name)
+			}
+			if err == nil {
+				m, err = f.Close(x.Thread, reason, now())
 			}
 			if err == nil {
 				drafted(env, m)
@@ -68,20 +75,25 @@ func draftCmd(name, arg, short, long string, draft func(context.Context, Env, *f
 	var file string
 	return &command{
 		name: name, args: arg, short: short + "; nothing is sent until you approve it",
-		long:  long + "\n\nNothing is sent: review the draft and send it with 'rapt approve <thread>'.",
+		long:  long + "\n\nNothing is sent: review the draft and send it with 'rapt approve', as\nits output says.",
 		flags: func(fs *flag.FlagSet) { fs.StringVar(&file, "file", "", "the message's markdown") },
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 || file == "" {
-				return usageError{"want one argument, " + arg + ", and --file"}
+			name, ok := named(args)
+			if !ok || file == "" {
+				return usageError{"want " + wantNamed + ", and --file"}
 			}
 			body, err := readDraft(file)
 			if err != nil {
 				return err
 			}
 			f, err := openFlow(ctx, env)
+			var x flow.Found
 			var m message.Message
 			if err == nil {
-				m, err = draft(ctx, env, f, args[0], body)
+				x, _, err = f.Find(name)
+			}
+			if err == nil {
+				m, err = draft(ctx, env, f, x.Thread, body)
 			}
 			if err != nil {
 				return err
@@ -111,9 +123,11 @@ func approveCmd() *command {
 	var seq int
 	return &command{
 		name:  "approve",
-		args:  "<thread>",
+		args:  "<draft>",
 		short: "Read your draft, then sign and send its exact bytes (on a terminal)",
-		long: `Show your draft in a thread as a person reads it: every line your agent or
+		long: `Show your draft, named by its thread's id (T-7f3k9q) as rapt gave it when
+it was drafted, or by a document of its thread ("emma 7"), as a person
+reads it: every line your agent or
 you wrote after the gutter, its marks made plain, and only rapt's fixed
 text folded; --full shows the exact bytes rapt will sign and push to the
 hub. Both views use $PAGER if set. --edit opens the draft in $EDITOR
@@ -137,31 +151,36 @@ deletes it.`,
 			fs.BoolVar(&full, "full", false, "show the exact bytes, not a person's view of them")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 || !message.ValidThreadID(args[0]) {
-				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
+			name, ok := named(args)
+			if !ok {
+				return usageError{"want your draft: its thread's id, like T-7f3k9q, or a document of its thread, like emma 7"}
 			}
-			term, err := terminal(env, "approve", "the draft", args[0], "Nothing was sent")
+			term, err := terminal(env, "approve", "the draft", name, "Nothing was sent")
 			if err != nil {
 				return err
 			}
 			defer term.Close()
 			f, err := openFlow(ctx, env)
 			unlock := func() {}
+			var x flow.Found
 			if err == nil {
-				unlock, err = f.Lock(args[0])
+				x, _, err = f.Find(name)
+			}
+			if err == nil {
+				unlock, err = f.Lock(x.Thread)
 			}
 			if err != nil {
 				return err
 			}
 			defer unlock()
-			m, err := f.DraftAt(args[0], seq)
+			m, err := f.DraftAt(x.Thread, seq)
 			var p string
 			landed := false
 			if err == nil {
 				p, landed, err = f.Landed(ctx, m)
 			}
 			if err == nil && landed {
-				fmt.Fprintf(env.Stdout, "%s is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft.\n", p)
+				fmt.Fprintf(env.Stdout, "%s is on the hub already: an earlier approve sent it, and its reply was lost. Deleted the draft.\n", sentAs(f, p, m))
 				return nil
 			}
 			if err == nil {
@@ -202,7 +221,7 @@ deletes it.`,
 				}
 				sent, _, aerr := f.Approve(ctx, o, line)
 				if sent {
-					fmt.Fprintf(env.Stdout, "Sent %s.\n", o.Path)
+					fmt.Fprintf(env.Stdout, "Sent %s.\n", sentAs(f, o.Path, o.Msg))
 					if aerr != nil {
 						fmt.Fprintf(env.Stderr, "rapt approve: warning: the message was sent, but %v\n", aerr)
 					}
@@ -217,6 +236,17 @@ deletes it.`,
 			return err
 		},
 	}
+}
+
+// sentAs names m, a message of mine now on the hub at path: by its number,
+// "emma 7", or as "your note", which has none.
+func sentAs(f *flow.Flow, path string, m message.Message) string {
+	if n, err := f.Numbers(); err == nil {
+		if ref := n.Ref(n.Of(path)); ref != "" {
+			return ref
+		}
+	}
+	return "your " + string(m.Kind)
 }
 
 // drain discards what was typed before the prompt it follows: the
@@ -433,7 +463,7 @@ their current key, and that the sender may write it (may ask the project;
 owns it, to answer; asked, to follow up). A message failing a check is
 listed as invalid, with the reason, and never acted on. To output that is
 not a terminal (an agent's shell), each message shows without its title,
-by its thread, kind, sender, project and time, unless it is one given or
+by its number, kind, sender, project and time, unless it is one given or
 delivered to your agent, and an invalid file only counted: what another
 person wrote reaches your agent only once you give or deliver it.
 
@@ -463,6 +493,10 @@ start a new document thread. q quits.`,
 			if err == nil {
 				reqs, answers, docs, invalid, err = f.VisibleInbox()
 			}
+			var n *flow.Numbers
+			if err == nil {
+				n, err = f.Numbers()
+			}
 			agent := toAgent(env)
 			for _, s := range []struct {
 				title string
@@ -480,9 +514,9 @@ start a new document thread. q quits.`,
 					case m.Err != nil:
 						fmt.Fprintf(env.Stdout, "  %s: %s\n", oneLine(m.Path), oneLine(m.Err.Error()))
 					case agent && !given(f, m):
-						fmt.Fprintf(env.Stdout, "  %s  %s\n", m.Msg.Thread, about(m.Msg))
+						fmt.Fprintf(env.Stdout, "  %s  %s\n", refOf(n, m), about(m.Msg))
 					default:
-						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", m.Msg.Thread, about(m.Msg), flow.Printable(title(m.Msg.Body)))
+						fmt.Fprintf(env.Stdout, "  %s  %s  %.60q\n", refOf(n, m), about(m.Msg), flow.Printable(title(m.Msg.Body)))
 					}
 				}
 			}
@@ -522,9 +556,10 @@ func showCmd() *command {
 	var full bool
 	return &command{
 		name:  "show",
-		args:  "<thread>",
-		short: "Show a thread's messages, each checked as in the inbox",
-		long: `Show a thread's messages, each checked as in the inbox. On a terminal it
+		args:  "<document>",
+		short: "Show the messages of a document's thread, each checked as in the inbox",
+		long: `Show the messages of the thread a document is in, named by its number
+("rapt show emma 7"), each checked as in the inbox. On a terminal it
 shows what each says in short, plain words; --full, or any output that is
 not a terminal (an agent's shell), shows each message's exact text. To
 output that is not a terminal, a thread of documents shows the text of a
@@ -536,16 +571,32 @@ was delivered: never a request or follow-up someone else asked, nor an
 invalid file's name or why it is invalid.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 || !message.ValidThreadID(args[0]) {
-				return usageError{"want one argument, a <thread> id like T-7f3k9q"}
+			name, ok := named(args)
+			if !ok {
+				return usageError{"want " + wantNamed}
 			}
 			f, err := openFlow(ctx, env)
+			var x flow.Found
+			var n *flow.Numbers
 			var msgs []flow.Msg
 			if err == nil {
-				_, msgs, err = f.Thread(args[0])
+				x, n, err = f.Find(name)
+			}
+			if err == nil {
+				n = f.Numbered(n)
+				_, msgs, err = f.Thread(x.Thread)
+			}
+			// head names m above what it says: by its number, a note or a
+			// close, which has none, by its kind, and any other with none
+			// (flow.Numbers.Ref) by its thread's id and seq.
+			head := func(m flow.Msg) string {
+				if m.Msg.Kind == message.KindNote || m.Msg.Kind == message.KindClose {
+					return m.Msg.Kind.A()
+				}
+				return cmp.Or(n.Ref(n.Of(m.Path)), fmt.Sprintf("seq %d of thread %s", m.Msg.Seq, m.Msg.Thread))
 			}
 			if err == nil && len(msgs) == 0 {
-				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", args[0])
+				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", x.Thread)
 			}
 			tty := env.OutIsTerminal != nil && env.OutIsTerminal()
 			brief := !full && tty
@@ -563,7 +614,7 @@ invalid file's name or why it is invalid.`,
 				p, perr := config.Resolve(env.Getenv)
 				var recs []delivery.Record
 				if perr == nil {
-					recs, perr = delivery.Of(delivery.Dir(p.Data), args[0])
+					recs, perr = delivery.Of(delivery.Dir(p.Data), x.Thread)
 				}
 				theirs := func(m flow.Msg) bool { return m.Msg.From != f.Me.Handle }
 				if msgs[i].Msg.Kind == message.KindDocument {
@@ -579,6 +630,9 @@ invalid file's name or why it is invalid.`,
 			for _, m := range msgs {
 				if brief {
 					lines := flow.BriefIn(m.Msg, msgs, func(h string) string { return h })
+					if ref := n.Ref(n.Of(m.Path)); ref != "" && m.Err == nil {
+						lines[0].Text = ref + " · " + lines[0].Text
+					}
 					if m.Err != nil {
 						lines = []flow.Line{{Head: true, Text: "INVALID, never acted on"}, {Lead: "  ", Text: oneLine(m.Err.Error())}, {Lead: "  ", Text: oneLine(m.Path)}}
 					}
@@ -588,19 +642,23 @@ invalid file's name or why it is invalid.`,
 				} else if m.Err != nil {
 					fmt.Fprintf(env.Stdout, "== %s\nINVALID, never acted on: %s\n\n", oneLine(m.Path), oneLine(m.Err.Error()))
 				} else if asked(m) {
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not shown to your agent: your human reads it in rapt and replies with a document\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nnot shown to your agent: your human reads it in rapt and replies with a document\n\n", head(m), m.Msg.From, about(m.Msg))
 				} else if ungiven(m) {
 					why := "not shown to your agent: your human reads it in rapt"
 					if m.Msg.Kind == message.KindDocument {
-						why = fmt.Sprintf("not shown here: your agent reads it with rapt_read (thread %s, seq %d)", m.Msg.Thread, m.Msg.Seq)
+						by := fmt.Sprintf("thread %s, seq %d", m.Msg.Thread, m.Msg.Seq)
+						if ref := n.Ref(n.Of(m.Path)); ref != "" {
+							by = fmt.Sprintf("document %q", ref)
+						}
+						why = fmt.Sprintf("not shown here: your agent reads it with rapt_read (%s)", by)
 					}
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: %s\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq, why)
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n\n", head(m), m.Msg.From, about(m.Msg), why)
 				} else if undelivered(m) {
 					why := "not shown to your agent: your human reads it in rapt"
 					if m.Msg.Kind == message.KindAnswer {
 						why = "not delivered to your agent: your human delivers it in rapt"
 					}
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: %s\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq, why)
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n\n", head(m), m.Msg.From, about(m.Msg), why)
 				} else {
 					// Each line of the text after the gutter, so none passes for
 					// rapt's own "== " and "valid, signed by" lines; wrapped to a
@@ -609,7 +667,7 @@ invalid file's name or why it is invalid.`,
 					if env.OutIsTerminal != nil && env.OutIsTerminal() {
 						w = width(env.Stdout)
 					}
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", m.Path, m.Msg.From, about(m.Msg), flow.Screen(flow.Printable(m.Msg.Body), w))
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n", head(m), m.Msg.From, about(m.Msg), flow.Screen(flow.Printable(m.Msg.Body), w))
 				}
 			}
 			return fromHub(err) // a read of the hub's
@@ -620,49 +678,64 @@ invalid file's name or why it is invalid.`,
 func statusCmd() *command {
 	return &command{
 		name:  "status",
-		args:  "[<thread>]",
+		args:  "[<document>]",
 		short: "Show the state and open questions of your threads",
 		long: `Sync the hub, then show each thread you asked in or own the project of: its
 state (open, partly_answered, answered or closed) and its open questions;
 for a thread of documents, who opened it and how many documents it holds.
-With a thread, show that thread, and each open question's latest status.
+Each is named by its latest document's number. With a document ("emma 7"),
+show its thread, and each open question's latest status.
 The state is computed from the thread's valid messages only; a thread whose
 state can't be computed is listed invalid, with the reason, which to
 output that is not a terminal (an agent's shell) is only counted.`,
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) > 1 || len(args) == 1 && !message.ValidThreadID(args[0]) {
-				return usageError{"want at most one argument, a <thread> id like T-7f3k9q"}
+			name, ok := named(args)
+			if len(args) > 0 && !ok {
+				return usageError{"want nothing, or " + wantNamed}
 			}
 			f, err := openFlow(ctx, env)
+			var x flow.Found
+			var n *flow.Numbers
+			switch {
+			case err != nil:
+			case name != "":
+				if x, n, err = f.Find(name); err == nil {
+					n = f.Numbered(n)
+				}
+			default:
+				n, err = f.Numbers()
+			}
 			var ts []message.Thread
 			var invalid []flow.Msg
 			if err == nil {
-				ts, invalid, err = f.Status(strings.Join(args, ""))
+				ts, invalid, err = f.Status(x.Thread)
 			}
 			if err == nil && len(ts)+len(invalid) == 0 {
 				fmt.Fprintln(env.Stdout, "You have no threads on the hub.")
 			}
 			for _, t := range ts {
+				_, msgs, _ := f.Thread(t.ID)
+				ref := cmp.Or(n.Ref(n.Latest(msgs)), t.ID)
 				var b strings.Builder
 				open := []string{"none"}
 				for i, q := range t.Open {
 					open = append(open[:i], fmt.Sprintf("Q%d", q))
-					if len(args) == 1 {
+					if name != "" {
 						fmt.Fprintf(&b, "  Q%d  %s\n", q, cmp.Or(string(t.Status[q]), "not answered yet"))
 					}
 				}
 				first, last := t.Messages[0], t.Messages[len(t.Messages)-1]
 				if first.Kind == message.KindDocument {
-					n := 0
+					docs := 0
 					for _, m := range t.Messages {
 						if m.Kind == message.KindDocument {
-							n, last = n+1, m
+							docs, last = docs+1, m
 						}
 					}
-					fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s wrote to %s  documents: %d, the latest from %s\n", t.ID, t.State, first.From, first.To.Project, n, last.From)))
+					fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s wrote to %s  documents: %d, the latest from %s\n", ref, t.State, first.From, first.To.Project, docs, last.From)))
 					continue
 				}
-				fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s asked %s  open: %s\n%s", t.ID, t.State, first.From, first.To.Project, strings.Join(open, " "), b.String())))
+				fmt.Fprint(env.Stdout, flow.Printable(fmt.Sprintf("%s  %-15s  %s asked %s  open: %s\n%s", ref, t.State, first.From, first.To.Project, strings.Join(open, " "), b.String())))
 			}
 			if len(invalid) > 0 {
 				fmt.Fprintf(env.Stdout, "Invalid, never acted on (%d):\n", len(invalid))

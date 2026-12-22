@@ -96,9 +96,10 @@ type Deps struct {
 // Attention is what Deps.Attend tells: thread and seq, what I must do
 // there (wake.Need's words: "send", "reply", "deliver" or "stopped"), the
 // handle of the other side, the project asked, and the project on my side
-// (the one asked, or the one I asked from; "" for none).
+// (the one asked, or the one I asked from; "" for none). Ref is an
+// answer's number, "emma 7", "" for none and for my draft.
 type Attention struct {
-	Thread, Need         string
+	Thread, Need, Ref    string
 	Seq                  int
 	Other, Project, Mine string
 }
@@ -165,6 +166,10 @@ type row struct {
 	thread              string
 	seq, ver            int
 	other, mine         string
+	num                 flow.Number // its thread's latest document's number, which the row shows; zero for none
+	about               flow.Number // the number of the document its words on my agent, on one held for me or on an answer to deliver are about (number); zero for none
+	with                string      // whose number num is, on a screen: "Emma"
+	ref                 string      // give's number as the person types it: "emma 7"; "" for none
 	todo                string
 	given               bool      // the latest incoming document was given or delivered to my agent: a record holds it (delivery.Given)
 	read                bool      // and my agent read it under that record, and all given with it: rapt_read's receipts hold them (delivery.Acked)
@@ -174,7 +179,7 @@ type row struct {
 	traced              bool      // my agent read that document at its call, with no record of it then: rapt_read's trace holds it (delivery.Traced)
 	grant               time.Time // when that record was made
 	give                int       // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
-	from, sum           string    // that document's sender, and the SHA-256 of its file as read
+	from, sum, path     string    // that document's sender, the SHA-256 of its file as read, and its hub path
 	reply               bool      // that document replies to one of mine: it came after one, from the other side of the thread
 	lead                string    // the name of who wrote a thread of documents' latest message
 	origin              string    // the project its thread was opened from (its request's Ref), "" if unknown
@@ -220,6 +225,7 @@ type snapshot struct {
 	// seq order; late, the earlier ones among such that I gave and my agent
 	// has not read; with, the earlier ones I gave together with the latest.
 	held, late, with map[string][]flow.Msg
+	numbers          *flow.Numbers // the documents' numbers on the hub
 	team             team
 	news             []news
 	me               string // my handle
@@ -454,6 +460,14 @@ func (m *Model) load(poll bool) tea.Cmd {
 func read(f *flow.Flow, now time.Time) snapshot {
 	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}, ahead: map[string][]flow.Msg{}, acked: map[string]int{},
 		held: map[string][]flow.Msg{}, late: map[string][]flow.Msg{}, with: map[string][]flow.Msg{}}
+	// The numbers come from the hub's history, read beside its threads: it
+	// takes a while the first time, on a hub with thousands of messages.
+	numbered := make(chan error, 1)
+	go func() {
+		var err error
+		s.numbers, err = f.Numbers()
+		numbered <- err
+	}()
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -463,7 +477,8 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	if err == nil {
 		threads, invalid2, err = f.Status("")
 	}
-	if s.err = err; err != nil {
+	nerr := <-numbered
+	if s.err = cmp.Or(err, nerr); s.err != nil {
 		return s
 	}
 	me := f.Me.Handle
@@ -519,9 +534,17 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			}
 		}
 		_, s.views[thread], _ = f.Thread(thread)
+		if s.unnumbered(thread) { // it came since: another rapt of mine synced meanwhile
+			if n, err := f.Numbers(); err == nil {
+				s.numbers = n
+			}
+		}
 		r := row{kind: kind, at: latest[thread], title: title(req), project: one(req.To.Project), origin: one(req.Ref.Project), glyph: glyph, status: status, full: full, thread: thread, seq: seq, ver: seq, other: who, mine: mine}
 		if who != "" {
 			r.who = name(who)
+		}
+		if r.num = s.numbers.Latest(s.views[thread]); r.num.N > 0 {
+			r.with = one(s.numbers.Who(r.num))
 		}
 		var last flow.Msg // their latest document
 		t := s.states[thread]
@@ -570,7 +593,8 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 		r.read = r.read && !behind
 		if open {
-			r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
+			r.give, r.from, r.sum, r.path, r.about = last.Msg.Seq, last.Msg.From, last.Sum, last.Path, s.numbers.Of(last.Path)
+			r.ref = s.numbers.Ref(r.about)
 		}
 		if kind == 't' {
 			r.ver = theirs[thread]
@@ -626,10 +650,19 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			status, full := "deliver", "Answer arrived: deliver it to your Claude"
 			if _, msgs, err := f.Thread(a.Msg.Thread); err == nil {
 				if of, ok := flow.CorrectsIn(a.Msg, msgs); ok {
-					status, full = "deliver correction", fmt.Sprintf("Corrected answer arrived, replacing seq %d: deliver it to your Claude", of.Seq)
+					// By its Ref, not its Label: rapt_setup tells my agent
+					// this as rapt's own words (Waiting), with no name a
+					// person chose.
+					was := fmt.Sprintf("seq %d", of.Seq)
+					if i := slices.IndexFunc(msgs, func(m flow.Msg) bool { return m.Err == nil && m.Msg.ID == of.ID }); i >= 0 {
+						was = cmp.Or(s.numbers.Ref(s.numbers.Of(msgs[i].Path)), was)
+					}
+					status, full = "deliver correction", "Corrected answer arrived, replacing "+was+": deliver it to your Claude"
 				}
 			}
-			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, status, full)
+			if r := item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, status, full); r != nil {
+				r.about = s.numbers.Of(a.Path) // my follow-up may have come after it
+			}
 		}
 	}
 	for _, r := range reqs {
@@ -651,6 +684,24 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		}
 	}
 	return s
+}
+
+// unnumbered reports whether thread has a valid message that counts and has
+// no number in s.
+func (s snapshot) unnumbered(thread string) bool {
+	return slices.ContainsFunc(s.views[thread], func(x flow.Msg) bool {
+		return x.Err == nil && x.Msg.Kind != message.KindNote && x.Msg.Kind != message.KindClose && s.numbers.Of(x.Path).N == 0
+	})
+}
+
+// pathOf is the hub path of the valid message at seq of thread, "" if none.
+func (s snapshot) pathOf(thread string, seq int) string {
+	for _, x := range s.views[thread] {
+		if x.Err == nil && x.Msg.Seq == seq {
+			return x.Path
+		}
+	}
+	return ""
 }
 
 // activity is, by thread, its latest activity: the newest Created of its
@@ -895,7 +946,7 @@ func (m *Model) state(r row) row {
 			r.full += " · your agent did not read what you gave it: choose Retry"
 		}
 	}
-	return holding(m.readAhead(r), m.toHold(r))
+	return m.snap.holding(m.readAhead(r), m.toHold(r))
 }
 
 var (
@@ -1227,7 +1278,7 @@ func (m *Model) pane(r row, w int) *pane {
 		if dr, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
 			d = &dr
 		}
-		p = newPane(r.thread, m.snap.states[r.thread], m.snap.views[r.thread], d, w, full, m.name, m.snap.earlier[r.thread], head, repos(r))
+		p = newPane(m.snap, r, d, w, full, head)
 		m.snap.panes[r.thread] = p
 	}
 	return p
@@ -1380,7 +1431,7 @@ func (m *Model) foot() []string {
 	// row's details, what happens next in full and its projects.
 	if m.side() == m.w && m.synced && m.selected().item() {
 		r := m.state(m.selected())
-		foot = strings.Split(ansi.Wrap(r.full+" · "+repos(r), m.w, ""), "\n")
+		foot = strings.Split(ansi.Wrap(r.full+" · "+details(r), m.w, ""), "\n")
 		foot = foot[:min(len(foot), 2)]
 	}
 	// What my last action did comes first, then what arrived, then the

@@ -35,7 +35,7 @@ func TestTUINextStep(t *testing.T) {
 	bora.not("waiting for", "needs your OK")
 	bora.pick(thread, "Answer Q2")
 	bora.keys("enter")
-	bora.want("│Q2 needs your answer\n", "core-api · "+thread)
+	bora.want("│Q2 needs your answer\n", "│core-api\n")
 	bora.keys("m")
 	bora.want("│ Open   │", "│ Edit   │", "│ Delete │")
 	bora.not("│ Approve ", "│ Answer Q2")
@@ -53,10 +53,10 @@ func TestTUINextStep(t *testing.T) {
 	}
 
 	ada := newTUI(t, tm, "ada")
-	ada.want("Waiting for Bora")
-	ada.pick(thread, "Waiting for Bora")
+	ada.want("· waiting for reply")
+	ada.pick(thread, "· waiting for reply")
 	ada.keys("enter")
-	ada.want("│At Bora's side: waiting for the answer\n", "core-api · "+thread)
+	ada.want("│At Bora's side: waiting for the answer\n", "core-api · Bora #")
 }
 
 // TestTUITwoUnfinished: two runs of an older rapt's agent on one request
@@ -70,7 +70,7 @@ func TestTUITwoUnfinished(t *testing.T) {
 	}
 	u := newTUI(t, tm, "bora")
 	u.want("Answer Q2 · Ada")
-	if n := strings.Count(u.view(), "· Ada"); n != 1 {
+	if n := strings.Count(u.view(), "Answer Q2 · Ada"); n != 1 {
 		t.Fatalf("%d rows for the thread, want 1:\n%s", n, u.view())
 	}
 	u.poll()

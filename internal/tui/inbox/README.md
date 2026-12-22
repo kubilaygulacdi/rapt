@@ -18,23 +18,39 @@ before) still decides routing, notifications, `rapt_setup`'s list and
 what my agent is told.
 
 A thread is two lines: its glyph and title (the opening message's `# `
-line), then what happens next for me, the other person (14 columns at
-most) and how long ago it last moved, which is never cut:
+line), then its latest document's number, what happens next for me and
+how long ago it last moved. The number and the age are never cut:
 
 ```
 NEEDS YOU (2)
  ● Refund events
-   Emma replied · 2m
+   Emma #7 · replied · 2m
  ● Payment validation
    Approve draft · Alex · 5m
 WAITING (1)
  ○ Webhook integration
-   Waiting for Emma · 15m
+   Emma #5 · waiting for reply · 15m
 WITH AGENT (1)
  ◉ Authentication flow
-   With agent · Alex · 3m
+   Alex #2 · with agent · 3m
 ▸ CLOSED (8)
 ```
+
+**Numbers.** A document's number counts between me and the other person,
+over all our threads, in the order sent: `Emma #7` here is `Alex #7` for
+Emma. In a project of several owners it is the project's: `payments-api
+#4`, and the row says who (`payments-api #4 · Emma replied`). A thread
+has none of its own; its row shows its latest document's, or, when its
+words are about my agent, a document held for me or an answer to
+deliver, that one's (`about`). In the thread each message has its own (`── #7 · Emma ·
+document · … ──`); a note, a close and a draft not sent yet have none, so
+a row of my draft shows the other person's name alone. The rule is in
+`docs/design.md` §6; everything the inbox does goes by the thread, seq
+and SHA-256, never by a number. In a narrow sidebar the words take a short
+form (`waiting`, `new`), then the name is cut.
+
+After a number the words below start small and leave out the person it
+names already: `Emma replied` is `Emma #7 · replied`.
 
 NEEDS YOU: my draft (`Approve draft`), an answer to deliver, a document
 or a reply not given to my agent (`New document`, `Emma replied`, `Emma
@@ -51,7 +67,8 @@ receipt, or, not given, a trace, and I opened it (`With agent`). A name
 in the words is cut before the words;
 these transition words are never cut: they come before the age and the
 name, and a narrower sidebar takes `Connecting…`, `Waiting…`, `Failed ·
-Retry`, `Give held`. The title is bold until I open the
+Retry`, `Give held`, with the number alone before them (`#7 · Failed ·
+Retry`), then, where both don't fit, without it. The title is bold until I open the
 thread, a reply delivered by itself too; its second line is faint once
 seen, and a closed thread's title too. The first sync with nothing kept
 in `seen.json` takes what it lists as seen, but a reply to my document I
@@ -77,8 +94,8 @@ shares its record time (`snapshot.with`): the row is read, waits or fails
 for all of it (`Your agent did not read all you gave it: choose Retry`).
 
 The details, the reading screen's first lines, say what happens next in
-full, then the repos and the thread id (`checkout-web → core-api ·
-T-7f3k`). In a narrow box, with no reading screen beside the rows, they
+full, then the repos and the latest document's number (`merchant-ui →
+payments-api · Emma #7`). In a narrow box, with no reading screen beside the rows, they
 show below the rows too. A thread that closes while selected opens
 CLOSED, so the selection stays on it; a handoff that moves a row to
 another group keeps the selection on its thread, whether it worked or
@@ -182,7 +199,7 @@ reading screen, see below) and every flag is acknowledged, it has Yes
 │ │                                                                    │
 │ │               [ Yes ]   [ No ]                                     │
 │ │  Only a click on Yes sends. Esc closes this.                       │
-│ │  No mouse? Esc, then in a shell run: rapt approve T-…              │
+│ │  No mouse? Esc, then in a shell run: rapt approve T-7f3k9q         │
 │ └────────────────────────────────────────────────────────────────────┘
 │ Thanks.
 lines 3-30 of 30
@@ -233,7 +250,7 @@ ahead are drained before it shows, and its buttons show, and a click
 counts, only once the terminal answered the query sent after it was drawn
 (before, the buttons' row is `…`, and a click on the popup says it came
 too early). A terminal that reports no mouse can't send from here: `rapt
-approve <thread>` in a shell does.
+approve T-…` in a shell does: a draft has no number until it is sent.
 
 Deliver's confirm stays a line: `Deliver this answer from Bora to your
 Claude? y / n  [ Yes ] [ No ]`; y, or a click on Yes, delivers, after the
@@ -253,7 +270,7 @@ while the menu or confirmation is open leaves the updated thread visible.
 
 A private marker under `<data>/dismissed/` records a digest of the current
 messages for this hub, identity and thread. The marker contains no message
-text. `rapt show <thread>` still opens the history.
+text. `rapt show emma 7`, any document of it, still opens the history.
 
 For unsent drafts, **Delete** works as before.
 

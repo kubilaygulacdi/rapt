@@ -153,7 +153,7 @@ func TestTUIClickApprove(t *testing.T) {
 		t.Fatalf("a double click on [ Yes ]: first %v, second %v", first != nil, second != nil)
 	}
 	u.send(first())
-	u.want("Sent threads/")
+	u.want("Sent ")
 	u.send(y)
 	if n := approvals(t, r, thread); n != 1 {
 		t.Errorf("%d approvals, want 1", n)
@@ -166,23 +166,23 @@ func TestTUIClickApprove(t *testing.T) {
 // Deliver, in the row's actions, opens the deliver screen; its confirm
 // line shows once the text was read, and [ Yes ] delivers.
 func TestTUIClickRows(t *testing.T) {
-	tm, thread, _, _ := reviewThread(t)
+	tm, _, _, _ := reviewThread(t)
 	tm.draftDocument("ada", "core-api", reqBody)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(160, 20) // the rows have room for their status
 	u.pick("", "Approve draft")
-	x, y := u.at("Deliver answer", false)
+	x, y := u.at("· deliver answer", false)
 	u.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}, tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
 	if sel := u.selected(); !strings.Contains(sel, "Approve draft") {
 		t.Fatalf("a release or a drag selected %q", sel)
 	}
 	u.send(click(x, y))
-	if sel := u.selected(); !strings.Contains(sel, "Deliver answer") || !u.m.Wide() || u.m.Gated() {
+	if sel := u.selected(); !strings.Contains(sel, "· deliver answer") || !u.m.Wide() || u.m.Gated() {
 		t.Fatalf("a click on a row selected %q; reading %v, gated %v", sel, u.m.Wide(), u.m.Gated())
 	}
-	u.want("│Answer arrived: deliver it to your Claude\n", "core-api · "+thread, "── Ada · request · ")
+	u.want("│Answer arrived: deliver it to your Claude\n", "core-api · Bora #", "── #1 · You · request · ")
 	u.keys("f") // the exact text, longer than the screen
-	head := thread + "  partly_answered  ada asked core-api"
+	head := "bora 2  partly_answered  ada asked core-api"
 	u.want(head)
 	u.wheel(80, 5, tea.MouseWheelDown)
 	u.not(head)
@@ -195,7 +195,7 @@ func TestTUIClickRows(t *testing.T) {
 	}
 	u.wheel(x, y, tea.MouseWheelDown)
 
-	u.rightClick("Deliver answer", false)
+	u.rightClick("· deliver answer", false)
 	u.click("│ Deliver ", false) // the menu's item, not the row's words above it
 	u.want("rapt will deliver this text")
 	for range 50 {
@@ -205,8 +205,8 @@ func TestTUIClickRows(t *testing.T) {
 		u.wheel(80, 5, tea.MouseWheelDown)
 	}
 	u.click("[ Yes ]", true)
-	u.want("Delivered seq 2 of " + thread)
-	u.not("Deliver answer")
+	u.want("Delivered Bora #2.")
+	u.not("· deliver answer")
 }
 
 // TestTUIRequestMenu: a request an older rapt asked shows read only: Enter
@@ -217,11 +217,11 @@ func TestTUIRequestMenu(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
 	u := newTUI(t, tm, "bora")
-	u.pick(thread, "Old format")
+	u.pick(thread, "· old format")
 	letters := strings.Split("g r x i a d", " ")
 	u.keys(letters...)
 	u.keys("enter")
-	u.want("── Ada · request · ", "m actions · esc back", "Ada used the old format. Both need v0.2+ for new documents.")
+	u.want("── #1 · Ada · request · ", "m actions · esc back", "Ada used the old format. Both need v0.2+ for new documents.")
 	u.keys(letters...)
 	if u.m.Gated() || !u.m.Wide() {
 		t.Fatalf("a letter acted: gated %v, reading %v:\n%s", u.m.Gated(), u.m.Wide(), u.view())
@@ -277,7 +277,7 @@ func TestTUINewRows(t *testing.T) {
 func TestShowAskedToAgent(t *testing.T) {
 	tm, _, _, ask := agentTeam(t)
 	thread := ask(reqBody)
-	out := tm.run("bora", "", exitOK, "seq 1: not shown to your agent: your human reads it in rapt and replies with a document\n", "", "show", "--full", thread)
+	out := tm.run("bora", "", exitOK, "\nnot shown to your agent: your human reads it in rapt and replies with a document\n", "", "show", "--full", thread)
 	if strings.Contains(out, "Where does a refund change state?") {
 		t.Errorf("bora's agent reads the request:\n%s", out)
 	}
@@ -291,14 +291,14 @@ func TestShowAskedToAgent(t *testing.T) {
 func TestShowAnswerToAgent(t *testing.T) {
 	tm, thread, _, _ := reviewThread(t)
 	tm.legacy("bora", message.Message{Thread: thread, Kind: message.KindNote, To: message.To{Project: "core-api"}, Body: "A NOTE OF BORA'S.\n"})
-	tm.run("bora", thread+"\n", exitOK, "/003-note.v1.md.", "", "approve", thread)
-	out := tm.run("ada", "", exitOK, "seq 2: not delivered to your agent: your human delivers it in rapt\n", "", "show", "--full", thread)
-	check(t, "ada's show", out, "seq 3: not shown to your agent: your human reads it in rapt\n")
+	tm.run("bora", thread+"\n", exitOK, "Sent your note.", "", "approve", thread)
+	out := tm.run("ada", "", exitOK, "\nnot delivered to your agent: your human delivers it in rapt\n", "", "show", "--full", thread)
+	check(t, "ada's show", out, "\nnot shown to your agent: your human reads it in rapt\n")
 	check(t, "ada's show", out, flow.Gutter+"**Q1.** Where does a refund change state?") // her own request
 	if strings.Contains(out, "In advance()") || strings.Contains(out, "A NOTE") {
 		t.Errorf("ada's agent reads an answer not delivered, or the note:\n%s", out)
 	}
-	tm.run("ada", thread+"\n", exitOK, "Delivered seq 2 of "+thread, "", "deliver", thread)
+	tm.run("ada", thread+"\n", exitOK, "Delivered bora 2.", "", "deliver", thread)
 	out = tm.run("ada", "", exitOK, flow.Gutter+"**A1.** [answered] In advance()", "", "show", thread)
 	if strings.Contains(out, "A NOTE") {
 		t.Errorf("ada's agent reads the note:\n%s", out)
@@ -320,14 +320,14 @@ func TestOlderDraftRefused(t *testing.T) {
 	u := newTUI(t, r.tm, "ada")
 	u.pick(thread, "delete it")
 	u.keys("enter")
-	u.want("│Drafted by an older rapt: delete it and draft a document instead\n", "core-api · "+thread)
+	u.want("│Drafted by an older rapt: delete it and draft a document instead\n", "│core-api\n")
 	u.keys("m")
 	u.want("│ Open   │", "│ Delete │")
 	u.not("Approve", "│ Edit")
 	u.keys("down", "enter")
 	u.want("Delete this draft? y / n")
 	u.keys("y")
-	u.want("Deleted your draft at seq 1 of " + thread + "; nothing was sent.")
+	u.want("Deleted your draft; nothing was sent.")
 	if draftOf(t, r.tm, "ada", thread) != "" {
 		t.Fatal("the draft is still there")
 	}

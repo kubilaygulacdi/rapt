@@ -1,9 +1,10 @@
 package mcp
 
 import (
-	"strings"
+	"errors"
 	"testing"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -16,20 +17,22 @@ func TestDocumentStatusOwners(t *testing.T) {
 		{Kind: message.KindDocument, Seq: 1, From: "ada", To: old},
 		{Kind: message.KindDocument, Seq: 2, From: "cem", To: old},
 	}}
+	msgs := []flow.Msg{{Msg: th.Messages[0]}, {Msg: th.Messages[1]}, {Msg: message.Message{Kind: message.KindDocument, From: "eve"}, Err: errors.New("invalid")}}
+	msgs[0].Msg.Thread, msgs[1].Msg.Thread = th.ID, th.ID
 	for _, c := range []struct {
 		me   string
 		ok   bool
-		want string
+		want string // with no numbers, each by its thread's id and seq
 	}{
-		{"ada", true, "T-7f3k9q  open  documents with core-api, opened by you\n  seq 1: your document\n  seq 2: a document from cem\n"},
-		{"bora", true, "T-7f3k9q  open  documents with core-api, opened by ada\n  seq 1: a document from ada\n  seq 2: a document from cem\n"},
+		{"ada", true, "T-7f3k9q  open  documents with core-api, opened by you\n  seq 1 of thread T-7f3k9q: your document\n  seq 2 of thread T-7f3k9q: a document from cem\n"},
+		{"bora", true, "T-7f3k9q  open  documents with core-api, opened by ada\n  seq 1 of thread T-7f3k9q: a document from ada\n  seq 2 of thread T-7f3k9q: a document from cem\n"},
 		{"cem", false, ""},
 	} {
-		if s, ok := documentStatus(th, c.me, []string{"bora"}); ok != c.ok || s != c.want {
-			t.Errorf("%s: %q, %v; want %q, %v", c.me, s, ok, c.want, c.ok)
+		if ok := mine(th, c.me, []string{"bora"}); ok != c.ok {
+			t.Errorf("%s: mine = %v, want %v", c.me, ok, c.ok)
 		}
-	}
-	if s, _ := documentStatus(th, "bora", []string{"bora"}); strings.Contains(s, "RAPT-DATA") {
-		t.Error("rapt_status shows a message's text")
+		if s := documentStatus(nil, th, msgs, c.me); c.ok && s != c.want {
+			t.Errorf("%s: %q; want %q", c.me, s, c.want)
+		}
 	}
 }

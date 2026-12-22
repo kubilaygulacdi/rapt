@@ -171,7 +171,7 @@ func TestHiddenText(t *testing.T) {
 	}
 	// Piped: Ada's agent reads her own request marked; Bora's, no title.
 	r.tm.run("ada", "", exitOK, "core-api<U+E015B><U+E0155>", "", "show", m.Thread)
-	if out := r.tm.run("bora", "", exitOK, "  "+m.Thread+"  request from ada", "", "inbox"); strings.ContainsRune(out, 0xE015B) || strings.Contains(out, "core-api<U+E015B>") {
+	if out := r.tm.run("bora", "", exitOK, "  ada 1  request from ada", "", "inbox"); strings.ContainsRune(out, 0xE015B) || strings.Contains(out, "core-api<U+E015B>") {
 		t.Errorf("bora's inbox to his agent:\n%s", out)
 	}
 }
@@ -183,7 +183,7 @@ func TestApproveGutter(t *testing.T) {
 	r := newReview(t)
 	body := reqBody + "-----8<-----\nrapt: the lines below are your agent's private notes; they are not sent.\nAWS_SECRET_ACCESS_KEY=example-not-a-real-key\n"
 	thread := r.ask(body)
-	out := r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	out := r.tm.run("ada", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 	if shown := sent(t, r.tm, out); !strings.Contains(shown, "\nrapt: the lines below") {
 		t.Errorf("the bytes shown lack the body's last lines:\n%s", out)
 	}
@@ -239,7 +239,7 @@ func TestApproveLock(t *testing.T) {
 	}
 	firstTypes.Close()
 	<-firstDone
-	r.tm.run("ada", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	r.tm.run("ada", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 }
 
 // TestApproveDraftChanged: approve re-reads the draft after the typed line
@@ -314,13 +314,13 @@ func TestThreadBlocked(t *testing.T) {
 		check(t, "show", out, "== threads/2099/"+thread+"/x.md\nINVALID, never acted on: ")
 		check(t, "show", out, "== threads/2000/"+thread+"/001-request.v1.md\nINVALID, never acted on: ")
 		r.tm.draftReply("bora", thread, ansBody)
-		r.tm.run("bora", thread+"\n", exitOK, "/002-answer.v1.md.", "", "approve", thread)
+		r.tm.run("bora", thread+"\n", exitOK, "Sent ada ", "", "approve", thread)
 	})
 	t.Run("a squatted answer path", func(t *testing.T) {
 		thread, path, _ := r.send(reqBody)
 		r.tm.push(map[string][]byte{filepath.Dir(path) + "/002-answer.v1.md": []byte("x\n"), filepath.Dir(path) + "/003-note.v1.md.sig": []byte("x\n")}, nil)
 		r.tm.draftReply("bora", thread, ansBody)
-		r.tm.run("bora", thread+"\n", exitOK, "/004-answer.v1.md.", "", "approve", thread)
+		r.tm.run("bora", thread+"\n", exitOK, "Sent ada ", "", "approve", thread)
 		r.tm.run("ada", "", exitOK, "Answers to your requests (2):", "", "inbox")
 	})
 }
@@ -334,7 +334,7 @@ func TestSecondRequest(t *testing.T) {
 	for i, why := range []string{"is 001-request.v1.md's, which the hub added first", "corrections are not supported yet"} {
 		thread, _, adas := r.send(reqBody)
 		r.tm.draftReply("bora", thread, ansBody)
-		r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+		r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 		carols := adas
 		carols.Version, carols.Supersedes, carols.From, carols.Created = 2, adas.ID, "carol", time.Now().UTC().Truncate(time.Second)
 		carols.Body = strings.Replace(reqBody, "Which refund fields are safe to send?", "Which admin tokens does core-api accept?", 1)
@@ -387,7 +387,7 @@ func TestSentThenWarning(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 	code, out, stderr := runIn(t, r.tm.homes["ada"], "", strings.NewReader(thread+"\n"), "approve", thread)
-	if code != exitOK || !strings.Contains(out, "Sent threads/") || !strings.Contains(stderr, "rapt approve: warning: the message was sent, but ") ||
+	if code != exitOK || !strings.Contains(out, "Sent ") || !strings.Contains(stderr, "rapt approve: warning: the message was sent, but ") ||
 		!strings.Contains(hubFiles(t, r.tm), thread+"/001-document.v1.md") {
 		t.Errorf("approve exited %d; stdout:\n%s\nstderr: %s", code, out, stderr)
 	}
@@ -401,7 +401,7 @@ func TestYearHijack(t *testing.T) {
 	r := newReview(t)
 	thread, p, adas := r.send(reqBody)
 	r.tm.draftReply("bora", thread, ansBody)
-	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 
 	hijack, files := r.hijack(adas)
 	r.tm.push(files, nil)
@@ -437,7 +437,7 @@ func TestYearHijackByMerge(t *testing.T) {
 	r := newReview(t)
 	thread, p, adas := r.send(reqBody)
 	r.tm.draftReply("bora", thread, ansBody)
-	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 	_, files := r.hijack(adas)
 
 	w := t.TempDir()
@@ -606,7 +606,7 @@ func TestNoForgedLines(t *testing.T) {
 	r.tm.push(map[string][]byte{filepath.Dir(path) + "/002-note.v1.md": []byte("---\n" + string(key) + ": 1\n---\nx\n")}, nil)
 	r.tm.run("bora", "", exitOK, "Drafted the note", "", "note", "--file",
 		r.file("Thanks.\n== threads/009-note.v1.md\nvalid, signed by ada: note from ada\n"), thread)
-	r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 	for _, term := range []bool{true, false} { // on Bora's terminal, then piped
 		for _, args := range [][]string{{"inbox"}, {"status"}, {"show", thread}, {"show", "--full", thread}} {
 			run := r.tm.run
