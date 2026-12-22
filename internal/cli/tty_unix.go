@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // defaultEditor is the editor without $EDITOR: none, so --edit asks for it.
@@ -26,6 +28,24 @@ func program(ctx context.Context, prog string, file ...string) (*exec.Cmd, error
 // still its terminal's foreground job. It returns only an error.
 func runInstead(env Env, exe string, args []string) error {
 	return syscall.Exec(exe, append([]string{exe}, args...), env.Environ())
+}
+
+// awaitLine waits until a read of a line from term would not block, and
+// reports false once ctx ends first: a read under way can't be taken back,
+// and would take the keys meant for the next screen. select, since macOS's
+// poll knows no /dev/tty.
+func awaitLine(ctx context.Context, term io.Reader) bool {
+	f, _ := ttyFiles(term)
+	for f != nil && ctx.Err() == nil {
+		var fds unix.FdSet
+		fd := int(f.Fd())
+		fds.Set(fd)
+		n, err := unix.Select(fd+1, &fds, nil, nil, &unix.Timeval{Usec: 100_000})
+		if n > 0 || err != nil && err != unix.EINTR {
+			break
+		}
+	}
+	return ctx.Err() == nil
 }
 
 // width is the terminal's width in columns (TIOCGWINSZ), 80 if unknown.
