@@ -583,6 +583,9 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 			return false
 		}
 		e := wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project}
+		if n, err := f.Numbers(); err == nil {
+			e.Ref = n.Ref(n.Of(a.Path))
+		}
 		if _, msgs, err := f.Thread(thread); err == nil {
 			if of, ok := flow.CorrectsIn(a.Msg, msgs); ok {
 				e.Corrects = of.Seq
@@ -638,7 +641,7 @@ func sessionReply(env Env, shim string, claudes func() []string) func(context.Co
 			return false, ""
 		}
 		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
-		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq}
+		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, Ref: h.Ref}
 		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now(), func() error { return wake.Queue(dir, e) }); errors.Is(err, delivery.ErrHeld) {
 			return false, "flagged"
 		} else if err != nil {
@@ -660,7 +663,7 @@ func sessionAttend(env Env, shim string, claudes func() []string) func(context.C
 		if (a.Need == "send" || a.Need == "reply") && wake.DraftedHere(shim, a.Thread, a.Seq) {
 			return
 		}
-		e := wake.Event{Kind: wake.Attention, Need: wake.Need(a.Need), Thread: a.Thread, From: a.Other, Project: a.Project}
+		e := wake.Event{Kind: wake.Attention, Need: wake.Need(a.Need), Thread: a.Thread, From: a.Other, Project: a.Project, Ref: a.Ref}
 		var mine, rest []string
 		for _, id := range claudes() {
 			if d, ok := wake.Dir(shim, id); ok && a.Mine != "" && wake.Root(d) != "" && mappedProject(ctx, env, wake.Root(d)) == a.Mine {

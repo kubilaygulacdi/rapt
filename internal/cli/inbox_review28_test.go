@@ -131,7 +131,7 @@ func TestReview28LateAnswerAcrossGates(t *testing.T) {
 	}
 	u.send(uv.PrimaryDeviceAttributesEvent{62, 22})
 	u.send(click(yx, yy))
-	u.want("Sent threads/")
+	u.want("Sent ")
 }
 
 // TestReview28QueryAfterLine: 'rapt inbox --tui' as Bubble Tea runs it.

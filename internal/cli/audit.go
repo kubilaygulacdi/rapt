@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/config"
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -29,14 +30,25 @@ hashes and short details, never message text.
 Each entry carries the hash of the entry before it. If that chain is broken,
 this prints what it can read and fails; 'rapt audit verify' checks the chain.`,
 		flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&thread, "thread", "", "show only the entries of this thread, e.g. T-7f3k9q")
+			fs.StringVar(&thread, "thread", "", "show only the entries of the thread of this document, e.g. \"emma 7\"")
 		},
-		run: func(_ context.Context, env Env, args []string) error {
+		run: func(ctx context.Context, env Env, args []string) error {
 			if err := noArgs(args); err != nil {
 				return err
 			}
-			if thread != "" && !message.ValidThreadID(thread) {
-				return usageError{fmt.Sprintf("--thread %q is not a thread id like T-7f3k9q", thread)}
+			if thread != "" && !flow.IsRef(thread) {
+				return usageError{fmt.Sprintf("--thread %q is not a document's number, like \"emma 7\"", thread)}
+			}
+			if thread != "" && !message.ValidThreadID(thread) { // the numbers are the hub's; an id needs no hub
+				f, err := openFlow(ctx, env)
+				if err != nil {
+					return err
+				}
+				x, _, err := f.Find(thread)
+				if err != nil {
+					return err
+				}
+				thread = x.Thread
 			}
 			log, _, err := auditLog(env)
 			if err != nil {

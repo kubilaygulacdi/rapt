@@ -46,7 +46,7 @@ func TestShowHuman(t *testing.T) {
 	}{
 		{"on a terminal", show(true), human, exact},
 		{"--full", show(true, "--full"), exact, human},
-		{"piped", show(false), append(exact[:2:2], "\n\nseq 2: not delivered to your agent: your human delivers it in rapt\n"), append(human, exact[2])},
+		{"piped", show(false), append(exact[:2:2], "\n\nnot delivered to your agent: your human delivers it in rapt\n"), append(human, exact[2])},
 	} {
 		for _, w := range c.want {
 			if !strings.Contains(c.out, w) {
@@ -70,21 +70,21 @@ func TestTUIFullText(t *testing.T) {
 	second, _, _ := r.send(reqBody)
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(40, 30) // the sidebar's width: enter opens the reading screen
-	u.pick(first, "Waiting for Bora")
+	u.pick(first, "· waiting for reply")
 	u.keys("enter")
 	u.m.SetSize(120, 30) // the shell gives it the whole area
-	u.want("── Ada · request · ", "Q1. Where does a refund")
+	u.want("── #1 · You · request · ", "Q1. Where does a refund")
 	u.not("**Q1.**", "[ Full text ]")
 	u.keys("f")
-	u.want("valid, signed by ada: request 1", "**Q1.** Where does a refund")
+	u.want("valid, signed by ada: request", "**Q1.** Where does a refund")
 	u.keys("f")
-	u.want("── Ada · request · ")
+	u.want("── #1 · You · request · ")
 	u.keys("f", "esc")
 	u.m.SetSize(40, 30)
-	u.pick(second, "Waiting for Bora")
+	u.pick(second, "· waiting for reply")
 	u.keys("enter")
 	u.m.SetSize(120, 30)
-	u.want("── Ada · request · ")
+	u.want("── #2 · You · request · ")
 	u.not("valid, signed by")
 }
 

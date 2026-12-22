@@ -1183,6 +1183,71 @@ func (g *Git) AddedOrder(dir string, keep func(path string) bool) ([]string, err
 	return order, nil
 }
 
+// Addition is a file a commit of the hub's history added: its path, git
+// mode ("100644" for a regular file) and object id, as that commit has them.
+type Addition struct{ Path, Mode, OID string }
+
+// Tip is the commit the local tip is at, in full, "" before the first.
+func (g *Git) Tip() (string, error) { return g.tip(context.Background()) }
+
+// Descends reports whether commit tip has commit old in its history: false
+// if either is not in this repo.
+func (g *Git) Descends(old, tip string) bool {
+	_, err := g.git(context.Background(), "merge-base", "--is-ancestor", old, tip)
+	return err == nil
+}
+
+// AddedIn calls each, for each commit after from ("" for the history's
+// start) up to tip, oldest first, with the files below dir it added whose
+// paths keep accepts, sorted by path, if any. Like FirstAdded's, the order
+// is one no later push can change. The output is read as it comes, holding
+// one commit's accepted files, so no number of files makes it fail.
+func (g *Git) AddedIn(from, tip, dir string, keep func(path string) bool, each func([]Addition)) error {
+	if err := CheckPath(dir); err != nil {
+		return err
+	}
+	rng := tip
+	if from != "" {
+		rng = from + ".." + tip
+	}
+	var in []Addition // the commit's so far
+	var next Addition // whose path comes next; no Mode: none
+	flush := func() {
+		if len(in) > 0 { // sorted here: my git config may order a diff its own way
+			slices.SortFunc(in, func(a, b Addition) int { return strings.Compare(a.Path, b.Path) })
+			each(in)
+			in = nil
+		}
+	}
+	// \x02 starts each commit's record, then per file
+	// ":<old mode> <mode> <old> <oid> A" and its path, each ended by NUL.
+	stdout := &capped{max: maxOutput, keep: func(rec string) bool {
+		if next.Mode != "" && strings.HasPrefix(rec, dir+"/") {
+			if next.Path = rec; keep(rec) {
+				in = append(in, next)
+			}
+			next = Addition{}
+			return false
+		}
+		next = Addition{}
+		switch rec = strings.TrimLeft(rec, "\n"); {
+		case strings.HasPrefix(rec, "\x02"):
+			flush()
+		case strings.HasPrefix(rec, ":"):
+			if f := strings.Fields(rec); len(f) == 5 {
+				next = Addition{Mode: f[1], OID: f[3]}
+			}
+		}
+		return false
+	}}
+	_, err := g.gitTo(context.Background(), g.repo, nil, []string{"GIT_LITERAL_PATHSPECS=1"}, stdout,
+		"log", "--reverse", "--topo-order", "--diff-filter=A", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=%x02", rng, "--", dir+"/")
+	if err == nil {
+		flush()
+	}
+	return err
+}
+
 // Head is the local tip, abbreviated.
 func (g *Git) Head(ctx context.Context) (string, error) {
 	out, err := g.git(ctx, "rev-parse", "--short=12", tipRef)

@@ -254,5 +254,5 @@ func (tm *team) atSeq(m message.Message, seq int) {
 func (tm *team) reply(name, thread, body string) {
 	tm.t.Helper()
 	tm.draftReply(name, thread, body)
-	tm.run(name, thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	tm.run(name, thread+"\n", exitOK, "Sent ", "", "approve", thread)
 }

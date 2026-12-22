@@ -132,7 +132,7 @@ func mine(f *flow.Flow, thread string) (message.Message, []flow.Msg, error) {
 		return dir != "" && m.Err == nil && m.Path == dir+"/001-request.v1.md" && m.Msg.From == f.Me.Handle
 	})
 	if i < 0 {
-		return message.Message{}, nil, fmt.Errorf("thread %s %w", thread, errNotMine)
+		return message.Message{}, nil, fmt.Errorf("that thread %w", errNotMine)
 	}
 	req := msgs[i].Msg
 	return req, slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil }), nil
@@ -146,7 +146,7 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 	req, all, err := Answers(f, thread)
 	answers := slices.DeleteFunc(slices.Clone(all), func(m flow.Msg) bool { return seq != 0 && m.Msg.Seq != seq })
 	if at := strings.TrimSuffix(fmt.Sprintf(" at seq %d", seq), " at seq 0"); err == nil && len(answers) == 0 {
-		err = fmt.Errorf("thread %s has no valid answer to your request%s; 'rapt show %s' lists its messages. Nothing was delivered", thread, at, thread)
+		err = fmt.Errorf("that thread has %w%s; 'rapt show' lists its messages. Nothing was delivered", ErrNoAnswer, at)
 	}
 	if err == nil {
 		a = slices.MaxFunc(answers, func(x, y flow.Msg) int { return cmp.Or(x.Msg.Seq-y.Msg.Seq, x.Msg.Version-y.Msg.Version) })
@@ -165,13 +165,31 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 			open = append(open, fmt.Sprintf("Q%d", q))
 		}
 	}
+	n, err := f.Numbers()
+	if err != nil {
+		return flow.Msg{}, nil, "", err
+	}
 	what, corrects := "The answer", ""
 	if of, ok := flow.CorrectsIn(a.Msg, all); ok {
-		what, corrects = "The corrected answer", fmt.Sprintf("\n  corrects  the answer at seq %d", of.Seq)
+		i := slices.IndexFunc(all, func(m flow.Msg) bool { return m.Err == nil && m.Msg.ID == of.ID })
+		what, corrects = "The corrected answer", "\n  corrects  "+cmp.Or(n.Ref(n.Of(all[i].Path)), "an earlier answer")
 	}
-	header = fmt.Sprintf("%s %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s%s\nrapt will deliver this text to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
-		what, a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"), corrects)
+	header = fmt.Sprintf("%s %s\n  file      %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s%s\nrapt will deliver this text to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
+		what, n.Ref(n.Of(a.Path)), a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"), corrects)
 	return a, raw, header, nil
+}
+
+// ErrNoAnswer is Pick's error, wrapped, when it finds no answer.
+var ErrNoAnswer = errors.New("no valid answer to your request")
+
+// Ready is the line the person may give their agent once they delivered m,
+// an answer whose number is ref, "" for none.
+func Ready(ref string, m message.Message) string {
+	read := fmt.Sprintf("document %q", ref)
+	if ref == "" {
+		read = "thread " + m.Thread
+	}
+	return fmt.Sprintf("rapt: an answer from %s is ready: call rapt_read with %s", m.From, read)
 }
 
 // Deliver delivers a, the answer Pick returned, once its human, shown its

@@ -26,7 +26,7 @@ func TestTUILive(t *testing.T) {
 		{"Ada asks", func() { thread, _, _ = r.send(reqBody) }, "Your request to Bora was sent", "New request from Ada: Refund webhook: checkout-web and core-api"},
 		{"Bora answers", func() {
 			r.tm.draftReply("bora", thread, ansBody)
-			r.tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+			r.tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 		}, "Bora answered: Refund webhook: checkout-web and core-api", "Your answer to Ada was sent"},
 		{"Ada drafts a note", func() { r.tm.run("ada", "", exitOK, "", "", "note", "--file", r.file("Thanks.\n"), thread) }, "", ""},
 	} {
@@ -80,8 +80,8 @@ func TestTUISendSyncs(t *testing.T) {
 	opens, waits := u.opens, len(u.waits)
 	u.menu(1) // all of it fits: the dialog at once
 	u.click("[ Yes ]", false)
-	u.want("Sent threads/", "Your document to Bora was sent", "waiting for Bora")
-	if v := u.view(); strings.Index(v, "Approve draft · Bora") > strings.Index(v, "Waiting for Bora") {
+	u.want("Sent ", "Your document to Bora was sent", "waiting for Bora")
+	if v := u.view(); strings.Index(v, "Approve draft · Bora") > strings.Index(v, "· waiting for reply") {
 		t.Errorf("the newer draft is not first:\n%s", v)
 	}
 	if u.opens != opens+2 || len(u.waits) != waits || !slices.Equal(u.notices, []string{"Your document to Bora was sent"}) {

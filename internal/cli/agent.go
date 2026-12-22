@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -98,24 +100,27 @@ func deliverCmd() *command {
 	var full bool
 	return &command{
 		name:  "deliver",
-		args:  "<thread>",
+		args:  "<document>",
 		short: "Show an answer, then hand its exact bytes to your coding agent (on a terminal)",
-		long: `Show an answer to your request (by default the latest) as approve shows a
-draft, as a person reads it or with --full its exact bytes, after its
-sender, project, commit and open questions. Type the thread id to deliver
-its exact bytes: your coding agent can then read them with rapt_read, as
+		long: `Show an answer to your request, named by its number ("rapt deliver emma
+7"), as approve shows a draft, as a person reads it or with --full its
+exact bytes, after its sender, project, commit and open questions. Type
+its number the same way ("emma 7") to deliver its exact bytes: your coding agent can then read them with rapt_read, as
 untrusted data. Like approve, deliver uses only the terminal it runs in the
 foreground of: your agent can't deliver to itself.`,
 		flags: func(fs *flag.FlagSet) {
-			fs.IntVar(&seq, "seq", 0, "deliver the answer at this seq instead")
+			fs.IntVar(&seq, "seq", 0, "with a thread's id: deliver the answer at this seq, not the latest")
 			fs.BoolVar(&full, "full", false, "show the exact bytes, not a person's view of them")
 		},
 		run: func(ctx context.Context, env Env, args []string) error {
-			if len(args) != 1 || !message.ValidThreadID(args[0]) || seq < 0 {
-				return usageError{"want one argument, a <thread> id like T-7f3k9q, and at most a positive --seq"}
+			name, ok := named(args)
+			if !ok || seq < 0 {
+				return usageError{"want " + wantNamed}
 			}
-			thread := args[0]
-			term, err := terminal(env, "deliver", "the answer", thread, "Nothing was delivered")
+			if seq != 0 && !message.ValidThreadID(name) {
+				return usageError{name + " is one answer already: leave --seq out"}
+			}
+			term, err := terminal(env, "deliver", "the answer", name, "Nothing was delivered")
 			if err != nil {
 				return err
 			}
@@ -124,13 +129,22 @@ foreground of: your agent can't deliver to itself.`,
 			var a flow.Msg
 			var raw []byte
 			var header string
+			var x flow.Found
+			var n *flow.Numbers
 			if err == nil {
-				a, raw, header, err = delivery.Pick(f, thread, seq)
+				x, n, err = f.Find(name)
+			}
+			if err == nil {
+				a, raw, header, err = delivery.Pick(f, x.Thread, cmp.Or(x.Seq, seq))
+			}
+			if x.Seq != 0 && (errors.Is(err, delivery.ErrNoAnswer) || err == nil && a.Path != x.Path) {
+				err = fmt.Errorf("%s is not a valid answer to your request: 'rapt show %s' shows its thread. Nothing was delivered", n.Ref(x.Number), n.Ref(x.Number))
 			}
 			if err != nil {
 				return err
 			}
-			if err := show(ctx, env, term, f, header, raw, a.Msg, true, full, "Type "+thread+" to deliver them, anything else to stop: "); err != nil {
+			ref := refOf(n, a) // of the very answer shown
+			if err := show(ctx, env, term, f, header, raw, a.Msg, true, full, "Type "+ref+" to deliver them, anything else to stop: "); err != nil {
 				return err
 			}
 			in := bufio.NewReader(term)
@@ -138,14 +152,16 @@ foreground of: your agent can't deliver to itself.`,
 				return err
 			}
 			line, _ := in.ReadString('\n')
-			if strings.TrimSpace(line) != thread {
+			typed := strings.TrimSpace(line)
+			if typed != ref && typed != a.Msg.Thread {
 				fmt.Fprintln(term)
+				return fmt.Errorf("you typed %.20q, not %s: nothing was delivered", typed, ref)
 			}
-			err = delivery.Deliver(func() (*flow.Flow, error) { return openFlow(ctx, env) }, a, strings.TrimSpace(line), now())
+			err = delivery.Deliver(func() (*flow.Flow, error) { return openFlow(ctx, env) }, a, a.Msg.Thread, now())
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(env.Stdout, "Delivered seq %d of %s. Tell your agent:\nrapt: answer for %s from %s is ready — call rapt_read(\"%s\")\n", a.Msg.Seq, thread, thread, a.Msg.From, thread)
+			fmt.Fprintf(env.Stdout, "Delivered %s. Tell your agent:\n%s\n", ref, delivery.Ready(n.Ref(n.Of(a.Path)), a.Msg))
 			return nil
 		},
 	}

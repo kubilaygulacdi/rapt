@@ -159,15 +159,15 @@ func (f *Flow) DraftAt(thread string, seq int) (message.Message, error) {
 	switch {
 	case err != nil:
 	case len(ds) == 0 && seq != 0:
-		err = fmt.Errorf("you have no draft at seq %d in thread %s", seq, thread)
+		err = fmt.Errorf("you have no draft at seq %d in that thread", seq)
 	case len(ds) == 0:
-		err = fmt.Errorf("you have 0 drafts in thread %s (see rapt_draft_document, 'rapt note' and 'rapt close')", thread)
+		err = errors.New("you have no draft in that thread (see rapt_draft_document, 'rapt note' and 'rapt close')")
 	case len(ds) > 1:
 		var s []string
 		for _, d := range ds {
 			s = append(s, fmt.Sprintf("seq %d (%s)", d.Seq, d.Kind))
 		}
-		err = fmt.Errorf("you have %d drafts in thread %s: %s; pick one with --seq", len(ds), thread, strings.Join(s, ", "))
+		err = fmt.Errorf("you have %d drafts in that thread: %s; pick one with --seq", len(ds), strings.Join(s, ", "))
 	}
 	if err != nil {
 		return message.Message{}, err
@@ -906,7 +906,7 @@ func (f *Flow) allowed(m message.Message, before []Msg) error {
 	req, asked := valid[0], 0
 	for _, x := range valid {
 		if x.Kind == message.KindClose {
-			return fmt.Errorf("the thread was closed at seq %d", x.Seq)
+			return errors.New("the thread is closed")
 		}
 		if n := len(x.Questions); n > 0 {
 			asked = max(asked, x.Questions[n-1])

@@ -1,12 +1,15 @@
 package inbox
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 )
 
 // The rows (docs/design.md §2.4) go by where each thread stands for me,
@@ -20,12 +23,16 @@ import (
 // still decides routing, notifications and what rapt tells my agent.
 // Each group has its heading and count, its rows newest first.
 //
-// A thread's row is two lines: its glyph and title, then what happens next
-// for me, the other person and how long ago it last moved:
+// A thread's row is two lines: its glyph and title, then its latest
+// document's number (flow.Number), what happens next for me and how long
+// ago it last moved. A thread with my draft says that, with no number, and
+// the other person:
 //
-//	NEEDS YOU (1)
+//	NEEDS YOU (2)
 //	 ● Refund events
-//	   Emma replied · 2m
+//	   Emma #7 · replied · 2m
+//	 ● Payment validation
+//	   Approve draft · Alex · 5m
 const (
 	gNeeds = iota
 	gWaiting
@@ -225,10 +232,78 @@ func next(r row) (text, name, after string) {
 	return strings.ToUpper(r.status[:1]) + r.status[1:], "", ""
 }
 
-// second is r's second line, w columns wide: what happens next, the other
-// person (at most 14 columns) unless it named them, and its age, which is
-// never cut: "Approve draft · Alex · 5m". A name in the words is cut
-// first, to leave them whole: "Bartholomew L… replied · 2m".
+// number is the number r shows: of its thread's latest document, or, where
+// its words are about one on its way to my agent, read by it or held for
+// me, that one's. ok is false for none: a thread with a draft of mine is
+// about that, which has none.
+func number(r row) (x flow.Number, ok bool) {
+	x = r.num
+	switch r.status {
+	case "connecting", "agent to read", "delivery failed", "agent read it", "with your agent", "held document", "held documents":
+		if r.about.N > 0 {
+			x = r.about
+		}
+	}
+	return x, x.N > 0 && r.kind != 'D'
+}
+
+// hash is number as a second line has it after the name: " #7", "" for
+// none.
+func hash(r row) string {
+	x, ok := number(r)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(" #%d", x.N)
+}
+
+// numbered is s, or the longest of the shorter forms after it that fits, in
+// w columns after r's name (at most 14) and number: "Emma #7 · replied · 2m".
+// Too narrow for the last, its name is cut, never the number.
+func numbered(r row, w int, s ...string) string {
+	n := hash(r)
+	for _, t := range s {
+		if l := fit(r.with, 14) + n + " · " + t; ansi.StringWidth(l) <= w {
+			return l
+		}
+	}
+	t := n + " · " + s[len(s)-1]
+	return fit(fit(r.with, max(w-ansi.StringWidth(t), 2))+t, w)
+}
+
+// shortWords are the words of a numbered row (words) in a narrow sidebar.
+var shortWords = map[string]string{"waiting for reply": "waiting", "new document": "new", "going to your Claude": "to your Claude"}
+
+// words is what happens next for me on r after its number, which names the
+// other person already: "replied", "waiting for reply", "new document". In
+// a project's count it still says who: "Emma replied".
+func (r row) words() string {
+	text, name, after := next(r)
+	switch {
+	case strings.HasPrefix(r.status, "waiting for "):
+		return "waiting for reply"
+	case name != "" && name == r.with:
+		return strings.TrimSpace(after)
+	case name != "":
+		return text + name + after
+	}
+	return lower(text)
+}
+
+// lower is s, rapt's words, going on after a number: its first letter small.
+func lower(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
+// second is r's second line, w columns wide: its number, what happens next
+// and its age: "Emma #7 · replied · 2m"; in a narrow sidebar its words
+// take their short form, "Emma #7 · waiting · 2m", then the name is cut,
+// never the number. With no number, what happens next, the other
+// person unless it named them, and its age: "Approve draft · Alex · 5m", a
+// name in the words cut first, to leave them whole.
 func (m *Model) second(r row, w int) string {
 	if s, ok := m.transition(r, w); ok {
 		return s
@@ -237,6 +312,14 @@ func (m *Model) second(r row, w int) string {
 	tail := ""
 	if a := age(r.at, m.now()); a != "" {
 		tail = " · " + a
+	}
+	if hash(r) != "" {
+		words := r.words()
+		short := cmp.Or(shortWords[words], words)
+		if name != "" && name != r.with { // a project's count: its name goes with the number, so who wrote goes first
+			short = strings.TrimSpace(after)
+		}
+		return numbered(r, w, words+tail, short+tail)
 	}
 	s := text
 	switch who := fit(r.who, 14); {
@@ -255,6 +338,16 @@ func (m *Model) second(r row, w int) string {
 		return fit(s, room) + tail
 	}
 	return fit(s+tail, w)
+}
+
+// details is r's projects and its latest document's number, for its
+// details: "merchant-ui → payments-api · Emma #7".
+func details(r row) string {
+	d := repos(r)
+	if n := hash(r); n != "" {
+		d += " · " + r.with + n
+	}
+	return strings.TrimPrefix(d, " · ")
 }
 
 // repos is r's projects for its details: "checkout-web → core-api", the
@@ -363,8 +456,8 @@ var shortNext = map[string]string{"connecting": "Connecting…", "agent to read"
 // transition is r's second line, w columns wide, while its document is on
 // its way to my agent, waits for its read, or failed, or one is held for
 // me: its words come
-// whole, before its age and then the other person, never cut; a narrower
-// line takes their short form. ok is false for any other row.
+// whole, after its number or before the other person, never cut, and its
+// age if there is room; a narrower line takes their short form. ok is false for any other row.
 func (m *Model) transition(r row, w int) (s string, ok bool) {
 	short, ok := shortNext[r.status]
 	if !ok {
@@ -375,6 +468,12 @@ func (m *Model) transition(r row, w int) (s string, ok bool) {
 		return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " · ")
 	}
 	a := age(r.at, m.now())
+	if n := hash(r); n != "" {
+		if ansi.StringWidth("E…"+n+" · "+short) > w { // no room for a name and the number
+			return fit(short, w), true
+		}
+		return numbered(r, w, join(lower(text), a), lower(text), join(lower(short), a), lower(short)), true
+	}
 	for _, c := range []string{join(text, r.who, a), join(text, a), text, join(short, a), short} {
 		if ansi.StringWidth(c) <= w {
 			return c, true

@@ -87,7 +87,7 @@ func TestReadingScreen(t *testing.T) {
 		t.Fatal("Enter did not open the reading screen")
 	}
 	v := ansi.Strip(m.View().Content)
-	for _, w := range []string{"│Ready: check and send", "│core-api · T-1", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
+	for _, w := range []string{"│Ready: check and send", "│core-api\n", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
 		"│Q1. Where does a refund change state?", "│<U+001B>[31mred<U+001B>[m", "esc back"} {
 		if !strings.Contains(v, w) {
 			t.Errorf("the reading screen lacks %q:\n%s", w, v)
@@ -98,7 +98,7 @@ func TestReadingScreen(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
 	v = ansi.Strip(m.View().Content)
-	for _, w := range []string{"── Bora · answer · 3 Dec 11:04", "A1. [answered] In advance().", "── Your follow-up, not sent yet · 3 Dec", "Q2. And the fields?"} {
+	for _, w := range []string{"── Bora · answer · 3 Dec 11:04", "A1. [answered] In advance().", "── draft · Your follow-up, not sent yet", "Q2. And the fields?"} {
 		if !strings.Contains(v, w) {
 			t.Errorf("at the end, the reading screen lacks %q:\n%s", w, v)
 		}

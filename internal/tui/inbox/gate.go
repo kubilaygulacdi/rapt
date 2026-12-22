@@ -634,12 +634,14 @@ func (m *Model) confirm(g *gate) tea.Cmd {
 	if !g.deliver {
 		return nil
 	}
+	num := m.snap.numbers.Of(a.Path)
+	label, ref := cmp.Or(one(m.snap.numbers.Label(num)), "the answer"), m.snap.numbers.Ref(num)
 	return func() tea.Msg {
 		err := d.Check()
 		if err == nil {
 			err = delivery.Deliver(func() (*flow.Flow, error) { return d.Open(ctx) }, a, a.Msg.Thread, d.Now())
 		}
-		return result{g: g, err: err, note: fmt.Sprintf("Delivered seq %d of %s. Tell your agent: rapt: answer for %s from %s is ready — call rapt_read(%q)", a.Msg.Seq, a.Msg.Thread, a.Msg.Thread, a.Msg.From, a.Msg.Thread)}
+		return result{g: g, err: err, note: fmt.Sprintf("Delivered %s. Tell your agent: %s", label, delivery.Ready(ref, a.Msg))}
 	}
 }
 
@@ -661,7 +663,11 @@ func (m *Model) approveGate(g *gate) tea.Cmd {
 		}
 		sent, _, err := g.f.Approve(ctx, o, o.Msg.Thread)
 		if sent {
-			note := fmt.Sprintf("Sent %s.", o.Path)
+			name := "your " + string(o.Msg.Kind)
+			if n, nerr := g.f.Numbers(); nerr == nil {
+				name = cmp.Or(one(n.Label(n.Of(o.Path))), name)
+			}
+			note := "Sent " + name + "."
 			if err != nil {
 				note += " Warning: the message was sent, but " + err.Error()
 			}

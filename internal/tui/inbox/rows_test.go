@@ -176,7 +176,7 @@ func TestRows(t *testing.T) {
 		t.Errorf("selected %s, want T-3", th)
 	}
 	// The details beside them: what happens next, then its projects.
-	if right := ansi.Strip(lines[1]); !strings.Contains(right, "│core-api · T-3") {
+	if right := ansi.Strip(lines[1]); !strings.Contains(right, "│core-api") {
 		t.Errorf("no projects in the details: %q", right)
 	}
 

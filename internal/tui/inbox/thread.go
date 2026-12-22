@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -24,6 +23,8 @@ type pane struct {
 	full  bool
 	head  string // what happens next, for me, in plain words
 	name  func(string) string
+	refs  *flow.Numbers // the messages' numbers
+	me    string        // my handle: mine say You
 	lines []string
 	msgs  []flow.Msg // not laid out yet
 	all   []flow.Msg // the thread's messages, for what each replies to
@@ -57,26 +58,27 @@ func (p *pane) find(seq int) (line int, ok bool) {
 // done reports whether p is laid out to its end.
 func (p *pane) done() bool { return p.rest == "" && len(p.msgs) == 0 && p.draft == nil }
 
-// newPane is t's pane, thread's: its top line head, what happens next for
-// me (its row's status in full), then, faint, its projects (repos) and
-// id; earlier, if not "", is the line under them on what my other threads
-// to the project already got (snapshot.earlier). draft, if not nil, is my
-// draft its row is about.
-func newPane(thread string, t message.Thread, msgs []flow.Msg, draft *message.Message, w int, full bool, name func(string) string, earlier, head, repos string) *pane {
-	p := &pane{w: w, full: full, head: head, name: name, msgs: msgs, all: msgs, draft: draft, starts: map[int]int{}}
+// newPane is the pane of r's thread in s: its top line head, what happens
+// next for me (its row's status in full), then, faint, its projects and its
+// latest document's number (details); snapshot.earlier, if any, is the line
+// under them on what my other threads to the project already got. draft, if
+// not nil, is my draft r is about.
+func newPane(s snapshot, r row, draft *message.Message, w int, full bool, head string) *pane {
+	t, msgs, earlier := s.states[r.thread], s.views[r.thread], s.earlier[r.thread]
+	p := &pane{w: w, full: full, head: head, name: s.name, refs: s.numbers, me: s.me, msgs: msgs, all: msgs, draft: draft, starts: map[int]int{}}
 	if draft != nil {
 		b, err := message.Render(*draft)
 		p.mine, p.whole = sha256.Sum256(b), err == nil && shows(draft.Body, w, full)
 	}
 	switch {
 	case !full:
-		p.lines = append(p.lines, fit(bold.Styled(head), w), faint.Styled(fit(strings.Join(slices.DeleteFunc([]string{repos, thread}, func(s string) bool { return s == "" }), " · "), w)))
+		p.lines = append(p.lines, fit(bold.Styled(head), w), faint.Styled(fit(details(r), w)))
 		if earlier != "" {
 			p.lines = append(p.lines, faint.Styled(fit(one(earlier), w)))
 		}
 	case len(t.Messages) > 0:
 		verb := map[bool]string{true: "wrote to", false: "asked"}[t.Messages[0].Kind == message.KindDocument]
-		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s %s %s", t.ID, t.State, t.Messages[0].From, verb, t.Messages[0].To.Project))
+		p.lines = append(p.lines, fmt.Sprintf("%s  %s  %s %s %s", cmp.Or(p.refs.Ref(r.num), t.ID), t.State, t.Messages[0].From, verb, t.Messages[0].To.Project))
 		for q := 1; q <= t.Asked; q++ {
 			p.lines = append(p.lines, fmt.Sprintf("  Q%d  %s", q, cmp.Or(string(t.Status[q]), "not answered yet")))
 		}
@@ -97,27 +99,29 @@ func (p *pane) fill(n int) {
 			d := *p.draft
 			p.draft = nil
 			if p.full {
-				p.lines = append(p.lines, "== your draft, not sent", fmt.Sprintf("%s %d, version %d", d.Kind, d.Seq, d.Version))
+				p.lines = append(p.lines, "== your draft, not sent", string(d.Kind))
 				p.rest = d.Body
 				continue
 			}
-			p.lines = append(append(p.lines, "", p.rule("Your "+what(d, p.all)+", not sent yet · "+when(d))), markdown(flow.Tabs(flow.Printable(d.Body)), p.w)...)
+			p.lines = append(append(p.lines, "", p.rule("draft · Your "+what(d, p.all)+", not sent yet · "+when(d))), markdown(flow.Tabs(flow.Printable(d.Body)), p.w)...)
 			continue
 		}
 		x := p.msgs[0]
 		if x.Err == nil {
 			p.starts[x.Msg.Seq] = len(p.lines) + map[bool]int{false: 1}[p.full] // the heading, after a blank line
 		}
+		n := p.refs.Of(x.Path)
+		hash := map[bool]string{true: fmt.Sprintf("#%d · ", n.N)}[n.N > 0]
 		switch p.msgs = p.msgs[1:]; {
 		case p.full && x.Err != nil:
 			p.lines = append(p.lines, "== "+one(x.Path), "INVALID, never acted on: "+one(x.Err.Error()))
 		case p.full:
-			p.lines = append(p.lines, "== "+one(x.Path), fmt.Sprintf("valid, signed by %s: %s %d", x.Msg.From, x.Msg.Kind, x.Msg.Seq))
+			p.lines = append(p.lines, "== "+cmp.Or(p.refs.Ref(n), x.Msg.Kind.A()), fmt.Sprintf("valid, signed by %s: %s", x.Msg.From, x.Msg.Kind))
 			p.rest = x.Msg.Body
 		case x.Err != nil:
-			p.lines = append(p.lines, "", bold.Styled("INVALID, never acted on"), fit("  "+one(x.Err.Error()), p.w), fit("  "+one(x.Path), p.w))
+			p.lines = append(p.lines, "", bold.Styled(hash+"INVALID, never acted on"), fit("  "+one(x.Err.Error()), p.w), fit("  "+one(x.Path), p.w))
 		default:
-			head := p.name(x.Msg.From) + " · " + what(x.Msg, p.all) + " · " + when(x.Msg)
+			head := hash + map[bool]string{true: "You", false: p.name(x.Msg.From)}[x.Msg.From == p.me] + " · " + what(x.Msg, p.all) + " · " + when(x.Msg)
 			p.lines = append(append(p.lines, "", p.rule(head)), markdown(flow.Tabs(flow.Printable(x.Msg.Body)), p.w)...)
 		}
 	}
@@ -141,8 +145,8 @@ func shows(body string, w int, full bool) bool {
 }
 
 // rule is a message's heading line in the reading view, w columns wide:
-// "── Ada · request · 3 Dec 10:04 ─────", its text, rapt's words and a
-// name, in bold.
+// "── #7 · Emma · document · 3 Dec 10:04 ─────", its text, rapt's words
+// and a name, in bold; mine say You, and a note or a close has no number.
 func (p *pane) rule(text string) string {
 	text = fit(one(text), max(p.w-4, 1))
 	return faint.Styled("── ") + bold.Styled(text) + faint.Styled(" "+strings.Repeat("─", max(p.w-4-ansi.StringWidth(text), 0)))
