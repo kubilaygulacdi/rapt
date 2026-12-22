@@ -68,16 +68,32 @@ func Given(recs []Record, d flow.Msg) bool {
 	return slices.ContainsFunc(recs, func(r Record) bool { return r.Path == d.Path && r.SHA256 == d.Sum })
 }
 
-// Give records that the person gave the document at seq of thread, one
-// someone else wrote, to their own agent: rapt's inbox calls it, on the
-// person's choice there, never a tool an agent can call. open syncs the
-// hub; the document must be a valid one of a thread of documents I opened
-// or whose project I own (Documents), not closed, and its file on the hub
-// the one the person saw, whose SHA-256 is sum. It audits
-// document.given_to_agent, then records it as a delivery: rapt_read then
-// shows it as given, one it held (held) too, while it stays so. Giving it again records it
-// again. The record is kept as the deliveries are (docs/design.md §5).
-func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, now time.Time) (flow.Msg, error) {
+// Choice is a document the person gives to their agent: its seq, and the
+// SHA-256 of its file as they saw it.
+type Choice struct {
+	Seq int
+	Sum string
+}
+
+// Give records that the person gave picks, documents of thread someone
+// else wrote, to their own agent: rapt's inbox calls it, on the person's
+// one choice there, never a tool an agent can call. open syncs the hub;
+// each must be a valid document of a thread of documents I opened or whose
+// project I own (Documents), not closed, and its file on the hub the one
+// the person saw: if one is not, none is given. For each, in the order of
+// picks, it audits document.given_to_agent, then records it as a delivery,
+// all at now: rapt_read then shows it as given, one it held (held) too,
+// while it stays so. Giving one again records it again. The records are
+// kept as the deliveries are (docs/design.md §5). It returns those given,
+// with an error too when a later one could not be recorded.
+func Give(open func() (*flow.Flow, error), thread string, picks []Choice, now time.Time) (given []flow.Msg, err error) {
+	defer func() {
+		if err != nil && len(given) == 0 {
+			err = fmt.Errorf("nothing was given to your agent: %w", err)
+		} else if err != nil {
+			err = fmt.Errorf("only %d of %d documents were given to your agent: %w", len(given), len(picks), err)
+		}
+	}()
 	f, err := open()
 	var docs []flow.Msg
 	closed := false
@@ -88,15 +104,22 @@ func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, n
 		err = fmt.Errorf("thread %s is closed", thread)
 	}
 	if err != nil {
-		return flow.Msg{}, fmt.Errorf("nothing was given to your agent: %w", err)
+		return nil, err
 	}
-	i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == seq && m.Msg.From != f.Me.Handle })
-	if i < 0 {
-		return flow.Msg{}, fmt.Errorf("nothing was given to your agent: thread %s has no valid document at seq %d that someone else wrote", thread, seq)
-	}
-	d := docs[i]
-	if d.Sum != sum {
-		return flow.Msg{}, errors.New("nothing was given to your agent: it changed on the hub since you saw it: open it again")
+	var ds []flow.Msg
+	for _, p := range picks {
+		i := slices.IndexFunc(docs, func(m flow.Msg) bool { return m.Msg.Seq == p.Seq && m.Msg.From != f.Me.Handle })
+		if i < 0 {
+			return nil, fmt.Errorf("thread %s has no valid document at seq %d that someone else wrote", thread, p.Seq)
+		}
+		if docs[i].Sum != p.Sum {
+			what := "it"
+			if len(picks) > 1 {
+				what = fmt.Sprintf("the document at seq %d", p.Seq)
+			}
+			return nil, fmt.Errorf("%s changed on the hub since you saw it: open it again", what)
+		}
+		ds = append(ds, docs[i])
 	}
 	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err == nil {
@@ -104,13 +127,19 @@ func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, n
 		err = safefs.Lock(lock, safefs.LockEx)
 	}
 	if err != nil {
-		return flow.Msg{}, fmt.Errorf("nothing was given to your agent: %w", err)
+		return nil, err
 	}
-	e := audit.Entry{Event: audit.DocumentGivenToAgent, Thread: thread, MsgID: d.Msg.ID, Path: d.Path, ContentSHA256: d.Sum, Detail: fmt.Sprintf("seq %d, from %s", seq, d.Msg.From)}
-	if _, err := f.Log.Append(e); err != nil {
-		return flow.Msg{}, err
+	for _, d := range ds {
+		e := audit.Entry{Event: audit.DocumentGivenToAgent, Thread: thread, MsgID: d.Msg.ID, Path: d.Path, ContentSHA256: d.Sum, Detail: fmt.Sprintf("seq %d, from %s", d.Msg.Seq, d.Msg.From)}
+		if _, err := f.Log.Append(e); err != nil {
+			return given, err
+		}
+		if err := Mark(Dir(f.Data), Record{Thread: thread, Seq: d.Msg.Seq, Path: d.Path, SHA256: d.Sum, Delivered: now}); err != nil {
+			return given, err
+		}
+		given = append(given, d)
 	}
-	return d, Mark(Dir(f.Data), Record{Thread: thread, Seq: seq, Path: d.Path, SHA256: d.Sum, Delivered: now})
+	return given, nil
 }
 
 // ErrHeld is ArriveDocument's error for a reply its human reads first: the
@@ -131,6 +160,22 @@ func held(raw []byte) string {
 		return "it holds characters a terminal does not show"
 	}
 	return ""
+}
+
+// heldDoc is held for d, a valid document someone else wrote.
+func heldDoc(d flow.Msg) (string, error) {
+	raw, err := message.Render(d.Msg) // a valid file's exact bytes (message.Parse), with no second read of the hub
+	if s := sha256.Sum256(raw); err != nil || hex.EncodeToString(s[:]) != d.Sum {
+		return "", fmt.Errorf("seq %d does not render as the file on the hub", d.Msg.Seq)
+	}
+	return held(raw), nil
+}
+
+// Held reports whether d, a valid document someone else wrote, is held for
+// its human until they give it, as Read says of one no record holds.
+func Held(d flow.Msg) bool {
+	why, err := heldDoc(d)
+	return err == nil && why != ""
 }
 
 // ArriveDocument delivers the document at seq of thread, a reply to a

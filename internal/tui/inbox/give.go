@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,10 +13,13 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
-// Give to agent (docs/design.md §6): on a thread of documents whose latest
-// document someone else wrote, the person gives it to their own agent.
-// rapt records it here (delivery.Give), never a tool the agent can call;
-// rapt_read then shows it as given. In rapt ui Deps.Hand then wakes the
+// Give to agent (docs/design.md §6): on a thread of documents with one
+// someone else wrote, the person gives their own agent, in one choice, what
+// waits for them there: the latest such document, and each earlier one
+// held for them (delivery.Held) that they did not give yet or their agent
+// has not read (earlier). A held one that they did not open as it is, is
+// shown first, not given. rapt records each here (delivery.Give), never a
+// tool the agent can call; rapt_read then shows it as given. In rapt ui Deps.Hand then wakes the
 // person's own Claude in the project with rapt's fixed words; if none
 // waits there, the workspace opens one in the project's folder (OpenClaude)
 // and the inbox tries again, for giveFor. Elsewhere the person is told what
@@ -39,6 +44,115 @@ type Handover struct {
 	From, By      string
 	Project, Mine string
 	ID, Path, Sum string // the document's id, hub path and SHA-256, for the audit log
+	Also          []Doc  // the earlier documents given with it, in seq order
+}
+
+// Doc is one document of a Handover.
+type Doc struct {
+	Seq           int
+	ID, Path, Sum string
+}
+
+// Docs are all the documents of h, in seq order.
+func (h Handover) Docs() []Doc {
+	return append(slices.Clone(h.Also), Doc{h.Seq, h.ID, h.Path, h.Sum})
+}
+
+// Before are the seqs of h's documents before its last, nil for none.
+func (h Handover) Before() (seqs []int) {
+	for _, d := range h.Also {
+		seqs = append(seqs, d.Seq)
+	}
+	return seqs
+}
+
+// has reports whether h holds the document at seq.
+func (h Handover) has(seq int) bool { return h.Seq == seq || slices.Contains(h.Before(), seq) }
+
+// what is what h hands over, in words: "it", or "2 documents".
+func (h Handover) what() string {
+	if len(h.Also) > 0 {
+		return fmt.Sprintf("%d documents", len(h.Also)+1)
+	}
+	return "it"
+}
+
+// documentsOf is xs as a Handover's.
+func documentsOf(xs []flow.Msg) (ds []Doc) {
+	for _, x := range xs {
+		ds = append(ds, Doc{x.Msg.Seq, x.Msg.ID, x.Path, x.Sum})
+	}
+	return ds
+}
+
+// earlier are the documents of r's thread that Give to agent gives with the
+// latest one, in seq order.
+func (m *Model) earlier(r row) []flow.Msg {
+	xs := slices.Concat(m.snap.held[r.thread], m.snap.late[r.thread])
+	xs = slices.DeleteFunc(xs, func(x flow.Msg) bool { return x.Msg.Seq >= r.give })
+	slices.SortFunc(xs, func(a, b flow.Msg) int { return a.Msg.Seq - b.Msg.Seq })
+	return xs
+}
+
+// unopened are the documents held for me in r's thread that the reading
+// screen has not shown me as they are now.
+func (m *Model) unopened(r row) []flow.Msg {
+	return slices.DeleteFunc(slices.Clone(m.snap.held[r.thread]), func(x flow.Msg) bool { return m.opened[x.Path] == x.Sum })
+}
+
+// givable reports whether Give to agent applies to r: a thread of
+// documents, not closed, with one someone else wrote, not on its way to my
+// agent already; on my draft in one, only while a document is held for me.
+func (m *Model) givable(r row) bool {
+	return r.give > 0 && m.live(r) == nil && m.replying[r.thread] != r.give &&
+		(r.kind == 't' || r.kind == 'D' && len(m.snap.held[r.thread]) > 0)
+}
+
+// retriable reports whether Retry applies to r: my agent did not read what
+// I gave it. On my draft, only when its hand-over failed here.
+func (m *Model) retriable(r row) bool {
+	switch {
+	case r.give == 0:
+		return false
+	case r.kind == 'D':
+		return m.live(r) == nil && r.given && !r.read && m.failed[r.thread] == r.give
+	}
+	return r.kind == 't' && m.state(r).status == "delivery failed"
+}
+
+// toHold are the documents held for me in r's thread but those I just gave
+// (their records not read yet), and one Deps.Reply works on.
+func (m *Model) toHold(r row) []flow.Msg {
+	g := m.live(r)
+	return slices.DeleteFunc(slices.Clone(m.snap.held[r.thread]), func(x flow.Msg) bool {
+		return g != nil && g.h.has(x.Msg.Seq) || m.replying[r.thread] == x.Msg.Seq
+	})
+}
+
+// holding is r while docs of its thread are held for me: a row with nothing
+// else for me to do needs me for them, any other says so in full. A latest
+// document that is new to me says enough by itself.
+func holding(r row, docs []flow.Msg) row {
+	n := len(docs)
+	if n > 0 && docs[n-1].Msg.Seq == r.give && (r.status == "new" || r.status == "replied") {
+		n--
+	}
+	if n == 0 || r.give == 0 {
+		return r
+	}
+	status, words := "held document", "your agent the held document"
+	if n > 1 {
+		status, words = "held documents", fmt.Sprintf("your agent the %d held documents", n)
+	}
+	switch r.glyph {
+	case done:
+		r.glyph, r.status, r.full = needs, status, "Give "+words
+	case needs:
+		r.full += " · give " + words
+	default:
+		r.full = "Give " + words + " · " + r.full
+	}
+	return r
 }
 
 // OpenClaude asks the workspace to open Claude, with rapt's rules, in a new
@@ -106,24 +220,31 @@ type FocusPane string
 
 func (f FocusPane) FocusPane() string { return string(f) }
 
-// give records r's document as given to my agent, off the UI goroutine.
+// give records r's latest document, and those given with it (earlier), as
+// given to my agent, off the UI goroutine.
 func (m *Model) give(r row) tea.Cmd {
 	ctx, open, now := m.ctx, m.deps.Open, m.now()
 	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine}
 	m.noteHand(r.thread, r.give, now, "giving "+r.title+" to your agent…", false)
-	sum := r.sum // what the row and its reading screen showed
+	picks := make([]delivery.Choice, 0, 1) // each as the row and its reading screen showed it
+	for _, x := range m.earlier(r) {
+		picks = append(picks, delivery.Choice{Seq: x.Msg.Seq, Sum: x.Sum})
+	}
+	picks = append(picks, delivery.Choice{Seq: r.give, Sum: r.sum})
 	return func() tea.Msg {
 		var f *flow.Flow
-		d, err := delivery.Give(func() (*flow.Flow, error) {
+		ds, err := delivery.Give(func() (*flow.Flow, error) {
 			var err error
 			f, err = open(ctx)
 			return f, err
-		}, h.Thread, h.Seq, sum, now)
-		if f != nil {
-			h.By = f.Me.Handle
+		}, h.Thread, picks, now)
+		if err != nil {
+			return gave{h, now, err}
 		}
-		h.ID, h.Path, h.Sum = d.Msg.ID, d.Path, d.Sum
-		return gave{h, now, err}
+		last := ds[len(ds)-1]
+		h.By, h.ID, h.Path, h.Sum = f.Me.Handle, last.Msg.ID, last.Path, last.Sum
+		h.Also = documentsOf(ds[:len(ds)-1])
+		return gave{h, now, nil}
 	}
 }
 
@@ -137,6 +258,15 @@ func typeRead(thread, project string) string {
 	return "in " + where + ", type /rapt read " + thread
 }
 
+// toType is the note of h given with no Claude to hand it to: what to type.
+func toType(h Handover) string {
+	what := "Given to your agent: "
+	if len(h.Also) > 0 {
+		what = h.what() + " given to your agent: "
+	}
+	return what + typeRead(h.Thread, h.Mine) + "."
+}
+
 // gaveMsg handles the end of a Give: with Deps.Hand, it starts handing it
 // over; without, the person is told what to type, and the row waits for
 // the read.
@@ -147,7 +277,7 @@ func (m *Model) gaveMsg(msg gave) tea.Cmd {
 	}
 	delete(m.failed, msg.h.Thread)
 	if m.deps.Hand == nil {
-		m.noteHand(msg.h.Thread, msg.h.Seq, msg.at, "Given to your agent: "+typeRead(msg.h.Thread, msg.h.Mine)+".", false)
+		m.noteHand(msg.h.Thread, msg.h.Seq, msg.at, toType(msg.h), false)
 		return m.sync()
 	}
 	m.giving[msg.h.Thread] = &giving{h: msg.h, grant: msg.at, at: m.now(), until: m.now().Add(giveFor)}
@@ -184,7 +314,7 @@ func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	switch {
 	case msg.pane != "":
 		g.queued, g.until = true, m.now().Add(readFor)
-		m.noteHand(msg.thread, g.h.Seq, g.grant, "Waiting for your Claude"+where+" to read it…", false)
+		m.noteHand(msg.thread, g.h.Seq, g.grant, "Waiting for your Claude"+where+" to read "+g.h.what()+"…", false)
 		if !m.focused || m.now().Sub(g.at) > focusFor {
 			return m.sync() // the person is elsewhere by now: the note only
 		}
@@ -212,7 +342,7 @@ func (m *Model) fail(thread string) {
 	g := m.giving[thread]
 	delete(m.giving, thread)
 	m.failed[thread] = g.h.Seq
-	m.noteHand(thread, g.h.Seq, g.grant, "Delivery failed: your agent did not read it. Choose Retry in its actions (m), or "+typeRead(thread, g.h.Mine)+".", true)
+	m.noteHand(thread, g.h.Seq, g.grant, "Delivery failed: your agent did not read "+map[bool]string{false: "it", true: "all you gave it"}[len(g.h.Also) > 0]+". Choose Retry in its actions (m), or "+typeRead(thread, g.h.Mine)+".", true)
 }
 
 // retry tries Deps.Hand again on each given document not handed yet, and
@@ -230,7 +360,8 @@ func (m *Model) retry() tea.Cmd {
 }
 
 // live is the hand-over here that r's state shows: of its latest
-// document, and not ended by a receipt of its record, or of a later one.
+// document, and not ended by the receipts of its record and of those given
+// with it (row.read), or of later ones.
 func (m *Model) live(r row) *giving {
 	g := m.giving[r.thread]
 	if g == nil || g.h.Seq != r.give || r.read && !r.grant.Before(g.grant) {
@@ -266,7 +397,7 @@ func (m *Model) settle() {
 	if n := m.handNote; n.thread != "" {
 		for _, sec := range m.snap.secs[:2] {
 			for _, r := range sec {
-				if r.thread != n.thread || r.kind != 't' {
+				if r.thread != n.thread || r.kind != 't' && r.kind != 'D' {
 					continue
 				}
 				if r.give != n.seq || r.read && !r.grant.Before(n.grant) {
@@ -280,10 +411,13 @@ func (m *Model) settle() {
 	}
 	for _, sec := range m.snap.secs[:2] {
 		for _, r := range sec {
-			if g := m.giving[r.thread]; g != nil && r.kind == 't' && !g.busy && m.live(r) == nil {
+			if r.kind != 't' && r.kind != 'D' {
+				continue
+			}
+			if g := m.giving[r.thread]; g != nil && !g.busy && m.live(r) == nil {
 				delete(m.giving, r.thread)
 			}
-			if r.kind == 't' && (r.read || m.failed[r.thread] != r.give) {
+			if r.read || m.failed[r.thread] != r.give {
 				delete(m.failed, r.thread)
 			}
 		}
@@ -291,10 +425,11 @@ func (m *Model) settle() {
 }
 
 // retryGive hands r's document, given or delivered to my agent and not
-// read, over again, under the record it has: Retry. Without Deps.Hand,
-// the person is told again what to type, and the row waits for the read.
+// read, over again, with those given with it, one of them read or not,
+// under the records they have: Retry. Without Deps.Hand, the person is
+// told again what to type, and the row waits for the read.
 func (m *Model) retryGive(r row) tea.Cmd {
-	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, By: m.snap.me, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine, Sum: r.sum}
+	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, By: m.snap.me, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine, Sum: r.sum, Also: documentsOf(m.snap.with[r.thread])}
 	for _, x := range m.snap.views[r.thread] {
 		if x.Err == nil && x.Msg.Seq == r.give && x.Sum == r.sum {
 			h.ID, h.Path = x.Msg.ID, x.Path
@@ -305,7 +440,7 @@ func (m *Model) retryGive(r row) tea.Cmd {
 	m.giving[r.thread] = g
 	if m.deps.Hand == nil {
 		g.queued, g.until = true, m.now().Add(readFor)
-		m.noteHand(r.thread, r.give, r.grant, "Given to your agent: "+typeRead(r.thread, r.mine)+".", false)
+		m.noteHand(r.thread, r.give, r.grant, toType(h), false)
 		return m.spinTick()
 	}
 	m.noteHand(r.thread, r.give, r.grant, "Connecting to your agent…", false)
@@ -322,7 +457,10 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 		return waitingFor(r, standalone)
 	}
 	full = "Your agent did not read it: choose Retry"
-	if r.traced {
+	switch {
+	case r.several:
+		full = "Your agent did not read all you gave it: choose Retry"
+	case r.traced:
 		full = "Your agent read it before, but not since you gave it: choose Retry"
 	}
 	if standalone {
@@ -334,7 +472,7 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 // waitingFor is the glyph and status, short and in full, of r, whose
 // latest document waits for my agent to read it.
 func waitingFor(r row, standalone bool) (glyph int, status, full string) {
-	full = "Waiting for your agent to read it"
+	full = "Waiting for your agent to read " + map[bool]string{false: "it", true: "all you gave it"}[r.several]
 	if standalone {
 		full += ": " + typeRead(r.thread, r.mine)
 	}
@@ -349,7 +487,7 @@ func (m *Model) ahead(r row) (x flow.Msg, ok bool) {
 		return x, false
 	}
 	for _, x := range m.snap.ahead[r.thread] {
-		if g := m.giving[r.thread]; m.opened[x.Path] != x.Sum && (g == nil || g.h.Seq != x.Msg.Seq) {
+		if g := m.giving[r.thread]; m.opened[x.Path] != x.Sum && (g == nil || !g.h.has(x.Msg.Seq)) {
 			return x, true
 		}
 	}

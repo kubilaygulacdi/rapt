@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -385,7 +386,7 @@ func TestGiveToAgentPane(t *testing.T) {
 	if len(got) == 1 {
 		want.ID, want.Path, want.Sum = got[0].ID, got[0].Path, got[0].Sum // for the audit log
 	}
-	if len(got) != 1 || got[0] != want || !strings.HasSuffix(want.Path, "/001-document.v1.md") || len(want.Sum) != 64 || want.ID == "" {
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) || !strings.HasSuffix(want.Path, "/001-document.v1.md") || len(want.Sum) != 64 || want.ID == "" {
 		t.Fatalf("Hand got %+v, want %+v", got, want)
 	}
 	b.want("Opening Claude in core-api…", "Connecting to agent… · Ada", "WAITING (1)")
@@ -457,7 +458,7 @@ func TestDocumentReadPaths(t *testing.T) {
 		}}
 	open := func() (*flow.Flow, error) { return openFlow(context.Background(), env) }
 	now := time.Now().UTC()
-	if _, err := delivery.Give(open, thread, 1, strings.Repeat("0", 64), now); err == nil || err.Error() != "nothing was given to your agent: it changed on the hub since you saw it: open it again" {
+	if _, err := delivery.Give(open, thread, []delivery.Choice{{Seq: 1, Sum: strings.Repeat("0", 64)}}, now); err == nil || err.Error() != "nothing was given to your agent: it changed on the hub since you saw it: open it again" {
 		t.Errorf("a give of other bytes: %v", err)
 	}
 	b := newTUI(t, tm, "bora")
@@ -492,7 +493,7 @@ func TestDocumentReadPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := delivery.Give(open, thread, 1, msgs[0].Sum, now); err == nil || !strings.Contains(err.Error(), "thread "+thread+" is closed") {
+	if _, err := delivery.Give(open, thread, []delivery.Choice{{Seq: 1, Sum: msgs[0].Sum}}, now); err == nil || !strings.Contains(err.Error(), "thread "+thread+" is closed") {
 		t.Errorf("a give in a closed thread: %v", err)
 	}
 }

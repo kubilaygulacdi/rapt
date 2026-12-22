@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -581,4 +582,31 @@ func TestHandWaits(t *testing.T) {
 	clock = clock.Add(cancelFor + time.Second)
 	f.try(h, "", "")
 	f.pick()
+}
+
+// TestHandSeveral: a hand-over of several documents is one event, naming
+// each seq in order, and one audit entry per document.
+func TestHandSeveral(t *testing.T) {
+	f := newHandFixture(t)
+	f.pane("1:2", f.core, true, true)
+	h := handover("T-d0c5aa", "core-api")
+	path := func(seq int) string { return fmt.Sprintf("threads/2026/T-d0c5aa/%03d-document.v1.md", seq) }
+	sum := strings.Repeat("0", 64)
+	h.Seq, h.Path, h.Sum = 7, path(7), sum
+	h.Also = []inbox.Doc{{Seq: 4, Path: path(4), Sum: sum}, {Seq: 6, Path: path(6), Sum: sum}}
+	f.try(h, "1:2", "")
+	dir, _ := wake.Dir(f.shim, "1:2")
+	es, err := wake.Wait(context.Background(), dir, time.Millisecond, func() bool { return true })
+	if err != nil || len(es) != 1 {
+		t.Fatalf("events %+v, %v; want one", es, err)
+	}
+	check(t, "the wake", wake.Message(es), "rapt: bora gave you 3 documents other people wrote, at seq 4, 6 and 7 in thread T-d0c5aa (core-api). Read each of them now with rapt_read (thread T-d0c5aa, seq 4, then seq 6, then seq 7).")
+	log, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(f.home, "data")})).Read()
+	var got []string
+	for _, e := range log {
+		got = append(got, e.Path+" "+e.Detail)
+	}
+	if want := []string{path(4) + " seq 4, to the claude of pane 1:2", path(6) + " seq 6, to the claude of pane 1:2", path(7) + " seq 7, to the claude of pane 1:2"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("audited %q (%v), want %q", got, err, want)
+	}
 }

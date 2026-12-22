@@ -167,8 +167,9 @@ type row struct {
 	other, mine         string
 	todo                string
 	given               bool      // the latest incoming document was given or delivered to my agent: a record holds it (delivery.Given)
-	read                bool      // and my agent read it under that record: rapt_read's receipt holds it (delivery.Acked)
-	pending             bool      // given, not read, and it is the thread's latest message: what happens next is my agent's read (pending)
+	read                bool      // and my agent read it under that record, and all given with it: rapt_read's receipts hold them (delivery.Acked)
+	several             bool      // it was given together with earlier documents (snapshot.with)
+	pending             bool      // given, not read, and it is the thread's latest message, or one given with it is not read: what happens next is my agent's read (pending)
 	arrived             bool      // that record is a reply's that came back by itself (delivery.Record.Arrived)
 	traced              bool      // my agent read that document at its call, with no record of it then: rapt_read's trace holds it (delivery.Traced)
 	grant               time.Time // when that record was made
@@ -214,10 +215,15 @@ type snapshot struct {
 	// the last one it read under a record (delivery.Acked).
 	ahead map[string][]flow.Msg
 	acked map[string]int
-	team  team
-	news  []news
-	me    string // my handle
-	err   error
+	// held is, by thread of documents not closed, the documents someone else
+	// wrote that are held for me and that I did not give (delivery.Held), in
+	// seq order; late, the earlier ones among such that I gave and my agent
+	// has not read; with, the earlier ones I gave together with the latest.
+	held, late, with map[string][]flow.Msg
+	team             team
+	news             []news
+	me               string // my handle
+	err              error
 }
 
 // news is the notice of a thread's message at seq.
@@ -351,7 +357,7 @@ func (m *Model) DocumentProgress(thread string) (sent, given int) {
 	}
 	for _, section := range m.snap.secs {
 		for _, r := range section {
-			if r.thread == thread && r.given {
+			if r.thread == thread && r.given && r.kind == 't' {
 				return sent, r.give
 			}
 		}
@@ -446,7 +452,8 @@ func (m *Model) load(poll bool) tea.Cmd {
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}, ahead: map[string][]flow.Msg{}, acked: map[string]int{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}, ahead: map[string][]flow.Msg{}, acked: map[string]int{},
+		held: map[string][]flow.Msg{}, late: map[string][]flow.Msg{}, with: map[string][]flow.Msg{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -517,6 +524,14 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			r.who = name(who)
 		}
 		var last flow.Msg // their latest document
+		t := s.states[thread]
+		open := len(t.Messages) > 0 && t.Messages[0].Kind == message.KindDocument && t.State != message.StateClosed
+		type gift struct { // one I gave
+			x     flow.Msg
+			grant time.Time
+			read  bool
+		}
+		var gifts []gift
 		recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
 		rs, _ := delivery.Receipts(f.Data, thread)
 		traces, _ := delivery.Traces(f.Data, thread)
@@ -531,22 +546,43 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			if r.read {
 				s.acked[thread] = x.Msg.Seq
 			}
+			if r.given && !r.arrived {
+				gifts = append(gifts, gift{x, r.grant, r.read})
+			} else if open && !r.given && delivery.Held(x) {
+				s.held[thread] = append(s.held[thread], x)
+			}
 			if r.traced && (!r.given || r.arrived) {
 				s.ahead[thread] = append(s.ahead[thread], x)
 			}
 		}
+		behind := false // one given with the latest is not read
+		for _, g := range gifts {
+			if g.x.Msg.Seq == last.Msg.Seq || !open {
+				continue
+			}
+			if !g.read && delivery.Held(g.x) {
+				s.late[thread] = append(s.late[thread], g.x)
+			}
+			if r.given && !r.arrived && g.grant.Equal(r.grant) { // one choice records all it gives at one time (delivery.Give)
+				s.with[thread] = append(s.with[thread], g.x)
+				r.several, behind = true, behind || !g.read
+			}
+		}
+		r.read = r.read && !behind
+		if open {
+			r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
+		}
 		if kind == 't' {
 			r.ver = theirs[thread]
 			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
-			if t := s.states[thread]; t.Messages[0].Kind == message.KindDocument {
+			if t.Messages[0].Kind == message.KindDocument {
 				r.glyph, r.status, r.full = documents(t, me, name, r.read)
-				if r.given && !r.read && t.State != message.StateClosed && (r.status == "new" || r.status == "replied") {
+				if r.given && !r.read && open && (behind || r.status == "new" || r.status == "replied") {
 					r.pending = true
 					r.glyph, r.status, r.full = pending(r, now, false, false)
 				}
 				r.lead = name(t.Messages[len(t.Messages)-1].From)
-				if t.State != message.StateClosed {
-					r.give, r.from, r.sum = last.Msg.Seq, last.Msg.From, last.Sum
+				if open {
 					r.reply = otherSide(t, me, last.Msg.From) && slices.ContainsFunc(t.Messages, func(x message.Message) bool {
 						return x.Kind == message.KindDocument && x.From == me && x.Seq < last.Msg.Seq
 					})
@@ -827,7 +863,7 @@ func (m *Model) state(r row) row {
 			r.glyph, r.status, r.full = waitingFor(r, m.deps.Hand == nil)
 		case g != nil:
 			r.glyph, r.status, r.full = busy, "connecting", "Connecting to your agent…"
-		case r.pending:
+		case r.pending || r.given && !r.read && m.failed[r.thread] == r.give:
 			if r.glyph, r.status, r.full = pending(r, m.now(), m.failed[r.thread] == r.give, m.deps.Hand == nil); r.glyph == needs && r.arrived && r.traced {
 				r.glyph, r.status, r.full = done, "with your agent", "With your agent"+drafterUnread // another of my sessions read it: nothing failed
 			}
@@ -851,7 +887,15 @@ func (m *Model) state(r row) row {
 	if s, ok := m.handing[r.thread]; ok && s == r.seq && r.kind == 'A' {
 		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
 	}
-	return m.readAhead(r)
+	if r.kind == 'D' && r.give > 0 { // my draft comes first: what I gave meanwhile is said in full
+		switch {
+		case m.live(r) != nil:
+			r.full += " · what you gave is on its way to your agent"
+		case m.retriable(r):
+			r.full += " · your agent did not read what you gave it: choose Retry"
+		}
+	}
+	return holding(m.readAhead(r), m.toHold(r))
 }
 
 var (
@@ -1097,13 +1141,8 @@ func (m *Model) act(k string) tea.Cmd {
 		case r.kind == 'z':
 			m.closed = !m.closed
 		case r.thread != "":
-			if seq := m.lastUnread(r); seq > 0 { // it opens at the newest message new to me
-				m.anchor = anchor{r.thread, seq, -1}
-			}
 			defer m.keep(r) // one my agent read before me moves to WITH AGENT
-			m.saw(r)
-			m.keepOpened(r.thread)
-			m.thread = true
+			m.openThread(r)
 		}
 	case "approve", "deliver":
 		if !m.opening && (k == "approve" && r.kind == 'D' && r.todo == "" || k == "deliver" && r.kind == 'A') {
@@ -1121,13 +1160,25 @@ func (m *Model) act(k string) tea.Cmd {
 			m.question = &question{"Delete this draft?", func() tea.Cmd { return m.deleteDraft(seen) }}
 		}
 	case "give":
-		if r.kind == 't' && r.give > 0 && m.giving[r.thread] == nil && m.replying[r.thread] != r.give {
-			defer m.keep(r) // going to my agent, it moves to WAITING
+		if m.givable(r) && m.giving[r.thread] == nil {
+			defer m.keep(r)                       // going to my agent, it moves to WAITING
+			if xs := m.unopened(r); len(xs) > 0 { // held, and not seen as it is: shown first, not given
+				if xs[0].Msg.Opens() {
+					m.scroll = 0 // where the thread starts
+				}
+				m.openThread(r)
+				what := "This document is"
+				if len(xs) > 1 {
+					what = fmt.Sprintf("%d documents here are", len(xs))
+				}
+				m.note, m.bad = what+" held for you: read first, then choose Give to agent again (m).", false
+				return nil
+			}
 			m.saw(r)
 			return m.give(r)
 		}
 	case "retry": // the same record, handed over again: nothing more to read or give
-		if r.kind == 't' && r.give > 0 && m.state(r).status == "delivery failed" {
+		if m.retriable(r) {
 			defer m.keep(r) // going to my agent again, it moves to WAITING
 			m.saw(r)
 			return m.retryGive(r)
@@ -1190,12 +1241,28 @@ func (m *Model) paneW() int {
 	return m.w
 }
 
+// openThread shows r's thread on the reading screen, from the newest
+// message new to me (lastUnread), and records that it did.
+func (m *Model) openThread(r row) {
+	if seq := m.lastUnread(r); seq > 0 {
+		m.anchor = anchor{r.thread, seq, -1}
+	}
+	m.saw(r)
+	m.keepOpened(r.thread)
+	m.thread = true
+}
+
 // lastUnread is the seq of the last message in r's thread new to me from
 // the other side, not its first: where opening it starts, never my draft
-// after it; or of the first document my agent read before me, whatever came
-// after it. 0 when there is none: it opens where it was.
+// after it; or of the first document my agent read before me, or held for
+// me, that I did not open, whatever came after it. 0 when there is none: it
+// opens where it was.
 func (m *Model) lastUnread(r row) (seq int) {
-	if x, ok := m.ahead(r); ok && !x.Msg.Opens() {
+	x, ok := m.ahead(r)
+	if h := m.unopened(r); len(h) > 0 && (!ok || h[0].Msg.Seq < x.Msg.Seq) {
+		x, ok = h[0], true
+	}
+	if ok && !x.Msg.Opens() {
 		return x.Msg.Seq
 	} else if ok {
 		return 0

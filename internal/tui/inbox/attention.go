@@ -73,6 +73,10 @@ func (m *Model) learnOpened(s snapshot) {
 	all := map[string]string{}
 	for thread, seq := range s.acked {
 		maps.Copy(all, m.adoptOpened(s, thread, seq))
+		for _, x := range s.held[thread] { // I never gave it: nothing says I saw it
+			delete(m.opened, x.Path)
+			delete(all, x.Path)
+		}
 	}
 	if m.deps.KeepOpened != nil {
 		m.deps.KeepOpened(all)
