@@ -434,6 +434,25 @@ func TestStatusNotice(t *testing.T) {
 	}
 }
 
+// TestNoticeAgain: the notice is asked for again after each one, and the
+// last one shows.
+func TestNoticeAgain(t *testing.T) {
+	lines := make(chan string, 2)
+	lines <- "rapt v0.1.2 is out: run 'rapt update'"
+	lines <- "rapt was updated: quit and open it again for v0.1.2"
+	a := &App{tabs: []*tab{{}}, cfg: Config{Notice: func() string { return <-lines }}}
+	cmd := a.waitNotice()
+	for range 2 {
+		_, cmd = a.Update(cmd())
+	}
+	if s := ansi.Strip(a.status(false, 120)); cmd == nil || !strings.HasSuffix(s, " rapt was updated: quit and open it again for v0.1.2 ") || strings.Contains(s, "is out") {
+		t.Errorf("status %q", s)
+	}
+	if s := ansi.Strip(a.status(true, 44)); !strings.HasPrefix(strings.TrimSpace(s), "rapt was updated: quit and open it again") {
+		t.Errorf("narrow: %q", s)
+	}
+}
+
 // runMsg is a Runner: its program, and the errors its Done got.
 type runMsg struct {
 	argv []string
