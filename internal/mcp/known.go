@@ -52,6 +52,10 @@ func (d Deps) known(ctx context.Context, _ *sdk.CallToolRequest, a knownArgs) (*
 	if err == nil {
 		all, hidden, err = delivery.Known(f, d.Delivered, a.Project, a.Topic)
 	}
+	var n *flow.Numbers
+	if err == nil {
+		n, err = f.Numbers()
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -66,7 +70,7 @@ func (d Deps) known(ctx context.Context, _ *sdk.CallToolRequest, a knownArgs) (*
 	nonce := rand.Text()
 	var entries []string
 	for _, l := range all {
-		entries = append(entries, d.learned(l, nonce))
+		entries = append(entries, d.learned(n, l, nonce))
 	}
 	pages := paged(entries, knownPage)
 	page := max(a.Page, 1)
@@ -102,19 +106,25 @@ func paged(entries []string, limit int) (pages []string) {
 // knownPage bytes: the data is measured as the agent reads it, after
 // Printable, each answer cut at knownItem, and the answers that don't fit
 // left out, saying so.
-func (d Deps) learned(l delivery.Learned, nonce string) string {
+func (d Deps) learned(n *flow.Numbers, l delivery.Learned, nonce string) string {
 	by := "by your human"
 	if l.Arrived {
 		by = "by rapt as it arrived, not read by your human first"
 	}
+	ref := n.Ref(n.Of(l.Path))
+	read := fmt.Sprintf("document %q", ref)
+	if ref == "" {
+		ref = fmt.Sprintf("seq %d of thread %s", l.Seq, l.Thread)
+		read = fmt.Sprintf("thread %s and seq %d", l.Thread, l.Seq)
+	}
 	var b, data strings.Builder
-	fmt.Fprintf(&b, "answer delivered to you %s\nfrom: %s\ncommit: %s\nsignature: signed by %s, verified with their current member key\nthread: %s\nseq: %d\ndelivered at: %s, %s\n",
-		by, l.From, l.Commit, l.From, l.Thread, l.Seq, l.Delivered.UTC().Format(time.RFC3339), l.Age(d.Now()))
+	fmt.Fprintf(&b, "answer delivered to you %s\nnumber: %s\nfrom: %s\ncommit: %s\nsignature: signed by %s, verified with their current member key\ndelivered at: %s, %s\n",
+		by, ref, l.From, l.Commit, l.From, l.Delivered.UTC().Format(time.RFC3339), l.Age(d.Now()))
 	// What the entry may give its data and its notes: the page less the
 	// header, the frame around the data and the last note.
 	room := knownPage - b.Len() - (len(Preface) + 30 + 2*len(nonce)) - lastNote
 	note := func(what string) string {
-		return fmt.Sprintf("cut: %s; rapt_read with thread %s and seq %d has all of it\n", what, l.Thread, l.Seq)
+		return fmt.Sprintf("cut: %s; rapt_read with %s has all of it\n", what, read)
 	}
 	data.WriteString(line("title:", l.Title, 200) + "\n")
 	var notes string

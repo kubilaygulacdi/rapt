@@ -283,6 +283,6 @@ func (m *Model) deleteDraft(seen message.Message) tea.Cmd {
 		if err == nil {
 			err = f.Drafts.Delete(dr.Thread, dr.Seq, dr.Version)
 		}
-		return deleted{note: fmt.Sprintf("Deleted your draft at seq %d of %s; nothing was sent.", seq, thread), err: err}
+		return deleted{note: "Deleted your draft; nothing was sent.", err: err}
 	}
 }

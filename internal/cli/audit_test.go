@@ -66,7 +66,7 @@ func TestAudit(t *testing.T) {
 		}, "", ""},
 		{"one thread", []string{"audit", "--thread", "T-7f3k9q"}, exitOK, []string{"draft.deleted"}, "T-abcdef", ""},
 		{"no such thread", []string{"audit", "--thread", "T-zzzzzz"}, exitOK, []string{"No audit entries."}, "", ""},
-		{"bad thread", []string{"audit", "--thread", "../x"}, exitUsage, nil, "", "is not a thread id"},
+		{"bad thread", []string{"audit", "--thread", "../x"}, exitUsage, nil, "", "is not a document's number"},
 		{"verify", []string{"audit", "verify"}, exitOK, []string{logPath + ": 4 entries, chain intact\n"}, "", ""},
 		{"verify extra arg", []string{"audit", "verify", "x"}, exitUsage, nil, "", `unexpected argument "x"`},
 		{"flag before subcommand", []string{"audit", "--thread", "../x", "verify"}, exitUsage, nil, "",

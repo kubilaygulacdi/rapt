@@ -433,7 +433,7 @@ func (r *handRouter) ready(ctx context.Context, pane, project string) string {
 // waiting.
 func (r *handRouter) to(h inbox.Handover, pane, sess string) (string, string) {
 	dir, _ := wake.Dir(r.shim, pane)
-	e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By, Also: h.Before(), Session: sess}
+	e := wake.Event{Kind: wake.Document, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, By: h.By, Also: h.Before(), Ref: h.Ref, Refs: h.Refs(), Session: sess}
 	if wake.Queue(dir, e) != nil {
 		return "", ""
 	}

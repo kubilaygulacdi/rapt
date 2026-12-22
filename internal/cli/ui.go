@@ -71,7 +71,8 @@ wake that session when something arrives for it.
 
 When a newer rapt is out, it asks first whether to update: Update now does
 what 'rapt update' does, then opens the new one; Later asks again next time.
-RAPT_NO_UPDATE_CHECK=1 turns the check off.
+RAPT_NO_UPDATE_CHECK=1 turns the check off. Once rapt was updated while the
+workspace is open, its status bar says so until you quit and open it again.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -87,6 +88,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 				return errors.New("needs an interactive terminal")
 			}
 			newest := lookNow(ctx, env)
+			own := standingNow(newest)
 			if cwd == "" {
 				var err error
 				if cwd, err = env.Getwd(); err != nil {
@@ -97,7 +99,6 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 			if err != nil {
 				return fmt.Errorf("find the rapt binary: %w", err)
 			}
-			was, _ := os.Stat(exe)
 			cols, rows := term.Size(in)
 			// The inbox in the sidebar is the one 'rapt inbox --tui' runs,
 			// with its gate on the terminal this process is the foreground
@@ -162,6 +163,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 			// (an answer, a reply to a document, a document they gave).
 			var a *app.App
 			d := tuiDeps(env, term)
+			d.Peek = own.peeks(d.Peek)
 			claudes := func() []string {
 				if a == nil {
 					return nil
@@ -193,7 +195,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
 				NoRules: flagsNow(bareClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
 				Ruled:   flagsNow(ruledClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
-				Notice:  newest.notice(),
+				Notice:  own.notice,
 			})
 			if err != nil {
 				box.Close()
@@ -204,7 +206,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 				return fmt.Errorf("run the workspace: %w", err)
 			}
 			if env.Getenv("RAPT_PANE") == "" {
-				if l := newest.parting(exe, was); l != "" {
+				if l := own.parting(exe); l != "" {
 					fmt.Fprintln(env.Stdout, l)
 				}
 			}
@@ -583,6 +585,9 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 			return false
 		}
 		e := wake.Event{Kind: wake.Answer, Thread: thread, From: a.Msg.From, Project: a.Msg.To.Project}
+		if n, err := f.Numbers(); err == nil {
+			e.Ref = n.Ref(n.Of(a.Path))
+		}
 		if _, msgs, err := f.Thread(thread); err == nil {
 			if of, ok := flow.CorrectsIn(a.Msg, msgs); ok {
 				e.Corrects = of.Seq
@@ -638,7 +643,7 @@ func sessionReply(env Env, shim string, claudes func() []string) func(context.Co
 			return false, ""
 		}
 		open := func() (*flow.Flow, error) { return openFlow(ctx, env) }
-		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq}
+		e := wake.Event{Kind: wake.Replied, Thread: h.Thread, From: h.From, Project: h.Project, Seq: h.Seq, Ref: h.Ref}
 		if err := delivery.ArriveDocument(open, h.Thread, h.Seq, h.Sum, raw, now(), func() error { return wake.Queue(dir, e) }); errors.Is(err, delivery.ErrHeld) {
 			return false, "flagged"
 		} else if err != nil {
@@ -660,7 +665,7 @@ func sessionAttend(env Env, shim string, claudes func() []string) func(context.C
 		if (a.Need == "send" || a.Need == "reply") && wake.DraftedHere(shim, a.Thread, a.Seq) {
 			return
 		}
-		e := wake.Event{Kind: wake.Attention, Need: wake.Need(a.Need), Thread: a.Thread, From: a.Other, Project: a.Project}
+		e := wake.Event{Kind: wake.Attention, Need: wake.Need(a.Need), Thread: a.Thread, From: a.Other, Project: a.Project, Ref: a.Ref}
 		var mine, rest []string
 		for _, id := range claudes() {
 			if d, ok := wake.Dir(shim, id); ok && a.Mine != "" && wake.Root(d) != "" && mappedProject(ctx, env, wake.Root(d)) == a.Mine {

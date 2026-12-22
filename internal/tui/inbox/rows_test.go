@@ -176,7 +176,7 @@ func TestRows(t *testing.T) {
 		t.Errorf("selected %s, want T-3", th)
 	}
 	// The details beside them: what happens next, then its projects.
-	if right := ansi.Strip(lines[1]); !strings.Contains(right, "│core-api · T-3") {
+	if right := ansi.Strip(lines[1]); !strings.Contains(right, "│core-api") {
 		t.Errorf("no projects in the details: %q", right)
 	}
 
@@ -526,6 +526,7 @@ func run(cmd tea.Cmd) {
 func TestSecond(t *testing.T) {
 	m := sidebar()
 	now := m.now()
+	failed := row{status: "delivery failed", who: "Emma", with: "Emma", num: flow.Number{With: "alex/emma", N: 12}, at: now.Add(-7 * time.Minute)}
 	for _, c := range []struct {
 		r    row
 		w    int
@@ -551,6 +552,18 @@ func TestSecond(t *testing.T) {
 		{row{status: "agent to read", who: "Emma", at: now.Add(-7 * time.Minute)}, 16, "Waiting… · 7m"},
 		{row{status: "connecting", who: "Emma", at: now.Add(-7 * time.Minute)}, 27, "Connecting to agent… · 7m"},
 		{row{status: "connecting", who: "Emma", at: now.Add(-7 * time.Minute)}, 19, "Connecting… · 7m"},
+		// Its number stays as long as it fits beside those words: with the
+		// name cut, then alone; the words are never cut for it.
+		{failed, 30, "Emma #12 · failed · Retry · 7m"},
+		{failed, 25, "Emma #12 · failed · Retry"},
+		{failed, 23, "E… #12 · failed · Retry"},
+		{failed, 22, "#12 · Failed · Retry"},
+		{failed, 20, "#12 · Failed · Retry"},
+		{failed, 19, "Failed · Retry"},
+		{failed, 14, "Failed · Retry"},
+		// An answer to deliver, mine sent after it.
+		{row{kind: 'A', status: "deliver", with: "Bora", num: flow.Number{With: "ada/bora", N: 3}, about: flow.Number{With: "ada/bora", N: 2}, at: now}, 40, "Bora #2 · deliver answer · now"},
+		{row{kind: 'A', status: "deliver correction", with: "Bora", num: flow.Number{With: "ada/bora", N: 4}, about: flow.Number{With: "ada/bora", N: 3}, at: now}, 40, "Bora #3 · deliver correction · now"},
 	} {
 		if got := m.second(c.r, c.w); got != c.want || ansi.StringWidth(got) > c.w {
 			t.Errorf("%q at %d: %q, want %q", c.r.status, c.w, got, c.want)

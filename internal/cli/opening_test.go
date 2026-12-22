@@ -39,10 +39,10 @@ type opening struct {
 func newOpening(t *testing.T, tag string) *opening {
 	o := &opening{Server: releasetest.New(t, tag, []byte("new rapt"), "linux/amd64")}
 	oldClient, oldExe, oldOS, oldArch, oldClaude, oldVersion, oldWait := updateClient, updateExe, updateOS, updateArch, updateClaude, version.Version, askWait
-	oldChoose, oldStart := choose, startUpdated
+	oldChoose, oldStart, oldStarted := choose, startUpdated, startedAt
 	t.Cleanup(func() {
 		updateClient, updateExe, updateOS, updateArch, updateClaude, version.Version, askWait = oldClient, oldExe, oldOS, oldArch, oldClaude, oldVersion, oldWait
-		choose, startUpdated = oldChoose, oldStart
+		choose, startUpdated, startedAt = oldChoose, oldStart, oldStarted
 	})
 	dir := t.TempDir()
 	o.exe = filepath.Join(dir, "bin", "rapt")
@@ -51,6 +51,7 @@ func newOpening(t *testing.T, tag string) *opening {
 	}
 	updateClient, updateOS, updateArch, version.Version, askWait = o.Client(), "linux", "amd64", "v0.1.1", 10*time.Second
 	updateExe = func() (string, error) { return o.exe, nil }
+	startedAt = updateExe
 	updateClaude = func(context.Context, Env, string) error { return nil }
 	o.vars = map[string]string{"RAPT_HOME": filepath.Join(dir, "home"), "RAPT_DOWNLOAD_BASE": o.URL}
 	o.env = Env{
@@ -67,7 +68,7 @@ func newOpening(t *testing.T, tag string) *opening {
 func (o *opening) open() (ask, notice string) {
 	l := lookNow(context.Background(), o.env)
 	if ask = l.newer(); l != nil {
-		notice = l.notice()()
+		notice = standingNow(l).notice()
 	}
 	return ask, notice
 }
@@ -138,7 +139,7 @@ func TestOpeningSlow(t *testing.T) {
 		t.Errorf("asks about %q before any answer", ask)
 	}
 	close(answer)
-	if n := l.notice()(); n != "rapt v0.1.2 is out: run 'rapt update'" {
+	if n := standingNow(l).notice(); n != "rapt v0.1.2 is out: run 'rapt update'" {
 		t.Errorf("the late answer's notice = %q", n)
 	}
 	answer = make(chan struct{})
@@ -250,6 +251,69 @@ func TestOpeningLateStart(t *testing.T) {
 	}
 }
 
+// install puts another rapt, of version v ("" for a dev build), in o's
+// place.
+func (o *opening) install(t *testing.T, v string) {
+	t.Helper()
+	old := update.VersionAt
+	t.Cleanup(func() { update.VersionAt = old })
+	update.VersionAt = func(string) (string, error) { return v, nil }
+	if err := update.Replace(o.exe, []byte("rapt "+v), updateOS); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStandingStale: once another rapt is in this one's place, the status
+// line says so from the inbox's next look on, instead of a release that is
+// no newer than that one.
+func TestStandingStale(t *testing.T) {
+	for name, tt := range map[string]struct {
+		latest, current, installed, want string
+	}{
+		"updated":            {"v0.1.2", "v0.1.1", "v0.1.2", "rapt was updated: quit and open it again for v0.1.2"},
+		"newer than known":   {"v0.1.2", "v0.1.1", "v0.1.3", "rapt was updated: quit and open it again for v0.1.3"},
+		"a newer one is out": {"v0.1.3", "v0.1.1", "v0.1.2", "rapt was updated: quit and open it again for v0.1.2 · rapt v0.1.3 is out: run 'rapt update'"},
+		"an older one":       {"v0.1.1", "v0.1.1", "v0.1.0", "rapt was changed: quit and open it again for v0.1.0"},
+		"a dev build":        {"v0.1.2", "v0.1.1", "", "rapt was updated: quit and open it again"},
+		"a dev to a release": {"v0.1.2", "dev", "v0.1.2", "rapt was updated: quit and open it again for v0.1.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOpening(t, tt.latest)
+			version.Version = tt.current
+			s := standingNow(lookNow(context.Background(), o.env))
+			if s.look != nil {
+				if got, want := s.notice(), update.NoticeFor(tt.current, tt.latest); got != want {
+					t.Fatalf("before the update: %q, want %q", got, want)
+				}
+			}
+			peek := s.peeks(func(context.Context) (string, error) { return "tip", nil })
+			quiet := func(when string) {
+				t.Helper()
+				if v, err := peek(context.Background()); v != "tip" || err != nil {
+					t.Fatalf("peek = %q, %v", v, err)
+				}
+				if len(s.changed) != 0 {
+					t.Errorf("%s: a new line %q", when, s.notice())
+				}
+			}
+			quiet("unchanged")
+			if err := os.Chtimes(o.exe, time.Time{}, time.Unix(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+			quiet("touched")
+			o.install(t, tt.installed)
+			peek(context.Background())
+			if len(s.changed) == 0 {
+				t.Fatal("after the update: no new line")
+			}
+			if got := s.notice(); got != tt.want {
+				t.Errorf("after the update: %q, want %q", got, tt.want)
+			}
+			quiet("told")
+		})
+	}
+}
+
 // TestParting: the line the terminal keeps once the workspace closed.
 func TestParting(t *testing.T) {
 	const out = "rapt v0.1.2 is out: run 'rapt update'"
@@ -257,28 +321,33 @@ func TestParting(t *testing.T) {
 		tag, want string
 		do        func(o *opening)
 	}{
-		"newer":         {"v0.1.2", out, nil},
-		"same":          {"v0.1.1", "", nil},
-		"opt-out":       {"v0.1.2", "", func(o *opening) { o.vars["RAPT_NO_UPDATE_CHECK"] = "1" }},
-		"updated since": {"v0.1.2", "", func(o *opening) { os.WriteFile(o.exe, []byte("a new rapt"), 0o755) }},
+		"newer":           {"v0.1.2", out, nil},
+		"same":            {"v0.1.1", "", nil},
+		"opt-out":         {"v0.1.2", "", func(o *opening) { o.vars["RAPT_NO_UPDATE_CHECK"] = "1" }},
+		"updated since":   {"v0.1.2", "rapt was updated: open it again for v0.1.2", func(o *opening) { o.install(t, "v0.1.2") }},
+		"to an older one": {"v0.1.2", out, func(o *opening) { o.install(t, "v0.1.0") }},
+		"to a dev build":  {"v0.1.2", "rapt was updated: open it again", func(o *opening) { o.install(t, "") }},
+		"updated, opt-out": {"v0.1.2", "rapt was updated: open it again for v0.1.2", func(o *opening) {
+			o.vars["RAPT_NO_UPDATE_CHECK"] = "1"
+			o.install(t, "v0.1.2")
+		}},
+		"touched": {"v0.1.2", out, func(o *opening) { os.Chtimes(o.exe, time.Time{}, time.Unix(1, 0)) }},
+		"gone":    {"v0.1.2", "", func(o *opening) { os.Remove(o.exe) }},
 		"package manager": {"v0.1.2", "rapt v0.1.2 is out. This rapt came with Homebrew: update it with: brew upgrade rapt", func(o *opening) {
 			updateExe = func() (string, error) { return "/opt/homebrew/Cellar/rapt/0.1.1/bin/rapt", nil }
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := newOpening(t, tt.tag)
-			was, err := os.Stat(o.exe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			before := standingNow(nil)
+			before.check() // it has read this rapt
 			if tt.do != nil {
 				tt.do(o)
 			}
-			l := lookNow(context.Background(), o.env)
-			if l != nil {
-				<-l.done
+			if before.look = lookNow(context.Background(), o.env); before.look != nil {
+				<-before.look.done
 			}
-			if got := l.parting(o.exe, was); got != tt.want {
+			if got := before.parting(o.exe); got != tt.want {
 				t.Errorf("parting = %q, want %q", got, tt.want)
 			}
 		})
@@ -286,8 +355,7 @@ func TestParting(t *testing.T) {
 	// Still no answer as the workspace closes: what an earlier check kept.
 	o := newOpening(t, "v0.1.2")
 	o.open()
-	was, _ := os.Stat(o.exe)
-	if got := (&look{check: updateCheck(o.env), done: make(chan struct{})}).parting(o.exe, was); got != out {
+	if got := standingNow(&look{check: updateCheck(o.env), done: make(chan struct{})}).parting(o.exe); got != out {
 		t.Errorf("no answer yet: %q", got)
 	}
 }
@@ -356,6 +424,51 @@ func TestUpdateStopped(t *testing.T) {
 				t.Errorf("screen %q, output %q", shown, out.String())
 			}
 		})
+	}
+}
+
+// interruptedAfter is a transport that gets the file last whole, then sends
+// this process Ctrl+C before it hands it over.
+type interruptedAfter struct {
+	http.RoundTripper
+	last string
+}
+
+func (i interruptedAfter) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := i.RoundTripper.RoundTrip(r)
+	if err != nil || !strings.HasSuffix(r.URL.Path, i.last) {
+		return resp, err
+	}
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	p, _ := os.FindProcess(os.Getpid())
+	_ = p.Signal(os.Interrupt)
+	<-r.Context().Done()
+	return resp, err
+}
+
+// TestUpdateStoppedLate: an error that is not the stop's own is shown,
+// though Ctrl+C came before it.
+func TestUpdateStoppedLate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a process can't send itself Ctrl+C there")
+	}
+	o := newOpening(t, "v0.1.2")
+	o.Files["rapt_linux_amd64.tar.gz"] = []byte("evil")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	shown := ""
+	choose = func(_ context.Context, _ io.ReadWriter, c *wizard.Choice) (int, error) {
+		shown = c.Head + "|" + strings.Join(c.Text, "|")
+		return 0, nil
+	}
+	updateClient = &http.Client{Transport: interruptedAfter{o.Client().Transport, "/checksums.txt"}}
+	if exe, err := offerUpdate(ctx, o.env, nopTTY{}, "v0.1.2"); exe != "" || err != nil {
+		t.Errorf("opens %q, %v", exe, err)
+	}
+	if want := "rapt was not updated|rapt_linux_amd64.tar.gz does not match checksums.txt; nothing was changed"; shown != want {
+		t.Errorf("screen %q, want %q", shown, want)
 	}
 }
 
@@ -433,11 +546,10 @@ func TestTellAgent(t *testing.T) {
 	}
 }
 
-// TestTellOnce: rapt mcp's agent reads the line after its first tool
-// result, once a session, and never on a failure.
-func TestTellOnce(t *testing.T) {
-	o := newOpening(t, "v0.1.2")
-	o.open() // known: the background check answers from the cache
+// tellSession is a session of o's rapt mcp with two tools: ok, and fails, a
+// refusal. call is one tool's result, its texts joined with "|".
+func tellSession(t *testing.T, o *opening) (call func(name string) string) {
+	t.Helper()
 	ctx := context.Background()
 	s := sdk.NewServer(&sdk.Implementation{Name: "t"}, nil)
 	sdk.AddTool(s, &sdk.Tool{Name: "ok"}, func(context.Context, *sdk.CallToolRequest, struct{}) (*sdk.CallToolResult, any, error) {
@@ -455,12 +567,15 @@ func TestTellOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	told := 0
-	call := func(name string) string {
+	t.Cleanup(func() { c.Close() })
+	return func(name string) string {
+		t.Helper()
 		r, err := c.CallTool(ctx, &sdk.CallToolParams{Name: name})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if r.IsError != (name == "fails") {
+			t.Errorf("%s: IsError %v", name, r.IsError)
 		}
 		var texts []string
 		for _, x := range r.Content {
@@ -468,8 +583,17 @@ func TestTellOnce(t *testing.T) {
 		}
 		return strings.Join(texts, "|")
 	}
+}
+
+// TestTellOnce: rapt mcp's agent reads the line after its first tool
+// result, once a session, and never on a failure.
+func TestTellOnce(t *testing.T) {
+	o := newOpening(t, "v0.1.2")
+	o.open() // known: the background check answers from the cache
+	call := tellSession(t, o)
+	told := 0
 	for end := time.Now().Add(10 * time.Second); told == 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
-		if got := call("fails"); strings.Contains(got, "is out") {
+		if got := call("fails"); got != "no" {
 			t.Fatalf("a failure tells: %q", got)
 		}
 		if got := call("ok"); got == "result|"+wantAgent {
@@ -483,9 +607,92 @@ func TestTellOnce(t *testing.T) {
 	}
 }
 
+const switchTo = ", but this session still runs the old one, with its old rules. Tell your human in one line: to switch this session to the new rapt, type /mcp in Claude Code, choose rapt, then Reconnect (or start a new session)."
+
+// TestTellStale: once another rapt is in this one's place, a session says
+// so once, on a refusal too, and no more that a newer one is out.
+func TestTellStale(t *testing.T) {
+	old := update.VersionAt
+	t.Cleanup(func() { update.VersionAt = old })
+	for name, tt := range map[string]struct {
+		latest, current, installed, want string
+		first                            string // the tool called first after the update
+	}{
+		"a result":           {"v0.1.1", "v0.1.1", "v0.1.2", "rapt was updated from v0.1.1 to v0.1.2", "ok"},
+		"a refusal":          {"v0.1.1", "v0.1.1", "v0.1.2", "rapt was updated from v0.1.1 to v0.1.2", "fails"},
+		"that one was out":   {"v0.1.2", "v0.1.1", "v0.1.2", "rapt was updated from v0.1.1 to v0.1.2", "ok"},
+		"an even newer out":  {"v0.1.3", "v0.1.1", "v0.1.2", "rapt was updated from v0.1.1 to v0.1.2", "fails"},
+		"an older one":       {"v0.1.1", "v0.1.1", "v0.1.0", "rapt was changed from v0.1.1 to v0.1.0", "ok"},
+		"a dev build":        {"v0.1.1", "dev", "", "rapt was updated", "ok"},
+		"a dev to a release": {"v0.1.1", "dev", "v0.1.2", "rapt was updated to v0.1.2", "ok"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			update.VersionAt = func(string) (string, error) { return tt.installed, nil }
+			o := newOpening(t, tt.latest)
+			version.Version = tt.current
+			call := tellSession(t, o)
+			results := map[string]string{"ok": "result", "fails": "no"}
+			if got := call("fails"); got != "no" { // the watch has read the old one
+				t.Fatalf("before the update: %q", got)
+			}
+			o.open() // what is out is known by now
+			if err := update.Replace(o.exe, []byte("new rapt"), updateOS); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := call(tt.first), results[tt.first]+"|"+tt.want+switchTo; got != want {
+				t.Errorf("after the update: %q, want %q", got, want)
+			}
+			for range 20 { // the check in the background has its answer meanwhile
+				if a, b := call("ok"), call("fails"); a != "result" || b != "no" {
+					t.Fatalf("told again: %q, %q", a, b)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
+// TestTellNoForm: a form's result, which no agent reads, does not use the
+// line up.
+func TestTellNoForm(t *testing.T) {
+	old := update.VersionAt
+	t.Cleanup(func() { update.VersionAt = old })
+	update.VersionAt = func(string) (string, error) { return "v0.1.2", nil }
+	o := newOpening(t, "v0.1.1")
+	form := true
+	h := tellOnce(context.Background(), o.env)(func(context.Context, string, sdk.Request) (sdk.Result, error) {
+		r := &sdk.CallToolResult{}
+		if form {
+			r.InputRequests = sdk.InputRequestMap{"q": nil}
+		}
+		return r, nil
+	})
+	call := func() int {
+		res, err := h(context.Background(), "tools/call", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(res.(*sdk.CallToolResult).Content)
+	}
+	form = false
+	call() // the watch has read the old one
+	if err := update.Replace(o.exe, []byte("new rapt"), updateOS); err != nil {
+		t.Fatal(err)
+	}
+	form = true
+	if n := call(); n != 0 {
+		t.Errorf("a form tells")
+	}
+	form = false
+	if n := call(); n != 1 {
+		t.Errorf("after the form: %d lines, want 1", n)
+	}
+}
+
 // TestUIUpdate drives real binaries in tmux: Enters typed ahead start no
 // update, Later opens the old rapt with its notice, and Update now puts
-// the new one in place and opens it in the same process.
+// the new one in place and opens it in the same process, which says once
+// another one took its place.
 func TestUIUpdate(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not on PATH")
@@ -522,6 +729,10 @@ func TestUIUpdate(t *testing.T) {
 		}
 		return string(out)
 	}
+	first, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pid := ""
 	// stop closes the terminal and waits for rapt to clean up.
 	stop := func() {
@@ -541,7 +752,7 @@ func TestUIUpdate(t *testing.T) {
 	wait := func(what string) {
 		t.Helper()
 		var s string
-		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			if s = tmux("capture-pane", "-p", "-t", "ui"); strings.Contains(s, what) {
 				return
 			}
@@ -591,4 +802,11 @@ func TestUIUpdate(t *testing.T) {
 	}
 	keys(bin+` version; echo "in $PPID"`, "Enter")
 	wait("in " + pid) // the pane's shell is the same process's child
+	if s := tmux("capture-pane", "-p", "-t", "ui"); strings.Contains(s, "rapt was") {
+		t.Errorf("the new rapt says it was replaced:\n%s", s)
+	}
+	if err := update.Replace(bin, first, runtime.GOOS); err != nil {
+		t.Fatal(err)
+	}
+	wait("rapt was updated: quit and open it again") // at the inbox's next look: 10 s after a first one that found no hub
 }

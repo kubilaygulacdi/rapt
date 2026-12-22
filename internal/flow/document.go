@@ -48,7 +48,7 @@ func (f *Flow) Document(slug, thread, body string, ref message.Ref, now time.Tim
 		return m, err
 	}
 	if m.InReplyTo = latestDocument(valid); m.InReplyTo == "" {
-		return m, fmt.Errorf("thread %s is a thread of questions and answers, not of documents", thread)
+		return m, errors.New("that thread is one of questions and answers, not of documents")
 	}
 	m.Ref = ref
 	return f.save(m)

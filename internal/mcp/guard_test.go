@@ -21,7 +21,8 @@ import (
 
 // The MCP side of the gate, in the source, as allow-lists (reviews of PR
 // #11): the server drafts through flow.Document and reads (a thread
-// asked of my project too, flow.Flow.Incoming); it never signs,
+// asked of my project too, flow.Flow.Incoming; a document by its number,
+// flow.Flow.Find); it never signs,
 // sends, approves, delivers, replies, edits a draft, writes a file, runs a
 // program or opens a connection. Its one write besides the draft is that
 // rapt_read showed a document: the receipt of one given or delivered to the
@@ -46,6 +47,7 @@ var (
 		"github.com/kubilaygulacdi/rapt/internal/message", "github.com/kubilaygulacdi/rapt/internal/version"}
 	allowedCalls = []string{"flow.Printable", "delivery.Answers", "delivery.Known", "delivery.Of", "delivery.Learned.Age", "flow.Item.Word", "message.ValidSlug", "message.ValidThreadID",
 		"flow.CorrectsIn", "flow.Says",
+		"flow.Flow.Find", "flow.Flow.Numbers", "flow.Flow.Numbered", "flow.Numbers.Of", "flow.Numbers.Ref", "flow.Numbers.Latest", "flow.IsRef", "flow.NoRef", "message.Kind.A",
 		"delivery.Read", "delivery.Ack", "delivery.Trace", "message.ParsePath", "flow.Flow.Document", "flow.Flow.About", "message.Title", "message.Message.Opens", "flow.Flow.Incoming", "flow.Flow.Status", "flow.Flow.Thread", "registry.Registry.CanAsk", "registry.Registry.Members", "registry.Registry.Project", "registry.Registry.Projects"}
 	allowedSDK = []string{"NewServer", "AddTool", "Server", "ServerOptions", "Implementation", "Tool", "ToolAnnotations",
 		"CallToolRequest", "CallToolResult", "Content", "TextContent",

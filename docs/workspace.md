@@ -17,11 +17,11 @@ When you choose **Give to agent**, rapt hands the document to the connected Clau
 ## Exchanging documents
 
 1. In a pane in your repo, ask Claude to draft a document for a teammate's project. Press Ctrl+P then i to focus the inbox, select the draft under **NEEDS YOU** and press Enter to read it. Press `f` for the exact text.
-2. Open the actions menu with `m`, right-click or the selected row's `⋯`. Choose **Approve**. Read to the end and acknowledge any scanner flags. Only a click on **Yes** in the popup sends. Without a mouse, close the popup and use `rapt approve <thread>` in your own terminal.
-3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. The row waits under **WAITING** (`Connecting to agent…`, then `Waiting for agent…`) and moves to **WITH AGENT** only once Claude has read it. Claude then says what it asks and asks what to do next. If no Claude takes it or reads it within two minutes, the row returns to **NEEDS YOU** as `Delivery failed · Retry`: choose **Retry** from its actions menu. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
+2. Open the actions menu with `m`, right-click or the selected row's `⋯`. Choose **Approve**. Read to the end and acknowledge any scanner flags. Only a click on **Yes** in the popup sends. Without a mouse, close the popup and use the `rapt approve T-…` line it shows in your own terminal.
+3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. The row waits under **WAITING** (`Connecting to agent…`, then `Waiting for agent…`) and moves to **WITH AGENT** only once Claude has read it. Claude then says what it asks and asks what to do next. If no Claude takes it or reads it within two minutes, the row returns to **NEEDS YOU** as `Delivery failed · Retry`: choose **Retry** from its actions menu. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read emma 7` in Claude.
 4. Their agent drafts a reply in the same thread. Once they approve it, the reply can reach your original Claude session in `rapt ui` before you read it. If that session is unavailable, the scanner flags the reply or it contains hidden characters, read it in rapt and choose **Give to agent** yourself.
 
-You can also ask any Claude of yours, in `rapt ui` or outside it, to read a thread: `/rapt read <thread>`, or in your own words. It reads the documents of both sides without **Give to agent** first, tells you what they say and asks what to do next. A document the scanner flags, or that holds hidden characters, waits until you give it; Claude tells you which. **Give to agent** gives every such document in the thread along with the latest one, and says how many (`Give 2 to agent`). If you haven't opened the thread since such a document arrived, it opens there first and gives nothing until you choose again. Until you give it, a thread your agent has otherwise read stays under **NEEDS YOU** as `Give held document`. If Claude read a document you haven't opened, its row stays under **NEEDS YOU** as `Agent read it` until you open the thread or give Claude that document, whatever comes after it. Closing the thread moves it to **CLOSED**.
+You can also ask any Claude of yours, in `rapt ui` or outside it, to read a document or its whole thread: `/rapt read emma 7`, or in your own words. It reads the documents of both sides without **Give to agent** first, tells you what they say and asks what to do next. A document the scanner flags, or that holds hidden characters, waits until you give it; Claude tells you which. **Give to agent** gives every such document in the thread along with the latest one, and says how many (`Give 2 to agent`). If you haven't opened the thread since such a document arrived, it opens there first and gives nothing until you choose again. Until you give it, a thread your agent has otherwise read stays under **NEEDS YOU** as `Give held document`. If Claude read a document you haven't opened, its row stays under **NEEDS YOU** as `Agent read it` until you open the thread or give Claude that document, whatever comes after it. Closing the thread moves it to **CLOSED**.
 
 For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
 
@@ -40,26 +40,28 @@ The inbox groups threads by where they stand for you, whoever started them:
 - **WITH AGENT** (`◉`): your agent has read it: Claude called `rapt_read` and rapt recorded that read. One it read without **Give to agent** comes here once you have opened it.
 - **CLOSED**: folded under `▸ CLOSED (8)`. Press Enter on it, or click it, to open or fold it.
 
-Each thread takes two lines: its title, then what happens next, the teammate and how long ago it last moved:
+Each thread takes two lines: its title, then its latest document's number, what happens next and how long ago it last moved:
 
 ```
 NEEDS YOU (2)
  ● Refund events
-   Emma replied · 2m
+   Emma #7 · replied · 2m
  ● Payment validation
    Approve draft · Alex · 5m
 WAITING (1)
  ○ Webhook integration
-   Waiting for Emma · 15m
+   Emma #5 · waiting for reply · 15m
 WITH AGENT (1)
  ◉ Authentication flow
-   With agent · Alex · 3m
+   Alex #2 · with agent · 3m
 ▸ CLOSED (8)
 ```
 
-The newest activity comes first in each group. A bold title marks activity you haven't opened, a reply delivered to your Claude by itself too. Opening a thread starts at the newest message you haven't read; Home goes to its top. The reading screen's first lines say what happens next, the repos (`checkout-web → core-api`) and the thread id; in the narrow sidebar they also show below the rows. Press `?` for the keys.
+Every document has a number, counted between you and that teammate over all your threads: your `Emma #7` is Emma's `Alex #7`. A project with several owners has its own count, `payments-api #4`. A draft gets its number when you send it. Tell Claude "read Emma's 7", or run `rapt show emma 7` in a terminal; the name always goes with the number.
 
-To remove a conversation from your lists, press `m` or click `⋯`, choose **Delete for me** and confirm with `y` or **Yes**. This clears the row on this device. Your teammates keep their copies, and `rapt show <thread>` still opens the shared history. A new message or draft brings the row back. On an unsent draft, **Delete** discards just the draft.
+The newest activity comes first in each group. A bold title marks activity you haven't opened, a reply delivered to your Claude by itself too. Opening a thread starts at the newest message you haven't read; Home goes to its top. The reading screen's first lines say what happens next, the repos and the number (`merchant-ui → payments-api · Emma #7`); in the narrow sidebar they also show below the rows. Press `?` for the keys.
+
+To remove a conversation from your lists, press `m` or click `⋯`, choose **Delete for me** and confirm with `y` or **Yes**. This clears the row on this device. Your teammates keep their copies, and `rapt show emma 7`, any document of it, still opens the shared history. A new message or draft brings the row back. On an unsent draft, **Delete** discards just the draft.
 
 Each heading counts its threads; **NEEDS YOU**'s count is yellow while there are some (`NEEDS YOU (2)`). While anything needs you, the status bar ends in a yellow `● 2 need you`, and the terminal window's title reads `rapt (2)`. Each new batch plays rapt's chime once, three soft rising-then-falling notes, and each new one raises a desktop notification where the terminal supports one (OSC 9 or OSC 777: iTerm2, kitty, WezTerm, Ghostty, foot and others). The chime plays through what the system already has: PipeWire's `pw-play`, PulseAudio's `paplay` or ALSA's `aplay` on Linux, `afplay` on macOS, Windows's own sound call; rapt uses only a player at a fixed system path, never one found through `PATH`. Where none works, the terminal's bell rings instead. It stays quiet for 10 seconds after a chime. Nothing is installed for it. `rapt ui --notify=off` turns both off.
 

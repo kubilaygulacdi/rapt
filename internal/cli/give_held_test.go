@@ -105,14 +105,14 @@ func TestGiveHeldBehindNewer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newHeldThread(t, body, cleanDoc)
-			if out := h.read(t, 0, "seq 3 from ada is held: "); !strings.Contains(out, "Retries too.") || strings.Contains(out, "Ask") {
+			if out := h.read(t, 0, "ada 3, from ada, is held: "); !strings.Contains(out, "Retries too.") || strings.Contains(out, "Ask") {
 				t.Fatalf("want seq 4 shown and seq 3 held:\n%s", out)
 			}
 			b := newTUI(t, h.tm, "bora")
-			b.pick(h.thread, "Agent read it")
+			b.pick(h.thread, "· agent read it")
 			b.keys("enter") // opened: he sees both
 			giveIt(b)
-			out := h.read(t, 3, "document given to you by your human in rapt\nfrom: ada\n")
+			out := h.read(t, 3, "document given to you by your human in rapt\nnumber: ada 3\nfrom: ada\n")
 			check(t, "seq 3", out, strings.SplitAfter(body, "\n")[0])
 			callToolLacks(t, h, "is held")
 		})
@@ -121,7 +121,7 @@ func TestGiveHeldBehindNewer(t *testing.T) {
 
 func callToolLacks(t *testing.T, h *heldThread, lacks string) {
 	t.Helper()
-	if out := callTool(t, h.bora, "rapt_status", map[string]any{"thread": h.thread}, false, h.thread); strings.Contains(out, lacks) {
+	if out := callTool(t, h.bora, "rapt_status", map[string]any{"thread": h.thread}, false, "  open  documents with core-api, opened by ada\n  ada 1: "); strings.Contains(out, lacks) {
 		t.Errorf("rapt_status still says %q:\n%s", lacks, out)
 	}
 }
@@ -164,7 +164,7 @@ func TestGiveHeldSeveral(t *testing.T) {
 	h := newHeldThread(t, flaggedDoc, hiddenDoc, cleanDoc)
 	b := newTUI(t, h.tm, "bora")
 	b.m.SetSize(240, 400)
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	b.want("Ada replied · give your agent the 2 held documents")
 	b.keys("m")
 	b.want("│ Give 3 to agent │")
@@ -176,26 +176,26 @@ func TestGiveHeldSeveral(t *testing.T) {
 		t.Error("the thread is not on the reading screen")
 	}
 	giveIt(b)
-	b.want("3 documents given to your agent: in your Claude in core-api, type /rapt read "+h.thread+".", "Waiting for agent…", "Waiting for your agent to read all you gave it")
+	b.want("3 documents given to your agent: in your Claude in core-api, type /rapt read ada 5.", "· waiting for agent…", "Waiting for your agent to read all you gave it")
 	b.not("held", "WITH AGENT")
 	h.wantRecords(t, []int{3, 4, 5}, "seq 3 · seq 4 · seq 5")
 	callToolLacks(t, h, "is held")
 
 	h.read(t, 5, "Retries too.")
 	next(b)
-	b.want("Waiting for agent…")
+	b.want("· waiting for agent…")
 	b.not("WITH AGENT")
 	b.now = b.now.Add(3 * time.Minute)
 	b.tickOnce()
-	b.pick(h.thread, "Delivery failed · Retry")
-	b.want("Your agent did not read all you gave it: choose Retry, or in your Claude in core-api, type /rapt read " + h.thread)
+	b.pick(h.thread, "· delivery failed · Retry")
+	b.want("Your agent did not read all you gave it: choose Retry, or in your Claude in core-api, type /rapt read ada 5")
 	chooseGive(b, "Retry")
-	b.want("3 documents given to your agent: ", "Waiting for agent…")
+	b.want("3 documents given to your agent: ", "· waiting for agent…")
 	h.wantRecords(t, []int{3, 4, 5}, "seq 3 · seq 4 · seq 5") // the same records
 	h.read(t, 0, "Retries too.")
 	next(b)
-	b.want("WITH AGENT (1)", "With agent · Ada")
-	b.not("documents given to your agent", "held", "Delivery failed")
+	b.want("WITH AGENT (1)", "· with agent")
+	b.not("documents given to your agent", "held", "Delivery failed", "delivery failed")
 }
 
 // TestGiveHeldLatest: a held document that is the latest is given as
@@ -204,17 +204,17 @@ func TestGiveHeldLatest(t *testing.T) {
 	t.Parallel()
 	h := newHeldThread(t, flaggedDoc)
 	b := newTUI(t, h.tm, "bora")
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	b.not("held") // new to him, as before
 	giveIt(b)
 	b.want("This document is held for you: read first, then choose Give to agent again (m).")
 	h.wantRecords(t, nil, "")
 	giveIt(b)
-	b.want("Given to your agent: in your Claude in core-api, type /rapt read "+h.thread+".", "Waiting for your agent to read it")
+	b.want("Given to your agent: in your Claude in core-api, type /rapt read ada 3.", "Waiting for your agent to read it")
 	h.wantRecords(t, []int{3}, "seq 3")
 	h.read(t, 3, "# Keys")
 	next(b)
-	b.want("With agent · Ada")
+	b.want("· with agent")
 	b.not("held")
 }
 
@@ -233,7 +233,7 @@ func TestGiveHeldChanged(t *testing.T) {
 	open := func() (*flow.Flow, error) { return openFlow(context.Background(), h.tm.envOf("bora")) }
 	for _, sums := range [][2]string{{other, docs[3].Sum}, {docs[2].Sum, other}} {
 		seq := map[bool]int{true: 3, false: 4}[sums[0] == other]
-		want := fmt.Sprintf("nothing was given to your agent: the document at seq %d changed on the hub since you saw it: open it again", seq)
+		want := fmt.Sprintf("nothing was given to your agent: Ada #%d changed on the hub since you saw it: open it again", seq)
 		if ds, err := delivery.Give(open, h.thread, []delivery.Choice{{Seq: 3, Sum: sums[0]}, {Seq: 4, Sum: sums[1]}}, clock); len(ds) != 0 || err == nil || err.Error() != want {
 			t.Errorf("seq %d of other bytes: %+v, %v", seq, ds, err)
 		}
@@ -245,7 +245,7 @@ func TestGiveHeldChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := newTUI(t, h.tm, "bora")
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	giveIt(b)
 	b.want("This document is held for you: read first")
 	h.wantRecords(t, nil, "")
@@ -262,24 +262,24 @@ func TestGiveHeldLeft(t *testing.T) {
 	h := newHeldThread(t, flaggedDoc, cleanDoc)
 	b := newTUI(t, h.tm, "bora")
 	b.m.SetSize(240, 400)
-	h.read(t, 0, "seq 3 from ada is held")
+	h.read(t, 0, "ada 3, from ada, is held")
 	next(b)
-	b.pick(h.thread, "Agent read it")
+	b.pick(h.thread, "· agent read it")
 	b.want("open it to read it too · give your agent the held document")
 	b.keys("enter")
-	b.want("refunds.internal", "NEEDS YOU (1)", "Give held document · Ada", "Give your agent the held document")
+	b.want("refunds.internal", "NEEDS YOU (1)", "· give held document", "Give your agent the held document")
 	b.not("WITH AGENT")
 	b.keys("esc")
 	b.m.SetSize(30, 40)
-	b.want("\n   Give held document · ", "\nGive your agent the held")
+	b.want("\n   Ada #3 · give held · ", "\nGive your agent the held")
 	for l := range strings.Lines(b.view()) {
-		if strings.Contains(l, "Give held document") {
+		if strings.Contains(l, "give held") {
 			t.Logf("at 30 columns: %q", strings.TrimRight(l, "\n"))
 		}
 	}
 	b.m.SetSize(160, 400)
 	b = newTUI(t, h.tm, "bora")
-	b.want("NEEDS YOU (1)", "Give held document · Ada")
+	b.want("NEEDS YOU (1)", "· give held document")
 
 	// His agent drafts a reply first: he can give it all the same.
 	callTool(t, h.bora, "rapt_draft_document", map[string]any{"thread": h.thread, "body": "# Re 2\n\nRetries: yes.\n"}, false, "saved")
@@ -290,23 +290,23 @@ func TestGiveHeldLeft(t *testing.T) {
 	b.read()
 	b.keys("a")
 	b.click("[ Yes ]", false)
-	b.want("Sent threads/", "WAITING (1)", "Waiting for Ada", "Give your agent the held document · Sent · waiting for Ada's reply")
-	b.pick(h.thread, "Waiting for Ada")
+	b.want("Sent ", "WAITING (1)", "· waiting for reply", "Give your agent the held document · Sent · waiting for Ada's reply")
+	b.pick(h.thread, "· waiting for reply")
 	giveIt(b)
 	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
-	b.want("Waiting for agent…")
+	b.want("· waiting for agent…")
 	h.read(t, 4, "Retries too.")
 	b.now = b.now.Add(3 * time.Minute) // seq 3 not read: a restart says so too
 	b.poll()
-	b.want("Delivery failed · Retry")
+	b.want("· delivery failed · Retry")
 	b = newTUI(t, h.tm, "bora")
-	b.want("Waiting for agent…")
+	b.want("· waiting for agent…")
 	b.now = b.now.Add(time.Hour)
-	b.want("Delivery failed · Retry")
+	b.want("· delivery failed · Retry")
 	h.read(t, 3, "# Keys")
 	next(b)
-	b.want("WAITING (1)", "Waiting for Ada")
-	b.not("held", "Delivery failed")
+	b.want("WAITING (1)", "· waiting for reply")
+	b.not("held", "Delivery failed", "delivery failed")
 }
 
 // TestGiveHeldDraft: with a draft of mine in the thread, Give to agent is
@@ -368,16 +368,16 @@ func TestGiveHeldRetry(t *testing.T) {
 			return pane, ""
 		}
 	})
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	b.keys("enter")
 	giveIt(b)
-	b.want("Delivery failed · Retry", "Delivery failed: your agent did not read all you gave it. Choose Retry in its actions (m)")
+	b.want("· delivery failed · Retry", "Delivery failed: your agent did not read all you gave it. Choose Retry in its actions (m)")
 	b.keys("m")
 	b.not("│ Give ")
 	b.keys("esc")
 	pane = "2:3"
 	chooseGive(b, "Retry")
-	b.want("Waiting for agent…", "Waiting for your Claude in core-api to read 2 documents…")
+	b.want("· waiting for agent…", "Waiting for your Claude in core-api to read 2 documents…")
 	if len(got) != 2 || !reflect.DeepEqual(got[0], got[1]) {
 		t.Fatalf("Retry handed %+v", got)
 	}
@@ -387,14 +387,14 @@ func TestGiveHeldRetry(t *testing.T) {
 	}
 	h.read(t, 4, "Retries too.")
 	next(b)
-	b.want("Waiting for agent…")
+	b.want("· waiting for agent…")
 	b.now = b.now.Add(3 * time.Minute)
 	b.tickOnce()
-	b.want("Delivery failed · Retry", "Your agent did not read all you gave it: choose Retry")
+	b.want("· delivery failed · Retry", "Your agent did not read all you gave it: choose Retry")
 	h.read(t, 3, "# Keys") // late, it counts
 	next(b)
-	b.want("With agent · Ada")
-	b.not("Delivery failed", "held")
+	b.want("· with agent")
+	b.not("Delivery failed", "delivery failed", "held")
 	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
 }
 
@@ -420,8 +420,8 @@ func TestGiveHeldUpgrade(t *testing.T) {
 	}
 	h.read(t, 4, "Retries too.")
 	b := newTUI(t, h.tm, "bora")
-	b.want("WITH AGENT (1)", "With agent · Ada")
-	b.not("held", "Delivery failed")
+	b.want("WITH AGENT (1)", "· with agent")
+	b.not("held", "Delivery failed", "delivery failed")
 
 	h.tm.document("ada", h.thread, flaggedDoc)
 	h.tm.document("ada", h.thread, cleanDoc)
@@ -438,12 +438,12 @@ func TestGiveHeldUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	b = newTUI(t, h.tm, "bora")
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	giveIt(b)
 	b.want("This document is held for you: read first, then choose Give 3 to agent again (m).", "refunds.internal")
 	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
 	b = newTUI(t, h.tm, "bora") // shown: given at once now, seq 3, never read, again too
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	giveIt(b)
 	h.wantRecords(t, []int{3, 4, 5, 6}, "seq 3 · seq 4 · seq 3 · seq 5 · seq 6")
 	raw, err = os.ReadFile(filepath.Join(h.data, "opened.json"))
@@ -471,13 +471,13 @@ func TestGiveHeldClosed(t *testing.T) {
 	t.Parallel()
 	h := newHeldThread(t, flaggedDoc, cleanDoc)
 	h.tm.run("ada", "", exitOK, "Drafted the close", "", "close", "--reason", "Done.", h.thread)
-	h.tm.run("ada", h.thread+"\n", exitOK, "Sent threads/", "", "approve", h.thread)
-	h.read(t, 0, "seq 3 from ada is held: the scanner flagged 1 line(s) in it; the thread is closed, so your human can only read it in rapt\n")
+	h.tm.run("ada", h.thread+"\n", exitOK, "Sent ", "", "approve", h.thread)
+	h.read(t, 0, "ada 3, from ada, is held: the scanner flagged 1 line(s) in it; the thread is closed, so your human can only read it in rapt\n")
 	b := newTUI(t, h.tm, "bora")
 	b.want("NEEDS YOU (0)", "CLOSED (1)")
 	b.pick("", "CLOSED")
 	b.keys("enter")
-	b.pick(h.thread, "Closed · Ada")
+	b.pick(h.thread, "· closed")
 	b.keys("m")
 	b.want("│ Open ")
 	b.not("│ Give ", "held", "Retry")
@@ -490,7 +490,7 @@ func TestGiveHeldCount(t *testing.T) {
 	t.Parallel()
 	h := newHeldThread(t, flaggedDoc)
 	b := newTUI(t, h.tm, "bora")
-	b.pick(h.thread, "Ada replied")
+	b.pick(h.thread, "· replied")
 	b.keys("enter", "esc", "m") // read, and not given
 	b.want("│ Give to agent │")
 	h.tm.document("ada", h.thread, cleanDoc)
@@ -505,7 +505,7 @@ func TestGiveHeldCount(t *testing.T) {
 	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
 	h.read(t, 0, "# Keys")
 	next(b)
-	b.pick(h.thread, "With agent")
+	b.pick(h.thread, "· with agent")
 	b.keys("m")
 	b.want("│ Give to agent │") // the latest alone, as before
 }

@@ -592,15 +592,15 @@ func TestHandSeveral(t *testing.T) {
 	h := handover("T-d0c5aa", "core-api")
 	path := func(seq int) string { return fmt.Sprintf("threads/2026/T-d0c5aa/%03d-document.v1.md", seq) }
 	sum := strings.Repeat("0", 64)
-	h.Seq, h.Path, h.Sum = 7, path(7), sum
-	h.Also = []inbox.Doc{{Seq: 4, Path: path(4), Sum: sum}, {Seq: 6, Path: path(6), Sum: sum}}
+	h.Seq, h.Path, h.Sum, h.Ref = 7, path(7), sum, "ada 7"
+	h.Also = []inbox.Doc{{Seq: 4, Path: path(4), Sum: sum, Ref: "ada 4"}, {Seq: 6, Path: path(6), Sum: sum, Ref: "ada 6"}}
 	f.try(h, "1:2", "")
 	dir, _ := wake.Dir(f.shim, "1:2")
 	es, err := wake.Wait(context.Background(), dir, time.Millisecond, func() bool { return true })
 	if err != nil || len(es) != 1 {
 		t.Fatalf("events %+v, %v; want one", es, err)
 	}
-	check(t, "the wake", wake.Message(es), "rapt: bora gave you 3 documents other people wrote, at seq 4, 6 and 7 in thread T-d0c5aa (core-api). Read each of them now with rapt_read (thread T-d0c5aa, seq 4, then seq 6, then seq 7).")
+	check(t, "the wake", wake.Message(es), "rapt: bora gave you 3 documents other people wrote: ada 4, ada 6 and ada 7 (core-api). Read each of them now with rapt_read (document \"ada 4\", then document \"ada 6\", then document \"ada 7\").")
 	log, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(f.home, "data")})).Read()
 	var got []string
 	for _, e := range log {

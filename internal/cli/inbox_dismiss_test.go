@@ -18,7 +18,7 @@ func TestDeleteForMe(t *testing.T) {
 	other := newTUI(t, tm, "bora")
 	defer other.m.Close()
 
-	in.pick(thread, "New document · Ada")
+	in.pick(thread, "· new document")
 	in.keys("enter", "m")
 	in.click("Delete for me", false)
 	in.want("Delete for me? y / n")
@@ -43,10 +43,10 @@ func TestDeleteForMe(t *testing.T) {
 	tm.runTerm("bora", "", exitOK, "Refund webhook", "", "show", thread)
 
 	out.poll()
-	out.pick(thread, "Waiting for Bora")
+	out.pick(thread, "· waiting for reply")
 	out.menu(1)
 	out.keys("esc")
-	out.pick(thread, "Waiting for Bora")
+	out.pick(thread, "· waiting for reply")
 	out.menu(1)
 	out.keys("y")
 	out.not("Refund webhook")
@@ -63,7 +63,7 @@ func TestDeleteForMe(t *testing.T) {
 	in.want("Approve", "Edit", "Delete")
 	in.not("Delete for me")
 	in.keys("esc")
-	tm.run("bora", thread+"\n", exitOK, "Sent threads/", "", "approve", thread)
+	tm.run("bora", thread+"\n", exitOK, "Sent ", "", "approve", thread)
 	out.poll()
 	if got, _ := out.m.Selected(); got != thread {
 		t.Fatal("new reply was not selected after the last row was deleted")

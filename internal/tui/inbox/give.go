@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -44,6 +45,7 @@ type Handover struct {
 	From, By      string
 	Project, Mine string
 	ID, Path, Sum string // the document's id, hub path and SHA-256, for the audit log
+	Ref           string // its number as its human says it, "emma 7"; "" for none (flow.Numbers.Ref)
 	Also          []Doc  // the earlier documents given with it, in seq order
 }
 
@@ -51,11 +53,12 @@ type Handover struct {
 type Doc struct {
 	Seq           int
 	ID, Path, Sum string
+	Ref           string // as Handover's
 }
 
 // Docs are all the documents of h, in seq order.
 func (h Handover) Docs() []Doc {
-	return append(slices.Clone(h.Also), Doc{h.Seq, h.ID, h.Path, h.Sum})
+	return append(slices.Clone(h.Also), Doc{h.Seq, h.ID, h.Path, h.Sum, h.Ref})
 }
 
 // Before are the seqs of h's documents before its last, nil for none.
@@ -77,10 +80,22 @@ func (h Handover) what() string {
 	return "it"
 }
 
+// Refs are the numbers of h's documents before its last (Ref), nil unless
+// each has one.
+func (h Handover) Refs() (refs []string) {
+	for _, d := range h.Also {
+		if d.Ref == "" {
+			return nil
+		}
+		refs = append(refs, d.Ref)
+	}
+	return refs
+}
+
 // documentsOf is xs as a Handover's.
-func documentsOf(xs []flow.Msg) (ds []Doc) {
+func (s snapshot) documentsOf(xs []flow.Msg) (ds []Doc) {
 	for _, x := range xs {
-		ds = append(ds, Doc{x.Msg.Seq, x.Msg.ID, x.Path, x.Sum})
+		ds = append(ds, Doc{x.Msg.Seq, x.Msg.ID, x.Path, x.Sum, s.numbers.Ref(s.numbers.Of(x.Path))})
 	}
 	return ds
 }
@@ -141,7 +156,7 @@ func (m *Model) toHold(r row) []flow.Msg {
 // holding is r while docs of its thread are held for me: a row with nothing
 // else for me to do needs me for them, any other says so in full. A latest
 // document that is new to me says enough by itself.
-func holding(r row, docs []flow.Msg) row {
+func (s snapshot) holding(r row, docs []flow.Msg) row {
 	n := len(docs)
 	if n > 0 && docs[n-1].Msg.Seq == r.give && (r.status == "new" || r.status == "replied") {
 		n--
@@ -155,7 +170,7 @@ func holding(r row, docs []flow.Msg) row {
 	}
 	switch r.glyph {
 	case done:
-		r.glyph, r.status, r.full = needs, status, "Give "+words
+		r.glyph, r.status, r.full, r.about = needs, status, "Give "+words, s.numbers.Of(docs[n-1].Path)
 	case needs:
 		r.full += " · give " + words
 	default:
@@ -232,7 +247,7 @@ func (f FocusPane) FocusPane() string { return string(f) }
 // give records r's latest document, and those given with it (earlier), as
 // given to my agent, off the UI goroutine.
 func (m *Model) give(r row) tea.Cmd {
-	ctx, open, now := m.ctx, m.deps.Open, m.now()
+	ctx, open, now, snap := m.ctx, m.deps.Open, m.now(), m.snap
 	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine}
 	m.noteHand(r.thread, r.give, now, "giving "+r.title+" to your agent…", false)
 	picks := make([]delivery.Choice, 0, 1) // each as the row and its reading screen showed it
@@ -252,19 +267,20 @@ func (m *Model) give(r row) tea.Cmd {
 		}
 		last := ds[len(ds)-1]
 		h.By, h.ID, h.Path, h.Sum = f.Me.Handle, last.Msg.ID, last.Path, last.Sum
-		h.Also = documentsOf(ds[:len(ds)-1])
+		h.Ref, h.Also = snap.numbers.Ref(snap.numbers.Of(last.Path)), snap.documentsOf(ds[:len(ds)-1])
 		return gave{h, now, nil}
 	}
 }
 
 // typeRead is the line that tells the person what to type in their Claude in
-// project for thread.
-func typeRead(thread, project string) string {
+// project to have it read a thread: ref, a document of it by its number,
+// or its id (snapshot.ref).
+func typeRead(ref, project string) string {
 	where := "your Claude"
 	if project != "" {
 		where += " in " + project
 	}
-	return "in " + where + ", type /rapt read " + thread
+	return "in " + where + ", type /rapt read " + ref
 }
 
 // toType is the note of h given with no Claude to hand it to: what to type.
@@ -273,7 +289,7 @@ func toType(h Handover) string {
 	if len(h.Also) > 0 {
 		what = h.what() + " given to your agent: "
 	}
-	return what + typeRead(h.Thread, h.Mine) + "."
+	return what + typeRead(cmp.Or(h.Ref, h.Thread), h.Mine) + "."
 }
 
 // gaveMsg handles the end of a Give: with Deps.Hand, it starts handing it
@@ -351,7 +367,7 @@ func (m *Model) fail(thread string) {
 	g := m.giving[thread]
 	delete(m.giving, thread)
 	m.failed[thread] = g.h.Seq
-	m.noteHand(thread, g.h.Seq, g.grant, "Delivery failed: your agent did not read "+map[bool]string{false: "it", true: "all you gave it"}[len(g.h.Also) > 0]+". Choose Retry in its actions (m), or "+typeRead(thread, g.h.Mine)+".", true)
+	m.noteHand(thread, g.h.Seq, g.grant, "Delivery failed: your agent did not read "+map[bool]string{false: "it", true: "all you gave it"}[len(g.h.Also) > 0]+". Choose Retry in its actions (m), or "+typeRead(cmp.Or(g.h.Ref, thread), g.h.Mine)+".", true)
 }
 
 // retry tries Deps.Hand again on each given document not handed yet, and
@@ -438,7 +454,7 @@ func (m *Model) settle() {
 // under the records they have: Retry. Without Deps.Hand, the person is
 // told again what to type, and the row waits for the read.
 func (m *Model) retryGive(r row) tea.Cmd {
-	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, By: m.snap.me, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine, Sum: r.sum, Also: documentsOf(m.snap.with[r.thread])}
+	h := Handover{Thread: r.thread, Seq: r.give, From: r.from, By: m.snap.me, Project: m.snap.states[r.thread].Messages[0].To.Project, Mine: r.mine, Sum: r.sum, Ref: m.snap.numbers.Ref(m.snap.numbers.Of(r.path)), Also: m.snap.documentsOf(m.snap.with[r.thread])}
 	for _, x := range m.snap.views[r.thread] {
 		if x.Err == nil && x.Msg.Seq == r.give && x.Sum == r.sum {
 			h.ID, h.Path = x.Msg.ID, x.Path
@@ -473,7 +489,7 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 		full = "Your agent read it before, but not since you gave it: choose Retry"
 	}
 	if standalone {
-		full += ", or " + typeRead(r.thread, r.mine)
+		full += ", or " + typeRead(cmp.Or(r.ref, r.thread), r.mine)
 	}
 	return needs, "delivery failed", full
 }
@@ -483,7 +499,7 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 func waitingFor(r row, standalone bool) (glyph int, status, full string) {
 	full = "Waiting for your agent to read " + map[bool]string{false: "it", true: "all you gave it"}[r.several]
 	if standalone {
-		full += ": " + typeRead(r.thread, r.mine)
+		full += ": " + typeRead(cmp.Or(r.ref, r.thread), r.mine)
 	}
 	return busy, "agent to read", full
 }
@@ -520,7 +536,7 @@ func (m *Model) readAhead(r row) row {
 		r.full += " · your agent read an earlier document before you"
 	default:
 		tail := map[bool]string{true: drafterUnread}[strings.HasSuffix(r.full, drafterUnread)]
-		r.glyph, r.status = needs, "agent read it"
+		r.glyph, r.status, r.about = needs, "agent read it", m.snap.numbers.Of(x.Path)
 		r.full = "Your agent read " + m.name(x.Msg.From) + "'s document before you: open it to read it too" + tail
 	}
 	return r
@@ -569,7 +585,7 @@ func (m *Model) unread(r row, seen map[news]bool, me string) []Handover {
 	for _, x := range m.snap.views[r.thread] {
 		d := x.Msg
 		if x.Err == nil && d.Kind == message.KindDocument && d.Seq > mine && otherSide(t, me, d.From) && !seen[news{r.thread, d.Seq, ""}] {
-			hs = append(hs, Handover{Thread: r.thread, Seq: d.Seq, From: d.From, Project: t.Messages[0].To.Project, Mine: r.mine, Sum: x.Sum})
+			hs = append(hs, Handover{Thread: r.thread, Seq: d.Seq, From: d.From, Project: t.Messages[0].To.Project, Mine: r.mine, Sum: x.Sum, Ref: m.snap.numbers.Ref(m.snap.numbers.Of(x.Path))})
 		}
 	}
 	return hs

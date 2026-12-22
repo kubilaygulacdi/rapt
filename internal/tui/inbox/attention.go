@@ -188,5 +188,8 @@ func (m *Model) attend(r row, in bool) tea.Cmd {
 	m.told[k] = true
 	attend, ctx := m.deps.Attend, m.ctx
 	at := Attention{Thread: r.thread, Need: n, Seq: r.seq, Other: r.other, Project: r.project, Mine: r.mine}
+	if r.kind == 'A' {
+		at.Ref = m.snap.numbers.Ref(m.snap.numbers.Of(m.snap.pathOf(r.thread, r.seq)))
+	}
 	return func() tea.Msg { attend(ctx, at); return nil }
 }

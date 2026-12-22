@@ -71,11 +71,11 @@ func TestReview17HugeThreadView(t *testing.T) {
 		files[p], files[p+".sig"] = b, sig
 	}
 	tm.push(files, nil)
-	tm.run("ada", "", exitOK, "/042-note.v1.md\nvalid, signed by bora", "", "show", thread)
+	tm.run("ada", "", exitOK, "== a note\nvalid, signed by bora", "", "show", thread)
 	u := newTUI(t, tm, "ada")
 	u.m.SetSize(120, 40)
 	start := time.Now()
-	if v := u.m.View().Content; !strings.Contains(v, thread) {
+	if v := u.m.View().Content; !strings.Contains(v, "core-api · Bora #2") {
 		t.Fatalf("the frame lacks the thread:\n%s", v)
 	} else if took := time.Since(start); took > 200*time.Millisecond {
 		t.Errorf("the first frame took %v: it laid out more of the thread's %d messages than it shows", took, len(files)/2+2)
@@ -146,7 +146,7 @@ func TestReview17DeliverPromptWithoutSize(t *testing.T) {
 	answerBy(t, r.tm, "bora", gitIn(t, r.tm.remote, "cat-file", "blob", "main:"+req), 2, ref, ansBody+strings.Repeat("\n", 400)+tail+"\n")
 	u := newTUI(t, r.tm, "ada")
 	u.m.SetSize(120, 40)
-	u.pick("", "Deliver answer")
+	u.pick("", "· deliver answer")
 	u.menu(1)
 	readToEnd(t, u, "d", "to your Claude? y / n  [ Yes ] [ No ]", tail)
 	if recs, _ := os.ReadDir(filepath.Join(r.tm.homes["ada"], "data", "delivered")); len(recs) > 0 {
@@ -205,7 +205,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	body := strings.Replace(reqBody, "checkout-web polls core-api for refund states.\n",
 		"checkout-web polls core-api for refund states.\n\n"+strings.Join(lines, "\n")+"\n", 1)
 	cliThread := r.ask(body)
-	if code, out, _ := raptAs(r.tm, "ada", typed("ack 60", cliThread), nil, "approve", cliThread); code != exitOK || !strings.Contains(out, "Sent threads/") {
+	if code, out, _ := raptAs(r.tm, "ada", typed("ack 60", cliThread), nil, "approve", cliThread); code != exitOK || !strings.Contains(out, "Sent ") {
 		t.Fatalf("approve with ack 60: code %d\n%s", code, out)
 	}
 	thread := r.ask(body)
@@ -216,7 +216,7 @@ func TestReview17ManyFlagsApprove(t *testing.T) {
 	u.keys("A", "y") // every flag: then the full text, here all on screen, and the confirm line
 	u.want("60 of 60 scanner flags acknowledged", "Send this to Bora (core-api)?", yesNo)
 	u.click("[ Yes ]", false)
-	u.want("Sent threads/")
+	u.want("Sent ")
 	es, err := audit.New(audit.Path(config.Paths{Data: filepath.Join(r.tm.homes["ada"], "data")})).Read()
 	acked, approved := 0, ""
 	for _, e := range es {
@@ -256,7 +256,7 @@ func TestReview17DeleteAsks(t *testing.T) {
 	u.pick(thread, "● ")
 	u.menu(3)
 	u.keys("y")
-	u.want("Deleted your draft at seq 1 of "+thread+"; nothing was sent.", "NEEDS YOU")
+	u.want("Deleted your draft; nothing was sent.", "NEEDS YOU")
 	u.not("· Bora")
 }
 
@@ -298,7 +298,7 @@ func TestRecheck17AckWithoutApproval(t *testing.T) {
 	}
 	u.keys("a")
 	u.click("[ Yes ]", false)
-	u.want("Sent threads/")
+	u.want("Sent ")
 	if evs, want := audited(), []audit.Event{audit.FlagAcknowledged, audit.FlagAcknowledged, audit.FlagAcknowledged, audit.MessageApproved}; !slices.Equal(evs, want) {
 		t.Errorf("the approval audited %v, want %v", evs, want)
 	}

@@ -126,13 +126,13 @@ func Brief(m, asked message.Message, name func(string) string) []Line {
 }
 
 // BriefIn is Brief of m among msgs, its thread's messages as Thread
-// checked them: a corrected answer (CorrectsIn) says which answer it
-// corrects.
+// checked them: a corrected answer (CorrectsIn) says so; its
+// "## Correction" section, which Summary shows, says which it corrects.
 func BriefIn(m message.Message, msgs []Msg, name func(string) string) []Line {
 	_, asked := About(m, msgs)
 	out := Brief(m, asked, name)
-	if of, ok := CorrectsIn(m, msgs); ok {
-		out[0].Text = fmt.Sprintf("%s corrected the answer at seq %d", name(m.From), of.Seq)
+	if _, ok := CorrectsIn(m, msgs); ok {
+		out[0].Text = name(m.From) + " corrected an earlier answer"
 	}
 	return out
 }
