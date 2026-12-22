@@ -172,16 +172,18 @@ func Newer(a, b string) bool {
 	return ma[4] > mb[4]
 }
 
-// AnswerFor is how long base may take to name its latest release, and
-// StallFor how long a download may bring nothing: a server that hangs ends
-// an update soon, and a slow download that moves can take its time. Tests
-// make them short.
+// AnswerFor is how long base may take to name its latest release, StartFor
+// how long a download may take to bring its first byte (a company proxy may
+// scan the whole file first), and StallFor how long it may bring nothing
+// after that: a server that hangs ends an update soon, and a slow download
+// that moves can take its time. Tests make them short.
 var (
 	AnswerFor = 5 * time.Second
+	StartFor  = 60 * time.Second
 	StallFor  = 10 * time.Second
 )
 
-// errQuiet is why a download that brought nothing for StallFor ended.
+// errQuiet is why a download that brought nothing for that long ended.
 var errQuiet = errors.New("the server stopped answering")
 
 // Latest is the latest release's tag: base/latest answers with a redirect
@@ -252,11 +254,11 @@ func Fetch(ctx context.Context, c *http.Client, base, tag, goos, goarch string) 
 }
 
 // get is the body of url, at most limit bytes. It gives up once the server
-// sent nothing for StallFor.
+// sent nothing for StartFor, or for StallFor after its first byte.
 func get(ctx context.Context, c *http.Client, url string, limit int64) (body []byte, err error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	quiet := time.AfterFunc(StallFor, func() { cancel(errQuiet) })
+	quiet := time.AfterFunc(StartFor, func() { cancel(errQuiet) })
 	defer quiet.Stop()
 	defer func() {
 		if err != nil && context.Cause(ctx) == errQuiet {
@@ -285,7 +287,7 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) (body []b
 	return b, nil
 }
 
-// moving is r, each read that brings something starting quiet again.
+// moving is r, each read that brings something giving quiet StallFor more.
 type moving struct {
 	r     io.Reader
 	quiet *time.Timer

@@ -119,7 +119,7 @@ func runUpdate(ctx context.Context, env Env, check, force bool) (replaced string
 	// on your own word: an agent, or a folder's .envrc, could name a
 	// server of its own.
 	if env.Getenv("RAPT_DOWNLOAD_BASE") != "" {
-		if err := confirmBase(env, base, latest); err != nil {
+		if err := confirmBase(ctx, env, base, latest); err != nil {
 			return "", err
 		}
 	}
@@ -149,9 +149,9 @@ func runUpdate(ctx context.Context, env Env, check, force bool) (replaced string
 
 // confirmBase asks the person, on the terminal this rapt runs in the
 // foreground of, to type yes before latest from base, RAPT_DOWNLOAD_BASE,
-// replaces this rapt; a test mirror on this machine needs only the
-// terminal.
-func confirmBase(env Env, base, latest string) error {
+// replaces this rapt, until ctx ends (Ctrl+C); a test mirror on this
+// machine needs only the terminal.
+func confirmBase(ctx context.Context, env Env, base, latest string) error {
 	err := errors.New("there is none")
 	var term io.ReadWriteCloser
 	if env.TTY != nil {
@@ -169,7 +169,15 @@ func confirmBase(env Env, base, latest string) error {
 	if err := drain(term, in); err != nil {
 		return err
 	}
-	if line, _ := in.ReadString('\n'); strings.TrimSpace(line) != "yes" {
+	line := ""
+	if awaitLine(ctx, term) {
+		line, _ = in.ReadString('\n')
+	}
+	if ctx.Err() != nil {
+		fmt.Fprintln(term)
+		return fmt.Errorf("%w: nothing was changed", context.Cause(ctx))
+	}
+	if strings.TrimSpace(line) != "yes" {
 		return errors.New("you did not type yes: nothing was changed")
 	}
 	return nil

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -176,7 +177,7 @@ func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string
 		return "", nil
 	}
 	fmt.Fprintln(env.Stdout, "Asking for the latest release… (Ctrl+C stops the update)")
-	stopped := stoppable(ctx, func(ctx context.Context) { exe, err = runUpdate(ctx, env, false, false) })
+	stoppable(ctx, func(ctx context.Context) { exe, err = runUpdate(ctx, env, false, false) })
 	switch {
 	case ctx.Err() != nil:
 		return "", context.Cause(ctx)
@@ -184,7 +185,7 @@ func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string
 		return exe, nil
 	}
 	why := err.Error()
-	if stopped {
+	if errors.Is(err, context.Canceled) { // not an error the stop only came with
 		why = "You stopped the update. Nothing was changed."
 	}
 	switch i, cerr := choose(ctx, term, &wizard.Choice{Title: "Update rapt", Head: "rapt was not updated",
@@ -197,16 +198,14 @@ func offerUpdate(ctx context.Context, env Env, term io.ReadWriter, latest string
 	return "", nil
 }
 
-// stoppable runs f, and reports whether Ctrl+C stopped it: until f returns,
-// an interrupt ends the context f gets and not ctx, which main ends with it
-// otherwise. No one else hears an interrupt from then on: the caller
-// listens again.
-func stoppable(ctx context.Context, f func(context.Context)) bool {
+// stoppable runs f, which Ctrl+C stops: until f returns, an interrupt ends
+// the context f gets and not ctx, which main ends with it otherwise. No one
+// else hears an interrupt from then on: the caller listens again.
+func stoppable(ctx context.Context, f func(context.Context)) {
 	signal.Reset(os.Interrupt)
 	own, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	f(own)
-	return own.Err() != nil && ctx.Err() == nil
 }
 
 // server is base's scheme and host alone: the rest of it, and a user name
@@ -255,10 +254,33 @@ func tellAgent(env Env) {
 	}
 }
 
-// tellOnce adds agentLine to the first result of a rapt tool in a session,
-// as text of its own after it: only an agent that uses rapt reads it, and
-// once. The check runs in the background, at most once a day
-// (update.Check.Newer), so no tool waits for it.
+// staleLine tells an agent that another rapt, to ("" if its version is not
+// known), took the place of the one its session runs. The person switches:
+// no tool can start an MCP server again.
+func staleLine(to string) string {
+	what := "updated"
+	if update.Newer(version.Version, to) {
+		what = "changed"
+	}
+	if to != "" {
+		if update.IsRelease(version.Version) {
+			what += " from " + version.Version
+		}
+		what += " to " + to
+	}
+	return "rapt was " + what + ", but this session still runs the old one, with its old rules. Tell your human in one line: to switch this session to the new rapt, type /mcp in Claude Code, choose rapt, then Reconnect (or start a new session)."
+}
+
+// startedAt is where this rapt was started; tests replace it.
+var startedAt = func() (string, error) { return update.Started(os.Args[0]) }
+
+// tellOnce adds a line of rapt's own to a result of a rapt tool, as text of
+// its own after it, so only an agent that uses rapt reads it: staleLine
+// once another rapt is in this one's place, once for each, on a refusal
+// too, which may be an old rule's; else agentLine, once a session, on the
+// first result that is no failure. The check for a newer release runs in
+// the background, at most once a day (update.Check.Newer), so no tool
+// waits for it.
 func tellOnce(ctx context.Context, env Env) sdk.Middleware {
 	line := make(chan string, 1) // the line, until it is told
 	if c := updateCheck(env); c != nil {
@@ -268,15 +290,38 @@ func tellOnce(ctx context.Context, env Env) sdk.Middleware {
 			}
 		}()
 	}
+	var watch *update.Watch
+	if at, err := startedAt(); err == nil {
+		watch = update.NewWatch(at, version.Version)
+	}
+	var mu sync.Mutex
+	stale := false
+	tell := func(failed bool) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if watch != nil {
+			if to, ok := watch.Replaced(); ok {
+				stale = true
+				return staleLine(to)
+			}
+		}
+		if stale || failed { // the new rapt says itself what is newer
+			return ""
+		}
+		select {
+		case l := <-line:
+			return l
+		default:
+			return ""
+		}
+	}
 	return func(next sdk.MethodHandler) sdk.MethodHandler {
 		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 			res, err := next(ctx, method, req)
-			// Not on a failure, nor on a form, which no agent reads.
-			if r, ok := res.(*sdk.CallToolResult); ok && err == nil && r != nil && !r.IsError && len(r.InputRequests) == 0 {
-				select {
-				case l := <-line:
+			// Not on a form, which no agent reads.
+			if r, ok := res.(*sdk.CallToolResult); ok && err == nil && r != nil && len(r.InputRequests) == 0 {
+				if l := tell(r.IsError); l != "" {
 					r.Content = append(r.Content, &sdk.TextContent{Text: l})
-				default:
 				}
 			}
 			return res, err

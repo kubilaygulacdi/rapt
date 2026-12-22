@@ -14,8 +14,10 @@ import (
 // as 'rapt ui' asks whether to update before it opens: Head, Text below
 // it, and Items to pick from. Esc picks the last one, which changes
 // nothing; ctrl+c quits. Its keys are ↑, ↓, enter and esc alone: any other
-// is typing meant for something else (stray). In a window too small to
-// show all of it, only the last item can be picked (small).
+// is typing meant for something else (stray), and so is ↑ on the first
+// item, a shell's key for an earlier command, with each ↑ right after it.
+// The list doesn't wrap. In a window too small to show all of it, only the
+// last item can be picked (small).
 type Choice struct {
 	Title, Head string
 	Text, Items []string
@@ -24,6 +26,7 @@ type Choice struct {
 	from   time.Time
 	picked int // Items' index + 1
 	quit   bool
+	recall bool // ↑ was pressed on the first item, and only ↑ since
 }
 
 // choiceFence is how long a Choice drops keys once it shows, and again
@@ -77,6 +80,15 @@ func (c *Choice) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return c, nil
 			}
 			key = "enter"
+		}
+		switch {
+		case key == "up" && (c.recall || c.m.on == 0):
+			c.recall = true
+			c.stray()
+			return c, nil
+		case key == "down" && (c.recall || c.m.on == len(c.Items)-1):
+			c.recall = false
+			return c, nil
 		}
 		return c, c.m.list(key, len(c.Items), func(i int) tea.Cmd {
 			c.picked, c.quit = i+1, true

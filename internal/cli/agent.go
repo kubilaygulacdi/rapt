@@ -50,7 +50,11 @@ approves in rapt's inbox beside the session, and records which session
 drafted in a thread, so a reply comes back to it.
 
 When a newer rapt is out, one tool result of a session, the first after
-rapt's check has its answer, says so in one line: you update it, with 'rapt update' in your own terminal, not the agent.`,
+rapt's check has its answer, says so in one line: you update it, with 'rapt update' in your own terminal, not the agent.
+
+Once rapt was updated while a session runs, its next tool result says that
+this session still runs the old one: type /mcp in Claude Code, choose rapt,
+then Reconnect, or start a new session.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&pane, "pane", false, "serve a rapt ui pane's claude")
 		},

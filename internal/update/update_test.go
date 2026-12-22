@@ -374,16 +374,16 @@ func TestReplaceWindowsRecover(t *testing.T) {
 }
 
 // limits makes the limits on a silent server short.
-func limits(t *testing.T, answer, stall time.Duration) {
-	oldA, oldS := AnswerFor, StallFor
-	t.Cleanup(func() { AnswerFor, StallFor = oldA, oldS })
-	AnswerFor, StallFor = answer, stall
+func limits(t *testing.T, answer, start, stall time.Duration) {
+	oldA, oldF, oldS := AnswerFor, StartFor, StallFor
+	t.Cleanup(func() { AnswerFor, StartFor, StallFor = oldA, oldF, oldS })
+	AnswerFor, StartFor, StallFor = answer, start, stall
 }
 
 // TestSilentServer: a server that hangs ends an update soon, before its
 // answer or in a download; a slow download that moves is finished.
 func TestSilentServer(t *testing.T) {
-	limits(t, 50*time.Millisecond, 300*time.Millisecond)
+	limits(t, 50*time.Millisecond, 2*time.Second, 300*time.Millisecond)
 	s := releasetest.New(t, "v0.1.2", []byte("new"), "linux/amd64")
 	stop := make(chan struct{})
 	// serve is a server that hangs in the file hang, and sends the others in
@@ -425,6 +425,24 @@ func TestSilentServer(t *testing.T) {
 	start = time.Now() // in all longer than StallFor
 	if b, err := Fetch(ctx, c, slow, "v0.1.2", "linux", "amd64"); err != nil || string(b) != "new" || time.Since(start) < StallFor {
 		t.Errorf("Fetch, slow = %q, %v in %v", b, err, time.Since(start))
+	}
+}
+
+// TestLateFirstByte: a download may take StartFor to begin, not longer.
+func TestLateFirstByte(t *testing.T) {
+	limits(t, time.Second, 2*time.Second, 50*time.Millisecond)
+	s := releasetest.New(t, "v0.1.2", []byte("new"), "linux/amd64")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.Write(s.Files[path.Base(r.URL.Path)])
+	}))
+	defer srv.Close()
+	if b, err := Fetch(context.Background(), &http.Client{}, srv.URL, "v0.1.2", "linux", "amd64"); err != nil || string(b) != "new" {
+		t.Errorf("a first byte after StallFor: %q, %v", b, err)
+	}
+	StartFor = 50 * time.Millisecond
+	if _, err := Fetch(context.Background(), &http.Client{}, srv.URL, "v0.1.2", "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "the server stopped answering") {
+		t.Errorf("a first byte after StartFor: %v", err)
 	}
 }
 

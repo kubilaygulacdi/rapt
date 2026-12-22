@@ -196,12 +196,12 @@ func TestSetupClaudeHidden(t *testing.T) {
 	if code != exitOK || out != "" || errOut != "" {
 		t.Errorf("setup claude with nothing due: %d %q %q", code, out, errOut)
 	}
-	err := confirmBase(Env{TTY: func() (io.ReadWriteCloser, error) { return nil, errors.New("not the foreground job") }}, "https://mirror.example.com", "v0.1.2")
+	err := confirmBase(context.Background(), Env{TTY: func() (io.ReadWriteCloser, error) { return nil, errors.New("not the foreground job") }}, "https://mirror.example.com", "v0.1.2")
 	if err == nil || !strings.Contains(err.Error(), "and not the foreground job: run it yourself") {
 		t.Errorf("confirmBase with no terminal: %v", err)
 	}
 	// A test mirror on this machine needs the terminal, not a typed yes.
-	if err := confirmBase(Env{TTY: func() (io.ReadWriteCloser, error) { return nopTTY{&bytes.Buffer{}}, nil }}, "http://127.0.0.1:8000", "v0.1.2"); err != nil {
+	if err := confirmBase(context.Background(), Env{TTY: func() (io.ReadWriteCloser, error) { return nopTTY{&bytes.Buffer{}}, nil }}, "http://127.0.0.1:8000", "v0.1.2"); err != nil {
 		t.Errorf("confirmBase, a local mirror: %v", err)
 	}
 }
