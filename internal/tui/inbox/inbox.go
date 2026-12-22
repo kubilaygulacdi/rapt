@@ -650,7 +650,14 @@ func read(f *flow.Flow, now time.Time) snapshot {
 			status, full := "deliver", "Answer arrived: deliver it to your Claude"
 			if _, msgs, err := f.Thread(a.Msg.Thread); err == nil {
 				if of, ok := flow.CorrectsIn(a.Msg, msgs); ok {
-					status, full = "deliver correction", "Corrected answer arrived, replacing "+cmp.Or(one(s.numbers.Label(s.numbers.Of(s.pathOf(a.Msg.Thread, of.Seq)))), "an earlier one")+": deliver it to your Claude"
+					// By its Ref, not its Label: rapt_setup tells my agent
+					// this as rapt's own words (Waiting), with no name a
+					// person chose.
+					was := fmt.Sprintf("seq %d", of.Seq)
+					if i := slices.IndexFunc(msgs, func(m flow.Msg) bool { return m.Err == nil && m.Msg.ID == of.ID }); i >= 0 {
+						was = cmp.Or(s.numbers.Ref(s.numbers.Of(msgs[i].Path)), was)
+					}
+					status, full = "deliver correction", "Corrected answer arrived, replacing "+was+": deliver it to your Claude"
 				}
 			}
 			if r := item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, status, full); r != nil {

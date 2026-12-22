@@ -1048,7 +1048,7 @@ func TestAddedIn(t *testing.T) {
 	}
 }
 
-// TestEachBlob: every blob once, however little one read may hold; one over
+// TestEachBlob: every blob once, in the order given, however little one read may hold; one over
 // max and one that is not there come with no bytes.
 func TestEachBlob(t *testing.T) {
 	remote, _, bora := newHub(t)
@@ -1066,9 +1066,14 @@ func TestEachBlob(t *testing.T) {
 	}
 	defer func(n int) { maxOutput = n }(maxOutput)
 	maxOutput = 3000
-	got := map[int]int{}
+	var got []int
 	bad := 0
-	err := bora.EachBlob(append(oids, oids[1], strings.Repeat("0", 40)), 2100, func(oid string, f File) {
+	order := []int{5, 1, 8, 3, 0, 6, 2, 7, 4, 1, 5}
+	var ask []string
+	for _, i := range order {
+		ask = append(ask, oids[i])
+	}
+	err := bora.EachBlob(append(ask, strings.Repeat("0", 40)), 2100, func(oid string, f File) {
 		i := slices.Index(oids, oid)
 		switch {
 		case f.Err != nil:
@@ -1078,10 +1083,10 @@ func TestEachBlob(t *testing.T) {
 		case string(f.Data) != strings.Repeat(fmt.Sprint(i), 300*i) || f.Size != 300*i:
 			t.Errorf("%d: %q", i, f.Data)
 		default:
-			got[i]++
+			got = append(got, i)
 		}
 	})
-	if err != nil || bad != 2 || len(got) != 8 || got[1] != 1 {
+	if want := []int{5, 1, 3, 0, 6, 2, 7, 4}; err != nil || bad != 2 || !slices.Equal(got, want) {
 		t.Errorf("EachBlob: read %v, %d with an error, %v", got, bad, err)
 	}
 }

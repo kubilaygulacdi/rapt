@@ -587,8 +587,14 @@ invalid file's name or why it is invalid.`,
 				_, msgs, err = f.Thread(x.Thread)
 			}
 			// head names m above what it says: by its number, a note or a
-			// close, which has none, by its kind.
-			head := func(m flow.Msg) string { return cmp.Or(n.Ref(n.Of(m.Path)), m.Msg.Kind.A()) }
+			// close, which has none, by its kind, and any other with none
+			// (flow.Numbers.Ref) by its thread's id and seq.
+			head := func(m flow.Msg) string {
+				if m.Msg.Kind == message.KindNote || m.Msg.Kind == message.KindClose {
+					return m.Msg.Kind.A()
+				}
+				return cmp.Or(n.Ref(n.Of(m.Path)), fmt.Sprintf("seq %d of thread %s", m.Msg.Seq, m.Msg.Thread))
+			}
 			if err == nil && len(msgs) == 0 {
 				err = fmt.Errorf("no thread %s on the hub ('rapt approve' shows a draft)", x.Thread)
 			}
@@ -640,7 +646,11 @@ invalid file's name or why it is invalid.`,
 				} else if ungiven(m) {
 					why := "not shown to your agent: your human reads it in rapt"
 					if m.Msg.Kind == message.KindDocument {
-						why = fmt.Sprintf("not shown here: your agent reads it with rapt_read (document %q)", head(m))
+						by := fmt.Sprintf("thread %s, seq %d", m.Msg.Thread, m.Msg.Seq)
+						if ref := n.Ref(n.Of(m.Path)); ref != "" {
+							by = fmt.Sprintf("document %q", ref)
+						}
+						why = fmt.Sprintf("not shown here: your agent reads it with rapt_read (%s)", by)
 					}
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\n%s\n\n", head(m), m.Msg.From, about(m.Msg), why)
 				} else if undelivered(m) {

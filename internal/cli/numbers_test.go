@@ -85,9 +85,9 @@ func (tm *team) signedAs(name, thread string, seq int, replyTo string, owners []
 // TestNumbersInterleaved: a document's number counts between two people,
 // both ways, over all their threads in the order sent; both see the same
 // one, each by the other's name, and Carol's thread to the same project
-// takes none of them.
+// takes none of them. Not parallel: runTerm makes every rapt of the test
+// binary write to a terminal while it runs.
 func TestNumbersInterleaved(t *testing.T) {
-	t.Parallel()
 	tm := newReview(t).tm
 	a := tm.document("ada", "", "# One\n\nx\n")
 	c := tm.document("carol", "", "# Hers\n\nx\n")
@@ -417,6 +417,11 @@ func TestNumbersUnapproved(t *testing.T) {
 	if err != nil || n.Of(p) != (flow.Number{With: "carol/" + words, N: 1}) || n.Ref(n.Of(p)) != "" {
 		t.Fatalf("%v, ref %q, %v", n.Of(p), n.Ref(n.Of(p)), err)
 	}
+	// rapt show to an agent's shell: a command that works, which is the one
+	// place that prints the owners as written, in the line about the message.
+	out := tm.run("bora", "", exitOK, "== seq 1 of thread T-gggggg\nvalid, signed by carol", "", "show", "T-gggggg")
+	check(t, "rapt show", out, "\n\nnot shown here: your agent reads it with rapt_read (thread T-gggggg, seq 1)\n")
+
 	texts := map[string]string{}
 	var given []inbox.Handover
 	b := newTUIWith(t, tm, "bora", func(d *inbox.Deps) {
@@ -502,4 +507,28 @@ func TestFindByID(t *testing.T) {
 	if x != (flow.Found{Thread: "T-aaaaaa"}) || n != nil || err != nil {
 		t.Errorf("Find = %+v, %v, %v", x, n, err)
 	}
+}
+
+// TestNumbersCorrected: a corrected answer's row says which answer it
+// replaces, by its handle and number: rapt_setup tells it to my agent as
+// rapt's own words, so never by a name a person chose.
+func TestNumbersCorrected(t *testing.T) {
+	t.Parallel()
+	r := newReview(t)
+	thread, _, _ := r.send(reqBody) // 1
+	r.answered(thread, ansBody)     // 2
+	_, msgs, err := r.tm.flowOf("ada").Thread(thread)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("%d messages, %v", len(msgs), err)
+	}
+	first := msgs[1].Msg
+	body := strings.Replace(ansBody, "\n\n## Sources", "\n\n## Correction\n\n"+flow.CorrectionLine(2, []int{1, 2})+"\nWhy: wrong file.\n\n## Sources", 1)
+	r.tm.run("ada", "bora 2\n", exitOK, "Delivered bora 2", "", "deliver", "bora", "2")
+	r.tm.pushed("bora", message.Message{Thread: thread, Kind: message.KindAnswer, InReplyTo: first.InReplyTo, To: first.To, Body: body})
+	const want = "Corrected answer arrived, replacing bora 2: deliver it to your Claude"
+	w, err := inbox.NeedsMe(r.tm.flowOf("ada"), time.Now())
+	if err != nil || len(w) != 1 || w[0].What != want || w[0].Ref != "bora 3" {
+		t.Errorf("NeedsMe = %+v, %v; want bora 3, %q", w, err, want)
+	}
+	newTUI(t, r.tm, "ada").want("   Bora #3 · deliver correction · ")
 }

@@ -1089,12 +1089,18 @@ func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 
 func tooLarge(max int) error { return fmt.Errorf("larger than %d bytes: %w", max, ErrTooLarge) }
 
-// EachBlob calls each with every blob of oids, in no order, as Blobs reads
-// them, but with no Sum, and one over max bytes not read at all: Data is
+// EachBlob calls each with every blob of oids once, as Blobs reads them, but with no Sum, and one over max bytes not read at all: Data is
 // good only during the call, so it holds at most maxOutput bytes of them,
-// however many there are.
+// however many there are. They are read in the order given: the history's
+// is several times faster than any other, since git, which packs files of
+// like content as changes to one another, then unpacks each only once.
 func (g *Git) EachBlob(oids []string, max int, each func(oid string, f File)) error {
-	oids = slices.Compact(slices.Sorted(slices.Values(oids)))
+	seen := make(map[string]bool, len(oids))
+	oids = slices.DeleteFunc(slices.Clone(oids), func(oid string) bool {
+		again := seen[oid]
+		seen[oid] = true
+		return again
+	})
 	if len(oids) == 0 {
 		return nil
 	}
