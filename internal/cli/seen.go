@@ -15,12 +15,14 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
+	"github.com/kubilaygulacdi/rapt/internal/tui/inbox"
 )
 
 // dataFile is name in the data directory, "" if it has none: seen.json,
 // where the inbox keeps what is not new to me (inbox.Deps.Seen: by thread
 // id, a seq), and opened.json, the documents it showed me
-// (inbox.Deps.Opened: by hub path, a SHA-256), which an older rapt ignores.
+// (inbox.Deps.Opened: by hub path, a SHA-256, and again under
+// inbox.ShownHeld for one held then), which an older rapt ignores.
 func dataFile(env Env, name string) string {
 	p, err := config.Resolve(env.Getenv)
 	if err != nil {
@@ -38,10 +40,13 @@ func loadSeen(path string) (seen map[string]int, ok bool) {
 }
 
 // loadOpened is loadSeen for opened.json; entries that are no message's
-// path are dropped.
+// path, after inbox.ShownHeld or not, are dropped.
 func loadOpened(path string) (opened map[string]string, ok bool) {
 	opened, ok = loadKept[string](path)
-	maps.DeleteFunc(opened, func(p, _ string) bool { _, err := message.ParsePath(p); return err != nil })
+	maps.DeleteFunc(opened, func(p, _ string) bool {
+		_, err := message.ParsePath(strings.TrimPrefix(p, inbox.ShownHeld))
+		return err != nil
+	})
 	return opened, ok
 }
 

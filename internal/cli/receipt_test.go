@@ -147,7 +147,7 @@ func TestStuckGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := func() (*flow.Flow, error) { return openFlow(context.Background(), env) }
-	if _, err := delivery.Give(open, thread, 1, docs[0].Sum, clock.Add(-time.Hour)); err != nil {
+	if _, err := delivery.Give(open, thread, []delivery.Choice{{Seq: 1, Sum: docs[0].Sum}}, clock.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 

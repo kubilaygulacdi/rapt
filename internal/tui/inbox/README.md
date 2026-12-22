@@ -39,7 +39,8 @@ WITH AGENT (1)
 NEEDS YOU: my draft (`Approve draft`), an answer to deliver, a document
 or a reply not given to my agent (`New document`, `Emma replied`, `Emma
 wrote a note`), one my agent read at its call before I opened it (`Agent
-read it`), one my agent did not read (`Delivery failed · Retry`),
+read it`), one still held for me in a thread my agent read (`Give held
+document`), one my agent did not read (`Delivery failed · Retry`),
 a request an older rapt asked (`Old format`). WAITING: I sent last
 (`Waiting for Emma`), or answered an older request; and, with a spinner,
 on its way to my agent and not read yet (`Connecting to agent…`, then
@@ -50,7 +51,7 @@ receipt, or, not given, a trace, and I opened it (`With agent`). A name
 in the words is cut before the words;
 these transition words are never cut: they come before the age and the
 name, and a narrower sidebar takes `Connecting…`, `Waiting…`, `Failed ·
-Retry`. The title is bold until I open the
+Retry`, `Give held`. The title is bold until I open the
 thread, a reply delivered by itself too; its second line is faint once
 seen, and a closed thread's title too. The first sync with nothing kept
 in `seen.json` takes what it lists as seen, but a reply to my document I
@@ -63,6 +64,17 @@ me for something newer keeps its words, and adds in full `your agent read
 an earlier document before you`. Giving that document, or the thread's
 close, ends it too. `seen.json` says nothing of it: the first sync, a gate
 screen and a Give move it with no document shown.
+
+A document held for me (`delivery.Held`: flagged, or with hidden
+characters) and not given is in `snapshot.held`, the latest or not. Give
+to agent gives them all with the latest one, and says how many (`Give 2 to
+agent`); while the thread was not opened since one is there as it is
+(`opened.json`, under `ShownHeld` and its path), it opens the thread at
+that one instead. A row with nothing else for me says
+`Give held document`; any other adds `give your agent the held document`
+in full, but not for a latest document new to me. What was given together
+shares its record time (`snapshot.with`): the row is read, waits or fails
+for all of it (`Your agent did not read all you gave it: choose Retry`).
 
 The details, the reading screen's first lines, say what happens next in
 full, then the repos and the thread id (`checkout-web → core-api ·
@@ -127,7 +139,9 @@ Open, then only what applies to the row:
   Claude in the project reads it, and gets the focus; see docs/design.md
   §6), or **Retry** once its delivery failed: the same record handed
   over again, nothing more to read. A hand-over's note clears once the
-  document is read or superseded
+  document is read or superseded. Both show when a document is held for
+  me besides the one that failed; my draft in such a thread has Give to
+  agent too while one is held, and Retry if its hand-over failed
 - any sent or received thread, including older requests: **Delete for me**
   once no handoff is running
 - a draft open in my editor: Open only

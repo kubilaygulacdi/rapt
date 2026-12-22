@@ -43,10 +43,24 @@ func (m *Model) saw(rs ...row) {
 	}
 }
 
+// ShownHeld comes before a document's hub path in what Deps.Opened keeps, as
+// a key of its own: the reading screen showed it to me while it was held for
+// me. Its path alone does not say so: v0.7.0's first start took held
+// documents it never showed as opened (learnOpened). An older rapt drops
+// the key, which is no message's path.
+const ShownHeld = "held:"
+
 // keepOpened records that the reading screen shows me thread, and so each
-// document someone else wrote in it, here and through Deps.KeepOpened.
+// document someone else wrote in it, and those held for me as such, here
+// and through Deps.KeepOpened.
 func (m *Model) keepOpened(thread string) {
-	if got := m.adoptOpened(m.snap, thread, math.MaxInt); len(got) > 0 && m.deps.KeepOpened != nil {
+	got := m.adoptOpened(m.snap, thread, math.MaxInt)
+	for _, x := range m.snap.held[thread] {
+		if k := ShownHeld + x.Path; m.opened[k] != x.Sum {
+			m.opened[k], got[k] = x.Sum, x.Sum
+		}
+	}
+	if len(got) > 0 && m.deps.KeepOpened != nil {
 		m.deps.KeepOpened(got)
 	}
 }
