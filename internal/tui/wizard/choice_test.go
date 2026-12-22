@@ -35,11 +35,12 @@ func TestChoice(t *testing.T) {
 		want int
 		quit bool
 	}{
-		"enter":       {[]rune{tea.KeyEnter}, 0, true},
-		"down, enter": {[]rune{tea.KeyDown, tea.KeyEnter}, 1, true},
-		"esc":         {[]rune{tea.KeyEscape}, 1, true},
-		"ctrl+c":      {[]rune{'c'}, -1, true},
-		"nothing":     {nil, -1, false},
+		"enter":             {[]rune{tea.KeyEnter}, 0, true},
+		"down, down, enter": {[]rune{tea.KeyDown, tea.KeyDown, tea.KeyEnter}, 1, true},
+		"down, enter":       {[]rune{tea.KeyDown, tea.KeyEnter}, 1, true},
+		"esc":               {[]rune{tea.KeyEscape}, 1, true},
+		"ctrl+c":            {[]rune{'c'}, -1, true},
+		"nothing":           {nil, -1, false},
 	} {
 		c := ask(0)
 		if quit := press(c, tt.keys...); quit != tt.quit || c.Picked() != tt.want {
@@ -78,12 +79,18 @@ func offer(w, h int) *Choice {
 // slowly, ends on Later; the question first shows with Update now picked.
 func TestChoiceStray(t *testing.T) {
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	up, down := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyDown}
 	for name, msgs := range map[string][]tea.Msg{
 		"a word": {tea.KeyPressMsg{Code: 'n', Text: "n"}, tea.KeyPressMsg{Code: 'p', Text: "p"}},
 		"k":      {tea.KeyPressMsg{Code: 'k', Text: "k"}},
 		"j, j":   {tea.KeyPressMsg{Code: 'j', Text: "j"}, tea.KeyPressMsg{Code: 'j', Text: "j"}},
 		"tab":    {tea.KeyPressMsg{Code: 'c', Text: "c"}, tea.KeyPressMsg{Code: tea.KeyTab}},
-		"paste":  {tea.PasteMsg{Content: "npm test\n"}},
+		// A shell's keys for an earlier command, however far back.
+		"↑":       {up},
+		"↑ ↑":     {up, up},
+		"↑ ↑ ↑":   {up, up, up},
+		"↓ ↑ ↑ ↑": {down, up, up, up},
+		"paste":   {tea.PasteMsg{Content: "npm test\n"}},
 	} {
 		c := offer(80, 24)
 		if s := ansi.Strip(c.Screen()); !strings.Contains(s, "❯ Update now") {
@@ -99,6 +106,21 @@ func TestChoiceStray(t *testing.T) {
 		c.from = time.Time{}
 		if _, cmd := c.Update(enter); cmd == nil || c.Picked() != 1 {
 			t.Errorf("%s: a later Enter picks %d, want Later", name, c.Picked())
+		}
+	}
+}
+
+// TestChoiceBack: from Later, ↑ goes back to Update now, after an ↑ meant
+// for a shell once ↓ came in between.
+func TestChoiceBack(t *testing.T) {
+	for name, keys := range map[string][]rune{"↓ ↑": {tea.KeyDown, tea.KeyUp}, "↑ ↓ ↑": {tea.KeyUp, tea.KeyDown, tea.KeyUp}} {
+		c := offer(80, 24)
+		for _, k := range append(keys, tea.KeyEnter) {
+			c.from = time.Time{}
+			c.Update(tea.KeyPressMsg{Code: k})
+		}
+		if c.Picked() != 0 {
+			t.Errorf("%s: picked %d, want Update now", name, c.Picked())
 		}
 	}
 }

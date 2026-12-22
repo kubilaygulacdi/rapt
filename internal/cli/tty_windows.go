@@ -51,6 +51,10 @@ func runInstead(env Env, exe string, args []string) error {
 	return err
 }
 
+// awaitLine reports whether ctx still runs. It waits for nothing: Ctrl+C
+// ends a console's read of a line itself.
+func awaitLine(ctx context.Context, _ io.Reader) bool { return ctx.Err() == nil }
+
 // width is the console window's width in columns, 80 if unknown.
 func width(term io.Writer) int {
 	var info windows.ConsoleScreenBufferInfo

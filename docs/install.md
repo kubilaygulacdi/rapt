@@ -94,7 +94,7 @@ Use `rapt team approve` and `rapt project approve` to approve teammates and thei
 rapt update
 ```
 
-It finds the latest release where the installer does (GitHub Releases, or `RAPT_DOWNLOAD_BASE`), checks the archive against the release's `checksums.txt`, and puts the new `rapt` next to the one you run, then renames it over it, with the same file mode. A rapt already running keeps working. Then, in a terminal, it runs the new rapt's "Update rapt in Claude Code?" screen if the release changes rapt's files there, and nothing else; without a terminal it says to run `rapt setup`. `rapt update --check` only says whether a newer release is out.
+It finds the latest release where the installer does (GitHub Releases, or `RAPT_DOWNLOAD_BASE`), checks the archive against the release's `checksums.txt`, and puts the new `rapt` next to the one you run, then renames it over it, with the same file mode. A rapt already running keeps working, as the old version. An open Claude Code session runs one: at its next use of a rapt tool Claude tells you that rapt was updated. Type `/mcp` there, choose **rapt**, then **Reconnect**: the session goes on with the new rapt (a new session has it anyway). Then, in a terminal, it runs the new rapt's "Update rapt in Claude Code?" screen if the release changes rapt's files there, and nothing else; without a terminal it says to run `rapt setup`. `rapt update --check` only says whether a newer release is out.
 
 It refuses, with the command to use instead, when:
 
@@ -119,7 +119,7 @@ Opening the workspace (`rapt`, `rapt ui`) asks before it opens:
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-**Update now** does what `rapt update` does, then opens the new rapt. If the update fails, or the server stops answering, rapt says why and opens as it is once you press Enter; Ctrl+C stops the update and leads there too. Where `rapt update` would refuse, as for a package manager's rapt, the screen says what to do instead, once per release. A key that isn't the question's own moves the choice to **Later**, so a line typed for something else updates nothing, and a window too small for the whole question offers only **Later**. rapt never updates without your choice.
+**Update now** does what `rapt update` does, then opens the new rapt. If the update fails, or the server stops answering, rapt says why and opens as it is once you press Enter; Ctrl+C stops the update and leads there too. Where `rapt update` would refuse, as for a package manager's rapt, the screen says what to do instead, once per release. A key that isn't the question's own, or ↑ on **Update now**, moves the choice to **Later**, so a line typed for something else updates nothing, and a window too small for the whole question offers only **Later**. rapt never updates without your choice.
 
 While rapt isn't updated, the workspace's status line says `rapt v0.8.0 is out: run 'rapt update'`, and so does one line in your terminal after the workspace closes.
 
