@@ -14,12 +14,17 @@ import (
 func Run(ctx context.Context, args []string, env Env) int {
 	if len(args) == 1 && (args[0] == "--skill" || args[0] == "-skill") {
 		fmt.Fprint(env.Stdout, skill)
+		tellAgent(env)
 		return exitOK
 	}
 	if len(args) == 0 && interactive(env) {
 		args = []string{"ui"}
 	}
-	return newRoot().exec(ctx, env, args)
+	code := newRoot().exec(ctx, env, args)
+	if len(args) == 0 || args[0] == "ui" { // an agent tried to open rapt
+		tellAgent(env)
+	}
+	return code
 }
 
 // interactive reports whether stdin and stdout are this process's terminal.
