@@ -18,8 +18,12 @@ import (
 )
 
 // ErrNoDocuments is Documents' error for a thread that is not a thread of
-// documents on the hub.
-var ErrNoDocuments = errors.New("is not a thread of documents on the hub")
+// documents on the hub, and ErrNotMine for one that is neither opened by me
+// nor to a project I own.
+var (
+	ErrNoDocuments = errors.New("is not a thread of documents on the hub")
+	ErrNotMine     = errors.New("is not a thread of documents you opened or whose project you own")
+)
 
 // Documents reads thread with f and returns its valid documents, in seq
 // order, if it is a thread of documents I opened or whose project I own on
@@ -31,11 +35,19 @@ func Documents(f *flow.Flow, thread string) ([]flow.Msg, error) {
 
 // documents is Documents, and whether a valid close ended the thread.
 func documents(f *flow.Flow, thread string) (docs []flow.Msg, closed bool, err error) {
+	msgs, closed, err := messages(f, thread)
+	return slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil || m.Msg.Kind != message.KindDocument }), closed, err
+}
+
+// messages is every message of thread, valid or not (flow.Flow.Thread), if
+// it is a thread of documents of mine, as Documents says, and whether a
+// valid close ended it.
+func messages(f *flow.Flow, thread string) (msgs []flow.Msg, closed bool, err error) {
 	dir, msgs, err := f.Thread(thread)
 	if err != nil {
 		return nil, false, err
 	}
-	valid := slices.DeleteFunc(msgs, func(m flow.Msg) bool { return m.Err != nil })
+	valid := slices.DeleteFunc(slices.Clone(msgs), func(m flow.Msg) bool { return m.Err != nil })
 	if dir == "" || len(valid) == 0 || valid[0].Msg.Kind != message.KindDocument {
 		return nil, false, fmt.Errorf("thread %s %w", thread, ErrNoDocuments)
 	}
@@ -45,10 +57,9 @@ func documents(f *flow.Flow, thread string) (docs []flow.Msg, closed bool, err e
 		owners = p.Current.Card.Owners
 	}
 	if open.From != f.Me.Handle && !slices.Contains(owners, f.Me.Handle) {
-		return nil, false, fmt.Errorf("thread %s is not a thread of documents you (%s) opened or whose project you own", thread, f.Me.Handle)
+		return nil, false, fmt.Errorf("thread %s %w", thread, ErrNotMine)
 	}
-	closed = slices.ContainsFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind == message.KindClose })
-	return slices.DeleteFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind != message.KindDocument }), closed, nil
+	return msgs, slices.ContainsFunc(valid, func(m flow.Msg) bool { return m.Msg.Kind == message.KindClose }), nil
 }
 
 // Given reports whether recs, a thread's records (Of), hold d, a document
@@ -64,7 +75,7 @@ func Given(recs []Record, d flow.Msg) bool {
 // or whose project I own (Documents), not closed, and its file on the hub
 // the one the person saw, whose SHA-256 is sum. It audits
 // document.given_to_agent, then records it as a delivery: rapt_read then
-// shows it to my agent, while it stays so. Giving it again records it
+// shows it as given, one it held (held) too, while it stays so. Giving it again records it
 // again. The record is kept as the deliveries are (docs/design.md §5).
 func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, now time.Time) (flow.Msg, error) {
 	f, err := open()
@@ -107,14 +118,28 @@ func Give(open func() (*flow.Flow, error), thread string, seq int, sum string, n
 // not show.
 var ErrHeld = errors.New("its human reads it first")
 
+// held is why my agent gets raw, the exact bytes of a message someone else
+// wrote, only once its human gave or delivered it: the scanner flags
+// something in it, or it holds a character a terminal does not show
+// (flow.Printable); "" if neither. The one test for all that reaches my
+// agent with no one choosing it: Arrive, ArriveDocument and Read.
+func held(raw []byte) string {
+	if flags := scan.Scan(string(raw)); len(flags) > 0 {
+		return fmt.Sprintf("the scanner flagged %d line(s) in it", len(flags))
+	}
+	if flow.Printable(string(raw)) != string(raw) {
+		return "it holds characters a terminal does not show"
+	}
+	return ""
+}
+
 // ArriveDocument delivers the document at seq of thread, a reply to a
 // document of mine that someone else wrote, with raw its exact bytes and
 // sum their SHA-256 as read, to my own Claude session that drafted in the
 // thread, with no one choosing it: rapt ui calls it, only for a reply it
 // hands to such a session (docs/design.md §6). It holds the reply for its
-// human, wrapping ErrHeld, when the scanner flags anything in raw or raw
-// holds a character a terminal does not show (flow.Printable); they give
-// it to their agent in rapt. Then open syncs again: it must still be a
+// human, wrapping ErrHeld, when it must be (held); they give it to their
+// agent in rapt. Then open syncs again: it must still be a
 // valid document of a thread of documents of mine, not closed, byte for
 // byte, after one of mine, written on the other side of the thread (the
 // opener's if I own its project, an owner's if I opened it), and not given
@@ -125,11 +150,8 @@ func ArriveDocument(open func() (*flow.Flow, error), thread string, seq int, sum
 	if s := sha256.Sum256(raw); hex.EncodeToString(s[:]) != sum {
 		return errors.New("the bytes given are not the document's: nothing was delivered")
 	}
-	if flags := scan.Scan(string(raw)); len(flags) > 0 {
-		return fmt.Errorf("the scanner flagged %d line(s) in it, so %w: nothing was delivered", len(flags), ErrHeld)
-	}
-	if flow.Printable(string(raw)) != string(raw) {
-		return fmt.Errorf("it holds characters a terminal does not show, so %w: nothing was delivered", ErrHeld)
+	if why := held(raw); why != "" {
+		return fmt.Errorf("%s, so %w: nothing was delivered", why, ErrHeld)
 	}
 	f, err := open()
 	var docs []flow.Msg

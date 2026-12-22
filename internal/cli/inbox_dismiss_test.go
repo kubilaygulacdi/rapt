@@ -37,7 +37,9 @@ func TestDeleteForMe(t *testing.T) {
 	defer reopened.m.Close()
 	reopened.not("Refund webhook")
 	tm.runTerm("bora", "", exitOK, "Documents to you (0)", "", "inbox")
-	callTool(t, b, "rapt_read", map[string]any{"thread": thread}, true, "no document in thread")
+	callTool(t, b, "rapt_read", map[string]any{"thread": thread}, false, "from: ada\n") // asked for by its id, as rapt show
+	in.poll()
+	in.not("Refund webhook")
 	tm.runTerm("bora", "", exitOK, "Refund webhook", "", "show", thread)
 
 	out.poll()

@@ -282,9 +282,8 @@ func sendDocument(t *testing.T, tm *team, cs *sdk.ClientSession, name, thread, b
 	return thread
 }
 
-// TestGiveToAgent: Bora's agent reads Ada's document only once Bora gave it
-// to his agent in rapt's menu: the hand-over is recorded and audited on his
-// machine, his row then says it is with his agent, and rapt_read shows it
+// TestGiveToAgent: Bora gives Ada's document to his agent in rapt's menu:
+// the hand-over is recorded and audited on his machine, his row then says it is with his agent, and rapt_read shows it
 // framed as another person's text. Ada can't give her own; Bora's reply
 // clears the row on his side and needs Ada on hers, until she gives it.
 func TestGiveToAgent(t *testing.T) {
@@ -293,9 +292,6 @@ func TestGiveToAgent(t *testing.T) {
 	ada, bora, carol := mcpSession(t, tm, "ada"), mcpSession(t, tm, "bora"), mcpSession(t, tm, "carol")
 	thread := sendDocument(t, tm, ada, "ada", "", docBody)
 
-	// Before Bora gives it: nothing is shown.
-	callTool(t, bora, "rapt_read", map[string]any{"thread": thread}, true,
-		"no document in thread "+thread+" has been given to you. Your human reads a document first and gives it to you in rapt (Give to agent); nothing else is shown")
 	out := tm.runTerm("bora", "", exitOK, "Documents to you (1):\n  "+thread+"  document from ada to core-api (owners bora), ", "", "inbox")
 	check(t, "bora's inbox", out, `  "Refund webhook: what checkout-web needs"`+"\n")
 	// To his agent's shell, its title only once he gave it.
@@ -333,7 +329,7 @@ func TestGiveToAgent(t *testing.T) {
 	b.now = b.now.Add(time.Second)
 	b.poll()
 	b.want("WITH AGENT (1)", "With agent · Ada")
-	callTool(t, carol, "rapt_read", map[string]any{"thread": thread}, true, "no answer in thread "+thread+" has been delivered to you")
+	callTool(t, carol, "rapt_read", map[string]any{"thread": thread}, true, "thread "+thread+" is not a thread of documents you opened or whose project you own")
 
 	// Ada can't give her own document.
 	u := newTUI(t, tm, "ada")
@@ -356,7 +352,7 @@ func TestGiveToAgent(t *testing.T) {
 	u.now = u.now.Add(time.Second)
 	u.poll()
 	u.want("With agent · Bora")
-	callTool(t, ada, "rapt_read", map[string]any{"thread": thread, "seq": 1}, true, "no seq 1 of thread "+thread+" has been given to you")
+	callTool(t, ada, "rapt_read", map[string]any{"thread": thread, "seq": 1}, false, "document sent from your own side")
 }
 
 // TestGiveToAgentPane: in rapt ui, a document given to the agent goes to
@@ -433,9 +429,9 @@ func TestGiveToAgentPane(t *testing.T) {
 	}
 }
 
-// TestDocumentReadPaths: no path shows an agent a document its person did
-// not give it: 'rapt show' to an agent's shell shows its seq instead of its text until
-// it is given. rapt known and rapt_known show nothing of it. A give is
+// TestDocumentReadPaths: no path but rapt_read, which records the read,
+// shows an agent a document its person did not give it: 'rapt show' to an
+// agent's shell points there instead of showing its text, until it is given. rapt known and rapt_known show nothing of it. A give is
 // bound to the bytes the person saw, and refused once the thread is
 // closed, whose row offers none.
 func TestDocumentReadPaths(t *testing.T) {
@@ -444,7 +440,7 @@ func TestDocumentReadPaths(t *testing.T) {
 	pane := mcpSessionAt(t, tm, "bora", core)
 
 	text := "Which states do you send?"
-	out := tm.run("bora", "", exitOK, "seq 1: not given to your agent: your human gives it in rapt (Give to agent)\n", "", "show", thread)
+	out := tm.run("bora", "", exitOK, "seq 1: not shown here: your agent reads it with rapt_read (thread "+thread+", seq 1)\n", "", "show", thread)
 	if strings.Contains(out, text) {
 		t.Fatalf("rapt show to an agent's shell shows a document not given:\n%s", out)
 	}

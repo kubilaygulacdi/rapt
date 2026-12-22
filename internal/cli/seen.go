@@ -17,41 +17,71 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
 )
 
-// seenFile is where the inbox keeps what I opened (inbox.Deps.Seen): by
-// thread id, the latest seq new to me it showed then.
-func seenFile(env Env) string {
+// dataFile is name in the data directory, "" if it has none: seen.json,
+// where the inbox keeps what is not new to me (inbox.Deps.Seen: by thread
+// id, a seq), and opened.json, the documents it showed me
+// (inbox.Deps.Opened: by hub path, a SHA-256), which an older rapt ignores.
+func dataFile(env Env, name string) string {
 	p, err := config.Resolve(env.Getenv)
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(p.Data, "seen.json")
+	return filepath.Join(p.Data, name)
 }
 
 // loadSeen reads path; ok false if there is none yet, or none can be.
 // Entries that are no thread id are dropped.
 func loadSeen(path string) (seen map[string]int, ok bool) {
-	seen = map[string]int{}
-	f, err := os.OpenFile(path, os.O_RDONLY|safefs.NoFollow, 0)
-	if err != nil {
-		return seen, path != "" && !errors.Is(err, fs.ErrNotExist)
-	}
-	defer f.Close()
-	_ = json.NewDecoder(f).Decode(&seen)
+	seen, ok = loadKept[int](path)
 	maps.DeleteFunc(seen, func(t string, _ int) bool { return !message.ValidThreadID(t) })
-	return seen, true
+	return seen, ok
 }
 
-// saveSeen merges got into path, each thread's highest seq, the data
-// directory 0700 and the file 0600, replaced whole.
-func saveSeen(path string, got map[string]int) {
-	if path == "" {
-		return
+// loadOpened is loadSeen for opened.json; entries that are no message's
+// path are dropped.
+func loadOpened(path string) (opened map[string]string, ok bool) {
+	opened, ok = loadKept[string](path)
+	maps.DeleteFunc(opened, func(p, _ string) bool { _, err := message.ParsePath(p); return err != nil })
+	return opened, ok
+}
+
+// loadKept reads the JSON object at path, as loadSeen says.
+func loadKept[T any](path string) (kept map[string]T, ok bool) {
+	kept = map[string]T{}
+	f, err := os.OpenFile(path, os.O_RDONLY|safefs.NoFollow, 0)
+	if err != nil {
+		return kept, path != "" && !errors.Is(err, fs.ErrNotExist)
 	}
+	defer f.Close()
+	if _ = json.NewDecoder(f).Decode(&kept); kept == nil { // a null
+		kept = map[string]T{}
+	}
+	return kept, true
+}
+
+// saveSeen merges got into path, each thread's highest seq (saveKept).
+func saveSeen(path string, got map[string]int) {
 	seen, _ := loadSeen(path)
 	for t, s := range got {
 		seen[t] = max(seen[t], s)
 	}
-	b, _ := json.Marshal(seen)
+	saveKept(path, seen)
+}
+
+// saveOpened merges got into path, each document as last shown (saveKept).
+func saveOpened(path string, got map[string]string) {
+	opened, _ := loadOpened(path)
+	maps.Copy(opened, got)
+	saveKept(path, opened)
+}
+
+// saveKept writes kept to path, the data directory 0700 and the file 0600,
+// replaced whole.
+func saveKept[T any](path string, kept map[string]T) {
+	if path == "" {
+		return
+	}
+	b, _ := json.Marshal(kept)
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}

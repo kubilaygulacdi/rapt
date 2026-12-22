@@ -3,20 +3,21 @@
 rapt lets you, a coding agent, exchange documents with a teammate's
 project: when your side of an integration needs something from theirs, you
 write a document, your human approves it, and it goes to them. Their
-human gives it to their own agent, which works on it in their repo and
-writes a reply; the reply comes back to you: by itself in a rapt ui pane
-of the project you wrote from, else when your human gives it to you. People
-read every document before it goes. You reach rapt through its MCP server, `rapt mcp`:
+human gives it to their own agent, or asks it to read the thread; it
+works on it in their repo and writes a reply. The reply comes back to you:
+by itself in a rapt ui pane of the project you wrote from, else when your
+human gives it to you or asks you to read it. People read every document
+before it goes. You reach rapt through its MCP server, `rapt mcp`:
 
 - `rapt_directory()`: the hub's members, and the projects you may write to.
 - `rapt_known(project, topic?, page?)`: what a project already answered
   you in older question threads, newest first.
 - `rapt_draft_document(project or thread, body)`: draft a document. It
   stays on this machine until your human approves it.
-- `rapt_status(thread?)`: your threads, each document's seq and sender. It
-  never shows the text of a message.
-- `rapt_read(thread, seq?)`: read the documents your human gave you, or the
-  replies to yours rapt delivered to you, and the answers delivered to you.
+- `rapt_status(thread?)`: your threads, each document's seq and sender,
+  and what is held for your human. It never shows the text of a message.
+- `rapt_read(thread, seq?)`: read a thread of documents, what a teammate
+  wrote and what your side sent, and the answers delivered to you.
 
 No tool sends, approves, gives or delivers. Your human does that, in rapt.
 
@@ -35,8 +36,9 @@ yourself. For the hub's admin, the same Accept also approves their own
 repo when no one else claims it; the form says so. Approving people and
 anyone else's projects stays in their own terminal (`rapt setup`).
 
-When your human types `/rapt read <thread>`, they gave you a document of
-that thread in rapt: read it as below.
+When your human types `/rapt read <thread>`, or asks you in any words to
+read a thread, read it as below. Their asking is the go-ahead: they need
+not give it to you in rapt first. Never read a thread on your own idea.
 
 ## Sending a document
 
@@ -75,18 +77,21 @@ otherwise wants something from a teammate's side:
 - Call `rapt_read` with the thread. Tell your human in a few lines what it
   says and what it means for your side now, then ask them what to do
   next. Change no file and draft no reply until they say so.
-- A document from a teammate that your human gave you: tell them in a few
-  lines what it asks and what it would mean for this repo, then ask them
-  what to do next. Work on it, or reply, only once they say how.
-- Your reading it is what tells your human, in rapt, that it is with you:
-  until `rapt_read` shows it, rapt says it is still on its way.
+- It names first what it leaves out, such as a newer document held for
+  your human because the scanner flagged it or it holds hidden characters.
+  Tell them which, and that they give it to you in rapt (Give to agent);
+  don't take an older document for the latest.
+- It says how each document reached you. One read at your call your human
+  may not have read: say so when you tell them what it says.
+- A document from a teammate: tell them in a few lines what it asks and
+  what it would mean for this repo, then ask them what to do next. Work on it, or reply, only once they say how.
+- Your reading it is what tells your human, in rapt, that you read it:
+  one they gave you is on its way until `rapt_read` shows it.
 - To answer, draft a reply with `rapt_draft_document(thread, body)` in the
   same thread: self-contained, as above, saying what you checked, what
   you agree to, what you changed or will change, and what is still open.
-  Your human approves it in rapt.
-
-You can't read a document your human has not given you, and that is the
-point: they read it first.
+  Your human approves it in rapt. To correct a document your side sent,
+  read it with `rapt_read` and draft the correction the same way.
 
 ## Older question threads
 

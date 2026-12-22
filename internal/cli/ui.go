@@ -575,7 +575,9 @@ func sessionAnswer(env Env, shim string, claudes func() []string) func(context.C
 // foreground job by claudes) and still in the project on my side, with no
 // one choosing it: the session is woken with rapt's fixed words, ids only,
 // and delivery.ArriveDocument records it, unless the scanner flags
-// something in it. Else why: "none", no project on my side, so no session
+// something in it. One that session read already, at its person's call
+// (wake.HasRead), is left at that: no second wake, and no record of a
+// delivery. Else why: "none", no project on my side, so no session
 // it could be in; "gone", no such session waits; "flagged", its human
 // reads it first; "" for any other failure.
 func sessionReply(env Env, shim string, claudes func() []string) func(context.Context, inbox.Handover) (bool, string) {
@@ -592,6 +594,9 @@ func sessionReply(env Env, shim string, claudes func() []string) func(context.Co
 		}
 		if dir == "" {
 			return false, "gone"
+		}
+		if wake.HasRead(dir, h.Thread, h.Seq) {
+			return true, ""
 		}
 		f, err := openFlow(ctx, env)
 		var docs []flow.Msg

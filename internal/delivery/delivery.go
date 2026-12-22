@@ -5,7 +5,8 @@
 // that the scanner flags nothing in to the requester's own Claude session
 // waiting for it. rapt_read, the MCP tool, shows the agent only answers
 // marked here, and only while each is still a valid answer of theirs on the
-// hub, byte for byte as delivered.
+// hub, byte for byte as delivered. A document needs no mark to be read,
+// unless it is held for the person (read.go).
 package delivery
 
 import (
@@ -28,7 +29,6 @@ import (
 	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 	"github.com/kubilaygulacdi/rapt/internal/safefs"
-	"github.com/kubilaygulacdi/rapt/internal/scan"
 )
 
 // Record is one delivered answer, kept as <dir>/<thread>-<seq>.json (0600).
@@ -58,6 +58,12 @@ func Mark(dir string, r Record) error {
 
 // Of returns the records of thread, in seq order.
 func Of(dir, thread string) ([]Record, error) {
+	return load(dir, thread, "deliveries", func(r Record) (string, int) { return r.Thread, r.Seq })
+}
+
+// load reads the files write wrote in dir for thread, in seq order: what,
+// for its error, each naming its thread and seq by id.
+func load[T any](dir, thread, what string, id func(T) (string, int)) ([]T, error) {
 	if !message.ValidThreadID(thread) {
 		return nil, fmt.Errorf("%.20q is not a thread id", thread)
 	}
@@ -65,24 +71,30 @@ func Of(dir, thread string) ([]Record, error) {
 	if err == nil && len(names) > 0 {
 		err = safefs.CheckDir(dir, os.Getuid(), 0o077, false)
 	}
-	var out []Record
+	var out []T
 	for _, n := range names {
-		var r Record
+		var r T
 		b, rerr := read(n)
 		if err = cmp.Or(err, rerr); err == nil {
 			d := json.NewDecoder(bytes.NewReader(b))
 			d.DisallowUnknownFields()
-			err = d.Decode(&r)
+			if err = d.Decode(&r); err != nil {
+				err = fmt.Errorf("%s: %w", filepath.Base(n), err)
+			}
 		}
-		if err == nil && (r.Thread != thread || name(dir, thread, r.Seq) != n) {
+		if t, seq := id(r); err == nil && (t != thread || name(dir, thread, seq) != n) {
 			err = fmt.Errorf("%s does not record %s", n, thread)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read the deliveries of %s: %w", thread, err)
+			return nil, fmt.Errorf("read the %s of %s: %w", what, thread, err)
 		}
 		out = append(out, r)
 	}
-	slices.SortFunc(out, func(a, b Record) int { return a.Seq - b.Seq })
+	slices.SortFunc(out, func(a, b T) int {
+		_, x := id(a)
+		_, y := id(b)
+		return x - y
+	})
 	return out, nil
 }
 
@@ -176,9 +188,8 @@ func Deliver(open func() (*flow.Flow, error), a flow.Msg, typed string, now time
 // Arrive delivers a, the answer Pick returned with raw, its exact bytes, to
 // my own Claude session waiting for it, with no one typing: rapt ui calls
 // it, only for an answer it hands to such a session. It holds the answer
-// for its human, who delivers it on the deliver screen, when the scanner
-// flags anything in raw or raw holds a character a terminal does not show
-// (flow.Printable). Then, as Deliver: open syncs again, and a must still be
+// for its human, who delivers it on the deliver screen, when it must be
+// (held). Then, as Deliver: open syncs again, and a must still be
 // a valid answer to my request, byte for byte, and not delivered yet.
 // Then, under the deliveries' lock, wake wakes the session: if it fails,
 // nothing is recorded. It audits answer.delivered_to_session, then
@@ -187,11 +198,8 @@ func Arrive(open func() (*flow.Flow, error), a flow.Msg, raw []byte, now time.Ti
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != a.Sum {
 		return errors.New("the bytes given are not the answer's: nothing was delivered")
 	}
-	if flags := scan.Scan(string(raw)); len(flags) > 0 {
-		return fmt.Errorf("the scanner flagged %d line(s) in it, so its human delivers it: nothing was delivered", len(flags))
-	}
-	if flow.Printable(string(raw)) != string(raw) {
-		return errors.New("it holds characters a terminal does not show, so its human delivers it: nothing was delivered")
+	if why := held(raw); why != "" {
+		return fmt.Errorf("%s, so its human delivers it: nothing was delivered", why)
 	}
 	return hand(open, a, true, now, wake)
 }

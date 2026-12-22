@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,8 @@ import (
 // A receipt says that rapt_read showed my agent a document that was given
 // or delivered to it (docs/design.md §6, Give to agent): the inbox says a
 // document is with my agent only once one holds its record as it is. A
-// record alone (Give, ArriveDocument) says only that my agent may read it.
+// record alone (Give, ArriveDocument) says only that it is on its way. A
+// read with no record leaves a trace instead (read.go).
 
 // Receipt is rapt_read's record that it showed my agent the document a
 // record (Record) let it read, kept as <data>/receipts/<thread>-<seq>.json
@@ -83,33 +83,7 @@ func same(a, b Record) bool {
 
 // Receipts returns the receipts of thread kept in data, in seq order.
 func Receipts(data, thread string) ([]Receipt, error) {
-	if !message.ValidThreadID(thread) {
-		return nil, fmt.Errorf("%.20q is not a thread id", thread)
-	}
-	dir := ReceiptDir(data)
-	names, err := filepath.Glob(filepath.Join(dir, thread+"-*.json"))
-	if err == nil && len(names) > 0 {
-		err = safefs.CheckDir(dir, os.Getuid(), 0o077, false)
-	}
-	var out []Receipt
-	for _, n := range names {
-		var r Receipt
-		b, rerr := read(n)
-		if err = cmp.Or(err, rerr); err == nil {
-			d := json.NewDecoder(bytes.NewReader(b))
-			d.DisallowUnknownFields()
-			err = d.Decode(&r)
-		}
-		if err == nil && (r.Thread != thread || name(dir, thread, r.Seq) != n) {
-			err = fmt.Errorf("%s does not record %s", n, thread)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the receipts of %s: %w", thread, err)
-		}
-		out = append(out, r)
-	}
-	slices.SortFunc(out, func(a, b Receipt) int { return a.Seq - b.Seq })
-	return out, nil
+	return load(ReceiptDir(data), thread, "receipts", func(r Receipt) (string, int) { return r.Thread, r.Seq })
 }
 
 // Acked reports whether rs, a thread's receipts (Receipts), say that my
@@ -123,7 +97,7 @@ func Acked(rs []Receipt, r Record, me string) bool {
 }
 
 // write writes v as dir/<thread>-<seq>.json, 0600, atomically, making dir
-// 0700 if missing: Mark's and Ack's.
+// 0700 if missing: Mark's, Ack's and Trace's.
 func write(dir, thread string, seq int, v any) error {
 	if !message.ValidThreadID(thread) || seq < 1 {
 		return fmt.Errorf("bad thread %.20q or seq %d", thread, seq)

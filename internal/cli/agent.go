@@ -33,8 +33,9 @@ func mcpCmd() *command {
 rapt_directory lists the hub, rapt_draft_document drafts a document to a
 teammate's project or a reply in a thread of documents, on this machine,
 rapt_status shows your threads without any message's text, rapt_read reads
-the documents you gave to the agent and the replies and answers delivered
-to it, and rapt_known lists what a project answered it in question threads
+your threads of documents, but a document held until you give it (the
+scanner flagged it, or it holds hidden characters), and the answers
+delivered to the agent, and rapt_known lists what a project answered it in question threads
 an older rapt asked. rapt_setup walks rapt's one-time setup (/rapt): each
 step asks you in a Claude Code form, and acts only on your answers there;
 it never approves a person or a project. No tool sends, approves, gives or
@@ -65,6 +66,7 @@ drafted in a thread, so a reply comes back to it.`,
 			}
 			if pane {
 				d.Drafted = func(m message.Message) { markAsked(env, m.Thread); markDrafted(env, m) }
+				d.Read = func(m message.Message) { markRead(env, m) }
 			}
 			steps := &setupSteps{env: env, pane: pane}
 			// What is set up is read from the hub: an error of that, a sync's, is

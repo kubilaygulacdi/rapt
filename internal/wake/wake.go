@@ -296,6 +296,32 @@ func DraftedHere(shim, thread string, seq int) bool {
 	return len(ps) > 0
 }
 
+// Read records in the queue dir, made as Arm makes it, that the session of
+// its pane, the one served now (Session), read the document at seq in
+// thread: HasRead.
+func Read(dir, thread string, seq int) error {
+	if !message.ValidThreadID(thread) || seq < 1 {
+		return fmt.Errorf("record the reading pane: %.20q at %d is no thread id and seq", thread, seq)
+	}
+	if err := touch(dir, readName(dir, thread, seq)); err != nil {
+		return fmt.Errorf("record the reading pane: %w", err)
+	}
+	return nil
+}
+
+// HasRead reports whether the session the queue dir serves now read the
+// document at seq in thread (Read), not an earlier one of its pane.
+func HasRead(dir, thread string, seq int) bool {
+	_, err := os.Lstat(filepath.Join(dir, readName(dir, thread, seq)))
+	return message.ValidThreadID(thread) && err == nil
+}
+
+// readName is the name of Read's file: Session's id is checked, so it is
+// one path element.
+func readName(dir, thread string, seq int) string {
+	return fmt.Sprintf("%s.%d.%s.read", thread, seq, Session(dir))
+}
+
 // touch makes the file name, 0600, in the queue dir, made as Arm makes it.
 func touch(dir, name string) error {
 	for _, d := range []string{filepath.Dir(dir), dir} {
