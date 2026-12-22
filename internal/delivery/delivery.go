@@ -78,7 +78,9 @@ func load[T any](dir, thread, what string, id func(T) (string, int)) ([]T, error
 		if err = cmp.Or(err, rerr); err == nil {
 			d := json.NewDecoder(bytes.NewReader(b))
 			d.DisallowUnknownFields()
-			err = d.Decode(&r)
+			if err = d.Decode(&r); err != nil {
+				err = fmt.Errorf("%s: %w", filepath.Base(n), err)
+			}
 		}
 		if t, seq := id(r); err == nil && (t != thread || name(dir, thread, seq) != n) {
 			err = fmt.Errorf("%s does not record %s", n, thread)

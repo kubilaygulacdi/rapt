@@ -164,12 +164,14 @@ func (d Deps) readDocuments(f *flow.Flow, a readArgs, rs []delivery.Reading, clo
 	} else {
 		fmt.Fprintf(&b, "To reply, draft it with rapt_draft_document in thread %s; nothing is sent until your human approves it in rapt.\n", a.Thread)
 	}
+	var atCall []flow.Msg
 	for _, r := range show {
 		if r.Record == nil {
-			if err := delivery.Trace(f, r.M, now); err != nil {
-				return nil, nil, fmt.Errorf("nothing is shown: %w", err)
-			}
+			atCall = append(atCall, r.M)
 		}
+	}
+	if err := delivery.Trace(f, atCall, now); err != nil {
+		return nil, nil, fmt.Errorf("nothing is shown: %w", err)
 	}
 	for _, r := range show {
 		if r.Record != nil {

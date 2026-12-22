@@ -244,11 +244,13 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 				owners = p.Current.Card.Owners
 			}
 			if s, ok := documentStatus(t, f.Me.Handle, owners); ok {
-				rs, _, err := delivery.Read(f, t.ID)
-				if err != nil {
-					return nil, nil, FrameHubError(err)
+				left := ""
+				if rs, _, err := delivery.Read(f, t.ID); err != nil {
+					left = unknown("what is held for your human", err)
+				} else {
+					left = leftOut(rs, 0)
 				}
-				b.WriteString(s + indent(leftOut(rs, 0)))
+				b.WriteString(s + indent(left))
 			} else if a.Thread != "" {
 				return nil, nil, fmt.Errorf("thread %s is not a thread you opened or whose project you own", t.ID)
 			}
@@ -261,15 +263,19 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 			continue
 		}
 		_, msgs, err := f.Thread(t.ID)
-		recs, rerr := delivery.Of(d.Delivered, t.ID)
-		if err = cmp.Or(err, rerr); err != nil {
+		if err != nil {
 			return nil, nil, err
 		}
+		recs, rerr := delivery.Of(d.Delivered, t.ID)
 		open := []string{"none"}
 		for i, q := range t.Open {
 			open = append(open[:i], fmt.Sprintf("Q%d", q))
 		}
 		fmt.Fprintf(&b, "%s  %s  asked %s  open: %s\n", t.ID, t.State, t.Messages[0].To.Project, strings.Join(open, " "))
+		if rerr != nil {
+			b.WriteString(indent(unknown("which answers were delivered to you", fmt.Errorf("%w: %w", delivery.ErrRecords, rerr))))
+			continue
+		}
 		bad := 0
 		for _, m := range msgs {
 			switch {
@@ -315,7 +321,7 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, a readArgs) (*sd
 		switch {
 		case derr == nil:
 			return d.readDocuments(f, a, rs, closed)
-		case errors.Is(derr, delivery.ErrNotMine):
+		case errors.Is(derr, delivery.ErrNotMine), errors.Is(derr, delivery.ErrRecords):
 			err = derr
 		case !errors.Is(derr, delivery.ErrNoDocuments):
 			err = FrameHubError(derr)
@@ -367,6 +373,17 @@ func (d Deps) undelivered(a readArgs) error {
 		which = fmt.Sprintf("no seq %d of thread %s", a.Seq, a.Thread)
 	}
 	return fmt.Errorf("%s has been delivered to you. Your human reads an answer first and delivers it %s; nothing else is shown", which, d.deliver("", a.Thread))
+}
+
+// unknown is a thread's line in rapt_status, saying that what is not known
+// for err: this machine's records (delivery.ErrRecords), or, never quoting
+// it, a read of the hub's copy here.
+func unknown(what string, err error) string {
+	why := "the thread's files could not be read again: try again"
+	if errors.Is(err, delivery.ErrRecords) {
+		why = strings.ReplaceAll(err.Error(), "\n", " ")
+	}
+	return "not known " + what + ": " + why + "\n"
 }
 
 // indent is lines, each two spaces in.

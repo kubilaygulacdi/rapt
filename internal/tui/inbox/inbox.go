@@ -44,10 +44,18 @@ import (
 // goroutine. It reports whether it did; if not, its row waits for the
 // deliver screen. Nil: every answer does.
 //
-// Seen is what I opened, kept across sessions: by thread, the latest seq
-// new to me it showed then (Saw records it); ok false: nothing is kept yet,
+// Seen is what is not new to me, kept across sessions: by thread, the
+// latest seq new to me when I last opened it, or its gate screen, or gave
+// it (Saw records it); ok false: nothing is kept yet,
 // so the first sync takes all it lists as seen. Saw records what I opened
 // since, merged with what is kept. Nil: nothing is kept.
+//
+// Opened is which documents someone else wrote the reading screen showed
+// me, kept across sessions: by hub path, the SHA-256 of the file it showed
+// (KeepOpened records them, merged with what is kept). Only that clears
+// "Agent read it" (ahead): Seen's seq also moves by the first sync, a
+// gate screen or a Give, which show no document. ok false: nothing is kept
+// yet, so the first sync learns what an older rapt left (learnOpened).
 //
 // Attend, which rapt ui sets, tells my own Claude session that a row newly
 // needs me to act in rapt, off the UI goroutine, once per thread and seq:
@@ -68,19 +76,21 @@ import (
 // did, and if not why: "gone" (no such session waits) or "flagged". Nil:
 // every reply waits for Give to agent.
 type Deps struct {
-	Open   func(context.Context) (*flow.Flow, error)
-	Peek   func(context.Context) (string, error)
-	Check  func() error
-	Drain  func() error
-	Editor func(file string) (argv []string, err error)
-	Tick   func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
-	Now    func() time.Time
-	Answer func(ctx context.Context, thread string, seq int) bool
-	Seen   func() (seen map[string]int, ok bool)
-	Saw    func(map[string]int)
-	Attend func(context.Context, Attention)
-	Hand   func(context.Context, Handover) (pane, open string)
-	Reply  func(context.Context, Handover) (ok bool, why string)
+	Open       func(context.Context) (*flow.Flow, error)
+	Peek       func(context.Context) (string, error)
+	Check      func() error
+	Drain      func() error
+	Editor     func(file string) (argv []string, err error)
+	Tick       func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	Now        func() time.Time
+	Answer     func(ctx context.Context, thread string, seq int) bool
+	Seen       func() (seen map[string]int, ok bool)
+	Saw        func(map[string]int)
+	Opened     func() (opened map[string]string, ok bool)
+	KeepOpened func(map[string]string)
+	Attend     func(context.Context, Attention)
+	Hand       func(context.Context, Handover) (pane, open string)
+	Reply      func(context.Context, Handover) (ok bool, why string)
 }
 
 // Attention is what Deps.Attend tells: thread and seq, what I must do
@@ -160,7 +170,7 @@ type row struct {
 	read                bool      // and my agent read it under that record: rapt_read's receipt holds it (delivery.Acked)
 	pending             bool      // given, not read, and it is the thread's latest message: what happens next is my agent's read (pending)
 	arrived             bool      // that record is a reply's that came back by itself (delivery.Record.Arrived)
-	ahead               int       // the seq of the last document someone else wrote that my agent read at its call, with no record of it then: rapt_read's trace holds it (delivery.Traced); 0 for none
+	traced              bool      // my agent read that document at its call, with no record of it then: rapt_read's trace holds it (delivery.Traced)
 	grant               time.Time // when that record was made
 	give                int       // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
 	from, sum           string    // that document's sender, and the SHA-256 of its file as read
@@ -199,10 +209,15 @@ type snapshot struct {
 	// earlier is, by thread I asked, the line on how many other threads of
 	// mine to its project have an answer delivered to me ('rapt known').
 	earlier map[string]string
-	team    team
-	news    []news
-	me      string // my handle
-	err     error
+	// ahead is, by thread, the documents someone else wrote that my agent
+	// read at its call and I did not give it, in seq order; acked, the seq of
+	// the last one it read under a record (delivery.Acked).
+	ahead map[string][]flow.Msg
+	acked map[string]int
+	team  team
+	news  []news
+	me    string // my handle
+	err   error
 }
 
 // news is the notice of a thread's message at seq.
@@ -251,6 +266,8 @@ type Model struct {
 	spin     int                // the spinners' frame
 	seen     map[string]int     // what I opened: by thread, the latest seq new to me it showed (Deps.Seen)
 	learn    bool               // nothing was kept: the first sync takes what it lists as seen
+	opened   map[string]string  // the documents the reading screen showed me: by hub path, their SHA-256 (Deps.Opened)
+	adopt    bool               // none was kept: the first sync learns those an older rapt left (learnOpened)
 	needing  map[need]bool      // the rows that needed me at the last look; nil before the first sync
 	handing  map[string]int     // the seq of each thread's answer Deps.Answer works on
 	told     map[need]bool      // the rows Deps.Attend told my session of, by thread and seq
@@ -289,6 +306,14 @@ func New(ctx context.Context, d Deps) *Model {
 	}
 	if m.seen == nil {
 		m.seen = map[string]int{}
+	}
+	if d.Opened != nil {
+		ok := false
+		m.opened, ok = d.Opened()
+		m.adopt = !ok
+	}
+	if m.opened == nil {
+		m.opened = map[string]string{}
 	}
 	return m
 }
@@ -421,7 +446,7 @@ func (m *Model) load(poll bool) tea.Cmd {
 
 // read builds the sidebar from what the flow verified.
 func read(f *flow.Flow, now time.Time) snapshot {
-	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}}
+	s := snapshot{at: now, views: map[string][]flow.Msg{}, states: map[string]message.Thread{}, drafts: map[string]message.Message{}, panes: map[string]*pane{}, names: map[string]string{}, earlier: map[string]string{}, ahead: map[string][]flow.Msg{}, acked: map[string]int{}}
 	ds, err := f.Drafts.List()
 	var reqs, answers, invalid, invalid2 []flow.Msg
 	var threads []message.Thread
@@ -436,7 +461,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 	}
 	me := f.Me.Handle
 	s.me = me
-	last := map[string]int{} // by thread, its last message's seq from the other side
+	theirs := map[string]int{} // by thread, its last message's seq from the other side
 	latest := activity(threads, ds)
 	name := func(h string) string {
 		if _, ok := s.names[h]; !ok {
@@ -452,7 +477,7 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		name(other(t, me))
 		for _, x := range t.Messages {
 			if name(x.From); x.From != me {
-				last[t.ID] = max(last[t.ID], x.Seq)
+				theirs[t.ID] = max(theirs[t.ID], x.Seq)
 			}
 			s.news = append(s.news, news{t.ID, x.Seq, s.notice(t, x, me)})
 		}
@@ -491,25 +516,29 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		if who != "" {
 			r.who = name(who)
 		}
-		var theirs flow.Msg // their latest document
+		var last flow.Msg // their latest document
+		recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
+		rs, _ := delivery.Receipts(f.Data, thread)
 		traces, _ := delivery.Traces(f.Data, thread)
 		for _, x := range s.views[thread] {
-			if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != me {
-				if theirs = x; delivery.Traced(traces, x, me) {
-					r.ahead = x.Msg.Seq
-				}
+			if x.Err != nil || x.Msg.Kind != message.KindDocument || x.Msg.From == me {
+				continue
+			}
+			last, r.given, r.read, r.arrived, r.grant, r.traced = x, false, false, false, time.Time{}, delivery.Traced(traces, x, me)
+			if i := slices.IndexFunc(recs, func(d delivery.Record) bool { return delivery.Given([]delivery.Record{d}, x) }); i >= 0 {
+				r.given, r.read, r.grant, r.arrived = true, delivery.Acked(rs, recs[i], me), recs[i].Delivered, recs[i].Arrived
+			}
+			if r.read {
+				s.acked[thread] = x.Msg.Seq
+			}
+			if r.traced && (!r.given || r.arrived) {
+				s.ahead[thread] = append(s.ahead[thread], x)
 			}
 		}
 		if kind == 't' {
-			r.ver = last[thread]
+			r.ver = theirs[thread]
 			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
 			if t := s.states[thread]; t.Messages[0].Kind == message.KindDocument {
-				last := theirs
-				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
-				if i := slices.IndexFunc(recs, func(x delivery.Record) bool { return last.Path != "" && x.Path == last.Path && x.SHA256 == last.Sum }); i >= 0 {
-					rs, _ := delivery.Receipts(f.Data, thread)
-					r.given, r.read, r.grant, r.arrived = true, delivery.Acked(rs, recs[i], me), recs[i].Delivered, recs[i].Arrived
-				}
 				r.glyph, r.status, r.full = documents(t, me, name, r.read)
 				if r.given && !r.read && t.State != message.StateClosed && (r.status == "new" || r.status == "replied") {
 					r.pending = true
@@ -789,7 +818,8 @@ func (r row) pick() bool { return strings.IndexByte("h-Tp", r.kind) < 0 }
 // I gave, or that came back to my Claude, on its way to my agent, waiting
 // for it to read it, or not read (pending); a reply to mine going to my
 // Claude, or why it did not; and an answer while Answer hands it to my
-// session.
+// session. A document only my agent read comes before all that needs
+// nothing of me (readAhead).
 func (m *Model) state(r row) row {
 	if r.kind == 't' && r.give > 0 {
 		switch g := m.live(r); {
@@ -798,11 +828,11 @@ func (m *Model) state(r row) row {
 		case g != nil:
 			r.glyph, r.status, r.full = busy, "connecting", "Connecting to your agent…"
 		case r.pending:
-			if r.glyph, r.status, r.full = pending(r, m.now(), m.failed[r.thread] == r.give, m.deps.Hand == nil); r.glyph == needs && r.arrived && r.ahead > 0 && r.ahead == r.give {
-				r = m.readAhead(r) // another of my sessions read it: nothing failed
+			if r.glyph, r.status, r.full = pending(r, m.now(), m.failed[r.thread] == r.give, m.deps.Hand == nil); r.glyph == needs && r.arrived && r.traced {
+				r.glyph, r.status, r.full = done, "with your agent", "With your agent"+drafterUnread // another of my sessions read it: nothing failed
 			}
-		case r.ahead > 0 && !r.given:
-			r = m.readAhead(r)
+		case r.traced && !r.given && (r.status == "new" || r.status == "replied"):
+			r.glyph, r.status, r.full = done, "with your agent", "With your agent"
 		}
 	}
 	if s, ok := m.replying[r.thread]; ok && s == r.give && r.kind == 't' {
@@ -821,7 +851,7 @@ func (m *Model) state(r row) row {
 	if s, ok := m.handing[r.thread]; ok && s == r.seq && r.kind == 'A' {
 		r.glyph, r.status, r.full = busy, "to your Claude", "Going to your Claude"
 	}
-	return r
+	return m.readAhead(r)
 }
 
 var (
@@ -882,6 +912,10 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.learn {
 			m.learn = false
 			m.learnSeen(msg.snapshot)
+		}
+		if m.adopt {
+			m.adopt = false
+			m.learnOpened(msg.snapshot)
 		}
 		cmd = tea.Batch(cmd, m.arrived(msg.news))
 		old, first := m.snap, !m.synced
@@ -1068,17 +1102,18 @@ func (m *Model) act(k string) tea.Cmd {
 			}
 			defer m.keep(r) // one my agent read before me moves to WITH AGENT
 			m.saw(r)
+			m.keepOpened(r.thread)
 			m.thread = true
 		}
 	case "approve", "deliver":
 		if !m.opening && (k == "approve" && r.kind == 'D' && r.todo == "" || k == "deliver" && r.kind == 'A') {
-			m.sawDraft(r)
+			m.saw(r)
 			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
 			return m.open(r.kind == 'A', r.thread, r.seq, 'a')
 		}
 	case "edit":
 		if r.kind == 'D' {
-			m.sawDraft(r)
+			m.saw(r)
 			return m.startEdit(r.thread, r.seq, r.title)
 		}
 	case "delete": // the draft the row shows, and only as it was read
@@ -1157,8 +1192,14 @@ func (m *Model) paneW() int {
 
 // lastUnread is the seq of the last message in r's thread new to me from
 // the other side, not its first: where opening it starts, never my draft
+// after it; or of the first document my agent read before me, whatever came
 // after it. 0 when there is none: it opens where it was.
 func (m *Model) lastUnread(r row) (seq int) {
+	if x, ok := m.ahead(r); ok && !x.Msg.Opens() {
+		return x.Msg.Seq
+	} else if ok {
+		return 0
+	}
 	for i, x := range m.snap.states[r.thread].Messages {
 		if i > 0 && x.From != m.snap.me && x.Seq > m.seen[r.thread] {
 			seq = x.Seq

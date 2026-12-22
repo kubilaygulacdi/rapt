@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -22,14 +24,17 @@ type need struct {
 }
 
 // unseen reports whether r's latest state is new to me: I have not opened
-// its thread since.
-func (m *Model) unseen(r row) bool { return r.item() && r.ver > m.seen[r.thread] }
+// its thread since, or it holds a document only my agent read (ahead).
+func (m *Model) unseen(r row) bool {
+	_, ahead := m.ahead(r)
+	return r.item() && (r.ver > m.seen[r.thread] || ahead)
+}
 
 // saw records that I saw rs as they are now, here and through Deps.Saw.
 func (m *Model) saw(rs ...row) {
 	got := map[string]int{}
 	for _, r := range rs {
-		if m.unseen(r) {
+		if r.item() && r.ver > m.seen[r.thread] {
 			m.seen[r.thread], got[r.thread] = r.ver, r.ver
 		}
 	}
@@ -38,32 +43,52 @@ func (m *Model) saw(rs ...row) {
 	}
 }
 
-// sawDraft is saw for r, whose approve or deliver screen, or editor, shows
-// my draft or the answer alone, not its thread: a document my agent read
-// before me stays new to me until I open it (readAhead).
-func (m *Model) sawDraft(r row) {
-	if r.ahead <= m.seen[r.thread] {
-		m.saw(r)
+// keepOpened records that the reading screen shows me thread, and so each
+// document someone else wrote in it, here and through Deps.KeepOpened.
+func (m *Model) keepOpened(thread string) {
+	if got := m.adoptOpened(m.snap, thread, math.MaxInt); len(got) > 0 && m.deps.KeepOpened != nil {
+		m.deps.KeepOpened(got)
+	}
+}
+
+// adoptOpened takes the documents someone else wrote in s's thread, up to
+// seq, as opened, and returns those that were not.
+func (m *Model) adoptOpened(s snapshot, thread string, seq int) map[string]string {
+	got := map[string]string{}
+	for _, x := range s.views[thread] {
+		if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != s.me && x.Msg.Seq <= seq && m.opened[x.Path] != x.Sum {
+			m.opened[x.Path], got[x.Path] = x.Sum, x.Sum
+		}
+	}
+	return got
+}
+
+// learnOpened takes, at the first sync with nothing kept, as after an
+// update from a rapt that kept only seen.json, what my agent read under a
+// record as opened, and what came before it in its thread: a thread with
+// my agent then does not come back to me when my agent reads it again.
+// Nothing else: seen.json does not say what I opened. It keeps that it
+// learned, even nothing.
+func (m *Model) learnOpened(s snapshot) {
+	all := map[string]string{}
+	for thread, seq := range s.acked {
+		maps.Copy(all, m.adoptOpened(s, thread, seq))
+	}
+	if m.deps.KeepOpened != nil {
+		m.deps.KeepOpened(all)
 	}
 }
 
 // learnSeen takes what the first sync with nothing kept lists as seen,
 // here and through Deps.Saw, but a reply to my document in an open thread
 // of documents: it stays new to me until I open it, given to my agent or
-// not, so its thread opens at it (replyTo). So does any document I have not
-// given, which I may not have read: my agent can read it before me.
+// not, so its thread opens at it (replyTo).
 func (m *Model) learnSeen(s snapshot) {
 	got := map[string]int{}
 	for _, r := range slices.Concat(s.secs[0], s.secs[1]) {
 		v := r.ver
 		if seq := replyTo(s.states[r.thread], s.me); seq > 0 {
 			v = min(v, seq-1)
-		}
-		if r.give > 0 && !r.given && (r.status == "new" || r.status == "replied") {
-			v = min(v, r.give-1)
-		}
-		if r.ahead > 0 && !r.given {
-			v = min(v, r.ahead-1)
 		}
 		if r.item() && v > m.seen[r.thread] {
 			m.seen[r.thread], got[r.thread] = v, v

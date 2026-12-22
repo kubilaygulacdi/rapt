@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kubilaygulacdi/rapt/internal/audit"
 	"github.com/kubilaygulacdi/rapt/internal/delivery"
@@ -259,7 +262,6 @@ func TestReadBeforeMe(t *testing.T) {
 		}
 		t.Errorf("its title is not bold:\n%s", b.view())
 	}
-	later := func(b *tui) { b.now = b.now.Add(time.Minute); b.poll() }
 
 	b := newTUI(t, tm, "bora") // its first sync, nothing kept: the document is there, not opened
 	b.want("NEEDS YOU (1)", "New document · Ada")
@@ -395,5 +397,223 @@ func TestReadBeforeHandover(t *testing.T) {
 		return e.Event == audit.DocumentReadAtCall && strings.HasPrefix(e.Detail, "seq 3, from bora")
 	}) {
 		t.Error("the other session's read is not audited")
+	}
+}
+
+// ahead is a thread ada's document opened, for bora's agent to read at its
+// call (read), with his data directory, and what his inbox kept (kept).
+type ahead struct {
+	tm        *team
+	ada, bora *sdk.ClientSession
+	data      string
+	thread    string
+}
+
+func readsAhead(t *testing.T) *ahead {
+	tm := newReview(t).tm
+	a := &ahead{tm: tm, ada: mcpSession(t, tm, "ada"), bora: mcpSession(t, tm, "bora"), data: filepath.Join(tm.homes["bora"], "data")}
+	a.thread = sendDocument(t, tm, a.ada, "ada", "", docBody)
+	return a
+}
+
+func (a *ahead) read(t *testing.T) {
+	t.Helper()
+	callTool(t, a.bora, "rapt_read", map[string]any{"thread": a.thread}, false, "from: ada\n")
+}
+
+func (a *ahead) kept(t *testing.T, seen string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(a.data, "seen.json"), []byte(seen), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(a.data, "opened.json"))
+}
+
+// later is b's next check, a minute on.
+func later(b *tui) { b.now = b.now.Add(time.Minute); b.poll() }
+
+// TestReadAheadUpgrade: v0.6.0's seen.json says seen of a document its
+// first sync only listed: once my agent reads it, it needs me until I open
+// it, here and after a restart. seen.json stays as v0.6.0 reads it.
+func TestReadAheadUpgrade(t *testing.T) {
+	t.Parallel()
+	a := readsAhead(t)
+	a.kept(t, `{"`+a.thread+`":1}`)
+	b := newTUI(t, a.tm, "bora")
+	b.want("NEEDS YOU (1)", "New document · Ada")
+	a.read(t)
+	later(b)
+	b.want("NEEDS YOU (1)", "Agent read it · Ada")
+	b = newTUI(t, a.tm, "bora")
+	b.want("NEEDS YOU (1)", "Agent read it · Ada")
+	b.pick(a.thread, "Agent read it")
+	b.keys("enter")
+	b.want("NEEDS YOU (0)", "With agent · Ada")
+	b = newTUI(t, a.tm, "bora")
+	b.want("NEEDS YOU (0)", "With agent · Ada")
+	var seen map[string]int
+	if raw, err := os.ReadFile(filepath.Join(a.data, "seen.json")); err != nil || json.Unmarshal(raw, &seen) != nil || seen[a.thread] != 1 {
+		t.Errorf("seen.json: %s (%v)", raw, err)
+	}
+}
+
+// TestReadAheadUpgradeGiven: a thread with my agent under a receipt before
+// the update stays there, though my agent then reads the whole thread at
+// its call, an older document of it I never gave too.
+func TestReadAheadUpgradeGiven(t *testing.T) {
+	t.Parallel()
+	a := readsAhead(t)
+	sendDocument(t, a.tm, a.bora, "bora", a.thread, "# Re\n\nPending and paid.\n")
+	sendDocument(t, a.tm, a.ada, "ada", a.thread, "# Thanks\n\nOne more.\n")
+	docs, err := delivery.Documents(a.tm.flowOf("bora"), a.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() (*flow.Flow, error) { return openFlow(context.Background(), a.tm.envOf("bora")) }
+	if _, err := delivery.Give(open, a.thread, 3, docs[2].Sum, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, a.bora, "rapt_read", map[string]any{"thread": a.thread, "seq": 3}, false, "given to you by your human")
+	a.kept(t, `{"`+a.thread+`":3}`)
+	b := newTUI(t, a.tm, "bora")
+	b.want("NEEDS YOU (0)", "With agent · Ada")
+	a.read(t)
+	if ts, err := delivery.Traces(a.data, a.thread); err != nil || len(ts) != 1 || ts[0].Seq != 1 {
+		t.Fatalf("traces %+v, %v", ts, err)
+	}
+	later(b)
+	b.want("NEEDS YOU (0)", "With agent · Ada")
+}
+
+// TestReadAheadDraft: my draft at the seq their next document takes, its
+// approve screen opened and left, does not say I opened that document, nor
+// does a first sync that lists my draft over theirs.
+func TestReadAheadDraft(t *testing.T) {
+	t.Parallel()
+	drop := func(b *tui, thread string) {
+		b.pick(thread, "Approve draft")
+		b.menu(3)
+		b.keys("y")
+	}
+	t.Run("same seq", func(t *testing.T) {
+		t.Parallel()
+		a := readsAhead(t)
+		b := newTUI(t, a.tm, "bora")
+		b.pick(a.thread, "New document")
+		b.keys("enter", "esc") // seq 1, opened
+		callTool(t, a.bora, "rapt_draft_document", map[string]any{"thread": a.thread, "body": "# Re\n\nPending.\n"}, false, "saved")
+		later(b)
+		b.pick(a.thread, "Approve draft")
+		b.menu(1)
+		b.keys("esc", "q")
+		a.tm.document("ada", a.thread, "# More\n\nOne more.\n") // takes seq 2
+		a.read(t)
+		later(b)
+		drop(b, a.thread)
+		later(b)
+		b.want("NEEDS YOU (1)", "Agent read it · Ada")
+	})
+	t.Run("first sync", func(t *testing.T) {
+		t.Parallel()
+		a := readsAhead(t)
+		callTool(t, a.bora, "rapt_draft_document", map[string]any{"thread": a.thread, "body": "# Re\n\nPending.\n"}, false, "saved")
+		b := newTUI(t, a.tm, "bora") // nothing kept
+		b.want("Approve draft")
+		a.read(t)
+		later(b)
+		drop(b, a.thread)
+		later(b)
+		b.want("NEEDS YOU (1)", "Agent read it · Ada")
+	})
+}
+
+// TestReadAheadNewer: a document my agent read before me needs me though a
+// newer reply came back to my Claude by itself, on its way or read; opened,
+// the row says where the newer one is.
+func TestReadAheadNewer(t *testing.T) {
+	t.Parallel()
+	a := readsAhead(t)
+	b := newTUI(t, a.tm, "bora")
+	b.pick(a.thread, "New document")
+	b.keys("enter", "esc")
+	sendDocument(t, a.tm, a.bora, "bora", a.thread, "# Re\n\nPending and paid.\n")
+	sendDocument(t, a.tm, a.ada, "ada", a.thread, "# Two\n\nTwo.\n")
+	a.read(t)
+	later(b)
+	b.want("NEEDS YOU (1)", "Agent read it · Ada")
+
+	sendDocument(t, a.tm, a.ada, "ada", a.thread, "# Three\n\nThree.\n")
+	docs, err := delivery.Documents(a.tm.flowOf("bora"), a.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := docs[len(docs)-1]
+	raw, err := a.tm.flowOf("bora").Hub.Read(last.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() (*flow.Flow, error) { return openFlow(context.Background(), a.tm.envOf("bora")) }
+	if err := delivery.ArriveDocument(open, a.thread, last.Msg.Seq, last.Sum, raw, b.now, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	b.poll()
+	b.want("NEEDS YOU (1)", "Agent read it · Ada")
+	b.not("WAITING", "Waiting for agent")
+	callTool(t, a.bora, "rapt_read", map[string]any{"thread": a.thread, "seq": last.Msg.Seq}, false, "delivered to you by rapt as it arrived")
+	later(b)
+	b.want("NEEDS YOU (1)", "Agent read it · Ada")
+	b.not("WITH AGENT")
+	b.pick(a.thread, "Agent read it")
+	b.keys("enter")
+	b.want("NEEDS YOU (0)", "WITH AGENT (1)", "With agent · Ada", "── Ada · document")
+}
+
+// TestStatusBadRecord: a record of one thread that can't be read is said
+// on that thread's line, as this machine's; rapt_status lists the others,
+// and rapt_read of that thread does not blame the hub either.
+func TestStatusBadRecord(t *testing.T) {
+	t.Parallel()
+	a := readsAhead(t)
+	other := sendDocument(t, a.tm, a.ada, "ada", "", "# Other\n\nIt.\n")
+	dir := delivery.Dir(a.data)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, a.thread+"-1.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const why = "rapt's own records of the thread on this machine can't be read: read the deliveries of "
+	bad := why + a.thread + ": " + a.thread + "-1.json: EOF"
+	out := callTool(t, a.bora, "rapt_status", map[string]any{}, false, "  seq 1: a document from ada\n  not known what is held for your human: "+bad+"\n")
+	check(t, "the other thread", out, other+"  open  documents with core-api, opened by ada\n  seq 1: a document from ada\n")
+	if strings.Contains(out, "RAPT-DATA") || strings.Count(out, "not known") != 1 {
+		t.Errorf("rapt_status:\n%s", out)
+	}
+	if out := callTool(t, a.bora, "rapt_read", map[string]any{"thread": a.thread}, true, bad); strings.Contains(out, "RAPT-DATA") || strings.Contains(out, "Refund") {
+		t.Errorf("rapt_read:\n%s", out)
+	}
+}
+
+// TestReadUnrecordedLater: a read whose later document can't be recorded
+// shows nothing and leaves no trace of the ones before it.
+func TestReadUnrecordedLater(t *testing.T) {
+	t.Parallel()
+	a := readsAhead(t)
+	sendDocument(t, a.tm, a.ada, "ada", a.thread, "# More\n\nOne more.\n")
+	block := filepath.Join(delivery.ReadsDir(a.data), a.thread+"-2.json", "x")
+	if err := os.MkdirAll(block, 0o700); err != nil { // no file can take its place
+		t.Fatal(err)
+	}
+	callTool(t, a.bora, "rapt_read", map[string]any{"thread": a.thread}, true, "nothing is shown: record that your agent read seq 2 of "+a.thread)
+	if err := os.RemoveAll(filepath.Dir(block)); err != nil {
+		t.Fatal(err)
+	}
+	if ts, err := delivery.Traces(a.data, a.thread); err != nil || len(ts) != 0 {
+		t.Errorf("traces %+v, %v", ts, err)
+	}
+	for _, e := range auditOf(t, a.tm, "bora") {
+		if e.Event == audit.DocumentReadAtCall {
+			t.Errorf("audited %+v", e)
+		}
 	}
 }

@@ -322,7 +322,7 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 		return waitingFor(r, standalone)
 	}
 	full = "Your agent did not read it: choose Retry"
-	if r.ahead > 0 && r.ahead == r.give {
+	if r.traced {
 		full = "Your agent read it before, but not since you gave it: choose Retry"
 	}
 	if standalone {
@@ -341,24 +341,40 @@ func waitingFor(r row, standalone bool) (glyph int, status, full string) {
 	return busy, "agent to read", full
 }
 
-// readAhead is r, in whose thread my agent read a document someone else
-// wrote at its call, before I gave it (r.ahead): until I open it, r needs
-// me and says so, my reply after it or not. Once I did, it is with my
-// agent, if it is their latest document and nothing came after it.
-func (m *Model) readAhead(r row) row {
-	latest := r.ahead > 0 && r.ahead == r.give && (r.status == "new" || r.status == "replied" || r.status == "delivery failed")
-	switch {
-	case r.ahead > m.seen[r.thread] && (latest || strings.HasPrefix(r.status, "waiting for ")):
-		who := r.from
-		for _, x := range m.snap.states[r.thread].Messages {
-			if x.Seq == r.ahead {
-				who = x.From
-			}
+// ahead is the first document in r's thread, one not closed, that my agent
+// read at its call and I neither opened on the reading screen, as it is
+// (Model.opened), nor gave it; ok is false for none.
+func (m *Model) ahead(r row) (x flow.Msg, ok bool) {
+	if r.kind != 't' || r.give == 0 {
+		return x, false
+	}
+	for _, x := range m.snap.ahead[r.thread] {
+		if g := m.giving[r.thread]; m.opened[x.Path] != x.Sum && (g == nil || g.h.Seq != x.Msg.Seq) {
+			return x, true
 		}
+	}
+	return x, false
+}
+
+// drafterUnread ends the full status of a reply that went to my Claude that
+// drafted in the thread, which did not read it, while another one did.
+const drafterUnread = " · the Claude that drafted in this thread has not read the latest reply"
+
+// readAhead is r, as state has it, while its thread holds a document my
+// agent read before me (ahead): it needs me and says so until I open it,
+// whatever else goes on in the thread, my reply after it or a newer one on
+// its way to my agent. A row that needs me for something newer (a reply, a
+// note, a delivery that failed) keeps its words, and adds that in full.
+func (m *Model) readAhead(r row) row {
+	x, ok := m.ahead(r)
+	switch {
+	case !ok:
+	case r.glyph == needs:
+		r.full += " · your agent read an earlier document before you"
+	default:
+		tail := map[bool]string{true: drafterUnread}[strings.HasSuffix(r.full, drafterUnread)]
 		r.glyph, r.status = needs, "agent read it"
-		r.full = "Your agent read " + m.name(who) + "'s document before you: open it to read it too"
-	case latest:
-		r.glyph, r.status, r.full = done, "with your agent", "With your agent"
+		r.full = "Your agent read " + m.name(x.Msg.From) + "'s document before you: open it to read it too" + tail
 	}
 	return r
 }

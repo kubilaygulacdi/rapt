@@ -39,6 +39,29 @@ func TestSeen(t *testing.T) {
 	}
 }
 
+// TestOpened: opened.json keeps each document as last shown, beside
+// seen.json and like it; an entry that is no message's path is dropped, and
+// one that learned nothing is still kept.
+func TestOpened(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "opened.json")
+	if _, ok := loadOpened(path); ok {
+		t.Fatal("none kept, yet ok")
+	}
+	saveOpened(path, nil)
+	if got, ok := loadOpened(path); !ok || len(got) != 0 {
+		t.Fatalf("nothing learned: %v %v", got, ok)
+	}
+	const one, two = "threads/2026/T-7f3k9q/001-document.v1.md", "threads/2026/T-7f3k9q/002-document.v1.md"
+	saveOpened(path, map[string]string{one: "a", "../x": "c"})
+	saveOpened(path, map[string]string{one: "b", two: "a"})
+	if got, _ := loadOpened(path); !maps.Equal(got, map[string]string{one: "b", two: "a"}) {
+		t.Errorf("kept %v", got)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v, want 0600", st, err)
+	}
+}
+
 // No test plays a sound: rapt's chime never stands for the bell here
 // unless a test says so.
 func init() {
@@ -115,7 +138,7 @@ func TestTUISeen(t *testing.T) {
 		seen int
 		bold bool
 	}{{0, true}, {1, false}} {
-		path := seenFile(Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["bora"]}[k] }})
+		path := dataFile(Env{Getenv: func(k string) string { return map[string]string{"RAPT_HOME": tm.homes["bora"]}[k] }}, "seen.json")
 		os.Remove(path)
 		saveSeen(path, map[string]int{thread: c.seen})
 		bora := newTUI(t, tm, "bora")

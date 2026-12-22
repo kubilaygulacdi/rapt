@@ -29,6 +29,11 @@ type Reading struct {
 	Why    string   // why my agent is not shown it, after "is"; "" if it is
 }
 
+// ErrRecords is Read's error, wrapped, when the records on this machine of
+// what the person gave or was delivered (Of) can't be read: no fault of the
+// hub's.
+var ErrRecords = errors.New("rapt's own records of the thread on this machine can't be read")
+
 // Read reads thread, a thread of documents of mine (Documents), with f for
 // my agent: each of its messages, in seq order, and whether it is closed.
 // Shown are its valid documents: mine, and those someone else wrote, but
@@ -40,7 +45,7 @@ func Read(f *flow.Flow, thread string) (rs []Reading, closed bool, err error) {
 	}
 	recs, err := Of(Dir(f.Data), thread)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", ErrRecords, err)
 	}
 	for _, m := range msgs {
 		r := Reading{M: m}
@@ -55,12 +60,9 @@ func Read(f *flow.Flow, thread string) (rs []Reading, closed bool, err error) {
 		case i >= 0:
 			r.Record = &recs[i]
 		default:
-			raw, err := f.Hub.Read(m.Path)
-			if err != nil {
-				return nil, false, err
-			}
-			if s := sha256.Sum256(raw); hex.EncodeToString(s[:]) != m.Sum {
-				return nil, false, errors.New("the hub changed while rapt read it: try again")
+			raw, err := message.Render(m.Msg) // a valid file's exact bytes (message.Parse), with no second read of the hub
+			if s := sha256.Sum256(raw); err != nil || hex.EncodeToString(s[:]) != m.Sum {
+				return nil, false, fmt.Errorf("seq %d does not render as the file on the hub", m.Msg.Seq)
 			}
 			if why := held(raw); why != "" {
 				r.Why = "held: " + why + "; " + map[bool]string{false: "your human gives it in rapt (Give to agent)", true: "the thread is closed, so your human can only read it in rapt"}[closed]
@@ -86,26 +88,49 @@ type AtCall struct {
 // ReadsDir is where the traces live: <data>/reads.
 func ReadsDir(data string) string { return filepath.Join(data, "reads") }
 
-// Trace records that rapt_read shows my agent d, a document of a thread of
-// documents that no record holds, at now: it audits document.read_at_call
-// and, unless I wrote d, writes its trace. rapt_read calls it before it
-// returns the text, and returns none it could not record.
-func Trace(f *flow.Flow, d flow.Msg, now time.Time) error {
+// Trace records that rapt_read shows my agent docs, documents of one thread
+// of documents that no record holds, at now: for each I did not write its
+// trace, then an audit entry, document.read_at_call. rapt_read calls it
+// before it returns the text, and returns none if it fails. Then no trace
+// it wrote stays, so the inbox does not say my agent read what it was not
+// shown. A document traced as it is keeps its trace: when it was first read.
+func Trace(f *flow.Flow, docs []flow.Msg, now time.Time) (err error) {
+	if len(docs) == 0 {
+		return nil
+	}
+	thread := docs[0].Msg.Thread
+	var wrote []string
+	defer func() {
+		if err != nil {
+			for _, n := range wrote {
+				os.Remove(n)
+			}
+			err = fmt.Errorf("record that your agent read %w", err)
+		}
+	}()
 	lock, err := os.OpenFile(filepath.Join(f.Data, "delivered.lock"), os.O_RDWR|os.O_CREATE|safefs.NoFollow, 0o600)
 	if err == nil {
 		defer lock.Close()
 		err = safefs.Lock(lock, safefs.LockEx)
 	}
-	mine := d.Msg.From == f.Me.Handle
-	if err == nil {
-		detail := map[bool]string{true: "seq %d, from %s, my own side's", false: "seq %d, from %s, not given by the person"}[mine]
-		_, err = f.Log.Append(audit.Entry{Event: audit.DocumentReadAtCall, Thread: d.Msg.Thread, MsgID: d.Msg.ID, Path: d.Path, ContentSHA256: d.Sum, Detail: fmt.Sprintf(detail, d.Msg.Seq, d.Msg.From)})
-	}
-	if err == nil && !mine {
-		err = write(ReadsDir(f.Data), d.Msg.Thread, d.Msg.Seq, AtCall{Thread: d.Msg.Thread, Seq: d.Msg.Seq, Path: d.Path, SHA256: d.Sum, By: f.Me.Handle, Read: now})
-	}
 	if err != nil {
-		return fmt.Errorf("record that your agent read seq %d of %s: %w", d.Msg.Seq, d.Msg.Thread, err)
+		return fmt.Errorf("%s: %w", thread, err)
+	}
+	had, _ := Traces(f.Data, thread) // unreadable: written anew
+	for _, d := range docs {
+		if d.Msg.From == f.Me.Handle || Traced(had, d, f.Me.Handle) {
+			continue
+		}
+		if err := write(ReadsDir(f.Data), thread, d.Msg.Seq, AtCall{Thread: thread, Seq: d.Msg.Seq, Path: d.Path, SHA256: d.Sum, By: f.Me.Handle, Read: now}); err != nil {
+			return fmt.Errorf("seq %d of %s: %w", d.Msg.Seq, thread, err)
+		}
+		wrote = append(wrote, name(ReadsDir(f.Data), thread, d.Msg.Seq))
+	}
+	for _, d := range docs {
+		detail := map[bool]string{true: "seq %d, from %s, my own side's", false: "seq %d, from %s, not given by the person"}[d.Msg.From == f.Me.Handle]
+		if _, err := f.Log.Append(audit.Entry{Event: audit.DocumentReadAtCall, Thread: thread, MsgID: d.Msg.ID, Path: d.Path, ContentSHA256: d.Sum, Detail: fmt.Sprintf(detail, d.Msg.Seq, d.Msg.From)}); err != nil {
+			return fmt.Errorf("seq %d of %s: %w", d.Msg.Seq, thread, err)
+		}
 	}
 	return nil
 }
