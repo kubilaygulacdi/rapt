@@ -67,11 +67,11 @@ func next(b *tui) { b.now = b.now.Add(time.Second); b.poll() }
 // giveIt chooses Give to agent (Give 2 to agent) in the selected row's menu.
 func giveIt(b *tui) {
 	b.t.Helper()
-	choose(b, "Give")
+	chooseGive(b, "Give")
 }
 
-// choose chooses item in the selected row's menu.
-func choose(b *tui, item string) {
+// chooseGive chooses item in the selected row's menu.
+func chooseGive(b *tui, item string) {
 	b.t.Helper()
 	b.keys("m")
 	n := -1
@@ -189,7 +189,7 @@ func TestGiveHeldSeveral(t *testing.T) {
 	b.tickOnce()
 	b.pick(h.thread, "Delivery failed · Retry")
 	b.want("Your agent did not read all you gave it: choose Retry, or in your Claude in core-api, type /rapt read " + h.thread)
-	choose(b, "Retry")
+	chooseGive(b, "Retry")
 	b.want("3 documents given to your agent: ", "Waiting for agent…")
 	h.wantRecords(t, []int{3, 4, 5}, "seq 3 · seq 4 · seq 5") // the same records
 	h.read(t, 0, "Retries too.")
@@ -336,7 +336,7 @@ func TestGiveHeldDraft(t *testing.T) {
 	b.not("│ Give ")
 	b.keys("esc")
 	pane = "2:3"
-	choose(b, "Retry")
+	chooseGive(b, "Retry")
 	b.want("Approve draft", "what you gave is on its way to your agent", "Waiting for your Claude in core-api to read 2 documents…")
 	b.keys("m")
 	b.not("│ Give ", "│ Retry ")
@@ -376,7 +376,7 @@ func TestGiveHeldRetry(t *testing.T) {
 	b.not("│ Give ")
 	b.keys("esc")
 	pane = "2:3"
-	choose(b, "Retry")
+	chooseGive(b, "Retry")
 	b.want("Waiting for agent…", "Waiting for your Claude in core-api to read 2 documents…")
 	if len(got) != 2 || !reflect.DeepEqual(got[0], got[1]) {
 		t.Fatalf("Retry handed %+v", got)
