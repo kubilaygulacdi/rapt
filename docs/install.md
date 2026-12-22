@@ -123,7 +123,9 @@ Opening the workspace (`rapt`, `rapt ui`) asks before it opens:
 
 While rapt isn't updated, the workspace's status line says `rapt v0.8.0 is out: run 'rapt update'`, and so does one line in your terminal after the workspace closes.
 
-Each opening asks for the latest release once and waits for the answer at most 0.4 seconds. A later answer goes to the status line, the line after closing and the question at the next opening; a failed check says nothing. `rapt setup`'s screen and your agent's rapt tools also say when a newer release is out, checking at most once a day. Your agent is told that you run `rapt update` yourself, in your terminal. Nothing is sent but the request for the latest release, and the answer is kept in rapt's data directory (`update.json`, 0600). `RAPT_NO_UPDATE_CHECK=1` turns all of this off; a dev build never checks.
+If rapt is updated while the workspace is open, the workspace keeps running the old one, and its status line says `rapt was updated: quit and open it again for v0.8.0`. Nothing closes by itself: quit when your panes are done.
+
+Each opening asks for the latest release once and waits for the answer at most 0.4 seconds. A later answer goes to the status line, the line after closing and the question at the next opening; a failed check says nothing. `rapt setup`'s screen and your agent's rapt tools also say when a newer release is out, checking at most once a day. Your agent is told that you run `rapt update` yourself, in your terminal. Nothing is sent but the request for the latest release, and the answer is kept in rapt's data directory (`update.json`, 0600). `RAPT_NO_UPDATE_CHECK=1` turns these checks off; a dev build never checks.
 
 On Windows, `rapt update` takes the `.zip`, moves the running `rapt.exe` aside to `rapt.exe.old` (Windows can't replace a running program, but it can rename it) and puts the new one in its place; the next rapt run removes `rapt.exe.old`. After **Update now** the new rapt runs inside the old one until you quit, so `rapt.exe.old` stays until the run after that. Running `install.ps1` again still works too. Like the rest of Windows support, this is experimental.
 

@@ -214,9 +214,10 @@ type Config struct {
 	// text: a desktop notification, with the bell where rapt's chime can't
 	// play. Nil: nothing.
 	Notify func(text string) string
-	// Notice is the line that says a newer rapt is out, "" if none is,
-	// at the status bar's end; it may ask the network, so it runs off the
-	// UI goroutine, once. nil: none.
+	// Notice is the line about rapt itself at the status bar's end (a
+	// newer one is out, or took this one's place), "" for none. It waits
+	// until the line may have changed, so it runs off the UI goroutine, and
+	// again after each. nil: none.
 	Notice func() string
 }
 
@@ -263,7 +264,7 @@ type App struct {
 	ruled   claudes    // the panes that run claude with rapt's rules, and the connected ones
 	dlg     *dialog    // the popup that shows
 	dlgs    []*dialog  // popups waiting for it to close
-	notice  string     // a newer rapt is out (Config.Notice)
+	notice  string     // about rapt itself (Config.Notice)
 }
 
 // noticeMsg is Config.Notice's line.
@@ -453,10 +454,16 @@ func (a *App) Init() tea.Cmd {
 	for _, n := range a.panes() {
 		cmds = append(cmds, n.p.m.Init())
 	}
-	if f := a.cfg.Notice; f != nil {
-		cmds = append(cmds, func() tea.Msg { return noticeMsg(f()) })
+	return tea.Batch(append(cmds, a.poll(), a.waitPick(), a.waitNotice())...)
+}
+
+// waitNotice waits for the next line of Config.Notice.
+func (a *App) waitNotice() tea.Cmd {
+	f := a.cfg.Notice
+	if f == nil {
+		return nil
 	}
-	return tea.Batch(append(cmds, a.poll(), a.waitPick())...)
+	return func() tea.Msg { return noticeMsg(f()) }
 }
 
 // pollFor is how often the panes' foreground jobs are checked.
@@ -531,7 +538,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case noticeMsg:
 		a.notice = string(msg)
-		return a, nil
+		return a, a.waitNotice()
 	case noteMsg:
 		if int(msg) == a.notes {
 			a.note = ""

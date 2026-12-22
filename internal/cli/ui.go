@@ -71,7 +71,8 @@ wake that session when something arrives for it.
 
 When a newer rapt is out, it asks first whether to update: Update now does
 what 'rapt update' does, then opens the new one; Later asks again next time.
-RAPT_NO_UPDATE_CHECK=1 turns the check off.
+RAPT_NO_UPDATE_CHECK=1 turns the check off. Once rapt was updated while the
+workspace is open, its status bar says so until you quit and open it again.
 
 ` + app.Help,
 		flags: func(fs *flag.FlagSet) {
@@ -87,6 +88,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 				return errors.New("needs an interactive terminal")
 			}
 			newest := lookNow(ctx, env)
+			own := standingNow(newest)
 			if cwd == "" {
 				var err error
 				if cwd, err = env.Getwd(); err != nil {
@@ -97,7 +99,6 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 			if err != nil {
 				return fmt.Errorf("find the rapt binary: %w", err)
 			}
-			was, _ := os.Stat(exe)
 			cols, rows := term.Size(in)
 			// The inbox in the sidebar is the one 'rapt inbox --tui' runs,
 			// with its gate on the terminal this process is the foreground
@@ -162,6 +163,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 			// (an answer, a reply to a document, a document they gave).
 			var a *app.App
 			d := tuiDeps(env, term)
+			d.Peek = own.peeks(d.Peek)
 			claudes := func() []string {
 				if a == nil {
 					return nil
@@ -193,7 +195,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 				Notify:  map[bool]func(string) string{true: notifySeq(env.Getenv)}[notify == "on"],
 				NoRules: flagsNow(bareClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
 				Ruled:   flagsNow(ruledClaude, runtime.GOOS, sh.token, now, pinned, sh.path()),
-				Notice:  newest.notice(),
+				Notice:  own.notice,
 			})
 			if err != nil {
 				box.Close()
@@ -204,7 +206,7 @@ RAPT_NO_UPDATE_CHECK=1 turns the check off.
 				return fmt.Errorf("run the workspace: %w", err)
 			}
 			if env.Getenv("RAPT_PANE") == "" {
-				if l := newest.parting(exe, was); l != "" {
+				if l := own.parting(exe); l != "" {
 					fmt.Fprintln(env.Stdout, l)
 				}
 			}
