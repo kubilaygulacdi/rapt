@@ -32,6 +32,7 @@ func main() {
 		Stdin:         os.Stdin,
 		IsTerminal:    func() bool { return isTerminal(os.Stdin) },
 		OutIsTerminal: func() bool { return isTerminal(os.Stdout) },
+		ErrIsTerminal: func() bool { return isTerminal(os.Stderr) },
 		TTY:           openTTY,
 		Getwd:         os.Getwd,
 	})

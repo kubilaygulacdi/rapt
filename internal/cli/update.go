@@ -9,14 +9,11 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/kubilaygulacdi/rapt/internal/config"
 	"github.com/kubilaygulacdi/rapt/internal/setup"
 	"github.com/kubilaygulacdi/rapt/internal/tui/wizard"
 	"github.com/kubilaygulacdi/rapt/internal/update"
@@ -25,7 +22,7 @@ import (
 
 // What 'rapt update' uses of the outside world; tests replace them.
 var (
-	updateClient = &http.Client{Timeout: 5 * time.Minute}
+	updateClient = &http.Client{} // its limits are update.AnswerFor and StallFor
 	updateExe    = update.Executable
 	updateOS     = runtime.GOOS
 	updateArch   = update.Arch(runtime.GOARCH)
@@ -55,8 +52,9 @@ you can't write to; rapt never uses sudo. --force replaces a dev build
 or a package manager's rapt anyway. With RAPT_DOWNLOAD_BASE set it runs
 only in your own terminal, not through an agent.
 
-'rapt ui' and 'rapt setup' say when a newer release is out, checking at
-most once a day; RAPT_NO_UPDATE_CHECK=1 turns that off.`,
+Opening the workspace asks whether to update when a newer release is out;
+'rapt setup' and your agent say so. RAPT_NO_UPDATE_CHECK=1 turns all of
+that off.`,
 		flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&check, "check", false, "only say whether a newer release is out")
 			fs.BoolVar(&force, "force", false, "replace a dev build, or a package manager's rapt, anyway")
@@ -65,22 +63,24 @@ most once a day; RAPT_NO_UPDATE_CHECK=1 turns that off.`,
 			if err := noArgs(args); err != nil {
 				return err
 			}
-			return runUpdate(ctx, env, check, force)
+			_, err := runUpdate(ctx, env, check, force)
+			return err
 		},
 	}
 }
 
-func runUpdate(ctx context.Context, env Env, check, force bool) error {
+// runUpdate is 'rapt update'. replaced is the executable the new rapt is
+// now at, "" if nothing was replaced.
+func runUpdate(ctx context.Context, env Env, check, force bool) (replaced string, err error) {
 	cur := version.Version
 	base, err := update.Base(env.Getenv)
 	if err != nil {
-		return err
+		return "", err
 	}
-	install := update.Install(updateOS)
 	if check {
 		latest, err := update.Latest(ctx, updateClient, base)
 		if err != nil {
-			return err
+			return "", err
 		}
 		switch {
 		case !update.IsRelease(cur):
@@ -90,31 +90,22 @@ func runUpdate(ctx context.Context, env Env, check, force bool) error {
 		default:
 			fmt.Fprintf(env.Stdout, "rapt %s is up to date.\n", cur)
 		}
-		return nil
+		return "", nil
 	}
 
 	exe, err := updateExe()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !update.IsRelease(cur) && !force {
-		return fmt.Errorf("this rapt is a dev build (%s), built from source: build it again to update it, or replace it with the latest release: rapt update --force. Nothing was changed", cur)
+		return "", fmt.Errorf("this rapt is a dev build (%s), built from source: build it again to update it, or replace it with the latest release: rapt update --force. Nothing was changed", cur)
 	}
-	if who, cmd := update.Managed(exe); who != "" && !force {
-		how := "update rapt with it"
-		if cmd != "" {
-			how += ": " + cmd
-		}
-		return fmt.Errorf("%s is where %s keeps its files: %s, or install rapt for you alone, in ~/.local/bin: %s. Nothing was changed", exe, who, how, install)
-	}
-	if err := update.Writable(exe); errors.Is(err, update.ErrNotWritable) {
-		return fmt.Errorf("rapt can't write to %s, and never uses sudo: install rapt for you alone, in ~/.local/bin, with %s. Nothing was changed", filepath.Dir(exe), install)
-	} else if err != nil {
-		return err
+	if err := updateRefused(exe, force); err != nil {
+		return "", err
 	}
 	latest, err := update.Latest(ctx, updateClient, base)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if update.IsRelease(cur) && !update.Newer(latest, cur) {
 		if cur == latest {
@@ -122,33 +113,30 @@ func runUpdate(ctx context.Context, env Env, check, force bool) error {
 		} else {
 			fmt.Fprintf(env.Stdout, "rapt %s is newer than the latest release, %s; nothing was changed.\n", cur, latest)
 		}
-		return nil
+		return "", nil
 	}
 	// Another server's release replaces the rapt that holds your key only
 	// on your own word: an agent, or a folder's .envrc, could name a
 	// server of its own.
 	if env.Getenv("RAPT_DOWNLOAD_BASE") != "" {
 		if err := confirmBase(env, base, latest); err != nil {
-			return err
+			return "", err
 		}
 	}
 	fmt.Fprintf(env.Stdout, "Downloading rapt %s…\n", latest)
 	bin, err := update.Fetch(ctx, updateClient, base, latest, updateOS, updateArch)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := update.Replace(exe, bin, updateOS); err != nil {
-		if errors.Is(err, update.ErrNotWritable) {
-			return fmt.Errorf("rapt can't write to %s, and never uses sudo: install rapt for you alone, in ~/.local/bin, with %s. Nothing was changed", filepath.Dir(exe), install)
-		}
-		return err
+		return "", notWritable(exe, err)
 	}
 	fmt.Fprintf(env.Stdout, "Updated rapt %s → %s.\n", cur, latest)
 
 	// The new rapt says itself whether Claude Code needs an update.
 	if !interactive(env) || env.Getenv("RAPT_SHIM") != "" {
 		fmt.Fprintln(env.Stdout, "Run 'rapt setup' in a terminal: it updates rapt in Claude Code if this release changes it there.")
-		return nil
+		return exe, nil
 	}
 	if err := updateClaude(ctx, env, exe); err != nil {
 		// Exit 1: it said why itself; rapt is updated all the same.
@@ -156,7 +144,7 @@ func runUpdate(ctx context.Context, env Env, check, force bool) error {
 			fmt.Fprintln(env.Stdout, "Run 'rapt setup' in a terminal: it updates rapt in Claude Code if this release changes it there.")
 		}
 	}
-	return nil
+	return exe, nil
 }
 
 // confirmBase asks the person, on the terminal this rapt runs in the
@@ -268,26 +256,12 @@ func (s *setupSteps) updateNext(ctx context.Context) (*setup.Step, setup.Done, e
 	return s.connectStep(c)
 }
 
-// updateNotice is the line 'rapt ui' and 'rapt setup' show when a newer
-// rapt is out (update.Check), nil if there is no check to make.
+// updateNotice is the line 'rapt setup' shows when a newer rapt is out
+// (update.Check), nil if there is no check to make.
 func updateNotice(env Env) func(ctx context.Context) string {
-	p, err := config.Resolve(env.Getenv)
-	if err != nil {
-		return nil
-	}
-	c := update.NewCheck(env.Getenv, p.Data, version.Version)
+	c := updateCheck(env)
 	if c == nil {
 		return nil
 	}
 	return c.Notice
-}
-
-// uiNotice is updateNotice for 'rapt ui', nil if there is no check to
-// make.
-func uiNotice(ctx context.Context, env Env) func() string {
-	f := updateNotice(env)
-	if f == nil {
-		return nil
-	}
-	return func() string { return f(ctx) }
 }

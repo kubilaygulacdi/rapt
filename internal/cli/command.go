@@ -40,6 +40,9 @@ type Env struct {
 	// 'rapt' alone opens the workspace only when both are, so 'rapt | less'
 	// still prints the usage.
 	OutIsTerminal func() bool
+	// ErrIsTerminal reports whether Stderr is a terminal (nil: never), so a
+	// person reads it.
+	ErrIsTerminal func() bool
 	// TTY opens the terminal approve shows a draft on and reads its typed
 	// confirmation from: main opens /dev/tty, and only if this process is
 	// its foreground job. nil, or an error, means there is none.

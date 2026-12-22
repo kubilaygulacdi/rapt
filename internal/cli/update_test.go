@@ -149,8 +149,8 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
-// TestUpdateNotice: the notice line, from the daily check in rapt's data
-// directory, and none for a dev build or with RAPT_NO_UPDATE_CHECK=1.
+// TestUpdateNotice: 'rapt setup”s notice, from the daily check in rapt's
+// data directory, and none for a dev build or with RAPT_NO_UPDATE_CHECK=1.
 func TestUpdateNotice(t *testing.T) {
 	s := releasetest.New(t, "v0.1.2", []byte("x"), "linux/amd64")
 	oldVersion := version.Version
@@ -175,12 +175,12 @@ func TestUpdateNotice(t *testing.T) {
 	if got := c.Notice(context.Background()); got != "rapt v0.1.2 is out: run 'rapt update'" {
 		t.Fatalf("Notice = %q", got)
 	}
-	f := uiNotice(context.Background(), env)
+	f := updateNotice(env)
 	if f == nil {
 		t.Fatal("no notice")
 	}
-	if got := f(); got != "rapt v0.1.2 is out: run 'rapt update'" || s.Hits.Load() != 1 {
-		t.Errorf("rapt ui's notice = %q, %d requests; want it from the cache", got, s.Hits.Load())
+	if got := f(context.Background()); got != "rapt v0.1.2 is out: run 'rapt update'" || s.Hits.Load() != 1 {
+		t.Errorf("the notice = %q, %d requests; want it from the cache", got, s.Hits.Load())
 	}
 }
 

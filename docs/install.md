@@ -103,9 +103,29 @@ It refuses, with the command to use instead, when:
 - its folder isn't yours to write: rapt never uses sudo; the one-line install puts rapt in `~/.local/bin` instead;
 - `RAPT_DOWNLOAD_BASE` is set and it runs without your terminal, as through an agent: another server's release replaces rapt only on your own word. In your terminal it shows the server and waits for you to type `yes` (not for a mirror on this machine).
 
-`rapt ui`'s status line and `rapt setup`'s screen say `rapt v0.1.2 is out: run 'rapt update'` when a newer release is out. They ask for the latest release at most once a day, in the background, with a 5-second limit, and send nothing else; the answer is kept in rapt's data directory (`update.json`, 0600). A failed check says nothing. `RAPT_NO_UPDATE_CHECK=1` turns it off; a dev build never checks.
+### When a newer release is out
 
-On Windows, `rapt update` takes the `.zip`, moves the running `rapt.exe` aside to `rapt.exe.old` (Windows can't replace a running program, but it can rename it) and puts the new one in its place; the next rapt run removes `rapt.exe.old`. Running `install.ps1` again still works too. Like the rest of Windows support, this is experimental.
+Opening the workspace (`rapt`, `rapt ui`) asks before it opens:
+
+```text
+╭─ Update rapt ────────────────────────────────────────────────────────────────╮
+│ rapt v0.8.0 is out (you have v0.7.0)                                         │
+│ Update now installs it, then opens rapt. Later opens rapt as it is and asks  │
+│ again next time.                                                             │
+│ You can also run 'rapt update' yourself.                                     │
+│                                                                              │
+│ ❯ Update now                                                                 │
+│   Later                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+**Update now** does what `rapt update` does, then opens the new rapt. If the update fails, or the server stops answering, rapt says why and opens as it is once you press Enter; Ctrl+C stops the update and leads there too. Where `rapt update` would refuse, as for a package manager's rapt, the screen says what to do instead, once per release. A key that isn't the question's own moves the choice to **Later**, so a line typed for something else updates nothing, and a window too small for the whole question offers only **Later**. rapt never updates without your choice.
+
+While rapt isn't updated, the workspace's status line says `rapt v0.8.0 is out: run 'rapt update'`, and so does one line in your terminal after the workspace closes.
+
+Each opening asks for the latest release once and waits for the answer at most 0.4 seconds. A later answer goes to the status line, the line after closing and the question at the next opening; a failed check says nothing. `rapt setup`'s screen and your agent's rapt tools also say when a newer release is out, checking at most once a day. Your agent is told that you run `rapt update` yourself, in your terminal. Nothing is sent but the request for the latest release, and the answer is kept in rapt's data directory (`update.json`, 0600). `RAPT_NO_UPDATE_CHECK=1` turns all of this off; a dev build never checks.
+
+On Windows, `rapt update` takes the `.zip`, moves the running `rapt.exe` aside to `rapt.exe.old` (Windows can't replace a running program, but it can rename it) and puts the new one in its place; the next rapt run removes `rapt.exe.old`. After **Update now** the new rapt runs inside the old one until you quit, so `rapt.exe.old` stays until the run after that. Running `install.ps1` again still works too. Like the rest of Windows support, this is experimental.
 
 ## Build from source
 

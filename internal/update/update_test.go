@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,6 +24,8 @@ func TestIsReleaseNewer(t *testing.T) {
 	for v, want := range map[string]bool{
 		"v0.1.0": true, "v1.20.3": true, "v0.2.0-rc.1": true,
 		"dev": false, "0.1.0": false, "v0.1": false, "v0.1.0-3-gabcdef": false, "v0.1.0-dirty": false, "v0.1.0/x": false, "": false,
+		"v1.0.0-beta.2": true, "v1.0.0-rc": false, "v1.0.0-IMPORTANT.run.rapt.update": false, "v1.0.0-run.1": false,
+		"v1.0.0-rc.123456": false, "v1234567.0.0": false, "v1.0.0-rc.1\n": false,
 	} {
 		if got := IsRelease(v); got != want {
 			t.Errorf("IsRelease(%q) = %v, want %v", v, got, want)
@@ -242,6 +246,11 @@ func TestCheck(t *testing.T) {
 	if d, _ := os.Stat(data); runtime.GOOS != "windows" && (st.Mode().Perm() != 0o600 || d.Mode().Perm() != 0o700) {
 		t.Errorf("cache mode %v, folder %v; want 0600, 0700", st.Mode().Perm(), d.Mode().Perm())
 	}
+	// Ask asks each time; Known only reads what it kept.
+	if got, err := c.Ask(ctx); got != "v0.1.2" || err != nil || s.Hits.Load() != 2 || c.Known() != got {
+		t.Errorf("Ask = %q, %v, %d requests, Known %q", got, err, s.Hits.Load(), c.Known())
+	}
+	s.Hits.Store(1)
 	// Within a day the cache answers, with no request.
 	now = now.Add(23 * time.Hour)
 	if got := c.Notice(ctx); got != want || s.Hits.Load() != 1 {
@@ -252,6 +261,9 @@ func TestCheck(t *testing.T) {
 	s.Close()
 	if got := c.Notice(ctx); got != want || s.Hits.Load() != 1 {
 		t.Errorf("server gone: Notice = %q, %d requests; want the cached %q", got, s.Hits.Load(), want)
+	}
+	if got, err := c.Ask(ctx); got != "v0.1.2" || err == nil || c.Known() != got {
+		t.Errorf("server gone: Ask = %q, %v, Known %q; want the last answer and an error", got, err, c.Known())
 	}
 	// Up to date: nothing to say.
 	c.Current = "v0.1.2"
@@ -358,5 +370,90 @@ func TestReplaceWindowsRecover(t *testing.T) {
 		case !back && (err == nil || !strings.Contains(err.Error(), "rename "+exe+".old to rapt.exe (in PowerShell: Move-Item '"+exe+".old' '"+exe+"'), or install rapt again: "+InstallPs1)):
 			t.Errorf("not put back: %v", err)
 		}
+	}
+}
+
+// limits makes the limits on a silent server short.
+func limits(t *testing.T, answer, stall time.Duration) {
+	oldA, oldS := AnswerFor, StallFor
+	t.Cleanup(func() { AnswerFor, StallFor = oldA, oldS })
+	AnswerFor, StallFor = answer, stall
+}
+
+// TestSilentServer: a server that hangs ends an update soon, before its
+// answer or in a download; a slow download that moves is finished.
+func TestSilentServer(t *testing.T) {
+	limits(t, 50*time.Millisecond, 300*time.Millisecond)
+	s := releasetest.New(t, "v0.1.2", []byte("new"), "linux/amd64")
+	stop := make(chan struct{})
+	// serve is a server that hangs in the file hang, and sends the others in
+	// pieces, gap apart.
+	serve := func(hang string, gap time.Duration) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			name := path.Base(r.URL.Path)
+			if name == hang {
+				if name != "latest" {
+					w.Write([]byte("x"))
+					w.(http.Flusher).Flush()
+				}
+				<-stop
+				return
+			}
+			b := s.Files[name]
+			for i := range b {
+				if i%(len(b)/8+1) == 0 {
+					w.(http.Flusher).Flush()
+					time.Sleep(gap)
+				}
+				w.Write(b[i : i+1])
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	c, ctx := &http.Client{}, context.Background()
+	silent, stuck, slow := serve("latest", 0), serve("rapt_linux_amd64.tar.gz", 0), serve("", 60*time.Millisecond)
+	t.Cleanup(func() { close(stop) }) // before the servers close
+
+	start := time.Now()
+	if _, err := Latest(ctx, c, silent); err == nil || !strings.Contains(err.Error(), "no answer from 127.0.0.1:") || time.Since(start) > 5*time.Second {
+		t.Errorf("Latest = %v in %v", err, time.Since(start))
+	}
+	if _, err := Fetch(ctx, c, stuck, "v0.1.2", "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "the server stopped answering") {
+		t.Errorf("Fetch, a server that hangs = %v", err)
+	}
+	start = time.Now() // in all longer than StallFor
+	if b, err := Fetch(ctx, c, slow, "v0.1.2", "linux", "amd64"); err != nil || string(b) != "new" || time.Since(start) < StallFor {
+		t.Errorf("Fetch, slow = %q, %v in %v", b, err, time.Since(start))
+	}
+}
+
+// TestCacheFIFO: a FIFO in the cache's place holds no one.
+func TestCacheFIFO(t *testing.T) {
+	c := &Check{File: filepath.Join(t.TempDir(), CheckFile), Base: "http://127.0.0.1:9", Current: "v0.1.1"}
+	if err := exec.Command("mkfifo", c.File).Run(); err != nil {
+		t.Skip("no mkfifo:", err)
+	}
+	got := make(chan string, 1)
+	go func() { got <- c.Known() }()
+	select {
+	case k := <-got:
+		if k != "" {
+			t.Errorf("Known = %q", k)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Known blocks on a FIFO")
+	}
+}
+
+// TestCheckCancelled: a check its session ended is none: the next asks.
+func TestCheckCancelled(t *testing.T) {
+	s := releasetest.New(t, "v0.1.2", []byte("new"), "linux/amd64")
+	c := &Check{File: filepath.Join(t.TempDir(), CheckFile), Base: s.URL, Current: "v0.1.1", Client: s.Client()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Newer(ctx)
+	if got := c.Newer(context.Background()); got != "v0.1.2" {
+		t.Errorf("after a cancelled check Newer = %q, want v0.1.2", got)
 	}
 }
