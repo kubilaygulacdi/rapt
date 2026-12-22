@@ -41,8 +41,8 @@ over all our threads, in the order sent: `Emma #7` here is `Alex #7` for
 Emma. In a project of several owners it is the project's: `payments-api
 #4`, and the row says who (`payments-api #4 · Emma replied`). A thread
 has none of its own; its row shows its latest document's, or, when its
-words are about my agent or a document held for me, that document's
-(`about`). In the thread each message has its own (`── #7 · Emma ·
+words are about my agent, a document held for me or an answer to
+deliver, that one's (`about`). In the thread each message has its own (`── #7 · Emma ·
 document · … ──`); a note, a close and a draft not sent yet have none, so
 a row of my draft shows the other person's name alone. The rule is in
 `docs/design.md` §6; everything the inbox does goes by the thread, seq
@@ -67,7 +67,8 @@ receipt, or, not given, a trace, and I opened it (`With agent`). A name
 in the words is cut before the words;
 these transition words are never cut: they come before the age and the
 name, and a narrower sidebar takes `Connecting…`, `Waiting…`, `Failed ·
-Retry`, `Give held`. The title is bold until I open the
+Retry`, `Give held`, with the number alone before them (`#7 · Failed ·
+Retry`), then, where both don't fit, without it. The title is bold until I open the
 thread, a reply delivered by itself too; its second line is faint once
 seen, and a closed thread's title too. The first sync with nothing kept
 in `seen.json` takes what it lists as seen, but a reply to my document I

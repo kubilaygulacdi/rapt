@@ -583,6 +583,7 @@ invalid file's name or why it is invalid.`,
 				x, n, err = f.Find(name)
 			}
 			if err == nil {
+				n = f.Numbered(n)
 				_, msgs, err = f.Thread(x.Thread)
 			}
 			// head names m above what it says: by its number, a note or a
@@ -688,7 +689,9 @@ output that is not a terminal (an agent's shell) is only counted.`,
 			switch {
 			case err != nil:
 			case name != "":
-				x, n, err = f.Find(name)
+				if x, n, err = f.Find(name); err == nil {
+					n = f.Numbered(n)
+				}
 			default:
 				n, err = f.Numbers()
 			}

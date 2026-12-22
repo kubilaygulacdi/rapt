@@ -14,6 +14,7 @@ import (
 
 	"github.com/kubilaygulacdi/rapt/internal/hub"
 	"github.com/kubilaygulacdi/rapt/internal/message"
+	"github.com/kubilaygulacdi/rapt/internal/registry"
 )
 
 // Document numbers (docs/design.md §6): what people call a document,
@@ -124,7 +125,14 @@ func (c *counts) extend(g *hub.Git, tip string) (*counts, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, err := g.Blobs(oids, message.MaxSize)
+	// Only who each opening file is between is kept, never its bytes: anyone
+	// who can push can add any number of large ones.
+	between := map[string]string{} // by object id, the count
+	err = g.EachBlob(oids, message.PartiesSize, func(oid string, f hub.File) {
+		if from, project, owners, ok := message.Parties(f.Data); ok {
+			between[oid] = countOf(from, project, owners)
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +148,7 @@ func (c *counts) extend(g *hub.Git, tip string) (*counts, error) {
 		case slices.Contains(opener(dir), a.Path):
 			f.opened = true
 			if a.Mode == "100644" || a.Mode == "100755" {
-				if from, project, owners, ok := message.Parties(files[a.OID].Data); ok {
-					f.with = countOf(from, project, owners)
-				}
+				f.with = between[a.OID]
 			}
 			c.add(f.with, a.Path)
 			for _, p := range f.waiting {
@@ -194,44 +200,40 @@ func countsNow(g *hub.Git) (*counts, error) {
 
 // Numbers are the numbers of the documents on the hub, as I read them.
 type Numbers struct {
-	c     *counts
-	me    string
-	name  func(handle string) string
-	names map[string]string // the display names of the people I have a count with, by handle
-	// project reports whether slug is a registered project's; nil: none is.
-	project func(slug string) bool
+	c       *counts
+	me      string
+	members map[string]string // the hub's members' display names, by handle, me included
+	// more: the hub has more people than rapt lists, so members lacks some.
+	more bool
+	// member and project report whether a handle is an approved member's, and
+	// a slug a registered project's.
+	member, project func(string) bool
 }
 
-// maxNames is how many people's names Numbers reads: a hub's junk can name
-// any number of people. Others show, and are found, by their handle.
-const maxNames = 256
-
 // Numbers reads the numbers of the documents at the local tip. Names are the
-// members' as their cards have them now.
+// members' as their cards have them now: never those a message names, which
+// anyone who can push chose.
 func (f *Flow) Numbers() (*Numbers, error) {
 	c, err := countsNow(f.Hub)
+	var ps []registry.Person
+	more := 0
+	if err == nil {
+		ps, more, err = f.Reg.Members()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("number the hub's documents: %w", err)
 	}
-	n := &Numbers{c: c, me: f.Me.Handle, name: f.Name, names: map[string]string{}, project: func(slug string) bool {
-		p, err := f.Reg.Project(slug)
-		return err == nil && p.Current != nil
-	}}
-	var with []string
-	for w := range c.last {
-		if h, ok := n.other(w); ok {
-			with = append(with, h)
-		}
-	}
-	slices.Sort(with)
-	for _, h := range with[:min(len(with), maxNames)] {
-		p, err := f.Reg.Person(h)
-		if err != nil {
-			return nil, fmt.Errorf("number the hub's documents: %w", err)
-		}
-		if p.Current != nil {
-			n.names[h] = f.Name(h)
-		}
+	n := &Numbers{c: c, me: f.Me.Handle, members: map[string]string{}, more: more > 0,
+		member: func(h string) bool {
+			p, err := f.Reg.Person(h)
+			return err == nil && p.Current != nil
+		},
+		project: func(slug string) bool {
+			p, err := f.Reg.Project(slug)
+			return err == nil && p.Current != nil
+		}}
+	for _, p := range ps {
+		n.members[p.Handle] = f.Name(p.Handle)
 	}
 	return n, nil
 }
@@ -261,10 +263,10 @@ func (n *Numbers) other(with string) (handle string, ok bool) {
 // a project's slug; two others' names, "Alex/Emma". Members wrote the names.
 func (n *Numbers) Who(x Number) string {
 	if h, ok := n.other(x.With); ok {
-		return cmp.Or(n.names[h], h)
+		return cmp.Or(n.members[h], h)
 	}
 	if a, b, two := strings.Cut(x.With, "/"); two {
-		return n.name(a) + "/" + n.name(b)
+		return cmp.Or(n.members[a], a) + "/" + cmp.Or(n.members[b], b)
 	}
 	return x.With
 }
@@ -277,52 +279,85 @@ func (n *Numbers) Label(x Number) string {
 	return fmt.Sprintf("%s #%d", n.Who(x), x.N)
 }
 
-// Ref is x as a person types it and an agent passes it on, "emma 7", ""
-// for none: a handle or a slug and the number, never text a member wrote.
-// It says person: or project: where the name alone is not enough, so Find
-// gives x back.
+// Ref is x as a person types it and an agent passes it on, "emma 7": a
+// handle or a slug and the number. It is "" for none, and also when a
+// handle in it is no approved member's or the slug no registered project's:
+// those are words anyone who can push chose, which go into no text for an
+// agent; the thread's id and seq name the document then. It says person: or
+// project: where the name alone is not enough, so Find gives x back.
 func (n *Numbers) Ref(x Number) string {
 	if x.N == 0 {
 		return ""
 	}
-	name, kind := x.With, "project:"
+	name := x.With
 	if h, ok := n.other(x.With); ok {
-		name, kind = h, "person:"
+		if name = h; !n.member(h) {
+			return ""
+		}
+	} else if a, b, two := strings.Cut(x.With, "/"); two && !(n.member(a) && n.member(b)) || !two && !n.project(x.With) {
+		return ""
 	}
-	if len(n.matching("", name)) == 1 {
-		kind = ""
+	if n.more || len(n.matching("", name)) != 1 {
+		name = n.exact(x.With)
 	}
-	return fmt.Sprintf("%s%s %d", kind, name, x.N)
+	return fmt.Sprintf("%s %d", name, x.N)
 }
 
 // matching are the counts name can mean, sorted: with kind "person", or
-// "project", only those of that kind, by their handle or slug alone; with
-// "", also those of a person whose display name, or its first word, it is,
-// so no name a screen shows is taken for another's.
+// "project", only those of that kind, by handles or slug alone; with "",
+// also those of a member whose display name, or its first word, it is, so
+// no name a screen shows is taken for another's. A pair is two names,
+// "alex/emma", in either order.
 func (n *Numbers) matching(kind, name string) (out []string) {
-	for with := range n.c.last {
-		h, mine := n.other(with)
-		a, b, two := strings.Cut(with, "/")
-		shown := n.names[h]
-		first, _, _ := strings.Cut(shown, " ")
-		switch {
-		case kind != "project" && mine && strings.EqualFold(h, name),
-			kind == "" && mine && shown != "" && (strings.EqualFold(shown, name) || strings.EqualFold(first, name)),
-			kind != "person" && !two && strings.EqualFold(with, name),
-			kind == "" && two && (strings.EqualFold(a+"/"+b, name) || strings.EqualFold(b+"/"+a, name)):
+	add := func(with string) {
+		if _, ok := n.c.last[with]; ok && !slices.Contains(out, with) {
 			out = append(out, with)
+		}
+	}
+	if kind != "person" && !strings.Contains(name, "/") {
+		add(strings.ToLower(name))
+	}
+	if kind != "project" {
+		for _, h := range n.people(kind, name) {
+			add(pair(n.me, h))
+		}
+		for i := range len(name) {
+			if name[i] != '/' {
+				continue
+			}
+			for _, a := range n.people(kind, name[:i]) {
+				for _, b := range n.people(kind, name[i+1:]) {
+					add(pair(a, b))
+				}
+			}
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
+// people are the handles name can mean: itself, and, unless kind is
+// "person", each member's whose display name, or its first word, it is.
+func (n *Numbers) people(kind, name string) []string {
+	out := []string{strings.ToLower(name)}
+	for h, shown := range n.members {
+		first, _, _ := strings.Cut(shown, " ")
+		if kind == "" && h != out[0] && (strings.EqualFold(shown, name) || strings.EqualFold(first, name)) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// pair is the count of a and b, two handles.
+func pair(a, b string) string { return min(a, b) + "/" + max(a, b) }
+
 // exact is with as a person types it beyond doubt.
 func (n *Numbers) exact(with string) string {
 	if h, ok := n.other(with); ok {
 		return "person:" + h
 	} else if strings.Contains(with, "/") {
-		return with
+		return "person:" + with
 	}
 	return "project:" + with
 }
@@ -360,24 +395,43 @@ func (n *Numbers) Find(s string) (Found, error) {
 		return Found{}, NoRef(s)
 	}
 	num, _ := strconv.Atoi(m[3])
-	switch withs := n.matching(m[1], m[2]); len(withs) {
+	withs := n.matching(m[1], m[2])
+	if n.more && m[1] == "" {
+		say := "person: or project: and a handle or slug, like 'person:emma 7'"
+		if len(withs) > 0 {
+			say = n.say(withs, num)
+		}
+		return Found{}, fmt.Errorf("the hub has more people than rapt lists, so %.40q could mean one it does not know: say %s", m[2], say)
+	}
+	switch len(withs) {
 	case 1:
 		x := Number{withs[0], num}
 		p, ok := n.c.path[x]
 		if !ok {
-			return Found{}, fmt.Errorf("there is no %s: the last is %d", n.Ref(x), n.c.last[x.With])
+			return Found{}, fmt.Errorf("there is no %s: the last is %d", n.typed(x), n.c.last[x.With])
 		}
 		l, _ := message.ParsePath(p)
 		return Found{Thread: l.Thread, Number: x, Path: p, Seq: l.Seq}, nil
 	case 0:
 		return Found{}, fmt.Errorf("no document has a number with %.40q%s", m[2], n.known())
 	default:
-		var say []string
-		for _, w := range withs[:min(len(withs), 8)] {
-			say = append(say, fmt.Sprintf("%s %d", n.exact(w), num))
-		}
-		return Found{}, fmt.Errorf("%.40q can mean more than one: say %s", m[2], strings.Join(say, " or "))
+		return Found{}, fmt.Errorf("%.40q can mean more than one: say %s", m[2], n.say(withs, num))
 	}
+}
+
+// say lists withs, each with num as a person types it beyond doubt.
+func (n *Numbers) say(withs []string, num int) string {
+	var out []string
+	for _, w := range withs[:min(len(withs), 8)] {
+		out = append(out, fmt.Sprintf("%s %d", n.exact(w), num))
+	}
+	return strings.Join(out, " or ")
+}
+
+// typed is x for the error of a name that means it: Ref, or, where that is
+// "", what the one who typed the name had to write themselves.
+func (n *Numbers) typed(x Number) string {
+	return cmp.Or(n.Ref(x), fmt.Sprintf("%s %d", n.exact(x.With), x.N))
 }
 
 // NoRef is the error of s, which names no document in a form Find takes.
@@ -388,13 +442,18 @@ func NoRef(s string) error {
 // known says whom, of the hub's members and then its projects, a number can
 // be with, at most 8: never a name that only a file someone pushed holds.
 func (n *Numbers) known() string {
-	with := slices.Sorted(maps.Keys(n.names))
+	var with []string
+	for _, h := range slices.Sorted(maps.Keys(n.members)) {
+		if n.c.last[pair(n.me, h)] > 0 {
+			with = append(with, h)
+		}
+	}
 	tried := 0
 	for _, w := range slices.Sorted(maps.Keys(n.c.last)) {
-		if len(with) > 8 || tried == maxNames {
+		if len(with) > 8 || tried == maxTried {
 			break
 		}
-		if strings.Contains(w, "/") || slices.Contains(with, w) || n.project == nil {
+		if strings.Contains(w, "/") || slices.Contains(with, w) {
 			continue
 		}
 		if tried++; n.project(w) {
@@ -408,12 +467,21 @@ func (n *Numbers) known() string {
 	return ": there are numbers with " + strings.Join(with[:min(len(with), 8)], ", ") + more
 }
 
+// maxTried is how many slugs known looks up: a hub's junk can name any
+// number of projects.
+const maxTried = 256
+
 // ErrNotValid is Find's error, wrapped, for a number an invalid file took.
 var ErrNotValid = errors.New("is not a valid document: rapt never acts on it")
 
 // Find is Numbers.Find of s at the local tip, for a command that acts on
-// what it finds: a number an invalid file took is an error.
+// what it finds: a number an invalid file took is an error. A thread's id
+// needs no numbers, so nothing on the hub can keep it from being found: the
+// Numbers are nil then, which name nothing.
 func (f *Flow) Find(s string) (Found, *Numbers, error) {
+	if id := strings.TrimSpace(s); message.ValidThreadID(id) {
+		return Found{Thread: id}, nil, nil
+	}
 	n, err := f.Numbers()
 	if err != nil {
 		return Found{}, nil, err
@@ -427,9 +495,19 @@ func (f *Flow) Find(s string) (Found, *Numbers, error) {
 		return Found{}, n, err
 	}
 	if !slices.ContainsFunc(msgs, func(m Msg) bool { return m.Path == x.Path && m.Err == nil }) {
-		return Found{}, n, fmt.Errorf("%s %w", n.Ref(x.Number), ErrNotValid)
+		return Found{}, n, fmt.Errorf("%s %w", n.typed(x.Number), ErrNotValid)
 	}
 	return x, n, nil
+}
+
+// Numbered is n, or, nil after a Find by a thread's id, the Numbers to show
+// its documents by: nil still if they can't be read, as the thread's id then
+// names it.
+func (f *Flow) Numbered(n *Numbers) *Numbers {
+	if n == nil {
+		n, _ = f.Numbers()
+	}
+	return n
 }
 
 // Latest is the number of the last numbered valid message of msgs, a

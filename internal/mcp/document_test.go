@@ -22,10 +22,10 @@ func TestDocumentStatusOwners(t *testing.T) {
 	for _, c := range []struct {
 		me   string
 		ok   bool
-		want string // with no numbers, each by its thread's id
+		want string // with no numbers, each by its thread's id and seq
 	}{
-		{"ada", true, "T-7f3k9q  open  documents with core-api, opened by you\n  T-7f3k9q: your document\n  T-7f3k9q: a document from cem\n"},
-		{"bora", true, "T-7f3k9q  open  documents with core-api, opened by ada\n  T-7f3k9q: a document from ada\n  T-7f3k9q: a document from cem\n"},
+		{"ada", true, "T-7f3k9q  open  documents with core-api, opened by you\n  seq 1 of thread T-7f3k9q: your document\n  seq 2 of thread T-7f3k9q: a document from cem\n"},
+		{"bora", true, "T-7f3k9q  open  documents with core-api, opened by ada\n  seq 1 of thread T-7f3k9q: a document from ada\n  seq 2 of thread T-7f3k9q: a document from cem\n"},
 		{"cem", false, ""},
 	} {
 		if ok := mine(th, c.me, []string{"bora"}); ok != c.ok {

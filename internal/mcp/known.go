@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -112,7 +111,12 @@ func (d Deps) learned(n *flow.Numbers, l delivery.Learned, nonce string) string 
 	if l.Arrived {
 		by = "by rapt as it arrived, not read by your human first"
 	}
-	ref := cmp.Or(n.Ref(n.Of(l.Path)), l.Thread)
+	ref := n.Ref(n.Of(l.Path))
+	read := fmt.Sprintf("document %q", ref)
+	if ref == "" {
+		ref = fmt.Sprintf("seq %d of thread %s", l.Seq, l.Thread)
+		read = fmt.Sprintf("thread %s and seq %d", l.Thread, l.Seq)
+	}
 	var b, data strings.Builder
 	fmt.Fprintf(&b, "answer delivered to you %s\nnumber: %s\nfrom: %s\ncommit: %s\nsignature: signed by %s, verified with their current member key\ndelivered at: %s, %s\n",
 		by, ref, l.From, l.Commit, l.From, l.Delivered.UTC().Format(time.RFC3339), l.Age(d.Now()))
@@ -120,7 +124,7 @@ func (d Deps) learned(n *flow.Numbers, l delivery.Learned, nonce string) string 
 	// header, the frame around the data and the last note.
 	room := knownPage - b.Len() - (len(Preface) + 30 + 2*len(nonce)) - lastNote
 	note := func(what string) string {
-		return fmt.Sprintf("cut: %s; rapt_read with document %q has all of it\n", what, ref)
+		return fmt.Sprintf("cut: %s; rapt_read with %s has all of it\n", what, read)
 	}
 	data.WriteString(line("title:", l.Title, 200) + "\n")
 	var notes string

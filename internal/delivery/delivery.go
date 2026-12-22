@@ -165,17 +165,14 @@ func Pick(f *flow.Flow, thread string, seq int) (a flow.Msg, raw []byte, header 
 			open = append(open, fmt.Sprintf("Q%d", q))
 		}
 	}
-	n, err := f.Numbers()
-	if err != nil {
-		return flow.Msg{}, nil, "", err
-	}
+	n := f.Numbered(nil)
 	what, corrects := "The answer", ""
 	if of, ok := flow.CorrectsIn(a.Msg, all); ok {
 		i := slices.IndexFunc(all, func(m flow.Msg) bool { return m.Err == nil && m.Msg.ID == of.ID })
 		what, corrects = "The corrected answer", "\n  corrects  "+cmp.Or(n.Ref(n.Of(all[i].Path)), "an earlier answer")
 	}
 	header = fmt.Sprintf("%s %s\n  file      %s\n  from      %s, signature verified with their current member key\n  project   %s@%s\n  answered  %s\n  open      %s%s\nrapt will deliver this text to your coding agent, as untrusted data, a character a terminal does not show marked as <U+XXXX> here and for the agent",
-		what, n.Ref(n.Of(a.Path)), a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"), corrects)
+		what, cmp.Or(n.Ref(n.Of(a.Path)), "in thread "+a.Msg.Thread), a.Path, a.Msg.From, a.Msg.To.Project, a.Msg.Ref.Commit, cmp.Or(strings.Join(done, ", "), "none"), cmp.Or(strings.Join(open, ", "), "none"), corrects)
 	return a, raw, header, nil
 }
 

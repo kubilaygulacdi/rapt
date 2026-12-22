@@ -235,7 +235,9 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 	switch {
 	case err != nil:
 	case a.Thread != "":
-		x, n, err = f.Find(a.Thread)
+		if x, n, err = f.Find(a.Thread); err == nil {
+			n = f.Numbered(n)
+		}
 	default:
 		n, err = f.Numbers()
 	}
@@ -298,7 +300,7 @@ func (d Deps) status(ctx context.Context, _ *sdk.CallToolRequest, a statusArgs) 
 			case slices.ContainsFunc(recs, func(r delivery.Record) bool { return r.Path == m.Path && r.SHA256 == m.Sum }):
 				fmt.Fprintf(&b, "  %s: %s from %s, delivered to you: read it with rapt_read\n", called(n, m), anAnswer(n, m.Msg, msgs), m.Msg.From)
 			default:
-				fmt.Fprintf(&b, "  %s: %s arrived; your human can deliver it %s\n", called(n, m), anAnswer(n, m.Msg, msgs), d.deliver(called(n, m)))
+				fmt.Fprintf(&b, "  %s: %s arrived; your human can deliver it %s\n", called(n, m), anAnswer(n, m.Msg, msgs), d.deliver(cmp.Or(n.Ref(n.Of(m.Path)), fmt.Sprintf("--seq %d %s", m.Msg.Seq, m.Msg.Thread))))
 			}
 		}
 		if bad > 0 {
@@ -352,7 +354,9 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, in readArgs) (*s
 	var x flow.Found
 	var n *flow.Numbers
 	if err == nil {
-		x, n, err = f.Find(name)
+		if x, n, err = f.Find(name); err == nil {
+			n = f.Numbered(n)
+		}
 	}
 	a := asked{Thread: x.Thread, Seq: in.Seq}
 	if in.Document != "" {
@@ -377,7 +381,7 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, in readArgs) (*s
 	}
 	recs = slices.DeleteFunc(recs, func(r delivery.Record) bool { return a.Seq != 0 && r.Seq != a.Seq })
 	if err == nil && len(recs) == 0 {
-		err = d.undelivered(a, name)
+		err = d.undelivered(a, cmp.Or(n.Ref(x.Number), a.Thread))
 	}
 	var answers []flow.Msg
 	if err == nil {
@@ -410,7 +414,8 @@ func (d Deps) read(ctx context.Context, _ *sdk.CallToolRequest, in readArgs) (*s
 }
 
 // undelivered is read's refusal in a question thread of what no one
-// delivered; name is how the call named it.
+// delivered; name is what its human delivers it by, which rapt wrote, never
+// the call's own words.
 func (d Deps) undelivered(a asked, name string) error {
 	which := "no answer in that thread has been delivered to you"
 	if a.Seq != 0 {

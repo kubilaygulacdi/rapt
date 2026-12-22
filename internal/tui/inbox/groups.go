@@ -233,13 +233,13 @@ func next(r row) (text, name, after string) {
 }
 
 // number is the number r shows: of its thread's latest document, or, where
-// its words are about one on its way to my agent, read by it or held for
-// me, that one's. ok is false for none: a thread with a draft of mine is
+// its words are about one on its way to my agent, read by it, held for me
+// or an answer to deliver, that one's. ok is false for none: a thread with a draft of mine is
 // about that, which has none.
 func number(r row) (x flow.Number, ok bool) {
 	x = r.num
 	switch r.status {
-	case "connecting", "agent to read", "delivery failed", "agent read it", "with your agent", "held document", "held documents":
+	case "connecting", "agent to read", "delivery failed", "agent read it", "with your agent", "held document", "held documents", "deliver", "deliver correction", "to your Claude":
 		if r.about.N > 0 {
 			x = r.about
 		}
@@ -457,7 +457,8 @@ var shortNext = map[string]string{"connecting": "Connecting…", "agent to read"
 // its way to my agent, waits for its read, or failed, or one is held for
 // me: its words come
 // whole, after its number or before the other person, never cut, and its
-// age if there is room; a narrower line takes their short form. ok is false for any other row.
+// age if there is room; a narrower line takes their short form, then the
+// number alone before it, then no number. ok is false for any other row.
 func (m *Model) transition(r row, w int) (s string, ok bool) {
 	short, ok := shortNext[r.status]
 	if !ok {
@@ -470,6 +471,9 @@ func (m *Model) transition(r row, w int) (s string, ok bool) {
 	a := age(r.at, m.now())
 	if n := hash(r); n != "" {
 		if ansi.StringWidth("E…"+n+" · "+short) > w { // no room for a name and the number
+			if s := strings.TrimSpace(n) + " · " + short; ansi.StringWidth(s) <= w {
+				return s, true
+			}
 			return fit(short, w), true
 		}
 		return numbered(r, w, join(lower(text), a), lower(text), join(lower(short), a), lower(short)), true

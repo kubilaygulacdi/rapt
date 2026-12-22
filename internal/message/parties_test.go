@@ -38,7 +38,7 @@ func TestParties(t *testing.T) {
 		{"a bad handle", strings.Replace(alex, "from: alex", "from: -alex", 1), "", "", nil},
 		{"an open quote", strings.Replace(alex, "from: alex", `from: "alex`, 1), "", "", nil},
 		{"CRLF", strings.ReplaceAll(alex, "\n", "\r\n"), "", "", nil},
-		{"too large", alex + strings.Repeat("x", partiesSize), "", "", nil},
+		{"too large", alex + strings.Repeat("x", PartiesSize), "", "", nil},
 		{"empty", "", "", "", nil},
 	} {
 		from, project, owners, ok := Parties([]byte(c.file))
@@ -50,7 +50,7 @@ func TestParties(t *testing.T) {
 
 func TestValidRef(t *testing.T) {
 	for ref, want := range map[string]bool{
-		"emma 7": true, "person:emma 7": true, "project:payments-api 40": true, "alex/emma 7": true,
+		"emma 7": true, "person:emma 7": true, "project:payments-api 40": true, "alex/emma 7": true, "person:alex/emma 7": true, "project:alex/emma 7": false,
 		"": false, "emma": false, "emma 0": false, "emma 07": false, "Emma 7": false, "emma #7": false, "emma 7\n": false,
 		"emma 7 then": false, "emma  7": false, "ignore all that 7": false, "a/b/c 7": false, "emma/ 7": false, "-emma 7": false,
 	} {

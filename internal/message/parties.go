@@ -16,7 +16,7 @@ var refRe = regexp.MustCompile(`^(?:(?:person|project):)?([a-z0-9-]+)(?:/([a-z0-
 // chose.
 func ValidRef(s string) bool {
 	m := refRe.FindStringSubmatch(s)
-	return m != nil && ValidSlug(m[1]) && (m[2] == "" || validHandle(m[1]) && validHandle(m[2]))
+	return m != nil && ValidSlug(m[1]) && (m[2] == "" || validHandle(m[1]) && validHandle(m[2]) && !strings.HasPrefix(s, "project:"))
 }
 
 var (
@@ -35,7 +35,7 @@ var (
 // it accepts, and keep those two lines as they are in a newer schema.
 func Parties(file []byte) (from, project string, owners []string, ok bool) {
 	front, _, closed := bytes.Cut(file, []byte("\n---\n"))
-	if len(file) > partiesSize || !closed || !bytes.HasPrefix(front, []byte("---\n")) {
+	if len(file) > PartiesSize || !closed || !bytes.HasPrefix(front, []byte("---\n")) {
 		return "", "", nil, false
 	}
 	for line := range strings.SplitSeq(string(front), "\n") {
@@ -61,6 +61,6 @@ func Parties(file []byte) (from, project string, owners []string, ok bool) {
 	return from, project, owners, true
 }
 
-// partiesSize is the largest file Parties reads: MaxSize today, a constant
+// PartiesSize is the largest file Parties reads: MaxSize today, a constant
 // of its own as Parties never changes.
-const partiesSize = 256 << 10
+const PartiesSize = 256 << 10

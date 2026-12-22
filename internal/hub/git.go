@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -537,8 +538,9 @@ func (g *Git) commit(ctx context.Context, tip string, blobs map[string]string, m
 }
 
 // fetch fetches the hub's main and makes it the local tip, unless it breaks
-// the hub's append-only rule: it must descend from the old tip, and keep
-// every file the old tip has unchanged. Once the rapt home has pinned
+// the hub's append-only rule: it must descend from the old tip, in one
+// chain, and no commit since, on a first fetch none at all, may change,
+// delete or retype a file (firstChange). Once the rapt home has pinned
 // hub.json, the new tip's must also match the pin. Such a tip is never
 // adopted.
 func (g *Git) fetch(ctx context.Context) error {
@@ -563,12 +565,6 @@ func (g *Git) fetch(ctx context.Context) error {
 		} else if err != nil {
 			return err
 		}
-		changed, err := g.git(ctx, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=DMT", old, tip)
-		if err != nil {
-			return err
-		} else if changed != "" {
-			return historyError("hub history changed an existing file: " + pathList(changed))
-		}
 	}
 	// One chain: a merge could bring in a side branch whose files a walk of
 	// the history lists before older ones (FirstAdded). rapt's own commits
@@ -584,6 +580,11 @@ func (g *Git) fetch(ctx context.Context) error {
 	}
 	if err := g.checkLayout(ctx, old, tip); err != nil {
 		return err
+	}
+	if c, p, err := g.firstChange(ctx, old, tip); err != nil {
+		return err
+	} else if c != "" {
+		return historyError(fmt.Sprintf("hub commit %.12s changed or deleted an existing file: %s; a rapt hub only ever gets new files, so rapt does not adopt it. %s", c, pathList(p), dropCommit(c)))
 	}
 	if g.cfg.SHA256 != "" {
 		b, err := g.readAt(tip, InfoFile)
@@ -618,9 +619,91 @@ func (g *Git) checkLayout(ctx context.Context, old, tip string) error {
 		return historyError(fmt.Sprintf("the hub's new history puts a file at %s, where rapt needs a folder, so nothing could be added there again; rapt does not adopt it. "+
 			"An admin drops it by setting the hub's main back to the commit before the one that added it", pathList(bad[0])))
 	}
-	return historyError(fmt.Sprintf("hub commit %.12s puts a file at %s, where rapt needs a folder, so nothing could be added there again; rapt does not adopt it. "+
-		"An admin drops it by setting the hub's main back to the commit before it, in the hub repo of a rapt home that fetched it ('rapt hub status' shows it): "+
-		"git --git-dir=<repo> push --force <hub URL> %.12s~1:main", c, pathList(p), c))
+	return historyError(fmt.Sprintf("hub commit %.12s puts a file at %s, where rapt needs a folder, so nothing could be added there again; rapt does not adopt it. %s", c, pathList(p), dropCommit(c)))
+}
+
+// dropCommit is how an admin takes commit c, and all after it, off the hub.
+func dropCommit(c string) string {
+	return fmt.Sprintf("An admin drops it by setting the hub's main back to the commit before it, in the hub repo of a rapt home that fetched it ('rapt hub status' shows it): "+
+		"git --git-dir=<repo> push --force <hub URL> %.12s~1:main", c)
+}
+
+// firstChange is the oldest commit after old ("" for the history's start)
+// up to tip that changes, deletes or retypes a file, and that file; "" if
+// none does. Every commit counts, not only what tip has in the end: what
+// rapt reads from the history, which file came first and the documents'
+// numbers, looks at each commit's own files. No rapt ever wrote such a
+// commit: Add only adds.
+func (g *Git) firstChange(ctx context.Context, old, tip string) (commit, path string, err error) {
+	err = g.eachChange(ctx, old, tip, "DMT", "", func(c string, f Addition) {
+		if commit == "" {
+			commit, path = c, f.Path
+		}
+	})
+	return commit, path, err
+}
+
+// changeBatch is how many commits eachChange hands one git diff-tree. Tests
+// lower it.
+var changeBatch = 4096
+
+// eachChange calls each for every file that a commit after old ("" for the
+// history's start) up to tip changed in a way filter, a --diff-filter,
+// names, below dir if not "": oldest commit first. The file is as that
+// commit has it. Only plumbing runs, rev-list and diff-tree, which take
+// nothing from the person's own log and diff settings, so every client
+// gets the same; and both are read as they come, so no number of commits
+// or files makes it fail.
+func (g *Git) eachChange(ctx context.Context, old, tip, filter, dir string, each func(commit string, f Addition)) error {
+	args := []string{"diff-tree", "--stdin", "--root", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "--diff-filter=" + filter}
+	if dir != "" {
+		args = append(args, "--", dir+"/")
+	}
+	var batch []byte
+	diff := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		// "<commit>", then per file ":<old mode> <mode> <old> <oid> A" and
+		// its path, each ended by NUL.
+		commit, next := "", Addition{}
+		stdout := &capped{max: maxOutput, keep: func(rec string) bool {
+			if next.Mode != "" {
+				next.Path = rec
+				each(commit, next)
+				next = Addition{}
+			} else if f := strings.Fields(rec); len(f) == 5 && rec[0] == ':' {
+				next = Addition{Mode: f[1], OID: f[3]}
+			} else {
+				commit = rec
+			}
+			return false
+		}}
+		_, err := g.gitTo(ctx, g.repo, batch, []string{"GIT_LITERAL_PATHSPECS=1"}, stdout, args...)
+		batch = nil
+		return err
+	}
+	rng := tip
+	if old != "" {
+		rng = old + ".." + tip
+	}
+	n := 0
+	var derr error
+	commits := &capped{max: maxOutput, sep: '\n', keep: func(c string) bool {
+		if derr != nil {
+			return false
+		}
+		batch = append(append(batch, c...), '\n')
+		if n++; n%changeBatch == 0 {
+			derr = diff()
+		}
+		return false
+	}}
+	_, err := g.gitTo(ctx, g.repo, nil, nil, commits, "rev-list", "--reverse", "--topo-order", rng)
+	if err = cmp.Or(derr, err); err != nil {
+		return err
+	}
+	return diff()
 }
 
 // MaxCardVersions is the most versions a card folder (people/<handle>/,
@@ -987,10 +1070,33 @@ type File struct {
 // bytes, but its Sum if it is at most MaxFileSize; one that is missing, or
 // no blob, is fs.ErrNotExist.
 func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
-	oids = slices.Compact(slices.Sorted(slices.Values(oids)))
 	out := make(map[string]File, len(oids))
+	err := g.EachBlob(oids, MaxFileSize, func(oid string, f File) {
+		if f.Data != nil {
+			sum := sha256.Sum256(f.Data)
+			f.Data, f.Sum = bytes.Clone(f.Data), hex.EncodeToString(sum[:])
+		}
+		if f.Size > max {
+			f.Data, f.Err = nil, tooLarge(max)
+		}
+		out[oid] = f
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func tooLarge(max int) error { return fmt.Errorf("larger than %d bytes: %w", max, ErrTooLarge) }
+
+// EachBlob calls each with every blob of oids, in no order, as Blobs reads
+// them, but with no Sum, and one over max bytes not read at all: Data is
+// good only during the call, so it holds at most maxOutput bytes of them,
+// however many there are.
+func (g *Git) EachBlob(oids []string, max int, each func(oid string, f File)) error {
+	oids = slices.Compact(slices.Sorted(slices.Values(oids)))
 	if len(oids) == 0 {
-		return out, nil
+		return nil
 	}
 	ctx := context.Background()
 	check, err := g.gitIn(ctx, g.repo, []byte(strings.Join(oids, "\n")+"\n"), nil, "cat-file", "--batch-check=%(objecttype) %(objectsize)")
@@ -999,7 +1105,7 @@ func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 		err = errors.New("read hub files: unexpected cat-file output")
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var chunk []string
 	sizes, used := map[string]int{}, 0
@@ -1007,44 +1113,42 @@ func (g *Git) Blobs(oids []string, max int) (map[string]File, error) {
 		if len(chunk) == 0 {
 			return nil
 		}
-		raw, err := g.gitIn(ctx, g.repo, []byte(strings.Join(chunk, "\n")+"\n"), nil, "cat-file", "--batch")
+		stdout := &capped{max: maxOutput}
+		if _, err := g.gitTo(ctx, g.repo, []byte(strings.Join(chunk, "\n")+"\n"), nil, stdout, "cat-file", "--batch"); err != nil {
+			return err
+		}
+		raw := stdout.buf.Bytes()
 		for _, oid := range chunk {
-			header, rest, _ := strings.Cut(raw, "\n")
+			header, rest, _ := bytes.Cut(raw, []byte("\n"))
 			size := sizes[oid]
-			if err == nil && (header != oid+" blob "+strconv.Itoa(size) || len(rest) <= size) {
-				err = errors.New("read hub files: unexpected cat-file output")
+			if string(header) != oid+" blob "+strconv.Itoa(size) || len(rest) <= size {
+				return errors.New("read hub files: unexpected cat-file output")
 			}
-			if err != nil {
-				break
-			}
-			b, sum := []byte(rest[:size]), sha256.Sum256([]byte(rest[:size]))
-			f := File{Data: b, Size: size, Sum: hex.EncodeToString(sum[:])}
-			if size > max {
-				f.Data, f.Err = nil, fmt.Errorf("larger than %d bytes: %w", max, ErrTooLarge)
-			}
-			out[oid], raw = f, rest[size+1:]
+			each(oid, File{Data: rest[:size:size], Size: size})
+			raw = rest[size+1:]
 		}
 		chunk, used = nil, 0
-		return err
+		clear(sizes)
+		return nil
 	}
 	for i, oid := range oids {
 		kind, n, _ := strings.Cut(lines[i], " ")
 		size, serr := strconv.Atoi(n)
 		switch {
 		case kind != "blob" || serr != nil:
-			out[oid] = File{Err: fs.ErrNotExist}
-		case size > MaxFileSize:
-			out[oid] = File{Size: size, Err: fmt.Errorf("larger than %d bytes: %w", max, ErrTooLarge)}
+			each(oid, File{Err: fs.ErrNotExist})
+		case size > max:
+			each(oid, File{Size: size, Err: tooLarge(max)})
 		default:
 			if used+size+128 > maxOutput {
 				if err := read(); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			chunk, sizes[oid], used = append(chunk, oid), size, used+size+128
 		}
 	}
-	return out, read()
+	return read()
 }
 
 // ReadDir reads the files below dir at the local tip that keep accepts, by
@@ -1200,48 +1304,30 @@ func (g *Git) Descends(old, tip string) bool {
 // AddedIn calls each, for each commit after from ("" for the history's
 // start) up to tip, oldest first, with the files below dir it added whose
 // paths keep accepts, sorted by path, if any. Like FirstAdded's, the order
-// is one no later push can change. The output is read as it comes, holding
-// one commit's accepted files, so no number of files makes it fail.
+// is one no later push can change, nor a person's own git config
+// (eachChange). It holds one commit's accepted files at a time.
 func (g *Git) AddedIn(from, tip, dir string, keep func(path string) bool, each func([]Addition)) error {
 	if err := CheckPath(dir); err != nil {
 		return err
 	}
-	rng := tip
-	if from != "" {
-		rng = from + ".." + tip
-	}
 	var in []Addition // the commit's so far
-	var next Addition // whose path comes next; no Mode: none
+	at := ""
 	flush := func() {
-		if len(in) > 0 { // sorted here: my git config may order a diff its own way
+		if len(in) > 0 {
 			slices.SortFunc(in, func(a, b Addition) int { return strings.Compare(a.Path, b.Path) })
 			each(in)
 			in = nil
 		}
 	}
-	// \x02 starts each commit's record, then per file
-	// ":<old mode> <mode> <old> <oid> A" and its path, each ended by NUL.
-	stdout := &capped{max: maxOutput, keep: func(rec string) bool {
-		if next.Mode != "" && strings.HasPrefix(rec, dir+"/") {
-			if next.Path = rec; keep(rec) {
-				in = append(in, next)
-			}
-			next = Addition{}
-			return false
-		}
-		next = Addition{}
-		switch rec = strings.TrimLeft(rec, "\n"); {
-		case strings.HasPrefix(rec, "\x02"):
+	err := g.eachChange(context.Background(), from, tip, "A", dir, func(commit string, f Addition) {
+		if commit != at {
 			flush()
-		case strings.HasPrefix(rec, ":"):
-			if f := strings.Fields(rec); len(f) == 5 {
-				next = Addition{Mode: f[1], OID: f[3]}
-			}
+			at = commit
 		}
-		return false
-	}}
-	_, err := g.gitTo(context.Background(), g.repo, nil, []string{"GIT_LITERAL_PATHSPECS=1"}, stdout,
-		"log", "--reverse", "--topo-order", "--diff-filter=A", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=%x02", rng, "--", dir+"/")
+		if keep(f.Path) {
+			in = append(in, f)
+		}
+	})
 	if err == nil {
 		flush()
 	}
@@ -1389,7 +1475,8 @@ type capped struct {
 	buf        bytes.Buffer
 	max        int
 	drop, over bool
-	keep       func(string) bool // if set, only the NUL-ended records it keeps are held
+	keep       func(string) bool // if set, only the records it keeps are held, each ended by sep
+	sep        byte              // what ends a record: NUL, unless set
 	part       []byte            // keep's record being read
 	skip       bool              // the record being read is over max: dropped
 }
@@ -1397,7 +1484,7 @@ type capped struct {
 func (c *capped) Write(p []byte) (int, error) {
 	n := len(p)
 	for c.keep != nil {
-		rec, rest, done := bytes.Cut(p, []byte{0})
+		rec, rest, done := bytes.Cut(p, []byte{c.sep})
 		if !c.skip && len(c.part)+len(rec) > c.max {
 			c.skip, c.part = true, c.part[:0]
 		}
@@ -1412,7 +1499,7 @@ func (c *capped) Write(p []byte) (int, error) {
 				c.over = true
 				return 0, errors.New("output too large")
 			}
-			c.buf.Write(append(c.part, 0))
+			c.buf.Write(append(c.part, c.sep))
 		}
 		c.part, c.skip, p = c.part[:0], false, rest
 	}

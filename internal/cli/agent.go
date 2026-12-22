@@ -138,11 +138,13 @@ foreground of: your agent can't deliver to itself.`,
 				a, raw, header, err = delivery.Pick(f, x.Thread, cmp.Or(x.Seq, seq))
 			}
 			if x.Seq != 0 && (errors.Is(err, delivery.ErrNoAnswer) || err == nil && a.Path != x.Path) {
-				err = fmt.Errorf("%s is not a valid answer to your request: 'rapt show %s' shows its thread. Nothing was delivered", n.Ref(x.Number), n.Ref(x.Number))
+				is := cmp.Or(n.Ref(x.Number), x.Thread)
+				err = fmt.Errorf("%s is not a valid answer to your request: 'rapt show %s' shows its thread. Nothing was delivered", is, is)
 			}
 			if err != nil {
 				return err
 			}
+			n = f.Numbered(n)
 			ref := refOf(n, a) // of the very answer shown
 			if err := show(ctx, env, term, f, header, raw, a.Msg, true, full, "Type "+ref+" to deliver them, anything else to stop: "); err != nil {
 				return err

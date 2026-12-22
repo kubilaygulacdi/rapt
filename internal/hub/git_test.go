@@ -909,7 +909,10 @@ func TestAppendOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			change(t, remote)
-			want := `hub history changed an existing file: "threads/a.md"`
+			want := fmt.Sprintf(`hub commit %s changed or deleted an existing file: "threads/a.md"; `, gitOut(t, remote, "rev-parse", "--short=12", "main"))
+			if name == "merge" {
+				want = "hub history has a merge commit"
+			}
 			for _, err := range []error{bora.Sync(ctx), bora.Sync(ctx), bora.add(ctx, map[string][]byte{"threads/b.md": nil}, "b")} {
 				if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
 					t.Errorf("after a %s: %v, want %q", name, err, want)
@@ -922,6 +925,164 @@ func TestAppendOnly(t *testing.T) {
 				t.Error("bora published on top of the broken tip")
 			}
 		})
+	}
+}
+
+// TestAppendOnlyEachCommit: a push whose end only adds files is refused all
+// the same if one of its commits changes or deletes one, by a sync and by a
+// first join, whatever the person's own git config says; the error names
+// that commit and how an admin drops it, and works.
+func TestAppendOnlyEachCommit(t *testing.T) {
+	put := func(content string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) { stage(t, dir, "100644", "threads/b.md", content) }
+	}
+	drop := func(t *testing.T, dir string) { gitOut(t, dir, "rm", "-q", "--cached", "threads/b.md") }
+	link := func(t *testing.T, dir string) { stage(t, dir, "120000", "threads/b.md", "a.md") }
+	module := func(oid string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			gitOut(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat(oid, 40)+",threads/b.md")
+		}
+	}
+	for name, commits := range map[string][]func(*testing.T, string){
+		"added, then changed":       {put("one"), put("two")},
+		"added, then deleted":       {put("one"), drop},
+		"added, deleted, and again": {put("one"), drop, put("one")},
+		"added, then retyped":       {put("one"), link},
+		"a submodule changed":       {module("1"), module("2")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			remote, ada, bora := newHub(t)
+			add(t, ada, "threads/a.md")
+			dir := filepath.Join(t.TempDir(), "w")
+			gitOut(t, "", "clone", "-q", "--branch", "main", remote, dir)
+			var shas []string
+			for i, c := range commits {
+				c(t, dir)
+				gitOut(t, dir, "commit", "-q", "-m", fmt.Sprint("by hand ", i))
+				shas = append(shas, gitOut(t, dir, "rev-parse", "--short=12", "HEAD"))
+			}
+			gitOut(t, dir, "push", "-q", "origin", "HEAD:main")
+			hostile(t, bora)
+			carol := person(t, "carol")
+			_, jerr := Join(ctx, carol, remote, none)
+			for what, err := range map[string]error{"Sync": bora.Sync(ctx), "Join": jerr} {
+				for _, want := range []string{"hub commit " + shas[1] + ` changed or deleted an existing file: "threads/b.md"; `, "An admin drops it", shas[1] + "~1:main"} {
+					if !errors.Is(err, ErrHistory) || !strings.Contains(err.Error(), want) {
+						t.Errorf("%s = %v, want ErrHistory with %q", what, err, want)
+					}
+				}
+			}
+			noJoin(t, carol, "a join of a hub with such a commit")
+			gitOut(t, remote, "update-ref", "refs/heads/main", shas[1]+"~1")
+			if err := bora.Sync(ctx); err != nil {
+				t.Errorf("Sync after an admin dropped it: %v", err)
+			}
+		})
+	}
+}
+
+// hostile gives g a person's git config that changes what git's porcelain
+// shows of a history.
+func hostile(t *testing.T, g *Git) {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	writeFile(t, filepath.Join(filepath.Dir(cfg), "order"), "*request*\n", 0o600)
+	writeFile(t, cfg, "[diff]\n\tignoreSubmodules = all\n\trenames = copies\n\trelative = true\n\tnoprefix = true\n\torderFile = "+filepath.ToSlash(filepath.Dir(cfg))+"/order\n"+
+		"[log]\n\tshowRoot = false\n\tfollow = true\n\tdecorate = full\n\tdate = raw\n\tdiffMerges = off\n[format]\n\tpretty = oneline\n[color]\n\tui = always\n[core]\n\tquotePath = true\n\tabbrev = 5\n", 0o600)
+	g.opts.Env = append(slices.DeleteFunc(slices.Clone(g.opts.Env), func(kv string) bool { return strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") }), "GIT_CONFIG_GLOBAL="+cfg)
+}
+
+// TestAddedIn: the files each commit added, oldest commit first and by path
+// within one, the root commit's and a submodule's too, the same whatever
+// the person's own git config says, from the start or from a commit on, and
+// in however many batches.
+func TestAddedIn(t *testing.T) {
+	remote, ada, bora := newHub(t)
+	// A history whose first commit holds messages already.
+	dir := filepath.Join(t.TempDir(), "w")
+	gitOut(t, "", "clone", "-q", "--branch", "main", remote, dir)
+	gitOut(t, dir, "checkout", "-q", "--orphan", "other")
+	stage(t, dir, "100644", "threads/2026/T-aaaaaa/002-note.v1.md", "n")
+	stage(t, dir, "100644", "threads/2026/T-aaaaaa/001-request.v1.md", "r")
+	gitOut(t, dir, "commit", "-q", "-m", "root")
+	gitOut(t, dir, "commit", "-q", "--allow-empty", "-m", "nothing")
+	mid := gitOut(t, dir, "rev-parse", "HEAD")
+	gitOut(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",threads/2026/T-aaaaaa/003-answer.v1.md")
+	stage(t, dir, "100755", "threads/2026/T-aaaaaa/004-document.v1.md", "d")
+	stage(t, dir, "100644", "notes/x.md", "x")
+	gitOut(t, dir, "commit", "-q", "-m", "more")
+	gitOut(t, remote, "fetch", "-q", dir, "+HEAD:refs/heads/main")
+	for _, g := range []*Git{ada, bora} {
+		gitOut(t, g.Dir(), "fetch", "-q", remote, "+refs/heads/main:"+tipRef)
+	}
+	hostile(t, bora)
+	old := changeBatch
+	defer func() { changeBatch = old }()
+	read := func(g *Git, from string) (out []string) {
+		tip, err := g.Tip()
+		if err == nil {
+			err = g.AddedIn(from, tip, "threads", func(p string) bool { return !strings.Contains(p, "note") }, func(as []Addition) {
+				var line []string
+				for _, a := range as {
+					line = append(line, a.Mode+" "+a.Path[strings.LastIndex(a.Path, "/")+1:])
+				}
+				out = append(out, strings.Join(line, ", "))
+			})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	last := "160000 003-answer.v1.md, 100755 004-document.v1.md"
+	for _, changeBatch = range []int{old, 1, 2} {
+		for _, g := range []*Git{ada, bora} {
+			if got, want := read(g, ""), []string{"100644 001-request.v1.md", last}; !slices.Equal(got, want) {
+				t.Errorf("%s: %q, want %q", g.opts.Handle, got, want)
+			}
+			if got, want := read(g, mid), []string{last}; !slices.Equal(got, want) {
+				t.Errorf("%s, from the second commit: %q, want %q", g.opts.Handle, got, want)
+			}
+		}
+	}
+}
+
+// TestEachBlob: every blob once, however little one read may hold; one over
+// max and one that is not there come with no bytes.
+func TestEachBlob(t *testing.T) {
+	remote, _, bora := newHub(t)
+	push(t, remote, func(dir string) {
+		for i := range 9 {
+			stage(t, dir, "100644", fmt.Sprintf("notes/%d.md", i), strings.Repeat(fmt.Sprint(i), 300*i))
+		}
+	})
+	if err := bora.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var oids []string
+	for i := range 9 {
+		oids = append(oids, gitOut(t, remote, "rev-parse", fmt.Sprintf("main:notes/%d.md", i)))
+	}
+	defer func(n int) { maxOutput = n }(maxOutput)
+	maxOutput = 3000
+	got := map[int]int{}
+	bad := 0
+	err := bora.EachBlob(append(oids, oids[1], strings.Repeat("0", 40)), 2100, func(oid string, f File) {
+		i := slices.Index(oids, oid)
+		switch {
+		case f.Err != nil:
+			if bad++; f.Data != nil || i >= 0 && !errors.Is(f.Err, ErrTooLarge) || i < 0 && !errors.Is(f.Err, fs.ErrNotExist) {
+				t.Errorf("%d: %d bytes, %v", i, len(f.Data), f.Err)
+			}
+		case string(f.Data) != strings.Repeat(fmt.Sprint(i), 300*i) || f.Size != 300*i:
+			t.Errorf("%d: %q", i, f.Data)
+		default:
+			got[i]++
+		}
+	})
+	if err != nil || bad != 2 || len(got) != 8 || got[1] != 1 {
+		t.Errorf("EachBlob: read %v, %d with an error, %v", got, bad, err)
 	}
 }
 

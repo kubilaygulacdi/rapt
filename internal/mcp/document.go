@@ -170,7 +170,7 @@ func (d Deps) readDocuments(f *flow.Flow, n *flow.Numbers, a asked, rs []deliver
 	if closed {
 		b.WriteString("The thread is closed: no document can be added to it.\n")
 	} else {
-		fmt.Fprintf(&b, "To reply, draft it with rapt_draft_document, thread %q; nothing is sent until your human approves it in rapt.\n", called(n, show[len(show)-1].M))
+		fmt.Fprintf(&b, "To reply, draft it with rapt_draft_document, thread %q; nothing is sent until your human approves it in rapt.\n", cmp.Or(n.Ref(n.Of(show[len(show)-1].M.Path)), a.Thread))
 	}
 	var atCall []flow.Msg
 	for _, r := range show {
@@ -215,9 +215,10 @@ func leftOut(n *flow.Numbers, me string, rs []delivery.Reading, seq int) string 
 }
 
 // called is how rapt's tools name m, a message of the hub: by its number,
-// "emma 7", as they take it; one with none by its thread.
+// "emma 7", as they take it; one with none (flow.Numbers.Ref) by its
+// thread's id and seq.
 func called(n *flow.Numbers, m flow.Msg) string {
-	return cmp.Or(n.Ref(n.Of(m.Path)), m.Msg.Thread)
+	return cmp.Or(n.Ref(n.Of(m.Path)), fmt.Sprintf("seq %d of thread %s", m.Msg.Seq, m.Msg.Thread))
 }
 
 // invalidFiles is the line on rs' invalid files, "" for none: how many, and

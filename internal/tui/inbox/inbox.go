@@ -167,7 +167,7 @@ type row struct {
 	seq, ver            int
 	other, mine         string
 	num                 flow.Number // its thread's latest document's number, which the row shows; zero for none
-	about               flow.Number // the number of the document its words on my agent, or on one held for me, are about (number); zero for none
+	about               flow.Number // the number of the document its words on my agent, on one held for me or on an answer to deliver are about (number); zero for none
 	with                string      // whose number num is, on a screen: "Emma"
 	ref                 string      // give's number as the person types it: "emma 7"; "" for none
 	todo                string
@@ -653,7 +653,9 @@ func read(f *flow.Flow, now time.Time) snapshot {
 					status, full = "deliver correction", "Corrected answer arrived, replacing "+cmp.Or(one(s.numbers.Label(s.numbers.Of(s.pathOf(a.Msg.Thread, of.Seq)))), "an earlier one")+": deliver it to your Claude"
 				}
 			}
-			item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, status, full)
+			if r := item('A', a.Msg.Thread, a.Msg.Seq, a.Msg, needs, status, full); r != nil {
+				r.about = s.numbers.Of(a.Path) // my follow-up may have come after it
+			}
 		}
 	}
 	for _, r := range reqs {
