@@ -529,8 +529,9 @@ shows what each says in short, plain words; --full, or any output that is
 not a terminal (an agent's shell), shows each message's exact text. To
 output that is not a terminal, a thread of documents shows the text of a
 message someone else wrote only if it is a document you gave to your
-agent in rapt (Give to agent), as it was given, and a question thread an
-older rapt asked only if it is an answer delivered to your agent, as it
+agent in rapt (Give to agent), as it was given: your agent reads any
+other with its rapt_read tool, which records that it did. A question thread an
+older rapt asked shows only an answer delivered to your agent, as it
 was delivered: never a request or follow-up someone else asked, nor an
 invalid file's name or why it is invalid.`,
 		flags: func(fs *flag.FlagSet) { fs.BoolVar(&full, "full", false, "show each message's exact text") },
@@ -548,10 +549,10 @@ invalid file's name or why it is invalid.`,
 			}
 			tty := env.OutIsTerminal != nil && env.OutIsTerminal()
 			brief := !full && tty
-			// To an agent's shell, only what rapt_read would show: my own
-			// messages, and of someone else's, in a thread of documents
-			// the documents I gave to my agent (delivery.Given), in a
-			// question thread the answers delivered to it, byte for byte.
+			// To an agent's shell, my own messages, and of someone else's, in
+			// a thread of documents only those I gave to my agent
+			// (delivery.Given): any other it reads with rapt_read alone,
+			// which records the read; in a question thread the answers delivered to it, byte for byte.
 			// Never a request or follow-up someone else asked: its person
 			// reads it in rapt and replies with a document.
 			asked := func(m flow.Msg) bool {
@@ -589,7 +590,11 @@ invalid file's name or why it is invalid.`,
 				} else if asked(m) {
 					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not shown to your agent: your human reads it in rapt and replies with a document\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
 				} else if ungiven(m) {
-					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: not given to your agent: your human gives it in rapt (Give to agent)\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq)
+					why := "not shown to your agent: your human reads it in rapt"
+					if m.Msg.Kind == message.KindDocument {
+						why = fmt.Sprintf("not shown here: your agent reads it with rapt_read (thread %s, seq %d)", m.Msg.Thread, m.Msg.Seq)
+					}
+					fmt.Fprintf(env.Stdout, "== %s\nvalid, signed by %s: %s\n\nseq %d: %s\n\n", m.Path, m.Msg.From, about(m.Msg), m.Msg.Seq, why)
 				} else if undelivered(m) {
 					why := "not shown to your agent: your human reads it in rapt"
 					if m.Msg.Kind == message.KindAnswer {

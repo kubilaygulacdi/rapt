@@ -63,7 +63,7 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 		},
 		// The hub's main on its remote, and the audit log's size: every
 		// draft saved or deleted, approval and delivery appends to it; and
-		// the local dismissals' and read receipts' directories.
+		// the local dismissals', read receipts' and read traces' directories.
 		Peek: func(ctx context.Context) (string, error) {
 			g, err := openHub(env)
 			if err != nil {
@@ -79,10 +79,12 @@ func tuiDeps(env Env, term io.ReadWriter) inbox.Deps {
 				if st, err := os.Lstat(flow.DismissalsDir(p.Data)); err == nil && st.IsDir() {
 					dismissed = st.ModTime().UnixNano()
 				}
-				// rapt_read's receipt lands after its audit entry: a sync between
-				// them would miss it, until the receipts' directory moves too.
-				if st, err := os.Lstat(delivery.ReceiptDir(p.Data)); err == nil && st.IsDir() {
-					read = st.ModTime().UnixNano()
+				// rapt_read's receipt, or trace, lands after its audit entry: a sync
+				// between them would miss it, until its directory moves too.
+				for _, dir := range []string{delivery.ReceiptDir(p.Data), delivery.ReadsDir(p.Data)} {
+					if st, err := os.Lstat(dir); err == nil && st.IsDir() {
+						read += st.ModTime().UnixNano()
+					}
 				}
 			}
 			return fmt.Sprintf("%s %d %d %d", tip, size, dismissed, read), err

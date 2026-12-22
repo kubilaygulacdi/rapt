@@ -159,6 +159,8 @@ type row struct {
 	given               bool      // the latest incoming document was given or delivered to my agent: a record holds it (delivery.Given)
 	read                bool      // and my agent read it under that record: rapt_read's receipt holds it (delivery.Acked)
 	pending             bool      // given, not read, and it is the thread's latest message: what happens next is my agent's read (pending)
+	arrived             bool      // that record is a reply's that came back by itself (delivery.Record.Arrived)
+	ahead               int       // the seq of the last document someone else wrote that my agent read at its call, with no record of it then: rapt_read's trace holds it (delivery.Traced); 0 for none
 	grant               time.Time // when that record was made
 	give                int       // a thread of documents': the seq of its latest document someone else wrote, not closed; 0 for none
 	from, sum           string    // that document's sender, and the SHA-256 of its file as read
@@ -489,20 +491,24 @@ func read(f *flow.Flow, now time.Time) snapshot {
 		if who != "" {
 			r.who = name(who)
 		}
+		var theirs flow.Msg // their latest document
+		traces, _ := delivery.Traces(f.Data, thread)
+		for _, x := range s.views[thread] {
+			if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != me {
+				if theirs = x; delivery.Traced(traces, x, me) {
+					r.ahead = x.Msg.Seq
+				}
+			}
+		}
 		if kind == 't' {
 			r.ver = last[thread]
 			r.glyph, r.status, r.full = settled(s.states[thread].State, sec == 0, r.who)
 			if t := s.states[thread]; t.Messages[0].Kind == message.KindDocument {
-				var last flow.Msg // their latest document
-				for _, x := range s.views[thread] {
-					if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != me {
-						last = x
-					}
-				}
+				last := theirs
 				recs, _ := delivery.Of(delivery.Dir(f.Data), thread)
 				if i := slices.IndexFunc(recs, func(x delivery.Record) bool { return last.Path != "" && x.Path == last.Path && x.SHA256 == last.Sum }); i >= 0 {
 					rs, _ := delivery.Receipts(f.Data, thread)
-					r.given, r.read, r.grant = true, delivery.Acked(rs, recs[i], me), recs[i].Delivered
+					r.given, r.read, r.grant, r.arrived = true, delivery.Acked(rs, recs[i], me), recs[i].Delivered, recs[i].Arrived
 				}
 				r.glyph, r.status, r.full = documents(t, me, name, r.read)
 				if r.given && !r.read && t.State != message.StateClosed && (r.status == "new" || r.status == "replied") {
@@ -792,7 +798,11 @@ func (m *Model) state(r row) row {
 		case g != nil:
 			r.glyph, r.status, r.full = busy, "connecting", "Connecting to your agent…"
 		case r.pending:
-			r.glyph, r.status, r.full = pending(r, m.now(), m.failed[r.thread] == r.give, m.deps.Hand == nil)
+			if r.glyph, r.status, r.full = pending(r, m.now(), m.failed[r.thread] == r.give, m.deps.Hand == nil); r.glyph == needs && r.arrived && r.ahead > 0 && r.ahead == r.give {
+				r = m.readAhead(r) // another of my sessions read it: nothing failed
+			}
+		case r.ahead > 0 && !r.given:
+			r = m.readAhead(r)
 		}
 	}
 	if s, ok := m.replying[r.thread]; ok && s == r.give && r.kind == 't' {
@@ -1056,18 +1066,19 @@ func (m *Model) act(k string) tea.Cmd {
 			if seq := m.lastUnread(r); seq > 0 { // it opens at the newest message new to me
 				m.anchor = anchor{r.thread, seq, -1}
 			}
+			defer m.keep(r) // one my agent read before me moves to WITH AGENT
 			m.saw(r)
 			m.thread = true
 		}
 	case "approve", "deliver":
 		if !m.opening && (k == "approve" && r.kind == 'D' && r.todo == "" || k == "deliver" && r.kind == 'A') {
-			m.saw(r)
+			m.sawDraft(r)
 			m.opening, m.cancel, m.note, m.bad = true, false, "opening "+r.title+"…", false
 			return m.open(r.kind == 'A', r.thread, r.seq, 'a')
 		}
 	case "edit":
 		if r.kind == 'D' {
-			m.saw(r)
+			m.sawDraft(r)
 			return m.startEdit(r.thread, r.seq, r.title)
 		}
 	case "delete": // the draft the row shows, and only as it was read

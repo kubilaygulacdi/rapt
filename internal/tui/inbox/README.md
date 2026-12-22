@@ -38,21 +38,24 @@ WITH AGENT (1)
 
 NEEDS YOU: my draft (`Approve draft`), an answer to deliver, a document
 or a reply not given to my agent (`New document`, `Emma replied`, `Emma
-wrote a note`), one my agent did not read (`Delivery failed · Retry`),
+wrote a note`), one my agent read at its call before I opened it (`Agent
+read it`), one my agent did not read (`Delivery failed · Retry`),
 a request an older rapt asked (`Old format`). WAITING: I sent last
 (`Waiting for Emma`), or answered an older request; and, with a spinner,
 on its way to my agent and not read yet (`Connecting to agent…`, then
 `Waiting for agent…`; an answer `Going to your Claude`); if it can't go,
 or no read comes within two minutes, it goes back to NEEDS YOU. WITH
 AGENT: only once my agent read it: `rapt_read` showed it and left a
-receipt (`With agent`). A name in the words is cut before the words;
+receipt, or, not given, a trace, and I opened it (`With agent`). A name in the words is cut before the words;
 these transition words are never cut: they come before the age and the
 name, and a narrower sidebar takes `Connecting…`, `Waiting…`, `Failed ·
 Retry`. The title is bold until I open the
 thread, a reply delivered by itself too; its second line is faint once
 seen, and a closed thread's title too. The first sync with nothing kept
 in `seen.json` takes what it lists as seen, but a reply to my document I
-have not answered: it stays bold.
+have not answered, or a document I have not given: it stays bold.
+Approving or editing my draft does not mark as seen a document my agent
+read before me.
 
 The details, the reading screen's first lines, say what happens next in
 full, then the repos and the thread id (`checkout-web → core-api ·
@@ -66,7 +69,9 @@ The words of a thread of documents in full (the details, the
 notification): `Your document, not sent yet`, `Sent · waiting for Bora's
 reply`, `New document from Ada`, `Bora replied` or `Bora wrote a note`,
 `Connecting to your agent…`, `Waiting for your agent to read it`, `Your
-agent did not read it: choose Retry`, `With your agent`, `Closed`. In
+agent did not read it: choose Retry` (`Your agent read it before, but not
+since you gave it: choose Retry`), `Your agent read Ada's document before
+you: open it to read it too`, `With your agent`, `Closed`. In
 rapt ui a reply to my document goes by itself to my Claude that drafted
 in the thread (`Connecting to your agent…`, `Waiting for your agent to
 read it`, then, once read, `With your agent`); if it can't, the

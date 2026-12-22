@@ -619,6 +619,47 @@ func TestDocuments(t *testing.T) {
 	}
 }
 
+// TestReadAhead: a document my agent read before me needs me until I open
+// its thread, my reply after it or not, its words whole beside a name in a
+// sidebar 30 columns wide; then it is with my agent. One the agent did not
+// read after it, a note, or one I gave keeps its own words.
+func TestReadAhead(t *testing.T) {
+	const ahead, agent = "agent read it", "with your agent"
+	for _, c := range []struct {
+		name         string
+		r            row
+		seen         int
+		status       string
+		group        int
+		second, full string
+	}{
+		{"not opened", row{status: "new", give: 1, ahead: 1}, 0, ahead, gNeeds, "Agent read it · Ada · 5m", "Your agent read ada's document before you: open it to read it too"},
+		{"opened", row{status: "new", give: 1, ahead: 1}, 1, agent, gAgent, "With agent · Ada · 5m", "With your agent"},
+		{"replied since", row{glyph: busy, status: "waiting for Ada", give: 1, ahead: 1}, 0, ahead, gNeeds, "Agent read it · Ada · 5m", ""},
+		{"replied since, opened", row{glyph: busy, status: "waiting for Ada", give: 1, ahead: 1}, 2, "waiting for Ada", gWaiting, "", ""},
+		{"a newer one it did not read", row{status: "replied", give: 3, ahead: 1}, 0, "replied", gNeeds, "", ""},
+		{"a note after it", row{status: "note", give: 1, ahead: 1}, 0, "note", gNeeds, "", ""},
+		{"given since", row{status: "agent to read", give: 1, ahead: 1, given: true, pending: true, grant: clockNow}, 0, "agent to read", gWaiting, "", ""},
+		{"given since, not read", row{give: 1, ahead: 1, given: true, pending: true}, 1, "delivery failed", gNeeds, "", "Your agent read it before, but not since you gave it: choose Retry"},
+		{"came back by itself, not read there", row{give: 1, ahead: 1, given: true, arrived: true, pending: true}, 1, agent, gAgent, "", "With your agent"},
+	} {
+		m := sidebar()
+		m.deps.Now = func() time.Time { return clockNow }
+		m.deps.Hand = func(context.Context, Handover) (string, string) { return "", "" }
+		c.r.kind, c.r.thread, c.r.ver, c.r.who, c.r.from, c.r.at = 't', "T-9", c.r.give, "Ada", "ada", clockNow.Add(-5*time.Minute)
+		m.seen["T-9"] = c.seen
+		got := m.state(c.r)
+		if got.status != c.status || m.group(c.r) != c.group || c.full != "" && got.full != c.full {
+			t.Errorf("%s: %q %q in group %d, want %q %q in %d", c.name, got.status, got.full, m.group(c.r), c.status, c.full, c.group)
+		}
+		if s := m.second(got, 30-1-3); c.second != "" && s != c.second {
+			t.Errorf("%s: its second line %q, want %q", c.name, s, c.second)
+		}
+	}
+}
+
+var clockNow = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
 // TestHeldReply: a reply to my document not handed to my Claude says what
 // is true: no project on my side, no Claude of mine waiting in it, or the
 // scanner flagged it.

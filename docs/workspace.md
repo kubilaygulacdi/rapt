@@ -21,6 +21,8 @@ When you choose **Give to agent**, rapt hands the document to the connected Clau
 3. Your teammate opens the document under **NEEDS YOU** and chooses **Give to agent**. rapt hands it to Claude in the receiving project, opening a new tab if needed. The row waits under **WAITING** (`Connecting to agent…`, then `Waiting for agent…`) and moves to **WITH AGENT** only once Claude has read it. Claude then says what it asks and asks what to do next. If no Claude takes it or reads it within two minutes, the row returns to **NEEDS YOU** as `Delivery failed · Retry`: choose **Retry** from its actions menu. In the standalone `rapt inbox --tui`, follow the prompt to type `/rapt read <thread>` in Claude.
 4. Their agent drafts a reply in the same thread. Once they approve it, the reply can reach your original Claude session in `rapt ui` before you read it. If that session is unavailable, the scanner flags the reply or it contains hidden characters, read it in rapt and choose **Give to agent** yourself.
 
+You can also ask any Claude of yours, in `rapt ui` or outside it, to read a thread: `/rapt read <thread>`, or in your own words. It reads the documents of both sides without **Give to agent** first, tells you what they say and asks what to do next. A document the scanner flags, or that holds hidden characters, waits until you give it; Claude tells you which. If Claude read a document you haven't opened, its row stays under **NEEDS YOU** as `Agent read it` until you open it.
+
 For question threads from v0.1.x, see the [upgrade guide](install.md#upgrading-from-v01x).
 
 ### Terminal multiplexers
@@ -33,9 +35,9 @@ Approve messages in a terminal your agent cannot control. A program that can sen
 
 The inbox groups threads by where they stand for you, whoever started them:
 
-- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, a document or reply not given to your agent yet, or one your agent did not read (`Delivery failed · Retry`).
+- **NEEDS YOU** (`●`): your draft to approve, an answer to deliver, a document or reply not given to your agent yet, one your agent read before you did (`Agent read it`), or one it was given and did not read (`Delivery failed · Retry`).
 - **WAITING** (`○`): you sent the latest message and your teammate has it; or a document is on its way to your agent and not read yet. A spinner shows while rapt connects (`Connecting to agent…`) and until Claude reads it (`Waiting for agent…`).
-- **WITH AGENT** (`◉`): your agent has read it: Claude called `rapt_read` and rapt recorded that read.
+- **WITH AGENT** (`◉`): your agent has read it: Claude called `rapt_read` and rapt recorded that read. One it read without **Give to agent** comes here once you have opened it.
 - **CLOSED**: folded under `▸ CLOSED (8)`. Press Enter on it, or click it, to open or fold it.
 
 Each thread takes two lines: its title, then what happens next, the teammate and how long ago it last moved:

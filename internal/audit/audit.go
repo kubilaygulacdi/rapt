@@ -61,6 +61,7 @@ const (
 	DocumentToSession        Event = "document.handed_to_session"    // rapt ui woke the person's own session to read a document they gave it
 	DocumentArrived          Event = "document.delivered_to_session" // rapt ui handed a reply to my document, nothing flagged, to the session that drafted in the thread
 	DocumentReadByAgent      Event = "document.read_by_agent"        // rapt_read showed my agent a document given or delivered to it, as given (delivery.Ack)
+	DocumentReadAtCall       Event = "document.read_at_call"         // rapt_read showed my agent, at its call, a document of my side, or one its person had not given it (delivery.Trace)
 	DraftDeleted             Event = "draft.deleted"                 // content_sha256: the bytes deleted
 	ChainBroken              Event = "audit.chain_broken"            // written by Append only, see Append
 )
@@ -69,7 +70,7 @@ const (
 var appendable = []Event{
 	RequestReceived, ResponderStarted, ResponderTool, ResponderFinished, DraftCreated, DraftEdited, FlagAcknowledged,
 	MessageApproved, MessagePushed, AnswerDeliveredToAgent, AnswerDeliveredToSession, AnswerReceived, DraftDeleted,
-	DocumentReceived, DocumentGivenToAgent, DocumentToSession, DocumentArrived, DocumentReadByAgent,
+	DocumentReceived, DocumentGivenToAgent, DocumentToSession, DocumentArrived, DocumentReadByAgent, DocumentReadAtCall,
 }
 
 // Genesis is the prev_hash of a chain's first entry.

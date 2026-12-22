@@ -11,10 +11,10 @@ import (
 
 // The rows (docs/design.md §2.4) go by where each thread stands for me,
 // not by who opened it: NEEDS YOU (my draft to approve, an answer to
-// deliver, a document or reply not given to my agent yet, or one whose
-// delivery failed), WAITING (sent, the other side has it, or on its way
-// to my agent and not read yet), WITH AGENT (my agent read it: rapt_read's
-// receipt), and CLOSED, folded until opened. Who opened a thread (row.out)
+// deliver, a document or reply not given to my agent yet, one it read
+// before I opened it, or one whose delivery failed), WAITING (sent, the other side has it, or on its way
+// to my agent and not read yet), WITH AGENT (my agent read it, rapt_read's
+// receipt or trace, and I opened it or it was handed over), and CLOSED, folded until opened. Who opened a thread (row.out)
 // still decides routing, notifications and what rapt tells my agent.
 // Each group has its heading and count, its rows newest first.
 //
@@ -197,6 +197,8 @@ func next(r row) (text, name, after string) {
 		return "", lead, " wrote a note"
 	case s == "with your agent" || s == "in your Claude":
 		return "With agent", "", ""
+	case s == "agent read it":
+		return "Agent read it", "", ""
 	case s == "connecting":
 		return "Connecting to agent…", "", ""
 	case s == "agent to read":

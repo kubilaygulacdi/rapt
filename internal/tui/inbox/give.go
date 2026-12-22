@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -13,14 +14,15 @@ import (
 // Give to agent (docs/design.md §6): on a thread of documents whose latest
 // document someone else wrote, the person gives it to their own agent.
 // rapt records it here (delivery.Give), never a tool the agent can call;
-// only then does rapt_read show it. In rapt ui Deps.Hand then wakes the
+// rapt_read then shows it as given. In rapt ui Deps.Hand then wakes the
 // person's own Claude in the project with rapt's fixed words; if none
 // waits there, the workspace opens one in the project's folder (OpenClaude)
 // and the inbox tries again, for giveFor. Elsewhere the person is told what
 // to type in their Claude.
 //
-// Only rapt_read's receipt (delivery.Acked) says the document is with my
-// agent: the row says Connecting to agent… while rapt tries to hand it
+// My agent can also read a document at its call, not given (readAhead).
+// Of one given, only rapt_read's receipt (delivery.Acked) says it is with
+// my agent: the row says Connecting to agent… while rapt tries to hand it
 // over, Waiting for agent… once a Claude has it, or in the standalone
 // inbox once it is given, and, when none took it or none read it within
 // readFor, Delivery failed · Retry. Retry hands the same record over
@@ -320,6 +322,9 @@ func pending(r row, now time.Time, failed, standalone bool) (glyph int, status, 
 		return waitingFor(r, standalone)
 	}
 	full = "Your agent did not read it: choose Retry"
+	if r.ahead > 0 && r.ahead == r.give {
+		full = "Your agent read it before, but not since you gave it: choose Retry"
+	}
 	if standalone {
 		full += ", or " + typeRead(r.thread, r.mine)
 	}
@@ -334,6 +339,28 @@ func waitingFor(r row, standalone bool) (glyph int, status, full string) {
 		full += ": " + typeRead(r.thread, r.mine)
 	}
 	return busy, "agent to read", full
+}
+
+// readAhead is r, in whose thread my agent read a document someone else
+// wrote at its call, before I gave it (r.ahead): until I open it, r needs
+// me and says so, my reply after it or not. Once I did, it is with my
+// agent, if it is their latest document and nothing came after it.
+func (m *Model) readAhead(r row) row {
+	latest := r.ahead > 0 && r.ahead == r.give && (r.status == "new" || r.status == "replied" || r.status == "delivery failed")
+	switch {
+	case r.ahead > m.seen[r.thread] && (latest || strings.HasPrefix(r.status, "waiting for ")):
+		who := r.from
+		for _, x := range m.snap.states[r.thread].Messages {
+			if x.Seq == r.ahead {
+				who = x.From
+			}
+		}
+		r.glyph, r.status = needs, "agent read it"
+		r.full = "Your agent read " + m.name(who) + "'s document before you: open it to read it too"
+	case latest:
+		r.glyph, r.status, r.full = done, "with your agent", "With your agent"
+	}
+	return r
 }
 
 // A reply to my document that just arrived goes by itself to my own
