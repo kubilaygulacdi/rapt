@@ -42,7 +42,7 @@ func TestReview29OutsideClicks(t *testing.T) {
 	u.m.SetSize(120, 20)
 	u.pick(thread, "○ ")
 	u.keys("enter")
-	u.want("── #1 · Ada · request · ")
+	u.want("── #2 · You · answer · ")
 	still("the reading screen")
 	u = ada
 	u.pick(thread, "· deliver answer")

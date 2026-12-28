@@ -85,9 +85,9 @@ screen and a Give move it with no document shown.
 A document held for me (`delivery.Held`: flagged, or with hidden
 characters) and not given is in `snapshot.held`, the latest or not. Give
 to agent gives them all with the latest one, and says how many (`Give 2 to
-agent`); while the thread was not opened since one is there as it is
-(`opened.json`, under `ShownHeld` and its path), it opens the thread at
-that one instead. A row with nothing else for me says
+agent`); while the reading screen has not shown one in full as it is
+(`opened.json`, under `ShownHeld` and its path), it opens the thread with
+all such ones in full instead, from the first. A row with nothing else for me says
 `Give held document`; any other adds `give your agent the held document`
 in full, but not for a latest document new to me. What was given together
 shares its record time (`snapshot.with`): the row is read, waits or fails
@@ -130,8 +130,11 @@ to your agent`.
 | On the reading screen | |
 |---|---|
 | ↑ ↓ PgUp PgDn Home End, the wheel | scroll |
-| Enter, m, or a right click | the row's actions menu |
-| f | the exact text of each message (as `rapt show --full`), or the reading view |
+| a left click on a title (`▸`, `▾`), or Tab (Shift+Tab) to it, then Enter or Space | open or fold that message in place |
+| a left click on the foot's `↓ …` line | go to what it names |
+| m, a right click, or Enter with no title selected | the row's actions menu |
+| z | the reading screen alone, full screen; z or Esc: back |
+| f | the exact text of each message open there (as `rapt show --full`), or the reading view |
 | Esc, q | back to the rows |
 
 | In the actions menu | |
@@ -236,7 +239,7 @@ its markdown (`md.go`) drops marks, and `layout` says, erring on the side
 of hiding, when it can hide more or change what text reads as: a heading
 ending in `#`, any `__` pair, a `**` pair but plain emphasis (`x ** 2`,
 `src/**/*.go`), a rule of mixed marks, a quote's `>` followed by text, an
-item marked `+`, a table's line of dashes other than its second, a line
+item marked `+`, a code block never closed, a table's line of dashes other than its second, a line
 that may not fit the width as `flow.Screen` counts it (non-ASCII as two
 columns); such a draft is read on the approve screen. A menu open over the end, an edit,
 or a resize makes it count no more; a redrafted or renumbered draft has
@@ -313,18 +316,60 @@ sent is still only what is then approved.
 
 ## The reading screen
 
-Opening a thread starts at the newest message from the other side I have
-not read (not my draft after it), at the width it is read at: the
-workspace widening its slot as it opens lays it out again and it still
-starts there, until I scroll. Nothing else moves it: not a sync, not a
-resize once I scrolled. Opened again with something new, it starts at
-that; with nothing new, where it was. Home goes to the top. My draft
-below it counts as read only once its end shows, as always.
+Opening a thread of documents, each time, shows its latest document in
+full, whoever wrote it, with any note, close or draft of mine after it.
+Each earlier message is its title (`fold.go`):
+
+```
+Ada replied
+checkout-web → core-api · Ada #11
+
+▸ 6 earlier documents · 2 agent read
+▸ #4 · Ada · Keys · held for you · 3 Dec 9:12
+▸ #9 · Ada · Refund states · agent read it · 3 Dec 10:04
+▸ #10 · You · Retries and timeouts · 3 Dec 11:20
+
+── #11 · Ada · document · 3 Dec 12:02 ─────────────
+```
+
+A title opens (`▾`) and folds where it is, each on its own. The last few
+show (`recent`, by the box's height), the older ones as their count,
+which opens too, but one held for me always has its title; so the latest starts on the first screen, found again at
+each size until I scroll (`anchor`). A title narrower than its line drops
+the time first, then the name. What a sync brings while the thread is
+open comes as a title at the end: nothing I read moves. When a long text
+hides what is below it (my draft, a note, a held document), the last line
+names it: `↓ Your draft, not sent yet`; PgDn still shows every line.
+
+**Only what shows in full counts as opened** (`keepOpened`,
+`opened.json`): a title says `agent read it` or
+`unread` until then (and `held for you`, open or not, until it is given),
+and its row stays under `Agent read it` until
+that title is opened. My draft below counts as read only once its end
+shows, as always. A thread an older rapt's request opened folds nothing,
+its answers needing their questions beside them, and opens at its last
+message.
 
 Each message in order under a line `── Ada · request · 3 Dec 10:04 ──`,
-its full text as markdown, through `flow.Printable` first: headings bold,
-list items with a bullet and a hanging indent, quotes and code blocks
-behind a faint bar, code never reflowed, tables aligned (as they are when
-too wide), `**bold**` bold. Each source line stays a line, wrapped at the
-width. My draft the row is about comes last, `Your request, not sent
-yet`. It uses only x/ansi (`md.go`).
+its full text as markdown, through `flow.Printable` first (`md.go`, its
+colors in `ink.go`, only x/ansi): the title bold over a rule, a section's
+heading light blue after `▌` with its text indented under it, list items
+with a bullet and a hanging indent, quotes behind a faint bar, yellow for
+an important one (`[!WARNING]`, `Important: …`, or under such a heading),
+code in a frame named by its language, lightly colored (`highlight`, which
+never changes its text), never reflowed, what a long line wraps onto after
+`↪`, tables aligned, a too wide one's cells wrapped between words, or listed
+under each other after their column's name (a table that is not plain, or
+past `spare`, wrapped as it is), `**bold**` bold, `` `code` ``
+violet with its marks kept. Each source line stays a line, wrapped at the
+width, a document at most `docW` columns wide; a narrow box drops the
+margins, then the frame. My draft the row is about comes last, `Your
+request, not sent yet`.
+
+**Full screen.** `z` gives the reading screen the whole box, and in `rapt
+ui` the whole workspace (`Full`), the panes running on out of view at their
+size; `z` or Esc goes back, the text at the top of the screen staying there
+(`place`). Losing the focus ends it, as when a document goes to Claude. A
+gate screen opened there keeps that size. The status line's end says how
+far down the thread the screen is: `42%`, or `~42%` while the rest is not
+laid out yet (`far`).

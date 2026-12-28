@@ -46,8 +46,9 @@ the mouse, and in the inbox, a drag selects text and the
 release copies it. Where it does (claude, vim), Shift+drag
 selects in most terminals.
 
-A thread opens beside the panes, which stay in view; esc
-closes it. An approve or deliver screen opens there too and
+A thread opens beside the panes, which stay in view; z
+gives it the whole window, z or esc takes that back, and
+esc closes it. An approve or deliver screen opens there too and
 takes all input until it closes; ctrl+p then offers only q.
 claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
@@ -73,8 +74,9 @@ raises a desktop notification where the terminal supports
 one (rapt ui --notify=off: neither); claude in a pane is told
 in one line when it is yours to act on in rapt. Rows go
 newest first. Arrows select, enter or a click opens a row
-on the reading screen, at the newest message you have
-not read; m or a right click opens its
+on the reading screen, with its latest document in full; a
+click, or tab and enter, opens an earlier one from its
+title (▸); m or a right click opens the row's
 actions: Approve or Deliver (the confirm line comes once
 all of it was read), Edit (your editor, in a pane beside
 these), Delete (y / n), Give to agent (a document,
@@ -158,6 +160,13 @@ type Focuser interface{ FocusPane() string }
 // is open, as the inbox's actions menu or a y/n line: Esc closes that,
 // and leaves the focus where it is.
 type escTaker interface{ TakesEsc() bool }
+
+// fuller is a sidebar that may ask for the whole area between the bars
+// while it has the focus, as the inbox's reading screen does for its full
+// screen (z). The panes keep running at their size, out of view; what needs
+// one in view takes the area back first (unfull), and Focus(false) tells
+// the sidebar.
+type fuller interface{ Full() bool }
 
 // needer is a sidebar that counts what needs me, as the inbox does: while
 // some row does, the status bar says "● 2 need you" and the window's title
@@ -249,6 +258,7 @@ type App struct {
 	side    bool // the sidebar is shown
 	inbox   bool // the sidebar has the focus
 	taken   bool // the sidebar's Takeover, as of the last layout
+	full    bool // the sidebar has the whole area (fuller), as of the last layout
 	wide    bool // the sidebar's Wide, as of the last layout
 	prefix  bool // ctrl+p was pressed: the next key is a command
 	help    bool
@@ -316,7 +326,9 @@ func (a *App) newTabArgv(dir string, argv []string) (tea.Cmd, error) {
 		cmd, err = a.startArgv(t, t.root, argv, dir, filepath.Base(argv[0]))
 	}
 	if err != nil {
-		a.tabs = a.tabs[:len(a.tabs)-1]
+		if a.tabs = a.tabs[:len(a.tabs)-1]; len(a.tabs) > 0 {
+			a.relayout() // startArgv may have taken the sidebar's full screen back
+		}
 		return nil, err
 	}
 	a.cur = len(a.tabs) - 1
@@ -333,6 +345,7 @@ func (a *App) start(t *tab, leaf *node) (tea.Cmd, error) {
 
 // startArgv is start with argv run in dir, and the pane's title name.
 func (a *App) startArgv(t *tab, leaf *node, argv []string, dir, name string) (tea.Cmd, error) {
+	a.unfull()
 	r := a.layout(t).panes[leaf].inner()
 	a.ids++
 	id := fmt.Sprintf("%d:%d", t.id, a.ids)
@@ -398,6 +411,8 @@ func (a *App) finish(n *node, err error) tea.Cmd {
 // a panel; a gate screen shows even when the sidebar was hidden.
 func (a *App) sideW() int {
 	switch {
+	case a.full:
+		return a.w
 	case a.taken || a.side && a.wide:
 		return wideW(a.w)
 	case a.side:
@@ -407,14 +422,31 @@ func (a *App) sideW() int {
 }
 
 // layout is the frame of t in the window.
-func (a *App) layout(t *tab) frame { return layout(t, a.w, a.h, a.sideW(), a.taken) }
+func (a *App) layout(t *tab) frame { return layout(t, a.w, a.h, a.sideW(), a.taken || a.full) }
+
+// wantsFull reports whether the sidebar has the focus and asks for the
+// whole area.
+func (a *App) wantsFull() bool {
+	s, ok := a.sidebar.(fuller)
+	return ok && a.inbox && a.side && s.Full()
+}
+
+// unfull takes the whole area back from the sidebar, before a pane starts,
+// moves or shows: with none in view a new one would have no size. Its
+// caller lays out again, once the pane is there.
+func (a *App) unfull() {
+	if a.full {
+		a.full = false
+		a.sidebar.Focus(false) // relayout gives it back
+	}
+}
 
 // relayout sizes the sidebar and every tab's visible panes, and focuses the
 // current tab's focused pane, or the sidebar: a hidden one loses the focus,
 // and one that takes over keeps it.
 func (a *App) relayout() {
 	was := a.taken
-	a.taken, a.wide = a.sidebar.Takeover(), a.sidebar.Wide()
+	a.taken, a.wide, a.full = a.sidebar.Takeover(), a.sidebar.Wide(), a.wantsFull()
 	if was && !a.taken {
 		a.refence() // the popup shows again: input meant for the inbox screen is not for it
 	}
@@ -681,7 +713,7 @@ func (a *App) toSidebar(msg tea.Msg) tea.Cmd {
 	if sb, ok := sb.(Sidebar); ok {
 		a.sidebar = sb
 	}
-	if a.sidebar.Takeover() != a.taken || a.sidebar.Wide() != a.wide {
+	if a.sidebar.Takeover() != a.taken || a.sidebar.Wide() != a.wide || a.wantsFull() != a.full {
 		a.relayout()
 	}
 	return cmd
@@ -740,6 +772,9 @@ var arrows = map[string][2]int{"up": {0, -1}, "down": {0, 1}, "left": {-1, 0}, "
 
 // command runs the shell command for the key after ctrl+p.
 func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
+	if k != "q" && k != "esc" {
+		a.unfull()
+	}
 	t := a.tabs[a.cur]
 	var cmd tea.Cmd
 	var err error
@@ -779,6 +814,7 @@ func (a *App) command(k string, msg tea.KeyPressMsg) tea.Cmd {
 	case k == "a":
 		cmd = a.connect(t.focus)
 	case k == "ctrl+p":
+		a.relayout()
 		return a.toFocus(msg)
 	case len(k) == 1 && k >= "1" && k <= "9" && int(k[0]-'0') <= len(a.tabs):
 		a.cur = int(k[0] - '1')
@@ -1008,6 +1044,9 @@ func (a *App) status(narrow bool, w int) string {
 	}
 	if a.notice != "" {
 		right = a.notice + " " + right
+	}
+	if a.full { // z is the reading screen's there
+		return bar(barStyle, " full screen · ctrl+p prefix · i inbox · ? help · q quit", right, w)
 	}
 	return bar(barStyle, " ctrl+p prefix · | - split · z zoom · c tab · s sidebar · i inbox · ? help · q quit", right, w)
 }

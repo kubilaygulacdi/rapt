@@ -176,7 +176,8 @@ func (m *Model) editMsg(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		msg.e.start = m.now()
-		m.editing, m.thread = msg.e, false
+		m.editing = msg.e
+		m.closeThread()
 		m.note, m.bad = "Editing "+msg.e.title+" in your editor: save and quit it to keep your changes.", false
 		run := EditRun{argv: msg.argv, dir: msg.e.f.Data, name: "edit " + msg.e.thread, e: msg.e}
 		return func() tea.Msg { return run }

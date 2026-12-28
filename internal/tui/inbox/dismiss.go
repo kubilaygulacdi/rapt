@@ -50,7 +50,8 @@ func (m *Model) confirmDismiss(mn *menu) {
 		for i := range m.snap.secs[:2] {
 			m.snap.secs[i] = slices.DeleteFunc(m.snap.secs[i], func(r row) bool { return r.thread == mn.thread })
 		}
-		m.thread, m.scroll, m.full = false, 0, ""
+		m.closeThread()
+		m.full = ""
 		if !m.selected().pick() {
 			m.move(1)
 			if !m.selected().pick() {

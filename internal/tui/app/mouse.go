@@ -135,6 +135,7 @@ func (a *App) mouse(msg tea.MouseMsg) tea.Cmd {
 	if click && m.Y == 0 {
 		for i, s := range a.tabSpans() {
 			if m.X >= s[0] && m.X < s[1] {
+				a.unfull()
 				a.cur = i
 				a.relayout()
 			}

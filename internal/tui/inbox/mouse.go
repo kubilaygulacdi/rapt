@@ -78,8 +78,9 @@ func (m *Model) selected() row { return m.rows()[min(m.cur, len(m.rows())-1)] }
 // click is the key a left click at c presses: a button's on a gate's last
 // line or a question's, or row on either line of a row, which it selects
 // first: it opens on the reading screen. On the selected row's ⋯ it opens
-// the row's actions menu instead, as a right click does. Anywhere but on a question's buttons it drops the
-// question.
+// the row's actions menu instead, as a right click does. On the reading
+// screen it opens or folds a title (clickReading). Anywhere but on a
+// question's buttons it drops the question.
 func (m *Model) click(c tea.Mouse) string {
 	if c.Button != tea.MouseLeft || c.X < 0 || c.Y < 0 || c.X >= m.w || c.Y >= m.h { // the box's border, or beyond
 		return ""
@@ -95,12 +96,16 @@ func (m *Model) click(c tea.Mouse) string {
 		m.question = nil
 	}
 	rows, body := m.rows(), m.h-len(m.foot())
+	if x := map[bool]int{false: m.side() + 1}[m.side() == m.w]; m.synced && c.X >= x && (m.thread || x > 0) {
+		m.clickReading(c.Y)
+		return ""
+	}
 	switch n, sub := rowAt(rows, m.top(body), c.Y); {
 	case !m.synced || c.X >= m.side() || m.thread && m.side() == m.w || c.Y >= body || n < 0 || !rows[n].pick():
 	case n == m.cur && sub == 0 && m.button(rows[n], c.X): // the selected row's ⋯: its actions menu, below the row
 		m.openMenu(rows[n], c.X, c.Y+height(rows[n]))
 	default:
-		if n != m.cur { // the same row keeps where its reading screen is
+		if n != m.cur {
 			m.cur, m.scroll, m.parked = n, 0, false
 		}
 		return "row"
