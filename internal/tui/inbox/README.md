@@ -85,9 +85,9 @@ screen and a Give move it with no document shown.
 A document held for me (`delivery.Held`: flagged, or with hidden
 characters) and not given is in `snapshot.held`, the latest or not. Give
 to agent gives them all with the latest one, and says how many (`Give 2 to
-agent`); while the thread was not opened since one is there as it is
-(`opened.json`, under `ShownHeld` and its path), it opens the thread at
-that one instead. A row with nothing else for me says
+agent`); while the reading screen has not shown one in full as it is
+(`opened.json`, under `ShownHeld` and its path), it opens the thread with
+all such ones in full instead, from the first. A row with nothing else for me says
 `Give held document`; any other adds `give your agent the held document`
 in full, but not for a latest document new to me. What was given together
 shares its record time (`snapshot.with`): the row is read, waits or fails
@@ -130,8 +130,10 @@ to your agent`.
 | On the reading screen | |
 |---|---|
 | ↑ ↓ PgUp PgDn Home End, the wheel | scroll |
-| Enter, m, or a right click | the row's actions menu |
-| f | the exact text of each message (as `rapt show --full`), or the reading view |
+| a left click on a title (`▸`, `▾`), or Tab (Shift+Tab) to it, then Enter or Space | open or fold that message in place |
+| a left click on the foot's `↓ …` line | go to what it names |
+| m, a right click, or Enter with no title selected | the row's actions menu |
+| f | the exact text of each message open there (as `rapt show --full`), or the reading view |
 | Esc, q | back to the rows |
 
 | In the actions menu | |
@@ -313,13 +315,39 @@ sent is still only what is then approved.
 
 ## The reading screen
 
-Opening a thread starts at the newest message from the other side I have
-not read (not my draft after it), at the width it is read at: the
-workspace widening its slot as it opens lays it out again and it still
-starts there, until I scroll. Nothing else moves it: not a sync, not a
-resize once I scrolled. Opened again with something new, it starts at
-that; with nothing new, where it was. Home goes to the top. My draft
-below it counts as read only once its end shows, as always.
+Opening a thread of documents, each time, shows its latest document in
+full, whoever wrote it, with any note, close or draft of mine after it.
+Each earlier message is its title (`fold.go`):
+
+```
+Ada replied
+checkout-web → core-api · Ada #11
+
+▸ 6 earlier documents · 2 agent read
+▸ #4 · Ada · Keys · held for you · 3 Dec 9:12
+▸ #9 · Ada · Refund states · agent read it · 3 Dec 10:04
+▸ #10 · You · Retries and timeouts · 3 Dec 11:20
+
+── #11 · Ada · document · 3 Dec 12:02 ─────────────
+```
+
+A title opens (`▾`) and folds where it is, each on its own. The last few
+show (`recent`, by the box's height), the older ones as their count,
+which opens too, but one held for me always has its title; so the latest starts on the first screen, found again at
+each size until I scroll (`anchor`). A title narrower than its line drops
+the time first, then the name. What a sync brings while the thread is
+open comes as a title at the end: nothing I read moves. When a long text
+hides what is below it (my draft, a note, a held document), the last line
+names it: `↓ Your draft, not sent yet`; PgDn still shows every line.
+
+**Only what shows in full counts as opened** (`keepOpened`,
+`opened.json`): a title says `agent read it` or
+`unread` until then (and `held for you`, open or not, until it is given),
+and its row stays under `Agent read it` until
+that title is opened. My draft below counts as read only once its end
+shows, as always. A thread an older rapt's request opened folds nothing,
+its answers needing their questions beside them, and opens at its last
+message.
 
 Each message in order under a line `── Ada · request · 3 Dec 10:04 ──`,
 its full text as markdown, through `flow.Printable` first: headings bold,

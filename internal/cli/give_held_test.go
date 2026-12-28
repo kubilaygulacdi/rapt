@@ -110,7 +110,12 @@ func TestGiveHeldBehindNewer(t *testing.T) {
 			}
 			b := newTUI(t, h.tm, "bora")
 			b.pick(h.thread, "· agent read it")
-			b.keys("enter") // opened: he sees both
+			b.keys("enter") // the latest, and the held one's title
+			b.want("Retries too.", "· held for you")
+			b.not("Ask")
+			giveIt(b) // which shows it first
+			b.want("This document is held for you: read first", "Ask", "Retries too.")
+			h.wantRecords(t, nil, "")
 			giveIt(b)
 			out := h.read(t, 3, "document given to you by your human in rapt\nnumber: ada 3\nfrom: ada\n")
 			check(t, "seq 3", out, strings.SplitAfter(body, "\n")[0])
@@ -194,6 +199,8 @@ func TestGiveHeldSeveral(t *testing.T) {
 	h.wantRecords(t, []int{3, 4, 5}, "seq 3 · seq 4 · seq 5") // the same records
 	h.read(t, 0, "Retries too.")
 	next(b)
+	b.want("Ada #1 · agent read it", "▸ #1 · Ada") // he never opened the first one
+	b.click("▸ #1 · Ada", false)
 	b.want("WITH AGENT (1)", "· with agent")
 	b.not("documents given to your agent", "held", "Delivery failed", "delivery failed")
 }
@@ -267,8 +274,9 @@ func TestGiveHeldLeft(t *testing.T) {
 	b.pick(h.thread, "· agent read it")
 	b.want("open it to read it too · give your agent the held document")
 	b.keys("enter")
-	b.want("refunds.internal", "NEEDS YOU (1)", "· give held document", "Give your agent the held document")
-	b.not("WITH AGENT")
+	b.want("Retries too.", "NEEDS YOU (1)", "· agent read it") // only the latest was opened
+	b.not("WITH AGENT", "refunds.internal")
+	b.keys("tab", "enter", "tab", "tab", "enter") // the two others his agent and rapt name
 	b.keys("esc")
 	b.m.SetSize(30, 40)
 	b.want("\n   Ada #3 · give held · ", "\nGive your agent the held")
@@ -329,6 +337,7 @@ func TestGiveHeldDraft(t *testing.T) {
 	next(b)
 	b.pick(h.thread, "Approve draft")
 	b.keys("enter")
+	giveIt(b) // shows the held one first
 	giveIt(b)
 	b.want("NEEDS YOU (1)", "Approve draft", "Your document, not sent yet · your agent did not read what you gave it: choose Retry", "Choose Retry in its actions (m)")
 	b.keys("m")
@@ -370,6 +379,7 @@ func TestGiveHeldRetry(t *testing.T) {
 	})
 	b.pick(h.thread, "· replied")
 	b.keys("enter")
+	giveIt(b) // shows the held one first
 	giveIt(b)
 	b.want("· delivery failed · Retry", "Delivery failed: your agent did not read all you gave it. Choose Retry in its actions (m)")
 	b.keys("m")
@@ -505,6 +515,8 @@ func TestGiveHeldCount(t *testing.T) {
 	h.wantRecords(t, []int{3, 4}, "seq 3 · seq 4")
 	h.read(t, 0, "# Keys")
 	next(b)
+	b.pick(h.thread, "Ada #1 · agent read it")
+	b.click("▸ #1 · Ada", false)
 	b.pick(h.thread, "· with agent")
 	b.keys("m")
 	b.want("│ Give to agent │") // the latest alone, as before

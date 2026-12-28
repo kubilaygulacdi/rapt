@@ -180,6 +180,8 @@ func TestTUIClickRows(t *testing.T) {
 	if sel := u.selected(); !strings.Contains(sel, "· deliver answer") || !u.m.Wide() || u.m.Gated() {
 		t.Fatalf("a click on a row selected %q; reading %v, gated %v", sel, u.m.Wide(), u.m.Gated())
 	}
+	u.want("│── #2 · Bora · answer · ") // an older rapt's thread: at its last message, none folded
+	u.keys("home")
 	u.want("│Answer arrived: deliver it to your Claude\n", "core-api · Bora #", "── #1 · You · request · ")
 	u.keys("f") // the exact text, longer than the screen
 	head := "bora 2  partly_answered  ada asked core-api"

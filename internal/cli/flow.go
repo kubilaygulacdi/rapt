@@ -472,7 +472,8 @@ for you: NEEDS YOU, WAITING, WITH AGENT, and CLOSED (folded; enter
 opens it). Each thread is two lines, newest first: its title, then what
 happens next, the other person and how long ago; bold until you open
 it. Arrows select; enter or a click opens a row on the reading screen,
-at the newest message you have not read; m or a right click opens its
+with its latest document in full; a click, or tab and enter, opens an
+earlier one from its title (▸); m or a right click opens the row's
 actions: Approve and Deliver, with the rules of 'rapt approve' and
 'rapt deliver', Edit (your $VISUAL or $EDITOR), Delete, Give to agent.
 Delete for me removes a sent or received thread from your local lists

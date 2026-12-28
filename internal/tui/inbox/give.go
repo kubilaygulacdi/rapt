@@ -343,7 +343,8 @@ func (m *Model) handEnd(msg handMsg) tea.Cmd {
 		if !m.focused || m.now().Sub(g.at) > focusFor {
 			return m.sync() // the person is elsewhere by now: the note only
 		}
-		m.thread, m.menu = false, nil // the person talks to their Claude next
+		m.closeThread() // the person talks to their Claude next
+		m.menu = nil
 		f := FocusPane(msg.pane)
 		return tea.Batch(m.sync(), func() tea.Msg { return f })
 	case msg.open == Cancelled:
@@ -352,7 +353,8 @@ func (m *Model) handEnd(msg handMsg) tea.Cmd {
 	case msg.open != "" && !g.opened:
 		g.opened = true
 		m.noteHand(msg.thread, g.h.Seq, g.grant, "Opening Claude"+where+"…", false)
-		m.thread, m.menu = false, nil
+		m.closeThread()
+		m.menu = nil
 		o := OpenClaude(msg.open)
 		return func() tea.Msg { return o }
 	case m.now().After(g.until):

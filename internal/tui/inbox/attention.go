@@ -2,12 +2,12 @@ package inbox
 
 import (
 	"maps"
-	"math"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kubilaygulacdi/rapt/internal/flow"
 	"github.com/kubilaygulacdi/rapt/internal/message"
 )
 
@@ -50,15 +50,23 @@ func (m *Model) saw(rs ...row) {
 // the key, which is no message's path.
 const ShownHeld = "held:"
 
-// keepOpened records that the reading screen shows me thread, and so each
-// document someone else wrote in it, and those held for me as such, here
-// and through Deps.KeepOpened.
+// keepOpened records each document someone else wrote that the reading
+// screen shows me in full in thread, and those held for me as such, here
+// and through Deps.KeepOpened. One it shows as a title is not opened.
 func (m *Model) keepOpened(thread string) {
-	got := m.adoptOpened(m.snap, thread, math.MaxInt)
-	for _, x := range m.snap.held[thread] {
-		if k := ShownHeld + x.Path; m.opened[k] != x.Sum {
+	got := map[string]string{}
+	note := func(k string, x flow.Msg) {
+		if (m.fold.pinned[x.Path] || m.fold.open[x.Path]) && m.opened[k] != x.Sum {
 			m.opened[k], got[k] = x.Sum, x.Sum
 		}
+	}
+	for _, x := range m.snap.views[thread] {
+		if x.Err == nil && x.Msg.Kind == message.KindDocument && x.Msg.From != m.snap.me {
+			note(x.Path, x)
+		}
+	}
+	for _, x := range m.snap.held[thread] {
+		note(ShownHeld+x.Path, x)
 	}
 	if len(got) > 0 && m.deps.KeepOpened != nil {
 		m.deps.KeepOpened(got)
@@ -96,7 +104,7 @@ func (m *Model) learnOpened(s snapshot) {
 // learnSeen takes what the first sync with nothing kept lists as seen,
 // here and through Deps.Saw, but a reply to my document in an open thread
 // of documents: it stays new to me until I open it, given to my agent or
-// not, so its thread opens at it (replyTo).
+// not (replyTo).
 func (m *Model) learnSeen(s snapshot) {
 	got := map[string]int{}
 	for _, r := range slices.Concat(s.secs[0], s.secs[1]) {
