@@ -262,7 +262,8 @@ type Model struct {
 	invalid  bool               // the Invalid group is expanded
 	closed   bool               // the CLOSED group is open
 	parked   bool               // the selection is on the top heading, CLOSED's gone from under it, until I move it
-	anchor   anchor             // where the thread just opened starts, until I scroll it
+	anchor   anchor             // where the thread just opened starts, or the title just opened stays, until I scroll it
+	fold     *folds             // what the open thread shows in full; nil while none is open
 	focused  bool               // the model has the input: its selection shows
 	thread   bool               // the selected thread is open, in a narrow box
 	cancel   bool               // the focus left while a gate screen was opening
@@ -1042,7 +1043,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.cur = max(slices.IndexFunc(rows, func(r row) bool { return sel.thread != "" && r.thread == sel.thread }), 0)
 		}
 		if sel.thread != "" && m.selected().thread != sel.thread {
-			m.thread, m.scroll = false, 0
+			m.closeThread()
 		}
 		if !m.rows()[m.cur].pick() && !heading {
 			m.move(1)
@@ -1130,8 +1131,9 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 // key acts on a key pressed, or a click's (row: a left click on a row).
 // On the rows, up and down select, Enter or a click opens the row on the
 // reading screen, m opens its actions menu. On the reading screen the
-// arrows, PgUp, PgDn, Home and End scroll, Enter or m opens the menu, and
-// Esc goes back to the rows.
+// arrows, PgUp, PgDn, Home and End scroll, Tab and Shift+Tab select a
+// heading, Enter or Space opens or folds the title selected, m, or Enter
+// with none, opens the menu, and Esc goes back to the rows.
 func (m *Model) key(k string) tea.Cmd {
 	if m.thread && k != "row" {
 		page := max(m.h-len(m.foot())-1, 1)
@@ -1142,14 +1144,24 @@ func (m *Model) key(k string) tea.Cmd {
 			m.scroll = 0
 		case "end":
 			m.scroll = 1 << 30 // the view keeps it to the last screen
-		case "enter", "m":
+		case "tab":
+			m.step(1)
+		case "shift+tab":
+			m.step(-1)
+		case "enter", "space":
+			if h, ok := m.chosen(m.selected()); ok && h.fold {
+				m.toggle(m.selected(), h)
+			} else if k == "enter" {
+				m.menuHere()
+			}
+		case "m":
 			m.menuHere()
 		case "f":
 			m.fullText()
 		case "?":
 			m.help = true
 		case "esc", "q", "back":
-			m.thread = false
+			m.closeThread()
 		}
 		return nil
 	}
@@ -1166,8 +1178,6 @@ func (m *Model) key(k string) tea.Cmd {
 		m.help = true
 	case "m":
 		m.menuHere()
-	case "esc", "q", "back":
-		m.thread = false
 	case "enter", "row":
 		return m.act("open")
 	}
@@ -1214,10 +1224,7 @@ func (m *Model) act(k string) tea.Cmd {
 		if m.givable(r) && m.giving[r.thread] == nil {
 			defer m.keep(r)                       // going to my agent, it moves to WAITING
 			if xs := m.unopened(r); len(xs) > 0 { // held, and not seen as it is: shown first, not given
-				if xs[0].Msg.Opens() {
-					m.scroll = 0 // where the thread starts
-				}
-				m.openThread(r)
+				m.openThread(r, xs...)
 				what := "This document is"
 				if len(xs) > 1 {
 					what = fmt.Sprintf("%d documents here are", len(xs))
@@ -1239,8 +1246,9 @@ func (m *Model) act(k string) tea.Cmd {
 }
 
 // threadView is the lines of the selected row's thread from line top, at
-// most n of them, w columns wide; for an invalid message, its path and why
-// it is invalid.
+// most n of them, w columns wide, the last one naming what is below that a
+// long text would hide (pane.below); for an invalid message, its path and
+// why it is invalid.
 func (m *Model) threadView(r row, top, n, w int) []string {
 	if r.kind == 'x' {
 		return strings.Split(ansi.Hardwrap(r.label, w, true), "\n")
@@ -1252,8 +1260,10 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	if a := m.anchor; a.thread != "" {
 		if a.thread != r.thread || a.at >= 0 && a.at != top { // another thread, or scrolled since
 			m.anchor = anchor{}
-		} else if l, ok := p.find(a.seq); ok {
-			top = l
+		} else if l, ok := p.find(a.key); ok && a.row >= 0 {
+			top = max(l-a.row, 0)
+		} else if ok {
+			top = map[bool]int{true: l}[l > n/2 || n-l < leastBody]
 		}
 	}
 	p.fill(top + n)
@@ -1267,18 +1277,33 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 		}
 		m.reads[r.thread] = p.mine
 	}
-	return p.lines[m.scroll:min(len(p.lines), m.scroll+n)]
+	lines := slices.Clone(p.lines[m.scroll:min(len(p.lines), m.scroll+n)])
+	if h, ok := m.chosen(r); ok && h.line-m.scroll < len(lines) {
+		lines[h.line-m.scroll] = rev.Styled(pad(ansi.Strip(lines[h.line-m.scroll]), w))
+	}
+	if n >= leastBody && len(lines) == n {
+		if h, ok := p.below(m.scroll + n); ok {
+			lines[n-1] = belowLine(h, w)
+		}
+	}
+	return lines
 }
 
 // pane is r's thread's pane w columns wide, laid out as far as it was.
 func (m *Model) pane(r row, w int) *pane {
 	p, full, head := m.snap.panes[r.thread], m.full == r.thread, m.state(r).full
-	if p == nil || p.w != w || p.full != full || p.head != head {
+	f, keep := m.foldOf(r), recent(m.h)
+	if p == nil || p.w != w || p.full != full || p.head != head || p.fold != f || f != nil && p.gen != f.gen || p.keep != keep {
 		var d *message.Message
 		if dr, ok := m.snap.drafts[r.thread]; ok && r.kind == 'D' {
 			d = &dr
 		}
-		p = newPane(m.snap, r, d, w, full, head)
+		how := f
+		if how == nil {
+			how = m.snap.foldsOf(r.thread)
+		}
+		p = newPane(m.snap, r, m.itemsOf(r, how), keep, how.all, d, w, full, head)
+		p.fold, p.gen = f, how.gen
 		m.snap.panes[r.thread] = p
 	}
 	return p
@@ -1292,47 +1317,34 @@ func (m *Model) paneW() int {
 	return m.w
 }
 
-// openThread shows r's thread on the reading screen, from the newest
-// message new to me (lastUnread), and records that it did.
-func (m *Model) openThread(r row) {
-	if seq := m.lastUnread(r); seq > 0 {
-		m.anchor = anchor{r.thread, seq, -1}
+// openThread shows r's thread on the reading screen: its latest document in
+// full, the earlier ones as titles, but for first, which show in full too
+// and where it starts then. It records what it shows.
+func (m *Model) openThread(r row, first ...flow.Msg) {
+	f := m.snap.foldsOf(r.thread)
+	at := f.latest
+	for i, x := range first {
+		if f.open[x.Path] = true; i == 0 {
+			at = x.Path
+		}
+	}
+	m.fold, m.thread, m.scroll, m.anchor = f, true, 0, anchor{}
+	if at != "" {
+		m.anchor = anchor{r.thread, at, -1, -1}
 	}
 	m.saw(r)
 	m.keepOpened(r.thread)
-	m.thread = true
 }
 
-// lastUnread is the seq of the last message in r's thread new to me from
-// the other side, not its first: where opening it starts, never my draft
-// after it; or of the first document my agent read before me, or held for
-// me, that I did not open, whatever came after it. 0 when there is none: it
-// opens where it was.
-func (m *Model) lastUnread(r row) (seq int) {
-	x, ok := m.ahead(r)
-	if h := m.unopened(r); len(h) > 0 && (!ok || h[0].Msg.Seq < x.Msg.Seq) {
-		x, ok = h[0], true
-	}
-	if ok && !x.Msg.Opens() {
-		return x.Msg.Seq
-	} else if ok {
-		return 0
-	}
-	for i, x := range m.snap.states[r.thread].Messages {
-		if i > 0 && x.From != m.snap.me && x.Seq > m.seen[r.thread] {
-			seq = x.Seq
-		}
-	}
-	return seq
-}
-
-// anchor is where the reading screen of a thread just opened starts: the
-// heading of its message at seq, found again at each width (a resize, the
-// workspace widening its slot) for as long as the person has not scrolled
-// it: at is the scroll it left, -1 before it is shown.
+// anchor keeps the heading key of a thread on line row of the reading
+// screen, found again at each width (a resize, the workspace widening its
+// slot) for as long as the person has not scrolled it: at is the scroll it
+// left, -1 before it is shown. With row -1 the thread just opened: it starts
+// at its top while the heading is in the screen's upper half with room for
+// some text under it, else at the heading.
 type anchor struct {
-	thread  string
-	seq, at int
+	thread, key string
+	row, at     int
 }
 
 // View is the box's lines, the actions menu over them while it is open.
@@ -1447,7 +1459,7 @@ func (m *Model) foot() []string {
 	if m.note == "" && !m.thread {
 		status += " · ↑↓ select · enter open · m actions · ? keys"
 	} else if m.note == "" {
-		status += " · ↑↓ pgup pgdn scroll · m actions · esc back"
+		status += " · ↑↓ " + map[bool]string{false: "pgup pgdn scroll", true: "scroll · tab, enter expand"}[m.folds()] + " · m actions · esc back"
 	}
 	if m.side() == m.w { // a narrow box: the status wraps onto up to 4 lines
 		lines := strings.Split(ansi.Wrap(status, m.w, ""), "\n")
@@ -1472,6 +1484,8 @@ var inboxKeys = []string{
 	"  ↑↓ m enter   in the actions: choose one; esc closes them",
 	"  f            the reading screen's exact text, or the reading view",
 	"  pgup pgdn    scroll the reading screen; home, end: its top, its end",
+	"  tab          the next heading there, shift+tab the one before;",
+	"               enter opens or folds an earlier message (▸), as a click",
 	"  esc q        back to the rows",
 	"  ?            this list",
 }

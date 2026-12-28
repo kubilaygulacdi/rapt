@@ -443,8 +443,8 @@ func TestRowsMouse(t *testing.T) {
 	m.menu = nil
 	m.scroll = 5
 	click(5, 7, tea.MouseLeft)
-	if m.scroll != 5 {
-		t.Errorf("the selected row clicked again: scroll %d, want 5", m.scroll)
+	if m.scroll != 0 || !m.thread { // opened again: where every open starts
+		t.Errorf("the selected row clicked again: scroll %d, want 0", m.scroll)
 	}
 }
 

@@ -76,17 +76,22 @@ func TestReadingScreen(t *testing.T) {
 	m.synced, m.focused = true, true
 	m.snap.secs[0] = []row{{kind: 'D', thread: "T-1", seq: 3, title: "Refund webhook", project: "core-api", who: "Bora", glyph: needs, full: "Ready: check and send"}}
 	m.snap.states = map[string]message.Thread{"T-1": {ID: "T-1", Messages: []message.Message{req, ans}}}
-	m.snap.views = map[string][]flow.Msg{"T-1": {{Msg: req}, {Msg: ans}}}
+	m.snap.views = map[string][]flow.Msg{"T-1": {{Path: "1", Msg: req}, {Path: "2", Msg: ans}}}
 	m.snap.drafts = map[string]message.Message{"T-1": draft}
 	m.snap.names = map[string]string{"ada": "Ada", "bora": "Bora"}
-	m.seen["T-1"] = 2 // the answer read already: it opens at its top
 	m.SetSize(70, 30)
 	m.cur = 1
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !m.thread || !m.Wide() {
 		t.Fatal("Enter did not open the reading screen")
 	}
+	// An older rapt's thread folds nothing, and opens at its last message.
 	v := ansi.Strip(m.View().Content)
+	if !strings.Contains(v, "── Bora · answer · 3 Dec 11:04") || strings.Contains(v, "▸") {
+		t.Errorf("not opened at the answer:\n%s", v)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	v = ansi.Strip(m.View().Content)
 	for _, w := range []string{"│Ready: check and send", "│core-api\n", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
 		"│Q1. Where does a refund change state?", "│<U+001B>[31mred<U+001B>[m", "esc back"} {
 		if !strings.Contains(v, w) {
@@ -118,10 +123,10 @@ func TestReadingScreen(t *testing.T) {
 	}
 
 	// A box too narrow for the rows beside it: the reading screen alone,
-	// where it was.
+	// at the last message again.
 	m.SetSize(30, 20)
 	m.Update(tea.MouseClickMsg{X: 4, Y: 2, Button: tea.MouseLeft})
-	if v = ansi.Strip(m.View().Content); !m.thread || m.scroll != 4 || !strings.Contains(v, "Context line.") || strings.Contains(v, "NEEDS YOU") {
+	if v = ansi.Strip(m.View().Content); !m.thread || !strings.Contains(v, "── Bora · answer") || strings.Contains(v, "NEEDS YOU") {
 		t.Errorf("a click in a narrow box:\n%s", v)
 	}
 }

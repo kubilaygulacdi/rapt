@@ -297,10 +297,14 @@ func TestReadBeforeMe(t *testing.T) {
 	b.want("NEEDS YOU (1)", "   Ada #1 · agent read it · ")
 	bold(b)
 
-	// Opened: it waits for Ada; her reply, read by his agent once he
+	// Opened, his own reply shows, Ada's document its title: once he opens
+	// that too, it waits for Ada; her reply, read by his agent once he
 	// opened it, is with his agent.
 	b.pick(thread, "· agent read it")
 	b.keys("enter")
+	b.want("NEEDS YOU (1)", "▸ #1 · Ada · Refund webhook: what checkout-web needs · agent read it", "Pending and paid.")
+	b.not("Which states do you send?")
+	b.click("▸ #1 · Ada", false)
 	b.want("WAITING (1)", "· waiting for reply", "Which states do you send?")
 	sendDocument(t, tm, ada, "ada", thread, "# Thanks\n\nOne more.\n")
 	later(b)
@@ -565,7 +569,9 @@ func TestReadAheadNewer(t *testing.T) {
 	b.not("WITH AGENT")
 	b.pick(a.thread, "· agent read it")
 	b.keys("enter")
-	b.want("NEEDS YOU (0)", "WITH AGENT (1)", "· with agent", "── #1 · Ada · document")
+	b.want("NEEDS YOU (1)", "Three.", "▸ #3 · Ada · Two · agent read it") // the latest: not the one it read
+	b.click("▸ #3 · Ada", false)
+	b.want("NEEDS YOU (0)", "WITH AGENT (1)", "· with agent", "▾ #3 · Ada · document", "Two.")
 }
 
 // TestStatusBadRecord: a record of one thread that can't be read is said

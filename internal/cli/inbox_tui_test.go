@@ -153,7 +153,7 @@ func (u *tui) send(msgs ...tea.Msg) {
 
 // keys presses each key: a named one ("enter", "space", "down") or a rune.
 func (u *tui) keys(keys ...string) {
-	named := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "space": tea.KeySpace, "down": tea.KeyDown, "up": tea.KeyUp, "pgdown": tea.KeyPgDown, "end": tea.KeyEnd}
+	named := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "space": tea.KeySpace, "down": tea.KeyDown, "up": tea.KeyUp, "pgdown": tea.KeyPgDown, "home": tea.KeyHome, "end": tea.KeyEnd}
 	for _, k := range keys {
 		if c, ok := named[k]; ok {
 			u.send(tea.KeyPressMsg{Code: c})

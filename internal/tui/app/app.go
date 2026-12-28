@@ -73,8 +73,9 @@ raises a desktop notification where the terminal supports
 one (rapt ui --notify=off: neither); claude in a pane is told
 in one line when it is yours to act on in rapt. Rows go
 newest first. Arrows select, enter or a click opens a row
-on the reading screen, at the newest message you have
-not read; m or a right click opens its
+on the reading screen, with its latest document in full; a
+click, or tab and enter, opens an earlier one from its
+title (▸); m or a right click opens the row's
 actions: Approve or Deliver (the confirm line comes once
 all of it was read), Edit (your editor, in a pane beside
 these), Delete (y / n), Give to agent (a document,

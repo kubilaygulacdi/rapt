@@ -235,7 +235,7 @@ func TestAttend(t *testing.T) {
 // TestLearnKeepsReplies: with nothing kept yet, the first sync takes what
 // it lists as seen, but a reply to my document in an open thread: it
 // stays bold, given to my agent by itself or not, before and after a
-// restart, and its thread opens at the newest reply. A reply I answered
+// restart, and its thread opens with the newest reply. A reply I answered
 // since, a closed thread and a request an older rapt asked are seen. No
 // alert rings for any.
 func TestLearnKeepsReplies(t *testing.T) {
@@ -255,7 +255,7 @@ func TestLearnKeepsReplies(t *testing.T) {
 		s := snapshot{me: "alex", states: threads, views: map[string][]flow.Msg{}, panes: map[string]*pane{}}
 		for id, th := range threads {
 			for _, x := range th.Messages {
-				s.views[id] = append(s.views[id], flow.Msg{Msg: x})
+				s.views[id] = append(s.views[id], flow.Msg{Path: fmt.Sprint(id, "/", x.Seq), Sum: "s", Msg: x})
 			}
 		}
 		s.secs[0] = []row{
@@ -309,11 +309,11 @@ func TestLearnKeepsReplies(t *testing.T) {
 	if !m.unseen(m.rows()[i]) {
 		t.Fatal("after a restart, Emma's reply reads as seen")
 	}
-	// Opening it starts at Emma's newest reply, then it is seen.
+	// Opening it shows Emma's newest reply, then it is seen.
 	m.cur = i
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if l := strings.Split(ansi.Strip(m.View().Content), "\n"); !strings.HasPrefix(l[0], "── emma · document") || l[1] != "Doc 3" {
-		t.Errorf("opened at:\n%s", strings.Join(l[:3], "\n"))
+	if l := strings.Split(ansi.Strip(m.View().Content), "\n"); !strings.HasPrefix(l[3], "▸ You · Doc 1") || !strings.HasPrefix(l[4], "▸ emma · Doc 2 · unread") || !strings.HasPrefix(l[6], "── emma · document") || l[7] != "Doc 3" {
+		t.Errorf("opened at:\n%s", strings.Join(l[:9], "\n"))
 	}
 	if kept["T-a"] != 3 {
 		t.Errorf("opened: kept %d, want 3", kept["T-a"])
