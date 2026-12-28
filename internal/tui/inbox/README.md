@@ -359,7 +359,8 @@ an important one (`[!WARNING]`, `Important: …`, or under such a heading),
 code in a frame named by its language, lightly colored (`highlight`, which
 never changes its text), never reflowed, what a long line wraps onto after
 `↪`, tables aligned, a too wide one's cells wrapped between words, or listed
-under each other after their column's name, `**bold**` bold, `` `code` ``
+under each other after their column's name (a table that is not plain, or
+past `spare`, wrapped as it is), `**bold**` bold, `` `code` ``
 violet with its marks kept. Each source line stays a line, wrapped at the
 width, a document at most `docW` columns wide; a narrow box drops the
 margins, then the frame. My draft the row is about comes last, `Your

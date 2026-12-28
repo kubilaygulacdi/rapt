@@ -114,6 +114,7 @@ func highlight(l, lang string) (out []span) {
 		return b == '_' || b == '-' || b == '.' || b >= '0' && b <= '9' || b|0x20 >= 'a' && b|0x20 <= 'z' || b >= 0x80
 	}
 	mark, start := remarks[lang], i // start: of the plain text not added yet
+	open := map[byte]bool{}         // the quotes not closed in l: one look at its end for each
 	take := func(n int, k ink) {
 		add(l[start:i], normal)
 		add(l[i:i+n], k)
@@ -126,8 +127,12 @@ func highlight(l, lang string) (out []span) {
 		case mark != "" && strings.HasPrefix(l[i:], mark) && (i == 0 || l[i-1] == ' '):
 			take(len(l)-i, comment)
 		case c == '"' || (c == '\'' || c == '`') && edge && lang != "":
-			n := closing(l[i:])
+			n := 0
+			if !open[c] {
+				n = closing(l[i:])
+			}
 			if n == 0 {
+				open[c] = true
 				i++
 				continue
 			}

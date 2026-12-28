@@ -185,12 +185,16 @@ func (p *pane) placeOf(line int) (pl place, ok bool) {
 }
 
 // lineOf is the line of pl in p, laid out as far as it must: a line past
-// the n of its source line, a blank one, stays as far past them.
+// the n of its source line, a blank one, stays as far past them. A source
+// line with no line of its own at this width, as a stacked table's names,
+// is where the next one with some starts.
 func (p *pane) lineOf(pl place) (line int, ok bool) {
 	for i := 0; ; {
 		for ; i < len(p.spots); i++ {
-			if s := p.spots[i]; s.key != pl.key || s.src != pl.src {
+			if s := p.spots[i]; s.key != pl.key || s.src < pl.src {
 				continue
+			} else if s.src > pl.src {
+				return s.line, true
 			} else if pl.k < pl.n {
 				return s.line + pl.k*s.n/pl.n, true
 			} else {
@@ -219,7 +223,7 @@ func (p *pane) far(last int) string {
 	if p.draft != nil {
 		left += len(p.draft.Body)
 	}
-	return fmt.Sprintf("~%d%%", min(last*100/max(len(p.lines)+left/max(p.w/2, 1), 1), 99))
+	return fmt.Sprintf("~%d%%", last*100/(len(p.lines)+left/max(p.w/2, 1)+1)) // never 100%
 }
 
 // gap puts a blank line before what comes next in the reading view, but

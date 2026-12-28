@@ -68,6 +68,7 @@ type page struct {
 	out   []string
 	from  []int
 	hides bool
+	used  int // of spare
 }
 
 // put adds lines from source line src, in columns from the left. One that
@@ -103,7 +104,7 @@ func typeset(text string, w int) *page {
 			j := i
 			for j < len(src) && strings.HasPrefix(strings.TrimSpace(src[j]), "|") {
 				if k := j - i; k != 1 && mdSep.MatchString(src[j]) && strings.Contains(src[j], "-") {
-					g.hides = true // a rule, not the separator
+					g.hides = true // not where a separator goes: it may be meant for one
 				}
 				j++
 			}
@@ -430,7 +431,10 @@ func breaks(cs []cell, room int) (lines [][]cell) {
 		}
 		word, ww := cs[i:j], width(cs[i:j])
 		switch {
-		case word[0].r == ' ' && used+ww > room: // spaces at a line's end go
+		case word[0].r == ' ' && used+ww > room: // spaces at a line's end go, and the line ends
+			if used > 0 && j < len(cs) {
+				lines, cur, used = append(lines, cur), nil, 0
+			}
 		case used+ww <= room:
 			cur, used = append(cur, word...), used+ww
 		case used > 0 && ww <= room:
@@ -470,35 +474,51 @@ func hardwrap(l string, w int) (out []string) {
 	return out
 }
 
+// spare is how many columns of text a page's wrapped and stacked tables may
+// take, all together: far more than a document a person reads, and a bound
+// for one that repeats long names over many rows.
+const spare = 1 << 20
+
 // table lays out ls, the lines of a table from source line src on, with its
-// columns aligned and its separator line as a rule. One too wide wraps its
-// widest columns between words, with a rule between its rows; with no room
-// for that either, each row is a list of its cells after their column's
-// name (stack).
+// columns aligned and its separator, its second line, as a rule. One too
+// wide wraps its widest columns between words, with a rule between its
+// rows; with no room for that either, each row is a list of its cells after
+// their column's name (stack). Those two take a plain table alone, each line
+// with as many cells as the first and a separator, within spare: any other
+// too wide, and one whose separator has not as many, is wrapped as it is.
 func (g *page) table(ls []string, src int) {
 	w := g.w - g.in
+	raw := func() {
+		for i, l := range ls {
+			g.put(src+i, g.in, hardwrap(l, w)...)
+		}
+	}
 	rows := make([][][]cell, len(ls))
 	var widths, least []int // by column, and its longest word
 	var right []bool        // by column, aligned right
-	sep := -1
+	sep, even := false, true
 	for i, l := range ls {
-		if mdSep.MatchString(l) && strings.Contains(l, "-") {
-			if sep < 0 {
-				sep = i
-				for _, c := range split(l) {
-					right = append(right, strings.HasSuffix(c, ":") && !strings.HasPrefix(c, ":"))
-				}
+		parts := split(l)
+		if i == 1 && mdSep.MatchString(l) && strings.Contains(l, "-") {
+			if len(parts) != len(widths) {
+				raw()
+				return
+			}
+			sep = true
+			for _, c := range parts {
+				right = append(right, strings.HasSuffix(c, ":") && !strings.HasPrefix(c, ":"))
 			}
 			continue
 		}
-		for k, c := range split(l) {
+		even = even && (i == 0 || len(parts) == len(widths))
+		for k, c := range parts {
 			sp, touch := spans(c)
 			if touch { // what may be the text's own stays
 				sp = []span{{c, normal}}
 			}
 			cs := cells(sp)
 			if rows[i] = append(rows[i], cs); k >= len(widths) {
-				widths, least = append(widths, 0), append(least, 1)
+				widths, least = append(widths, 0), append(least, 0)
 			}
 			widths[k] = max(widths[k], width(cs))
 			word := 0
@@ -510,11 +530,22 @@ func (g *page) table(ls []string, src int) {
 			}
 		}
 	}
-	total := -1
-	for _, cw := range widths {
-		total += cw + 3
+	total, need := -1, -1
+	for k, cw := range widths {
+		total, need = total+cw+3, need+least[k]+3
 	}
 	wraps := total > w
+	switch {
+	case !wraps:
+	case !sep || !even || len(ls) < 3:
+		raw()
+		return
+	case need > w:
+		if !g.stack(rows, src) {
+			raw()
+		}
+		return
+	}
 	for ; total > w; total-- {
 		k := -1
 		for i, cw := range widths {
@@ -522,11 +553,21 @@ func (g *page) table(ls []string, src int) {
 				k = i
 			}
 		}
-		if k < 0 {
-			g.stack(ls, rows, sep, len(widths), src)
+		widths[k]--
+	}
+	if wraps {
+		cost := 0
+		for _, r := range rows {
+			high := 1
+			for k := range r { // two lines hold more than one's width
+				high = max(high, 2*width(r[k])/max(widths[k], 1)+1)
+			}
+			cost += (high + 1) * w
+		}
+		if !g.afford(cost) {
+			raw()
 			return
 		}
-		widths[k]--
 	}
 	var dashes []string
 	for _, cw := range widths {
@@ -534,15 +575,14 @@ func (g *page) table(ls []string, src int) {
 	}
 	rule := faint.Styled(strings.Join(dashes, "┼"))
 	for i, r := range rows {
-		if r == nil {
+		if sep && i == 1 || wraps && i > 2 {
 			g.put(src+i, g.in, rule)
+		}
+		if sep && i == 1 {
 			continue
 		}
-		if wraps && i > 0 && rows[i-1] != nil {
-			g.put(src+i, g.in, rule)
-		}
 		var st ansi.Style
-		if sep > i {
+		if sep && i == 0 {
 			st = bold
 		}
 		texts, high := make([][][]cell, len(widths)), 1
@@ -568,39 +608,44 @@ func (g *page) table(ls []string, src int) {
 	}
 }
 
-// stack lays out a table's rows one cell under the other, "Event: failed",
-// with a rule between two rows; one that has not a line of names, its
-// separator and a row is wrapped as it is.
-func (g *page) stack(ls []string, rows [][][]cell, sep, columns, src int) {
-	w := g.w - g.in
-	if sep != 1 || len(rows) < 3 {
-		for i, l := range ls {
-			g.put(src+i, g.in, hardwrap(l, w)...)
+// afford takes n columns of text from the page's spare, if it has them.
+func (g *page) afford(n int) bool {
+	if g.used+n > spare {
+		return false
+	}
+	g.used += n
+	return true
+}
+
+// stack lays out a plain table's rows, its names, its separator and at least
+// one more, one cell under the other, "Event: failed", with a rule between
+// two rows; ok false, and nothing laid out, past the page's spare.
+func (g *page) stack(rows [][][]cell, src int) (ok bool) {
+	w, names, cost := g.w-g.in, make([][]cell, len(rows[0])), 0
+	for k, n := range rows[0] {
+		if len(n) == 0 {
+			continue
 		}
-		return
+		for _, c := range n {
+			names[k] = append(names[k], cell{c.r, c.w, strong})
+		}
+		names[k] = append(names[k], cell{':', 1, strong}, cell{' ', 1, normal})
+		cost += len(names[k])
+	}
+	if !g.afford((cost + len(names) + w) * (len(rows) - 2)) {
+		return false
 	}
 	for i, r := range rows[2:] {
-		at := src + 2 + i
-		if i > 0 || r == nil {
-			g.put(at, g.in, faint.Styled(strings.Repeat("─", w)))
+		if i > 0 {
+			g.put(src+2+i, g.in, faint.Styled(strings.Repeat("─", w)))
 		}
-		for k := 0; r != nil && k < columns; k++ {
-			var cs []cell
-			if k < len(rows[0]) && len(rows[0][k]) > 0 {
-				for _, c := range append(slices.Clone(rows[0][k]), cells([]span{{":", normal}})...) {
-					c.ink = strong
-					cs = append(cs, c)
-				}
-				cs = append(cs, cell{' ', 1, normal})
-			}
-			if k < len(r) {
-				cs = append(cs, r[k]...)
-			}
-			for n, l := range breaks(cs, max(w-2, 4)) {
-				g.put(at, g.in, strings.Repeat(" ", min(n, 1)*2)+paint(l, nil))
+		for k, c := range r {
+			for n, l := range breaks(slices.Concat(names[k], c), max(w-2, 4)) {
+				g.put(src+2+i, g.in, strings.Repeat(" ", min(n, 1)*2)+paint(l, nil))
 			}
 		}
 	}
+	return true
 }
 
 // split is a table line's cells, trimmed, with its outer bars dropped; \|
