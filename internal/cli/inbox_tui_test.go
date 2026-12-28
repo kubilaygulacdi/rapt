@@ -267,8 +267,8 @@ func TestTUISidebar(t *testing.T) {
 	}
 	ada.m.SetSize(160, 400)
 	ada.pick(thread, "● ")
-	ada.want("│Ready: check and send\n", "│core-api\n", "│── #1 · You · request · ", "│Q1. Where does a refund change state?", "│── #2 · Bora · answer · ",
-		"│A1. [answered] In advance(), src/refunds/job.go:40.", "│A2. [not_found] There is no field list yet.", "│── draft · Your note, not sent yet · ", "│Thanks.")
+	ada.want("│Ready: check and send\n", "│core-api\n", "│── #1 · You · request · ", "  Q1. Where does a refund change state?", "│── #2 · Bora · answer · ",
+		"  A1. [answered] In advance(), src/refunds/job.go:40.", "  A2. [not_found] There is no field list yet.", "│── draft · Your note, not sent yet · ", "│  Thanks.")
 	ada.not("valid, signed by", "**A1.**")
 	ada.keys("f") // [ Full text ]: each message checked, its exact text
 	ada.want("bora 2  partly_answered  ada asked core-api", "  Q1  answered", "  Q2  not_found", "valid, signed by ada: request",

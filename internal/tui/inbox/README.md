@@ -133,6 +133,7 @@ to your agent`.
 | a left click on a title (`▸`, `▾`), or Tab (Shift+Tab) to it, then Enter or Space | open or fold that message in place |
 | a left click on the foot's `↓ …` line | go to what it names |
 | m, a right click, or Enter with no title selected | the row's actions menu |
+| z | the reading screen alone, full screen; z or Esc: back |
 | f | the exact text of each message open there (as `rapt show --full`), or the reading view |
 | Esc, q | back to the rows |
 
@@ -238,7 +239,7 @@ its markdown (`md.go`) drops marks, and `layout` says, erring on the side
 of hiding, when it can hide more or change what text reads as: a heading
 ending in `#`, any `__` pair, a `**` pair but plain emphasis (`x ** 2`,
 `src/**/*.go`), a rule of mixed marks, a quote's `>` followed by text, an
-item marked `+`, a table's line of dashes other than its second, a line
+item marked `+`, a code block never closed, a table's line of dashes other than its second, a line
 that may not fit the width as `flow.Screen` counts it (non-ASCII as two
 columns); such a draft is read on the approve screen. A menu open over the end, an edit,
 or a resize makes it count no more; a redrafted or renumbered draft has
@@ -350,9 +351,25 @@ its answers needing their questions beside them, and opens at its last
 message.
 
 Each message in order under a line `── Ada · request · 3 Dec 10:04 ──`,
-its full text as markdown, through `flow.Printable` first: headings bold,
-list items with a bullet and a hanging indent, quotes and code blocks
-behind a faint bar, code never reflowed, tables aligned (as they are when
-too wide), `**bold**` bold. Each source line stays a line, wrapped at the
-width. My draft the row is about comes last, `Your request, not sent
-yet`. It uses only x/ansi (`md.go`).
+its full text as markdown, through `flow.Printable` first (`md.go`, its
+colors in `ink.go`, only x/ansi): the title bold over a rule, a section's
+heading light blue after `▌` with its text indented under it, list items
+with a bullet and a hanging indent, quotes behind a faint bar, yellow for
+an important one (`[!WARNING]`, `Important: …`, or under such a heading),
+code in a frame named by its language, lightly colored (`highlight`, which
+never changes its text), never reflowed, what a long line wraps onto after
+`↪`, tables aligned, a too wide one's cells wrapped between words, or listed
+under each other after their column's name (a table that is not plain, or
+past `spare`, wrapped as it is), `**bold**` bold, `` `code` ``
+violet with its marks kept. Each source line stays a line, wrapped at the
+width, a document at most `docW` columns wide; a narrow box drops the
+margins, then the frame. My draft the row is about comes last, `Your
+request, not sent yet`.
+
+**Full screen.** `z` gives the reading screen the whole box, and in `rapt
+ui` the whole workspace (`Full`), the panes running on out of view at their
+size; `z` or Esc goes back, the text at the top of the screen staying there
+(`place`). Losing the focus ends it, as when a document goes to Claude. A
+gate screen opened there keeps that size. The status line's end says how
+far down the thread the screen is: `42%`, or `~42%` while the rest is not
+laid out yet (`far`).
