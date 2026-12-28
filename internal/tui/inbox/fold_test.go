@@ -413,3 +413,106 @@ func TestFoldedTitle(t *testing.T) {
 		}
 	}
 }
+
+// TestFoldFootNamesCovered: the line at the foot covers the screen's last
+// line: a held document's heading there is what it names, at each height,
+// never one further down, and a click goes to it.
+func TestFoldFootNamesCovered(t *testing.T) {
+	xs := []flow.Msg{doc(1, "bora", 12), doc(2, "bora", 5), doc(3, "bora", 80)}
+	covered := false
+	for h := 8; h < 40; h++ {
+		f := newFolding(t, 128, h, 0, xs...)
+		f.snap.held[foldThread] = xs[:2]
+		f.act("give")
+		s := f.screen()
+		second := f.pane(f.selected(), f.paneW()).heads[1]
+		last := s[len(s)-1]
+		if second.key != "p2" {
+			t.Fatalf("height %d: the second heading is %q", h, second.key)
+		}
+		if covered = covered || second.line == f.scroll+len(s)-1; second.line >= f.scroll+len(s)-1 {
+			if !strings.HasPrefix(last, "↓ Bora · Doc 2 ") {
+				t.Fatalf("height %d: the foot says %q, Doc 2's heading at line %d of %d:\n%s", h, last, second.line-f.scroll, len(s), strings.Join(s, "\n"))
+			}
+			f.click("↓ Bora · Doc 2")
+			f.want(fmt.Sprintf("height %d, clicked", h), "Line 1 of 2.")
+		}
+	}
+	if !covered {
+		t.Fatal("no height put Doc 2's heading on the last line")
+	}
+}
+
+// TestFoldKeysLast: a reply that came while a long thread was open is the
+// thread's last line, on the screen's last one: Tab selects it and Enter
+// opens it there.
+func TestFoldKeysLast(t *testing.T) {
+	xs := alternating(4, 60)
+	f := newFolding(t, 128, 25, 0, xs[:3]...)
+	f.press(tea.KeyEnter)
+	f.Update(snapMsg{snapshot: foldSnap(0, xs...)})
+	f.View()
+	for range 4 { // Doc 1, Doc 2, Doc 3, then the new one
+		f.press(tea.KeyTab)
+		f.View()
+	}
+	if s := f.screen(); !strings.HasPrefix(s[len(s)-1], "▸ Bora · Doc 4 · unread") {
+		t.Fatalf("Tab did not reach it:\n%s", strings.Join(s, "\n"))
+	}
+	f.press(tea.KeyEnter)
+	if f.menu != nil {
+		t.Fatal("Enter on it opened the menu")
+	}
+	f.want("entered", "▾ Bora · document")
+	f.opened("entered", 4)
+}
+
+// TestFoldPreviewKeepsRow: opening a thread from its preview, by the line at
+// the foot or by Tab, moves its row to another group once it clears "Agent
+// read it": the selection stays on it.
+func TestFoldPreviewKeepsRow(t *testing.T) {
+	for name, open := range map[string]func(*folding){
+		"the foot": func(f *folding) { f.click("↓ You · note: A short note.") },
+		"tab":      func(f *folding) { f.thread = true; f.press(tea.KeyTab) }, // the wheel moved the selection to it
+	} {
+		xs := []flow.Msg{doc(1, "ada", 5), doc(2, "bora", 60), note(3, "ada")}
+		f := newFolding(t, 128, 25, 0, xs...)
+		f.snap.ahead[foldThread] = xs[1:2]
+		r := f.snap.secs[0][0]
+		r.glyph, r.status, r.full = busy, "waiting for Bora", "Sent · waiting for Bora's reply"
+		other := row{kind: 't', thread: "T-other", title: "Other", project: "core-api", who: "Bora", glyph: needs, status: "replied", full: "Bora replied"}
+		f.snap.secs[0] = []row{r, other}
+		f.cur = slices.IndexFunc(f.rows(), func(r row) bool { return r.thread == foldThread })
+		if f.screen(); f.group(r) != gNeeds {
+			t.Fatalf("%s: the row is not under NEEDS YOU", name)
+		}
+		open(f)
+		if th, _ := f.Selected(); th != foldThread || f.group(r) != gWaiting {
+			t.Errorf("%s: selected %s, the row in group %d", name, th, f.group(r))
+		}
+	}
+}
+
+// TestFoldTinyBox: a box of any size draws, no higher than it is, the
+// thread open or not, with a question on its last line or not.
+func TestFoldTinyBox(t *testing.T) {
+	for w := 1; w <= 60; w += 3 {
+		for h := 1; h <= 9; h++ {
+			f := newFolding(t, w, h, 5, alternating(4, 10)...)
+			for _, open := range []bool{false, true} {
+				if open {
+					f.press(tea.KeyEnter)
+				}
+				for _, q := range []*question{nil, {"Delete this draft?", nil}} {
+					f.question = q
+					if n := strings.Count(f.View().Content, "\n") + 1; n > h {
+						t.Fatalf("%d×%d, open %v: %d lines", w, h, open, n)
+					}
+				}
+				f.question = nil
+			}
+			f.press(tea.KeyTab, tea.KeyEnter, tea.KeyPgDown, tea.KeyEnd)
+			f.View()
+		}
+	}
+}

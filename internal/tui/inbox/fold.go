@@ -275,8 +275,20 @@ func (p *pane) below(line int) (head, bool) {
 }
 
 // leastBody is the fewest lines of a reading screen that names, on its last
-// one, what is below (threadView).
+// one, what is below (foot).
 const leastBody = 6
+
+// foot is the heading the last of the n lines from top names instead of
+// showing the text's own line; ok false when nothing is below them, and that
+// line shows. A heading on the line it covers is the first below.
+func (p *pane) foot(top, n int) (h head, ok bool) {
+	if n < leastBody {
+		return h, false
+	} else if _, ok = p.below(top + n); !ok {
+		return h, false
+	}
+	return p.below(top + n - 1)
+}
 
 // belowLine is the line at the screen's foot that names h, below it.
 func belowLine(h head, w int) string {
@@ -287,8 +299,15 @@ func belowLine(h head, w int) string {
 // body is how many lines the rows and the reading screen have.
 func (m *Model) body() int { return m.h - len(m.foot()) }
 
-// onScreen reports whether h shows on the reading screen now.
-func (m *Model) onScreen(h head) bool { return h.line >= m.scroll && h.line < m.scroll+m.body()-1 }
+// onScreen reports whether h, a heading of p, shows on the reading screen
+// now: not under the line that names what is below.
+func (m *Model) onScreen(p *pane, h head) bool {
+	n := m.body()
+	if _, ok := p.foot(m.scroll, n); ok {
+		n--
+	}
+	return h.line >= m.scroll && h.line < m.scroll+n
+}
 
 // chosen is the heading Tab selected in r's thread, while it shows.
 func (m *Model) chosen(r row) (h head, ok bool) {
@@ -296,12 +315,12 @@ func (m *Model) chosen(r row) (h head, ok bool) {
 	if f == nil || f.cur == "" {
 		return h, false
 	}
-	for _, h := range m.pane(r, m.paneW()).heads {
-		if h.key == f.cur && m.onScreen(h) {
-			return h, true
-		}
+	p := m.pane(r, m.paneW())
+	i := slices.IndexFunc(p.heads, func(h head) bool { return h.key == f.cur })
+	if i < 0 || !m.onScreen(p, p.heads[i]) {
+		return h, false
 	}
-	return h, false
+	return p.heads[i], true
 }
 
 // step selects the next heading, d 1, or the one before, d -1: from the one
@@ -312,6 +331,7 @@ func (m *Model) step(d int) {
 		return
 	} else if m.foldOf(r) == nil {
 		m.openThread(r)
+		m.keep(r) // as in toggle
 	}
 	p := m.pane(r, m.paneW())
 	for !p.done() {
@@ -329,7 +349,7 @@ func (m *Model) step(d int) {
 		i = cmp.Or(max(i, 0), len(p.heads)) - 1
 	}
 	h := p.heads[(i+len(p.heads))%len(p.heads)]
-	if m.fold.cur = h.key; !m.onScreen(h) {
+	if m.fold.cur = h.key; !m.onScreen(p, h) {
 		m.anchor = anchor{r.thread, h.key, 0, -1}
 	}
 }
@@ -360,8 +380,9 @@ func (m *Model) clickReading(y int) {
 		return
 	}
 	p := m.pane(r, m.paneW())
-	if h, ok := p.below(m.scroll + n); ok && n >= leastBody && y == n-1 {
+	if h, ok := p.foot(m.scroll, n); ok && y == n-1 {
 		if m.foldOf(r) == nil {
+			defer m.keep(r) // as in toggle
 			m.openThread(r)
 		}
 		m.anchor = anchor{r.thread, h.key, 0, -1}

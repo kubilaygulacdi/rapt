@@ -1136,7 +1136,7 @@ func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 // with none, opens the menu, and Esc goes back to the rows.
 func (m *Model) key(k string) tea.Cmd {
 	if m.thread && k != "row" {
-		page := max(m.h-len(m.foot())-1, 1)
+		page := max(m.body()-1, 1)
 		switch k {
 		case "up", "k", "down", "j", "pgup", "pgdown":
 			m.scroll = max(m.scroll+map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdown": page}[k], 0)
@@ -1281,10 +1281,8 @@ func (m *Model) threadView(r row, top, n, w int) []string {
 	if h, ok := m.chosen(r); ok && h.line-m.scroll < len(lines) {
 		lines[h.line-m.scroll] = rev.Styled(pad(ansi.Strip(lines[h.line-m.scroll]), w))
 	}
-	if n >= leastBody && len(lines) == n {
-		if h, ok := p.below(m.scroll + n); ok {
-			lines[n-1] = belowLine(h, w)
-		}
+	if h, ok := p.foot(m.scroll, n); ok {
+		lines[n-1] = belowLine(h, w)
 	}
 	return lines
 }
@@ -1429,7 +1427,9 @@ func (m *Model) side() int {
 }
 
 // foot is the lines below the rows: the status, wrapped onto up to 4 lines
-// in a narrow box, then on the thread screen its buttons.
+// in a narrow box, then a question's. In a box too low for them all, the
+// first ones, the details, go: one line stays for the rows, or, in a box of
+// one line, the last of them.
 func (m *Model) foot() []string {
 	status := "not synced yet"
 	if m.synced {
@@ -1470,7 +1470,7 @@ func (m *Model) foot() []string {
 	if m.question != nil {
 		foot = append(foot, fit(bold.Styled(m.question.bar(m.w).String()), m.w))
 	}
-	return foot
+	return foot[max(len(foot)-max(m.h-1, 1), 0):]
 }
 
 // inboxKeys is the inbox's key list, its ? key.
