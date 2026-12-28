@@ -473,7 +473,8 @@ opens it). Each thread is two lines, newest first: its title, then what
 happens next, the other person and how long ago; bold until you open
 it. Arrows select; enter or a click opens a row on the reading screen,
 with its latest document in full; a click, or tab and enter, opens an
-earlier one from its title (▸); m or a right click opens the row's
+earlier one from its title (▸); z gives the document the whole screen, z
+or esc goes back; m or a right click opens the row's
 actions: Approve and Deliver, with the rules of 'rapt approve' and
 'rapt deliver', Edit (your $VISUAL or $EDITOR), Delete, Give to agent.
 Delete for me removes a sent or received thread from your local lists

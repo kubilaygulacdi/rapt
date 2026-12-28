@@ -46,8 +46,9 @@ the mouse, and in the inbox, a drag selects text and the
 release copies it. Where it does (claude, vim), Shift+drag
 selects in most terminals.
 
-A thread opens beside the panes, which stay in view; esc
-closes it. An approve or deliver screen opens there too and
+A thread opens beside the panes, which stay in view; z
+gives it the whole window, z or esc takes that back, and
+esc closes it. An approve or deliver screen opens there too and
 takes all input until it closes; ctrl+p then offers only q.
 claude run in a pane gets rapt's tools: it can draft
 requests but never send them; you approve in rapt's own
