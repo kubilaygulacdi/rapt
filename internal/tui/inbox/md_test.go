@@ -25,8 +25,10 @@ func TestMarkdown(t *testing.T) {
 		want       []string
 		styled     string // in the styled lines, if set
 	}{
-		{"a heading", "## What we need\n", 40, []string{"What we need"}, bold.Styled("What we need")},
-		{"a title", "# Refund webhook\n", 40, []string{"Refund webhook"}, "\x1b[1;4mRefund webhook"},
+		{"a heading", "## What we need\n", 40, []string{"▌ What we need"}, section.Styled("What we need")},
+		{"a title", "# Refund webhook\n", 40, []string{"Refund webhook", "──────────────"}, bold.Styled("Refund webhook")},
+		{"a section's text is close to its heading, and set off from what is before", "a\n## B\n\nc\n### D\n", 60, []string{"a", "", "▌ B", "  c", "", "  D"}, ""},
+		{"a section's text is not indented in a narrow box", "## B\n\nc\n", 40, []string{"▌ B", "c"}, ""},
 		{"a paragraph wraps at spaces", "The job calls advance() when the provider says so.\n", 20,
 			[]string{"The job calls", "advance() when the", "provider says so."}, ""},
 		{"a word wider than the line is cut", "aaaaaaaaaabbbbbbbbbb\n", 12, []string{"aaaaaaaaaabb", "bbbbbbbb"}, ""},
@@ -34,15 +36,27 @@ func TestMarkdown(t *testing.T) {
 		{"a list", "- first item that wraps\n2. second\n", 14, []string{"• first item", "  that wraps", "2. second"}, ""},
 		{"a nested list", "  * inner\n", 20, []string{"  • inner"}, ""},
 		{"bold", "**Q1.** Where?\n", 40, []string{"Q1. Where?"}, bold.Styled("Q1.") + " Where?"},
-		{"code keeps its marks and spaces", "`a  **b**`\n", 40, []string{"`a  **b**`"}, ""},
-		{"a code block", "```go\nfunc  f()   {}\n```\n", 40, []string{"```go", "│ func  f()   {}", "```"}, ""},
-		{"a long code line wraps hard", "```\nabcdefghijkl\n```\n", 10, []string{"```", "│ abcdefgh", "│ ijkl", "```"}, ""},
-		{"a quote", "> said so\n", 40, []string{"│ said so"}, ""},
+		{"code keeps its marks and spaces", "`a  **b**`\n", 40, []string{"`a  **b**`"}, code.on(nil).Styled("a  **b**")},
+		{"a code block", "```go\nfunc  f()   {}\n```\n", 40, []string{"┌─ go " + strings.Repeat("─", 21) + "┐", "│ func  f()   {}" + strings.Repeat(" ", 11) + "│", "└" + strings.Repeat("─", 26) + "┘"}, keyword.on(block).Styled("func")},
+		{"a code block in a narrow box", "```go\nx := 1\n```\n", 20, []string{"```go", "│ x := 1", "```"}, ""},
+		{"a code block never closed", "~~~\nx\n", 28, []string{"┌" + strings.Repeat("─", 26) + "┐", "│ x" + strings.Repeat(" ", 24) + "│", "└─ not closed " + strings.Repeat("─", 13) + "┘"}, ""},
+		{"a long code line in a frame", "```\n" + strings.Repeat("ab", 14) + "\n```\n", 28, []string{"┌" + strings.Repeat("─", 26) + "┐", "│ " + strings.Repeat("ab", 12) + " │", "│ ↪ abab" + strings.Repeat(" ", 19) + "│", "└" + strings.Repeat("─", 26) + "┘"}, ""},
+		{"a fence in a longer one is code", "````md\n```sh\n# keep\n```\n````\nafter\n", 20, []string{"````md", "│ ```sh", "│ # keep", "│ ```", "````", "after"}, ""},
+		{"a line that starts with a code span is text", "```rm -rf x``` removes it\n## B\n", 40, []string{"```rm -rf x``` removes it", "", "▌ B"}, ""},
+		{"a long code line wraps hard", "```\nabcdefghijkl\n```\n", 10, []string{"```", "│ abcdefgh", "│ ↪ ijkl", "```"}, ""},
+		{"a quote", "> said so\n", 40, []string{"│ said so"}, faint.Styled("│ ")},
+		{"an important quote", "> [!WARNING]\n> Update first.\n", 40, []string{"│ [!WARNING]", "│ Update first."}, yellow.Styled("│ ") + "Update first."},
+		{"a quote in an important section", "## Important\n> Update first.\n", 40, []string{"▌ Important", "│ Update first."}, yellow.Styled("│ ")},
 		{"a rule", "---\n", 10, []string{"──────────"}, ""},
 		{"a table", "| Field | Safe |\n|---|:-:|\n| amount | yes |\n| card \\| pan | no |\n", 40,
 			[]string{" Field       │ Safe", "─────────────┼──────", " amount      │ yes", " card \\| pan │ no"}, ""},
-		{"a table too wide", "| a | b |\n|---|---|\n| " + strings.Repeat("x", 20) + " | y |\n", 16,
-			[]string{"| a | b |", "|---|---|", "| xxxxxxxxxxxxxx", "xxxxxx | y |"}, ""},
+		{"a column aligned right", "| a | sum |\n|---|--:|\n| x | 5 |\n", 40, []string{" a │ sum", "───┼─────", " x │   5"}, ""},
+		{"a table too wide wraps its cells", "| a | b |\n|---|---|\n| one two three | y |\n| z | y |\n", 16,
+			[]string{" a          │ b", "────────────┼───", " one two    │ y", " three      │", "────────────┼───", " z          │ y"}, ""},
+		{"a table with no room for that lists its cells", "| Event | b |\n|---|---|\n| `refund.failed` | |\n| z | `y` |\n", 18,
+			[]string{"Event:", "  `refund.failed`", "b:", strings.Repeat("─", 18), "Event: z", "b: `y`"}, ""},
+		{"such a table with no names", "| " + strings.Repeat("x", 20) + " | y |\n", 12,
+			[]string{"| xxxxxxxxxx", "xxxxxxxxxx |", " y |"}, ""},
 		{"blank lines kept", "a\n\nb\n", 40, []string{"a", "", "b"}, ""},
 	} {
 		lines := markdown(c.text, c.w)
@@ -92,8 +106,8 @@ func TestReadingScreen(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
 	v = ansi.Strip(m.View().Content)
-	for _, w := range []string{"│Ready: check and send", "│core-api\n", "│── Ada · request · 3 Dec 10:04 ──", "│Refund webhook", "│Questions",
-		"│Q1. Where does a refund change state?", "│<U+001B>[31mred<U+001B>[m", "esc back"} {
+	for _, w := range []string{"│Ready: check and send", "│core-api\n", "│── Ada · request · 3 Dec 10:04 ──", "│ Refund webhook", "│ ▌ Questions",
+		"│ Q1. Where does a refund change state?", "│ <U+001B>[31mred<U+001B>[m", "esc back"} {
 		if !strings.Contains(v, w) {
 			t.Errorf("the reading screen lacks %q:\n%s", w, v)
 		}
@@ -164,6 +178,9 @@ func TestLayoutHides(t *testing.T) {
 		{"```sh " + long + "\ncode\n```", true},
 		{"```\ncode\n``` " + long, true},
 		{"```\n" + long + long + "\n```", false},
+		{"```\nnever closed", true},
+		{"````md\n```sh\n# keep\n```\n````\nafter", false},
+		{"```x``` is text", false},
 		{"- an item\n  - a nested one", false},
 		{strings.Repeat(" ", 40) + "- an item indented as wide as the box", true},
 		{"call snake__case__name here", true},

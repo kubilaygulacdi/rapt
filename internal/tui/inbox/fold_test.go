@@ -108,7 +108,7 @@ func (f *folding) screen() (out []string) {
 
 // at is the screen line that starts with s, -1 for none.
 func (f *folding) at(s string) int {
-	return slices.IndexFunc(f.screen(), func(l string) bool { return strings.HasPrefix(l, s) })
+	return slices.IndexFunc(f.screen(), func(l string) bool { return strings.HasPrefix(strings.TrimLeft(l, " "), s) }) // past a text's margin
 }
 
 func (f *folding) want(when string, starts ...string) {

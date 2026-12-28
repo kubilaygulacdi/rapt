@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,11 +13,13 @@ import (
 // The reading screen's markdown: enough of it to read a long document
 // comfortably, with no dependency beyond x/ansi. Each source line stays a
 // line of its own (a paragraph's lines are not joined), wrapped at the
-// width with its indent kept: headings bold, list items with their marker
-// and a hanging indent, quotes and code blocks behind a faint bar, code
-// lines never reflowed, tables with their columns aligned, **bold** bold.
-// The text comes in printable (flow.Printable, flow.Tabs): this only
-// adds styles.
+// width with its indent kept: the title bold over a rule, a section's
+// heading light blue after a bar with its text indented under it, list
+// items with their marker and a hanging indent, quotes behind a bar
+// (yellow for an important one), code in a frame, lightly colored
+// (highlight), its lines never reflowed, tables with their columns
+// aligned, **bold** bold, `code` violet. The text comes in printable
+// (flow.Printable, flow.Tabs): this only adds styles.
 //
 // It drops some of a line's characters as markdown's marks, and cuts a
 // few lines at the width: layout says when it did more than drop marks
@@ -28,15 +31,13 @@ var (
 	mdItem    = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$`)
 	mdQuote   = regexp.MustCompile(`^\s*>\s?(.*)$`)
 	mdRule    = regexp.MustCompile(`^\s{0,3}([-*_])(\s*[-*_]){2,}\s*$`)
-	mdFence   = regexp.MustCompile("^\\s*(```|~~~)")
+	mdFence   = regexp.MustCompile("^\\s*(`{3,}|~{3,})(.*)$")
+	mdAlert   = regexp.MustCompile(`(?i)^\W*(important|warning|caution|attention|breaking)\b`)
 	mdSep     = regexp.MustCompile(`^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
 )
 
 // markdown lays out text, w columns wide, for reading.
-func markdown(text string, w int) []string {
-	out, _ := layout(text, w)
-	return out
-}
+func markdown(text string, w int) []string { return typeset(text, w).out }
 
 // layout is markdown's lines of text, w columns wide, and whether a
 // person reading them can miss a character of the text, or read it as
@@ -47,84 +48,232 @@ func markdown(text string, w int) []string {
 // rule of mixed marks (-*-); a quote's > followed by text (>=5 reads as
 // "=5"); a list item marked + (which may be a sum's); a table's line of
 // dashes other than its second (drawn as a rule, its cells gone); a line
-// that may not fit the width as flow.Screen counts it (cols: a fence
-// line, a list item indented as wide as the box, wide text).
+// that may not fit the width as flow.Screen counts it (cols: what a fence
+// line says after its marks, a list item indented as wide as the box, wide
+// text); a code block never closed.
 func layout(text string, w int) (out []string, hides bool) {
-	w = max(w, 8)
-	hide := func(sp []span, touch bool) []span {
-		hides = hides || touch
-		return sp
+	g := typeset(text, w)
+	return g.out, g.hides
+}
+
+// Widths of the text itself: under sectionW a section's text is not
+// indented under its heading, under frameW code has a bar, not a frame.
+const sectionW, frameW = 56, 28
+
+// page is text laid out w columns wide: its lines, the source line each
+// comes from, and layout's hides.
+type page struct {
+	w     int
+	in    int // the indent of the section's text
+	out   []string
+	from  []int
+	hides bool
+}
+
+// put adds lines from source line src, in columns from the left. One that
+// may be cut where it shows, but for spaces at its end, hides.
+func (g *page) put(src, in int, lines ...string) {
+	for _, l := range lines {
+		g.hides = g.hides || in+cols(strings.TrimRight(ansi.Strip(l), " ")) > g.w
+		if l != "" {
+			l = strings.Repeat(" ", in) + l
+		}
+		g.out, g.from = append(g.out, l), append(g.from, src)
 	}
+}
+
+// spans is spans of s, noting what it may hide.
+func (g *page) spans(s string) []span {
+	sp, touch := spans(s)
+	g.hides = g.hides || touch
+	return sp
+}
+
+// typeset lays out text, w columns wide.
+func typeset(text string, w int) *page {
+	g := &page{w: max(w, 8)}
 	src := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	fence := ""
+	alert := false // the section is an important one
 	for i := 0; i < len(src); i++ {
-		l := src[i]
+		l, room := src[i], g.w-g.in
 		switch {
-		case fence != "":
-			if strings.HasPrefix(strings.TrimSpace(l), fence) {
-				fence, hides = "", hides || cols(l) > w
-				out = append(out, faint.Styled(fit(l, w)))
-				continue
-			}
-			for _, s := range hardwrap(l, w-2) {
-				out = append(out, faint.Styled("│ ")+s)
-			}
-		case mdFence.MatchString(l):
-			fence, hides = mdFence.FindStringSubmatch(l)[1], hides || cols(l) > w
-			out = append(out, faint.Styled(fit(l, w)))
+		case opens(l):
+			i = g.code(src, i)
 		case strings.HasPrefix(strings.TrimSpace(l), "|"):
 			j := i
 			for j < len(src) && strings.HasPrefix(strings.TrimSpace(src[j]), "|") {
 				if k := j - i; k != 1 && mdSep.MatchString(src[j]) && strings.Contains(src[j], "-") {
-					hides = true // a rule, not the separator
+					g.hides = true // a rule, not the separator
 				}
 				j++
 			}
-			out = append(out, table(src[i:j], w)...)
+			g.table(src[i:j], i)
 			i = j - 1
 		case mdHeading.MatchString(l):
 			sm := mdHeading.FindStringSubmatch(l)
-			st := bold
-			if len(sm[1]) == 1 {
-				st = ansi.Style{}.Bold().Underline(true)
+			g.hides = g.hides || strings.TrimSpace(l[len(sm[1]):]) != sm[2]
+			sp := g.spans(sm[2])
+			alert = mdAlert.MatchString(sm[2])
+			if n := len(g.out); n > 0 && g.out[n-1] != "" {
+				g.put(i, 0, "")
 			}
-			hides = hides || strings.TrimSpace(l[len(sm[1]):]) != sm[2]
-			out = append(out, wrap(hide(spans(sm[2])), w, "", "", st)...)
+			switch level := len(sm[1]); {
+			case level == 1:
+				g.in = 0
+				lines, tw := wrap(sp, g.w, "", "", bold), 0
+				for _, t := range lines {
+					tw = max(tw, ansi.StringWidth(t))
+				}
+				g.put(i, 0, lines...)
+				g.put(i, 0, blue.Styled(strings.Repeat("─", min(tw, g.w))))
+				continue
+			case level == 2:
+				if g.in = 0; g.w >= sectionW {
+					g.in = 2
+				}
+				bar := blue.Styled("▌ ")
+				g.put(i, 0, wrap(sp, g.w, bar, bar, section)...)
+			case level == 3:
+				g.put(i, g.in, wrap(sp, room, "", "", section)...)
+			default:
+				g.put(i, g.in, wrap(sp, room, "", "", blue)...)
+			}
+			for i+1 < len(src) && src[i+1] == "" { // its text goes right under it
+				i++
+			}
 		case mdRule.MatchString(l):
 			marks := strings.ReplaceAll(strings.TrimSpace(l), " ", "")
-			hides = hides || strings.Trim(marks, marks[:1]) != "" // mixed: -*-
-			out = append(out, faint.Styled(strings.Repeat("─", w)))
+			g.hides = g.hides || strings.Trim(marks, marks[:1]) != "" // mixed: -*-
+			g.put(i, g.in, faint.Styled(strings.Repeat("─", room)))
 		case mdItem.MatchString(l):
 			sm := mdItem.FindStringSubmatch(l)
 			mark := sm[2]
-			hides = hides || mark == "+" // + 1 may be a sum, not an item
+			g.hides = g.hides || mark == "+" // + 1 may be a sum, not an item
 			if strings.Contains("-*+", mark) {
 				mark = "•"
 			}
-			lead := sm[1] + mark + " "
-			out = append(out, wrap(hide(spans(sm[3])), w, lead, strings.Repeat(" ", ansi.StringWidth(lead)), ansi.Style{})...)
+			lead := sm[1] + blue.Styled(mark) + " "
+			g.put(i, g.in, wrap(g.spans(sm[3]), room, lead, strings.Repeat(" ", ansi.StringWidth(lead)), nil)...)
 		case mdQuote.MatchString(l):
-			if t := strings.TrimLeft(l, " \t")[1:]; t != "" && t[0] != ' ' {
-				hides = true // >=5 shows as "│ =5"
+			bar, first := faint, mdQuote.FindStringSubmatch(l)[1]
+			hot := alert || mdAlert.MatchString(first)
+			for ; i < len(src) && mdQuote.MatchString(src[i]); i++ {
+				if t := strings.TrimLeft(src[i], " \t")[1:]; t != "" && t[0] != ' ' {
+					g.hides = true // >=5 shows as "│ =5"
+				}
+				t := mdQuote.FindStringSubmatch(src[i])[1]
+				var st ansi.Style
+				if hot {
+					if bar = yellow; strings.HasPrefix(t, "[!") {
+						st = important
+					}
+				}
+				q := bar.Styled("│ ")
+				g.put(i, g.in, wrap(g.spans(t), room, q, q, st)...)
 			}
-			q := faint.Styled("│ ")
-			out = append(out, wrap(hide(spans(mdQuote.FindStringSubmatch(l)[1])), w, q, q, ansi.Style{})...)
+			i--
 		default:
 			rest := strings.TrimLeft(l, " ")
-			ind := strings.Repeat(" ", min(len(l)-len(rest), w/2))
-			out = append(out, wrap(hide(spans(rest)), w, ind, ind, ansi.Style{})...)
+			ind := strings.Repeat(" ", min(len(l)-len(rest), room/2))
+			g.put(i, g.in, wrap(g.spans(rest), room, ind, ind, nil)...)
 		}
 	}
-	for _, l := range out {
-		hides = hides || cols(l) > w // cut where it shows, or may be
+	return g
+}
+
+// fence is the marks of l if it opens a code block, "" if not: three or more
+// ` or ~, and what it says after them, the language. After ` marks that
+// holds no `: ```x``` y is text.
+func fence(l string) (mark, says string) {
+	sm := mdFence.FindStringSubmatch(l)
+	if sm == nil || sm[1][0] == '`' && strings.Contains(sm[2], "`") {
+		return "", ""
 	}
-	return out, hides
+	return sm[1], strings.TrimSpace(sm[2])
+}
+
+// opens reports whether l opens a code block.
+func opens(l string) bool {
+	mark, _ := fence(l)
+	return mark != ""
+}
+
+// closes reports whether l ends the block that mark opened: nothing but as
+// many of its marks, or more. Any other line is code, a shorter fence too.
+func closes(l, mark string) bool {
+	l = strings.TrimSpace(l)
+	return len(l) >= len(mark) && strings.Trim(l, mark[:1]) == ""
+}
+
+// code lays out the code block that starts at src[i], to its closing fence
+// or the text's end, and returns its last line: a frame as wide as its
+// longest line that says its language, or, in a narrow box, the fences as
+// they are with a bar before the code. What a long line wraps onto starts
+// with ↪. A block never closed says so, and hides: the rest of the text is
+// code only for want of a fence.
+func (g *page) code(src []string, i int) int {
+	mark, says := fence(src[i])
+	lang, _, _ := strings.Cut(strings.ToLower(says), " ")
+	end, long := i+1, cols(says)+2
+	for ; end < len(src) && !closes(src[end], mark); end++ {
+		long = max(long, cols(src[end]))
+	}
+	w, framed := g.w-g.in, g.w-g.in >= frameW
+	inner := w - 2
+	if framed {
+		w = min(max(long+4, frameW), w)
+		inner = w - 4
+	}
+	edge := func(at int, raw, left, t, right string) {
+		if !framed {
+			g.hides = g.hides || cols(raw) > w
+			g.put(at, g.in, faint.Styled(fit(raw, w)))
+			return
+		}
+		if t != "" {
+			g.hides = g.hides || cols(t) > w-6
+			t = " " + fit(t, w-6) + " "
+		}
+		g.put(at, g.in, faint.Styled(left+"─"+t+strings.Repeat("─", max(w-3-ansi.StringWidth(t), 0))+right))
+	}
+	edge(i, src[i], "┌", says, "┐")
+	for at := i + 1; at < end; at++ {
+		cs := cells(highlight(src[at], lang))
+		rows := cut(cs, inner)
+		if len(rows) > 1 {
+			rows = append(rows[:1:1], cut(cs[len(rows[0]):], inner-2)...)
+		}
+		for n, r := range rows {
+			more := ""
+			if n > 0 {
+				more = "↪ "
+			}
+			if !framed {
+				g.put(at, g.in, faint.Styled("│ "+more)+paint(r, nil))
+				continue
+			}
+			t := comment.on(block).Styled(more) + paint(r, block)
+			fill := strings.Repeat(" ", max(inner-ansi.StringWidth(t), 0))
+			// Only the frame's right side may be pushed over, never the code:
+			// cut kept that within inner as cols counts it.
+			g.out = append(g.out, strings.Repeat(" ", g.in)+faint.Styled("│")+block.Styled(" ")+t+block.Styled(fill+" ")+faint.Styled("│"))
+			g.from = append(g.from, at)
+		}
+	}
+	if end == len(src) {
+		g.hides = true
+		edge(end-1, "(not closed)", "└", "not closed", "┘")
+		return end - 1
+	}
+	edge(end, src[end], "└", "", "┘")
+	return end
 }
 
 // cols is how many columns s, laid out by rapt, may take on a terminal,
 // counted as flow.Screen counts the text so the terminal never cuts it: a
 // rune outside ASCII two. The glyphs rapt draws itself (a gutter or a
-// quote's │, a bullet, a rule, a table's lines, a tab's →) count one, the
+// quote's │, a heading's ▌, a bullet, a rule, a table's or a frame's lines, a
+// tab's →) count one, the
 // width rapt draws them at, as every frame of rapt ui is drawn: md.go
 // reserves that width for them before it wraps the text after them, so
 // they never push a line over (flow.Screen counts its gutter's │ as two
@@ -139,20 +288,20 @@ func cols(s string) int {
 
 // runeCols is cols of r alone.
 func runeCols(r rune) int {
-	if r < 0x80 || strings.ContainsRune("│•─┼→↪", r) {
+	if r < 0x80 || strings.ContainsRune("│•─┼→↪▌┌┐└┘", r) {
 		return 1
 	}
 	return 2
 }
 
-// span is a piece of a line's text, bold or not.
+// span is a piece of a line's text in one ink.
 type span struct {
 	text string
-	bold bool
+	ink  ink
 }
 
 // inline is s's spans: **…** and __…__ bold, with their marks dropped;
-// a `code` span as it is, marks and all, nothing inside it bold.
+// a `code` span violet, its marks kept, nothing inside it bold.
 func inline(s string) []span {
 	out, _ := spans(s)
 	return out
@@ -165,12 +314,12 @@ func inline(s string) []span {
 // one of .,;:!?) (x ** 2 + y ** 2, src/**/*.go).
 func spans(s string) (out []span, touch bool) {
 	prev := rune(0) // the last rune of the text before s; 0 at the line's start
-	add := func(t string, b bool) {
+	add := func(t string, b ink) {
 		if t == "" {
 			return
 		}
 		prev, _ = utf8.DecodeLastRuneInString(t)
-		if n := len(out); n > 0 && out[n-1].bold == b {
+		if n := len(out); n > 0 && out[n-1].ink == b {
 			out[n-1].text += t
 			return
 		}
@@ -179,15 +328,17 @@ func spans(s string) (out []span, touch bool) {
 	for s != "" {
 		i := strings.IndexAny(s, "`*_")
 		if i < 0 {
-			add(s, false)
+			add(s, normal)
 			break
 		}
-		add(s[:i], false)
+		add(s[:i], normal)
 		s = s[i:]
 		switch {
 		case s[0] == '`':
 			if j := strings.IndexByte(s[1:], '`'); j >= 0 {
-				add(s[:j+2], false)
+				add("`", tick)
+				add(s[1:j+1], code)
+				add("`", tick)
 				s = s[j+2:]
 				continue
 			}
@@ -197,185 +348,264 @@ func spans(s string) (out []span, touch bool) {
 				first, _ := utf8.DecodeRuneInString(inner)
 				last, _ := utf8.DecodeLastRuneInString(inner)
 				next, _ := utf8.DecodeRuneInString(after)
-				plain := s[:2] == "**" && !unicode.IsSpace(first) && !unicode.IsSpace(last) &&
+				clean := s[:2] == "**" && !unicode.IsSpace(first) && !unicode.IsSpace(last) &&
 					(prev == 0 || unicode.IsSpace(prev)) && (after == "" || unicode.IsSpace(next) || strings.ContainsRune(".,;:!?)", next))
-				touch = touch || !plain
-				add(inner, true)
+				touch = touch || !clean
+				add(inner, strong)
 				s = s[j+4:]
 				continue
 			}
 		}
-		add(s[:1], false)
+		add(s[:1], normal)
 		s = s[1:]
 	}
 	return out, touch
 }
 
-// cell is one rune of a line to wrap, and whether it is bold.
+// cell is one rune of a line to wrap, and its ink.
 type cell struct {
-	r    rune
-	w    int
-	bold bool
+	r   rune
+	w   int
+	ink ink
+}
+
+// cells is sp as cells, as wide as cols counts them.
+func cells(sp []span) (cs []cell) {
+	for _, s := range sp {
+		for _, r := range s.text {
+			cs = append(cs, cell{r, runeCols(r), s.ink})
+		}
+	}
+	return cs
+}
+
+// width is how many columns cs takes.
+func width(cs []cell) (n int) {
+	for _, c := range cs {
+		n += c.w
+	}
+	return n
+}
+
+// paint is cs in style st, each ink over it.
+func paint(cs []cell, st ansi.Style) string {
+	var b strings.Builder
+	for k := 0; k < len(cs); {
+		var t strings.Builder
+		e := k
+		for ; e < len(cs) && cs[e].ink == cs[k].ink; e++ {
+			t.WriteRune(cs[e].r)
+		}
+		if s := cs[k].ink.on(st); len(s) == 0 {
+			b.WriteString(t.String())
+		} else {
+			b.WriteString(s.Styled(t.String()))
+		}
+		k = e
+	}
+	return b.String()
 }
 
 // wrap lays out sp at most w columns wide, at spaces where it can, a word
 // wider than a line cut where it must: the first line after first, the
 // rest after rest (each prefix as wide as the other), in style st with
-// the bold spans bold too. It measures as cols does, so a line it fills
+// each span's ink over it. It measures as cols does, so a line it fills
 // never counts as cut (layout): one with text outside ASCII ends a little
 // early; ASCII text fills the line.
 func wrap(sp []span, w int, first, rest string, st ansi.Style) []string {
-	var cs []cell
-	for _, s := range sp {
-		for _, r := range s.text {
-			cs = append(cs, cell{r, runeCols(r), s.bold})
-		}
-	}
-	room := max(w-cols(first), 4)
-	var lines [][]cell
-	var cur []cell
-	width := 0
-	for i := 0; i < len(cs); {
-		j := i // a word, or a run of spaces
-		for space := cs[i].r == ' '; j < len(cs) && (cs[j].r == ' ') == space; j++ {
-		}
-		word, ww := cs[i:j], 0
-		for _, c := range word {
-			ww += c.w
-		}
-		switch {
-		case word[0].r == ' ' && width+ww > room: // spaces at a line's end go
-		case width+ww <= room:
-			cur, width = append(cur, word...), width+ww
-		case width > 0 && ww <= room:
-			lines, cur, width = append(lines, cur), clone(word), ww
-		default: // wider than a line: cut it
-			for _, c := range word {
-				if width+c.w > room && width > 0 {
-					lines, cur, width = append(lines, cur), nil, 0
-				}
-				cur, width = append(cur, c), width+c.w
-			}
-		}
-		i = j
-	}
-	lines = append(lines, cur)
-	out := make([]string, len(lines))
-	for n, l := range lines {
-		var b strings.Builder
-		b.WriteString(map[bool]string{true: first, false: rest}[n == 0])
-		for k := 0; k < len(l); {
-			e := k
-			for e < len(l) && l[e].bold == l[k].bold {
-				e++
-			}
-			s := st
-			if l[k].bold {
-				s = append(ansi.Style(nil), st...).Bold()
-			}
-			var t strings.Builder
-			for _, c := range l[k:e] {
-				t.WriteRune(c.r)
-			}
-			if len(s) == 0 {
-				b.WriteString(t.String())
-			} else {
-				b.WriteString(s.Styled(t.String()))
-			}
-			k = e
-		}
-		out[n] = b.String()
+	var out []string
+	for n, l := range breaks(cells(sp), max(w-cols(first), 4)) {
+		out = append(out, map[bool]string{true: first, false: rest}[n == 0]+paint(l, st))
 	}
 	return out
 }
 
-// clone is a copy of cs, so a line never shares its backing array.
-func clone(cs []cell) []cell { return append([]cell(nil), cs...) }
-
-// hardwrap cuts l, which keeps its spaces, into lines w columns wide as
-// cols counts them: a code line, never reflowed.
-func hardwrap(l string, w int) []string {
-	w = max(w, 4)
-	var out []string
-	var b strings.Builder
-	n := 0
-	for _, r := range l {
-		if c := runeCols(r); n+c > w && n > 0 {
-			out, n = append(out, b.String()), 0
-			b.Reset()
+// breaks is wrap's lines of cs, room columns wide.
+func breaks(cs []cell, room int) (lines [][]cell) {
+	var cur []cell
+	used := 0
+	for i := 0; i < len(cs); {
+		j := i // a word, or a run of spaces
+		for space := cs[i].r == ' '; j < len(cs) && (cs[j].r == ' ') == space; j++ {
 		}
-		b.WriteRune(r)
-		n += runeCols(r)
+		word, ww := cs[i:j], width(cs[i:j])
+		switch {
+		case word[0].r == ' ' && used+ww > room: // spaces at a line's end go
+		case used+ww <= room:
+			cur, used = append(cur, word...), used+ww
+		case used > 0 && ww <= room:
+			lines, cur, used = append(lines, cur), slices.Clone(word), ww
+		default: // wider than a line: cut it
+			for _, c := range word {
+				if used+c.w > room && used > 0 {
+					lines, cur, used = append(lines, cur), nil, 0
+				}
+				cur, used = append(cur, c), used+c.w
+			}
+		}
+		i = j
 	}
-	return append(out, b.String())
+	return append(lines, cur)
 }
 
-// table lays out ls, the lines of a table, with its columns aligned and
-// its separator line as a rule, if it fits in w; else each line wrapped
-// as it is.
-func table(ls []string, w int) []string {
-	var rows [][]string
+// cut cuts cs, which keeps its spaces, into lines w columns wide: a code
+// line, never reflowed.
+func cut(cs []cell, w int) (out [][]cell) {
+	w = max(w, 4)
+	at, n := 0, 0
+	for i, c := range cs {
+		if n+c.w > w && n > 0 {
+			out, at, n = append(out, cs[at:i]), i, 0
+		}
+		n += c.w
+	}
+	return append(out, cs[at:])
+}
+
+// hardwrap is cut's lines of l, w columns wide as cols counts them.
+func hardwrap(l string, w int) (out []string) {
+	for _, cs := range cut(cells([]span{{l, normal}}), w) {
+		out = append(out, paint(cs, nil))
+	}
+	return out
+}
+
+// table lays out ls, the lines of a table from source line src on, with its
+// columns aligned and its separator line as a rule. One too wide wraps its
+// widest columns between words, with a rule between its rows; with no room
+// for that either, each row is a list of its cells after their column's
+// name (stack).
+func (g *page) table(ls []string, src int) {
+	w := g.w - g.in
+	rows := make([][][]cell, len(ls))
+	var widths, least []int // by column, and its longest word
+	var right []bool        // by column, aligned right
 	sep := -1
 	for i, l := range ls {
 		if mdSep.MatchString(l) && strings.Contains(l, "-") {
 			if sep < 0 {
 				sep = i
+				for _, c := range split(l) {
+					right = append(right, strings.HasSuffix(c, ":") && !strings.HasPrefix(c, ":"))
+				}
 			}
-			rows = append(rows, nil)
 			continue
 		}
-		rows = append(rows, cells(l))
-	}
-	var widths []int
-	for _, r := range rows {
-		for i, c := range r {
-			if i >= len(widths) {
-				widths = append(widths, 0)
+		for k, c := range split(l) {
+			sp, touch := spans(c)
+			if touch { // what may be the text's own stays
+				sp = []span{{c, normal}}
 			}
-			widths[i] = max(widths[i], ansi.StringWidth(c))
+			cs := cells(sp)
+			if rows[i] = append(rows[i], cs); k >= len(widths) {
+				widths, least = append(widths, 0), append(least, 1)
+			}
+			widths[k] = max(widths[k], width(cs))
+			word := 0
+			for _, c := range cs {
+				if word += c.w; c.r == ' ' {
+					word = 0
+				}
+				least[k] = max(least[k], word)
+			}
 		}
 	}
-	total := 0
+	total := -1
 	for _, cw := range widths {
 		total += cw + 3
 	}
-	if len(widths) == 0 || total-1 > w {
-		var out []string
-		for _, l := range ls {
-			out = append(out, hardwrap(l, w)...)
+	wraps := total > w
+	for ; total > w; total-- {
+		k := -1
+		for i, cw := range widths {
+			if cw > least[i] && (k < 0 || cw > widths[k]) {
+				k = i
+			}
 		}
-		return out
+		if k < 0 {
+			g.stack(ls, rows, sep, len(widths), src)
+			return
+		}
+		widths[k]--
 	}
-	var out []string
+	var dashes []string
+	for _, cw := range widths {
+		dashes = append(dashes, strings.Repeat("─", cw+2))
+	}
+	rule := faint.Styled(strings.Join(dashes, "┼"))
 	for i, r := range rows {
 		if r == nil {
-			var parts []string
-			for _, cw := range widths {
-				parts = append(parts, strings.Repeat("─", cw+2))
-			}
-			out = append(out, faint.Styled(strings.Join(parts, "┼")))
+			g.put(src+i, g.in, rule)
 			continue
 		}
-		var parts []string
-		for k, cw := range widths {
-			c := ""
-			if k < len(r) {
-				c = r[k]
-			}
-			c = " " + c + strings.Repeat(" ", cw-ansi.StringWidth(c)) + " "
-			if sep > i {
-				c = bold.Styled(c)
-			}
-			parts = append(parts, c)
+		if wraps && i > 0 && rows[i-1] != nil {
+			g.put(src+i, g.in, rule)
 		}
-		out = append(out, strings.Join(parts, faint.Styled("│")))
+		var st ansi.Style
+		if sep > i {
+			st = bold
+		}
+		texts, high := make([][][]cell, len(widths)), 1
+		for k := range r {
+			texts[k] = breaks(r[k], widths[k])
+			high = max(high, len(texts[k]))
+		}
+		for n := range high {
+			var parts []string
+			for k, cw := range widths {
+				t := ""
+				if n < len(texts[k]) {
+					t = paint(texts[k][n], st)
+				}
+				fill := strings.Repeat(" ", max(cw-ansi.StringWidth(t), 0))
+				if k < len(right) && right[k] {
+					t, fill = fill+t, ""
+				}
+				parts = append(parts, " "+t+fill+" ")
+			}
+			g.put(src+i, g.in, strings.Join(parts, faint.Styled("│")))
+		}
 	}
-	return out
 }
 
-// cells is a table line's cells, trimmed, with its outer bars dropped; \|
+// stack lays out a table's rows one cell under the other, "Event: failed",
+// with a rule between two rows; one that has not a line of names, its
+// separator and a row is wrapped as it is.
+func (g *page) stack(ls []string, rows [][][]cell, sep, columns, src int) {
+	w := g.w - g.in
+	if sep != 1 || len(rows) < 3 {
+		for i, l := range ls {
+			g.put(src+i, g.in, hardwrap(l, w)...)
+		}
+		return
+	}
+	for i, r := range rows[2:] {
+		at := src + 2 + i
+		if i > 0 || r == nil {
+			g.put(at, g.in, faint.Styled(strings.Repeat("─", w)))
+		}
+		for k := 0; r != nil && k < columns; k++ {
+			var cs []cell
+			if k < len(rows[0]) && len(rows[0][k]) > 0 {
+				for _, c := range append(slices.Clone(rows[0][k]), cells([]span{{":", normal}})...) {
+					c.ink = strong
+					cs = append(cs, c)
+				}
+				cs = append(cs, cell{' ', 1, normal})
+			}
+			if k < len(r) {
+				cs = append(cs, r[k]...)
+			}
+			for n, l := range breaks(cs, max(w-2, 4)) {
+				g.put(at, g.in, strings.Repeat(" ", min(n, 1)*2)+paint(l, nil))
+			}
+		}
+	}
+}
+
+// split is a table line's cells, trimmed, with its outer bars dropped; \|
 // stays in its cell.
-func cells(l string) []string {
+func split(l string) []string {
 	l = strings.TrimSpace(l)
 	l = strings.TrimPrefix(l, "|")
 	if strings.HasSuffix(l, "|") && !strings.HasSuffix(l, `\|`) {

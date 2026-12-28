@@ -198,16 +198,16 @@ func (p *pane) folded(it item) string {
 	if room() < min(12, ansi.StringWidth(text)) { // fewer columns of a title say little
 		who = ""
 	}
-	return fit("▸ "+hash+who+fit(text, max(room(), 1))+asks(mark)+faint.Styled(at), p.w)
+	return fit(faint.Styled("▸ "+hash+who+fit(text, max(room(), 1)))+asks(mark)+faint.Styled(at), p.w)
 }
 
 // more is the line that counts the n older titles, documents or messages
 // (noun), with what they ask.
 func more(n int, noun string, marked map[string]int, all bool, w int) string {
 	if all { // each title says the rest
-		return fit("▾ Earlier "+noun+"s", w)
+		return faint.Styled(fit("▾ Earlier "+noun+"s", w))
 	}
-	s := fmt.Sprintf("▸ %d earlier %s%s", n, noun, map[bool]string{true: "s"}[n != 1])
+	s := faint.Styled(fmt.Sprintf("▸ %d earlier %s%s", n, noun, map[bool]string{true: "s"}[n != 1]))
 	for _, k := range [][2]string{{"agent read it", "agent read"}, {"unread", "unread"}} {
 		if t := fmt.Sprintf(" · %d %s", marked[k[0]], k[1]); marked[k[0]] > 0 && ansi.StringWidth(s+t) <= w {
 			s += asks(t)
@@ -350,7 +350,7 @@ func (m *Model) step(d int) {
 	}
 	h := p.heads[(i+len(p.heads))%len(p.heads)]
 	if m.fold.cur = h.key; !m.onScreen(p, h) {
-		m.anchor = anchor{r.thread, h.key, 0, -1}
+		m.anchor = anchor{thread: r.thread, key: h.key, at: -1}
 	}
 }
 
@@ -369,7 +369,7 @@ func (m *Model) toggle(r row, h head) {
 		m.keepOpened(r.thread)
 	}
 	f.gen++
-	m.anchor = anchor{r.thread, h.key, at, -1}
+	m.anchor = anchor{thread: r.thread, key: h.key, row: at, at: -1}
 }
 
 // clickReading acts on a left click at line y of the reading screen: a
@@ -385,7 +385,7 @@ func (m *Model) clickReading(y int) {
 			defer m.keep(r) // as in toggle
 			m.openThread(r)
 		}
-		m.anchor = anchor{r.thread, h.key, 0, -1}
+		m.anchor = anchor{thread: r.thread, key: h.key, at: -1}
 	} else if h, ok := p.headAt(m.scroll + y); ok && h.fold {
 		if m.toggle(r, h); m.fold != nil {
 			m.fold.cur = ""
@@ -396,5 +396,6 @@ func (m *Model) clickReading(y int) {
 // closeThread leaves the reading screen: the thread opens again at its
 // latest document.
 func (m *Model) closeThread() {
+	m.setZoom(false)
 	m.thread, m.fold, m.scroll, m.anchor = false, nil, 0, anchor{}
 }
